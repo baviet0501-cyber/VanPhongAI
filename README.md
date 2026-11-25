@@ -24,5 +24,6 @@ Bộ mã nguồn trung tâm (**AI Office-in-a-Box**) đóng vai trò **Bộ Não
 3. **[Đồng bộ chuẩn bàn giao Dev ALL1 — Trọng tâm Tầng 1 & Tầng 3 (`15-all1-dev-handover-alignment-t1-t3.md`)](./research/15-all1-dev-handover-alignment-t1-t3.md)**
 4. **[Chưng cất 3 Repo Slide 08 & Giao thức Trình duyệt Hợp pháp (`16-slide08-repos-deep-dive-and-browser-ops.md`)](./research/16-slide08-repos-deep-dive-and-browser-ops.md)**
 5. **[Giải phẫu mã nguồn `All1 Browser` (`profiledeck-pure-rust`) & Đấu nối Kịch bản Đăng bài (`17-all1-browser-native-mcp-and-post-integration.md`)](./research/17-all1-browser-native-mcp-and-post-integration.md)**
-6. **[Bộ Quiz Đa Chiều 5 Trục & Tự Đọc Thư Mục (`04-b2b-diagnostic-quiz-engine.md`)](./research/04-b2b-diagnostic-quiz-engine.md)**
-7. **[Đặc tả chi tiết Bộ 20 Skill Chính (`10-master-20-skills-specification.md`)](./research/10-master-20-skills-specification.md)**
+6. **[Kiến trúc "Bộ Não Chung Của Brand" Tự Học & Tự Phát Triển (`18-self-evolving-brand-brain-architecture.md`)](./research/18-self-evolving-brand-brain-architecture.md)**
+7. **[Bộ Quiz Đa Chiều 5 Trục & Tự Đọc Thư Mục (`04-b2b-diagnostic-quiz-engine.md`)](./research/04-b2b-diagnostic-quiz-engine.md)**
+8. **[Đặc tả chi tiết Bộ 20 Skill Chính (`10-master-20-skills-specification.md`)](./research/10-master-20-skills-specification.md)**
