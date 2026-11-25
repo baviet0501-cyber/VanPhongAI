@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import readline from "node:readline/promises";
 import {
   getActiveBrand,
   getBrandPaths,
@@ -15,6 +16,15 @@ import { diagnoseBrandMetaAdsFromCsv } from "../bridges/meta-ads-connector.js";
 import { lintMarketingCopy } from "../engines/compliance-gates.js";
 import { runGatekeeper3Tests } from "../cao/gatekeeper-tests.js";
 import { runOnSiteSetupWizard } from "./setup-wizard.js";
+import {
+  enqueueRemoteOwnerCommand,
+  readOwnerInbox,
+  resolveOwnerEscalation
+} from "../autopilot/owner-inbox.js";
+import {
+  runAutopilotCycleOnce,
+  startAutopilotDaemon
+} from "../autopilot/daemon-runner.js";
 
 function getFlag(args: string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);
@@ -127,8 +137,86 @@ export async function runCli(argv: string[], rootDir = process.cwd()): Promise<v
     }
 
     case "setup": {
-      const out = await runOnSiteSetupWizard(rootDir);
+      const tgFlag = getFlag(rest, "--telegram");
+      let enableTelegram = tgFlag ? tgFlag.toLowerCase() === "true" || tgFlag === "1" : false;
+      let telegramBotToken = getFlag(rest, "--bot-token");
+      let telegramOwnerChatId = getFlag(rest, "--chat-id");
+      const nineRouterBaseUrl = getFlag(rest, "--9router-url");
+
+      if (tgFlag === undefined && process.stdin.isTTY) {
+        const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+        try {
+          const ans = (
+            await rl.question(
+              "Bạn có muốn bật nhận cảnh báo & điều khiển từ xa qua Telegram Bot không? (y/N - mặc định Không): "
+            )
+          )
+            .trim()
+            .toLowerCase();
+          enableTelegram = ans === "y" || ans === "yes" || ans === "co";
+          if (enableTelegram) {
+            telegramBotToken = (await rl.question("Nhập TELEGRAM_BOT_TOKEN: ")).trim();
+            telegramOwnerChatId = (await rl.question("Nhập TELEGRAM_OWNER_CHAT_ID: ")).trim();
+          }
+        } finally {
+          rl.close();
+        }
+      }
+
+      const out = await runOnSiteSetupWizard(rootDir, {
+        enableTelegram,
+        telegramBotToken,
+        telegramOwnerChatId,
+        nineRouterBaseUrl
+      });
       console.log(JSON.stringify({ status: "SETUP_READY", ...out }, null, 2));
+      return;
+    }
+
+    case "autopilot": {
+      const isDaemon = rest.includes("--daemon");
+      const pageUrl = getFlag(rest, "--page-url");
+      const intervalMin = Number(getFlag(rest, "--interval-min") ?? "60");
+      if (isDaemon) {
+        console.log(
+          JSON.stringify({
+            status: "AUTOPILOT_DAEMON_STARTED",
+            intervalMinutes: intervalMin
+          })
+        );
+        await startAutopilotDaemon(rootDir, Math.max(1, intervalMin) * 60_000);
+      } else {
+        const summary = await runAutopilotCycleOnce(rootDir, { targetPageUrl: pageUrl });
+        console.log(JSON.stringify(summary, null, 2));
+      }
+      return;
+    }
+
+    case "inbox": {
+      const active = await getActiveBrand(rootDir);
+      const { brandRoot } = getBrandPaths(rootDir, active);
+      const sub = rest[0] ?? "list";
+      if (sub === "approve" || sub === "reject") {
+        const escId = rest[1];
+        if (!escId) throw new Error("Usage: npm run vp -- inbox approve|reject <escalation-id>");
+        const resolved = await resolveOwnerEscalation(
+          brandRoot,
+          escId,
+          sub === "approve" ? "APPROVED" : "REJECTED",
+          rest.slice(2).join(" ") || undefined
+        );
+        console.log(JSON.stringify(resolved, null, 2));
+        return;
+      }
+      if (sub === "command") {
+        const cmdText = rest.slice(1).join(" ");
+        if (!cmdText) throw new Error("Usage: npm run vp -- inbox command \"<yêu cầu mới>\"");
+        const queued = await enqueueRemoteOwnerCommand(brandRoot, cmdText, "CLI");
+        console.log(JSON.stringify(queued, null, 2));
+        return;
+      }
+      const inbox = await readOwnerInbox(brandRoot);
+      console.log(JSON.stringify({ activeBrand: active, ...inbox }, null, 2));
       return;
     }
 
@@ -143,7 +231,9 @@ export async function runCli(argv: string[], rootDir = process.cwd()): Promise<v
           "  npm run vp -- lint-copy \"<text>\"",
           "  npm run vp -- diagnose-ads --csv <meta-ads.csv> [--tcpl 100000]",
           "  npm run vp -- gatekeeper",
-          "  npm run vp -- setup"
+          "  npm run vp -- setup [--telegram true|false] [--9router-url http://localhost:20128/v1]",
+          "  npm run vp -- autopilot [--daemon --interval-min 60] [--page-url https://...]",
+          "  npm run vp -- inbox [list | approve <id> | reject <id> | command \"<text>\"]"
         ].join("\n")
       );
   }

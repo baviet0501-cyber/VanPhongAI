@@ -21,6 +21,12 @@ import { lintMarketingCopy } from "../engines/compliance-gates.js";
 import { exportAll1ChatKnowledgeBase } from "../bridges/chat-bridge.js";
 import { diagnoseBrandMetaAdsFromCsv } from "../bridges/meta-ads-connector.js";
 import { runGatekeeper3Tests } from "../cao/gatekeeper-tests.js";
+import { runAutopilotCycleOnce } from "../autopilot/daemon-runner.js";
+import {
+  enqueueRemoteOwnerCommand,
+  readOwnerInbox,
+  resolveOwnerEscalation
+} from "../autopilot/owner-inbox.js";
 
 export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
   const server = new Server(
@@ -105,6 +111,30 @@ export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
         name: "cao_gatekeeper_and_lint",
         description: "Run the 3 Gatekeeper Red-Line Tests and Brain SSOT consistency lint on the active brand.",
         inputSchema: { type: "object", properties: {} }
+      },
+      {
+        name: "cao_run_autopilot_cycle",
+        description: "Execute one hands-free 24/7 Autopilot cycle (consume Owner commands -> 9Router content -> 3-layer gate -> WorkFlow & Browser publish -> Meta Ads diagnosis).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            targetPageUrl: { type: "string" },
+            tcplOverrideVnd: { type: "number" }
+          }
+        }
+      },
+      {
+        name: "owner_inbox_manage",
+        description: "List pending Owner escalations, approve/reject an escalation, or queue a new Owner command.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            action: { type: "string", enum: ["list", "approve", "reject", "command"] },
+            escalationId: { type: "string" },
+            text: { type: "string" }
+          },
+          required: ["action"]
+        }
       }
     ]
   }));
@@ -193,6 +223,35 @@ export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
       return {
         content: [{ type: "text", text: JSON.stringify({ gatekeeper, brainLint }, null, 2) }]
       };
+    }
+
+    if (name === "cao_run_autopilot_cycle") {
+      const summary = await runAutopilotCycleOnce(rootDir, {
+        targetPageUrl: typeof args.targetPageUrl === "string" ? args.targetPageUrl : undefined,
+        tcplOverrideVnd: typeof args.tcplOverrideVnd === "number" ? args.tcplOverrideVnd : undefined
+      });
+      return { content: [{ type: "text", text: JSON.stringify(summary, null, 2) }] };
+    }
+
+    if (name === "owner_inbox_manage") {
+      const active = await getActiveBrand(rootDir);
+      const { brandRoot } = getBrandPaths(rootDir, active);
+      const action = String(args.action ?? "list");
+      if (action === "approve" || action === "reject") {
+        const res = await resolveOwnerEscalation(
+          brandRoot,
+          String(args.escalationId ?? ""),
+          action === "approve" ? "APPROVED" : "REJECTED",
+          typeof args.text === "string" ? args.text : undefined
+        );
+        return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+      }
+      if (action === "command") {
+        const res = await enqueueRemoteOwnerCommand(brandRoot, String(args.text ?? ""), "CLI");
+        return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+      }
+      const inbox = await readOwnerInbox(brandRoot);
+      return { content: [{ type: "text", text: JSON.stringify(inbox, null, 2) }] };
     }
 
     throw new Error(`Unknown MCP tool: ${name}`);
