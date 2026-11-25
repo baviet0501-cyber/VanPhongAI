@@ -3,6 +3,10 @@ import path from "node:path";
 import { BrandContextSchema } from "../schemas/brand-context.schema.js";
 import { AdMatrixSchema, type AdMatrix } from "../schemas/voc-and-priors.schema.js";
 import { lintMarketingCopy } from "../engines/compliance-gates.js";
+import {
+  isValidAutopilotReceipt,
+  type AutopilotGateReceipt
+} from "../autopilot/autopilot-gate.js";
 
 export class RedLineSecurityError extends Error {
   constructor(message: string) {
@@ -19,7 +23,8 @@ export interface All1Profile {
 }
 
 export interface PublishPageRequest {
-  humanApproved: boolean;
+  humanApproved?: boolean;
+  autopilotGateReceipt?: AutopilotGateReceipt;
   profileId: string;
   targetUrl: string;
   cellId: string;
@@ -112,9 +117,11 @@ export class All1BrowserClient {
     brandRoot: string,
     req: PublishPageRequest
   ): Promise<PublishPageResult> {
-    if (!req.humanApproved) {
+    const authorized =
+      req.humanApproved === true || isValidAutopilotReceipt(req.autopilotGateReceipt);
+    if (!authorized) {
       throw new RedLineSecurityError(
-        "WAITING_HUMAN_APPROVAL: Cấm đăng bài công khai lên Fanpage khi Chủ doanh nghiệp chưa bấm duyệt (humanApproved=false)."
+        "WAITING_HUMAN_APPROVAL: Cấm đăng bài công khai lên Fanpage khi chưa bấm duyệt tay hoặc chưa có chứng nhận Autopilot 3 Lớp hợp lệ."
       );
     }
 
