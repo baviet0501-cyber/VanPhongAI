@@ -1,0 +1,27 @@
+{
+  "$ref": "#/definitions/brand-motion-html-promo_output",
+  "definitions": {
+    "brand-motion-html-promo_output": {
+      "type": "object",
+      "properties": {
+        "filePath": {
+          "type": "string"
+        },
+        "antiPptPassed": {
+          "type": "boolean",
+          "const": true
+        },
+        "safeZoneCleared": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "filePath",
+        "antiPptPassed",
+        "safeZoneCleared"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

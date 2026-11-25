@@ -75,8 +75,14 @@ function buildAgentManifest(
         "hook-18-tactics-and-5-variants",
         "multi-channel-and-page-persona-adapter",
         "offer-b2b-proposal-and-sales-page-9",
-        "workflow-storyboard-packager"
+        "workflow-storyboard-packager",
+        "carousel-and-static-ad-architect"
       ],
+      allowedTools: ["lint_copy_gates", "workflow_export_batch"],
+      reviewerAgentId: "cao"
+    },
+    agent_04_workflow_packager: {
+      allowedSkills: ["brand-motion-html-promo"],
       allowedTools: ["lint_copy_gates", "workflow_export_batch"],
       reviewerAgentId: "cao"
     },
@@ -93,6 +99,7 @@ function buildAgentManifest(
       allowedSkills: [
         "ad-creative-matrix-builder",
         "meta-ads-doctor-and-tcpl-scaler",
+        "multi-platform-ads-audit-and-tiktok",
         "real-cash-sepay-and-roi-reconciler"
       ],
       allowedTools: ["calc_unit_economics", "meta_ads_diagnose", "brain_record_learning"],

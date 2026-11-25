@@ -41,6 +41,85 @@
           ],
           "additionalProperties": false
         },
+        "safeZone9x16": {
+          "type": "object",
+          "properties": {
+            "topPx": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 150
+            },
+            "bottomPx": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 320
+            },
+            "rightPx": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 120
+            }
+          },
+          "additionalProperties": false
+        },
+        "productLockSpecs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "sku": {
+                "type": "string",
+                "minLength": 1
+              },
+              "referenceAssetPath": {
+                "type": "string",
+                "minLength": 1
+              },
+              "keepLabelAndGeometryLocked": {
+                "type": "boolean",
+                "default": true
+              },
+              "sceneVariations": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "variantId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "backgroundEnvironment": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "lightingSetup": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "cameraAngle": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "variantId",
+                    "backgroundEnvironment",
+                    "lightingSetup",
+                    "cameraAngle"
+                  ],
+                  "additionalProperties": false
+                },
+                "minItems": 1
+              }
+            },
+            "required": [
+              "sku",
+              "referenceAssetPath",
+              "sceneVariations"
+            ],
+            "additionalProperties": false
+          }
+        },
         "items": {
           "type": "array",
           "items": {

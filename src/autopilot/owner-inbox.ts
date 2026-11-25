@@ -20,7 +20,7 @@ export interface OwnerEscalationItem {
 
 export interface OwnerRemoteCommand {
   id: string;
-  source: "CLI" | "TELEGRAM";
+  source: "CLI" | "TELEGRAM" | "WEB_OFFICE";
   text: string;
   receivedAt: string;
   processed: boolean;
@@ -104,7 +104,7 @@ export async function resolveOwnerEscalation(
 export async function enqueueRemoteOwnerCommand(
   brandRoot: string,
   text: string,
-  source: "CLI" | "TELEGRAM"
+  source: "CLI" | "TELEGRAM" | "WEB_OFFICE"
 ): Promise<OwnerRemoteCommand> {
   const inbox = await readOwnerInbox(brandRoot);
   const cmd: OwnerRemoteCommand = {

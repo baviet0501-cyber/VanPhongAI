@@ -23,11 +23,14 @@ const EXPECTED_22_SKILLS: Array<{ group: string; name: string }> = [
   { group: "tier1-content-matrix", name: "multi-channel-and-page-persona-adapter" },
   { group: "tier1-content-matrix", name: "offer-b2b-proposal-and-sales-page-9" },
   { group: "tier1-content-matrix", name: "workflow-storyboard-packager" },
+  { group: "tier1-content-matrix", name: "carousel-and-static-ad-architect" },
+  { group: "tier2-studio-motion", name: "brand-motion-html-promo" },
   { group: "tier3-browser-publisher", name: "authorized-multipage-publisher" },
   { group: "tier3-browser-publisher", name: "kotler-5a-ask-first-comment-and-proof" },
   { group: "tier3-browser-publisher", name: "author-comment-reply-6-tier" },
   { group: "tier3-ads-performance", name: "ad-creative-matrix-builder" },
   { group: "tier3-ads-performance", name: "meta-ads-doctor-and-tcpl-scaler" },
+  { group: "tier3-ads-performance", name: "multi-platform-ads-audit-and-tiktok" },
   { group: "tier3-ads-performance", name: "real-cash-sepay-and-roi-reconciler" },
   { group: "tier4-chat-bowtie", name: "all1-chat-kb-and-bowtie-care-compiler" }
 ];

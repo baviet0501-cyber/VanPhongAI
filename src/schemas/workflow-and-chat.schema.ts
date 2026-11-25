@@ -30,6 +30,26 @@ export const StoryboardItemSchema = z.object({
   firstCommentFaq: z.string().min(1)
 });
 
+export const SafeZone9x16Schema = z.object({
+  topPx: z.number().int().nonnegative().default(150),
+  bottomPx: z.number().int().nonnegative().default(320),
+  rightPx: z.number().int().nonnegative().default(120)
+});
+
+export const ProductLockSceneVariationSchema = z.object({
+  variantId: z.string().min(1),
+  backgroundEnvironment: z.string().min(1),
+  lightingSetup: z.string().min(1),
+  cameraAngle: z.string().min(1)
+});
+
+export const ProductLockSpecSchema = z.object({
+  sku: z.string().min(1),
+  referenceAssetPath: z.string().min(1),
+  keepLabelAndGeometryLocked: z.boolean().default(true),
+  sceneVariations: z.array(ProductLockSceneVariationSchema).min(1)
+});
+
 export const StoryboardBatchSchema = z.object({
   batchId: z.string().min(1),
   brandSlug: z.string(),
@@ -42,6 +62,8 @@ export const StoryboardBatchSchema = z.object({
       logoAssetPath: z.string().nullable()
     })
     .optional(),
+  safeZone9x16: SafeZone9x16Schema.optional(),
+  productLockSpecs: z.array(ProductLockSpecSchema).optional(),
   items: z.array(StoryboardItemSchema).min(1)
 });
 

@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VanPhongAI 3D — Văn Phòng Kính AI & Trung Tâm Điều Hành Đa Brand</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/vendor/three/build/three.module.js",
+        "three/addons/": "/vendor/three/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <!-- 3D WebGL Canvas & Toggleable Projected Labels -->
+  <div id="canvas-wrap"></div>
+  <div id="labels-layer"></div>
+
+  <!-- Single-Row Non-Overlapping Minimalist Top HUD Bar -->
+  <header class="top-hud">
+    <div class="glass-pill hud-group">
+      <span id="brand-swatch" class="brand-swatch"></span>
+      <select id="brand-select" aria-label="Chọn thương hiệu"></select>
+      <button id="btn-new-brand" class="btn btn-primary btn-xs" title="Khởi tạo Bộ Não Thương hiệu mới">
+        + Brand
+      </button>
+    </div>
+
+    <div class="glass-pill hud-group">
+      <span class="hud-icon-label">Góc nhìn:</span>
+      <select id="cam-select" aria-label="Chọn góc máy 3D">
+        <option value="overview">Toàn cảnh Văn phòng</option>
+        <option value="atrium">Sảnh CAO &amp; Bàn Tròn</option>
+        <option value="tier1">Tầng 1 · AI Brain</option>
+        <option value="tier2">Tầng 2 · Studio 9:16</option>
+        <option value="tier3">Tầng 3 · Browser &amp; Ads</option>
+        <option value="tier4">Tầng 4 · ALL1 Chat</option>
+      </select>
+      <button id="btn-toggle-labels" class="btn btn-ghost btn-xs active-toggle" title="Bật / Tắt thẻ tên nổi 3D">
+        Nhãn tên
+      </button>
+    </div>
+
+    <div class="glass-pill hud-group">
+      <button id="btn-sim-cycle" class="btn btn-gold btn-xs" title="Diễn hoạt chu kỳ 4 Tầng để trình diễn">
+        ▶ Demo 24/7
+      </button>
+      <button id="btn-toggle-drawer" class="btn btn-drawer-toggle btn-xs">
+        <span>⚙ Điều Hành</span>
+        <span id="inbox-badge" class="count-badge">0</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Auto-Hiding Bottom Center Toast (Disappears automatically when idle) -->
+  <div id="live-banner" class="glass-pill live-toast hidden">
+    <span class="pulse-dot"></span>
+    <span id="live-banner-text"></span>
+    <button id="btn-close-toast" class="toast-close" title="Ẩn thông báo">✕</button>
+  </div>
+
+  <!-- Collapsible Right All-in-One Control Drawer (Starts Cleanly Collapsed; Zero Top-Bar Overlap) -->
+  <aside id="control-drawer" class="glass-card control-drawer collapsed">
+    <div class="drawer-header">
+      <div class="drawer-title-wrap">
+        <strong>Bàn Điều Hành Trung Tâm</strong>
+        <span id="pack-badge" class="tag-pill">PACK</span>
+      </div>
+      <button id="btn-close-drawer" class="btn btn-ghost btn-xs" title="Thu gọn bảng điều hành (Esc)">
+        ✕ Thu gọn
+      </button>
+    </div>
+
+    <div class="drawer-tabs" role="tablist">
+      <button class="tab-btn active" data-tab="inbox">Điều Hành</button>
+      <button class="tab-btn" data-tab="ssot">SSOT (5)</button>
+      <button class="tab-btn" data-tab="workflow">5-Hook</button>
+      <button class="tab-btn" data-tab="ads">Meta Ads</button>
+      <button class="tab-btn" data-tab="robot">Nhân Sự</button>
+    </div>
+
+    <!-- TAB 1: OWNER INBOX, CAO COMMAND & AUTOPILOT CONTROLS -->
+    <section id="tab-inbox" class="tab-pane active">
+      <div class="pane-block quick-ops-strip">
+        <button id="btn-call-meeting" class="btn btn-outline btn-xs">Họp Bàn Tròn</button>
+        <button id="btn-return-desks" class="btn btn-outline btn-xs">Về Trạm</button>
+        <button id="btn-autopilot-once" class="btn btn-outline btn-xs" title="Chạy 1 chu kỳ thật qua 9Router">
+          ⚡ Chạy 9Router
+        </button>
+        <label class="daemon-toggle" title="Tự động chạy định kỳ mỗi 60 phút">
+          <input type="checkbox" id="chk-daemon" />
+          <span>24/7</span>
+        </label>
+      </div>
+
+      <div class="pane-block">
+        <div class="section-head">
+          <h3>Giao Việc Cho Tổng Quản CAO</h3>
+          <span class="tag-pill">Goal Contract</span>
+        </div>
+        <textarea
+          id="cao-command-input"
+          rows="2"
+          placeholder="Nhập mục tiêu chiến dịch để CAO chia việc cho đội Robot..."
+        ></textarea>
+        <div class="inline-row">
+          <input
+            id="cao-budget-input"
+            type="number"
+            value="5000000"
+            min="0"
+            step="500000"
+            title="Ngân sách dự kiến (VND)"
+          />
+          <button id="btn-send-command" class="btn btn-primary">Giao Lệnh</button>
+        </div>
+        <div id="routed-tasks-box" class="subtle-box"></div>
+      </div>
+
+      <div class="pane-block">
+        <div class="section-head">
+          <h3>Cổng Duyệt Nhạy Cảm (Owner Inbox)</h3>
+          <span id="inbox-status-tag" class="tag-pill">Đang tải</span>
+        </div>
+        <div id="escalations-list" class="stack-list"></div>
+      </div>
+    </section>
+
+    <!-- TAB 2: SSOT 5 FILES EDITOR -->
+    <section id="tab-ssot" class="tab-pane">
+      <div class="pane-block">
+        <div class="section-head">
+          <h3>Tủ Tri Thức Gốc SSOT</h3>
+          <span id="brain-lint-badge" class="tag-pill">Brain Lint</span>
+        </div>
+        <p class="helper-note">
+          Tự động lưu bản sao vào <code>.history/</code> trước khi ghi đè (Hiện có:
+          <strong id="history-count">0</strong> bản lưu).
+        </p>
+        <select id="ssot-file-select" class="full-input"></select>
+        <textarea id="ssot-editor" rows="13" spellcheck="false"></textarea>
+        <button id="btn-save-ssot" class="btn btn-primary full-btn">
+          Lưu SSOT &amp; Kiểm Định Brain Lint
+        </button>
+      </div>
+    </section>
+
+    <!-- TAB 3: WORKFLOW 5-HOOK & BANG MOTION STUDIO -->
+    <section id="tab-workflow" class="tab-pane">
+      <div class="pane-block">
+        <div class="section-head">
+          <h3>Studio 9:16 &amp; Ảnh Cuộn 3:4</h3>
+          <div class="inline-row">
+            <a href="/api/studio/motion-promo?debug=1" target="_blank" class="btn btn-gold btn-xs" title="Mở Video Motion HTML 9:16 kèm thanh duyệt từng giây">
+              ▶ Motion 9:16
+            </a>
+            <a id="link-download-csv" href="/api/workflow/latest-csv" class="btn btn-primary btn-xs">
+              ⬇ CSV
+            </a>
+          </div>
+        </div>
+        <div class="inline-row">
+          <button id="btn-propose-carousel" class="btn btn-outline btn-xs full-btn">
+            🎨 Đề Xuất 3 Hướng Ảnh Cuộn 3:4 (Chống Lặp Look Ledger)
+          </button>
+        </div>
+        <div id="carousel-proposal-box" class="subtle-box hidden"></div>
+        <div id="workflow-meta" class="subtle-box"></div>
+        <div id="workflow-hooks-list" class="stack-list"></div>
+      </div>
+    </section>
+
+    <!-- TAB 4: META & TIKTOK ADS DOCTOR -->
+    <section id="tab-ads" class="tab-pane">
+      <div class="pane-block">
+        <div class="section-head">
+          <h3>Bác Sĩ Ads &amp; Kiểm Toán 4 Trạng Thái</h3>
+          <span class="tag-pill tag-safe">DRAFT = PAUSED</span>
+        </div>
+        <div class="inline-row">
+          <input type="file" id="ads-csv-file" accept=".csv,text/csv" />
+          <input
+            type="number"
+            id="ads-tcpl-override"
+            placeholder="TCPL (VND)"
+            step="10000"
+          />
+        </div>
+        <div class="inline-row" style="margin-top: 6px">
+          <button id="btn-run-ads-csv" class="btn btn-primary btn-xs">Khám CSV</button>
+          <button id="btn-load-demo-csv" class="btn btn-outline btn-xs">CSV Mẫu</button>
+          <button id="btn-audit-tiktok" class="btn btn-outline btn-xs">Audit TikTok 9:16</button>
+        </div>
+      </div>
+      <div class="pane-block">
+        <div id="ads-summary-box" class="subtle-box"></div>
+        <div id="ads-decisions-list" class="stack-list"></div>
+      </div>
+    </section>
+
+    <!-- TAB 5: ROBOT INSPECTOR & LIVE EVENTS -->
+    <section id="tab-robot" class="tab-pane">
+      <div class="pane-block">
+        <div class="section-head">
+          <h3>Hồ Sơ Nhân Sự Robot</h3>
+          <select id="robot-picker"></select>
+        </div>
+        <div id="robot-detail-card" class="subtle-box"></div>
+      </div>
+      <div class="pane-block">
+        <div class="section-head">
+          <h3>Nhật Ký Sự Kiện (SSE)</h3>
+        </div>
+        <div id="live-events-log" class="stack-list"></div>
+      </div>
+    </section>
+  </aside>
+
+  <!-- 2-Step Web Brand Onboarding Modal -->
+  <div id="onboard-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="glass-card modal-card">
+      <div class="section-head">
+        <h2>Khởi Tạo Bộ Não Thương Hiệu Mới (Cô Lập 100%)</h2>
+        <button id="btn-close-modal" class="btn btn-ghost btn-xs">✕ Đóng</button>
+      </div>
+
+      <div id="onboard-step-1">
+        <p class="helper-note">
+          Bước 1/2 — Khai báo thông tin cơ bản để Tổng Quản CAO tự động quét sản phẩm và chọn đúng Gói Phễu 5 Ngành.
+        </p>
+        <div class="form-grid">
+          <div>
+            <label class="field-label">Tên Thương Hiệu *</label>
+            <input id="ob-brand-name" class="full-input" placeholder="VD: Nha Khoa Quốc Tế Aura" />
+          </div>
+          <div>
+            <label class="field-label">Mã Thư Mục (slug a-z0-9-) *</label>
+            <input id="ob-brand-slug" class="full-input" placeholder="VD: nha-khoa-aura" />
+          </div>
+          <div>
+            <label class="field-label">Màu Nhận Diện Chủ Đạo (Nhuộm Văn Phòng 3D)</label>
+            <input id="ob-primary-hex" type="color" value="#0d9488" class="color-input" />
+          </div>
+          <div>
+            <label class="field-label">Website (Tùy chọn)</label>
+            <input id="ob-website" class="full-input" placeholder="https://..." />
+          </div>
+        </div>
+        <label class="field-label" style="margin-top: 10px">
+          Mô tả nhanh Sản phẩm, Bảng giá SKU &amp; Điểm mạnh (USP) *
+        </label>
+        <textarea
+          id="ob-raw-notes"
+          rows="4"
+          placeholder="- USP: Trồng răng Implant kỹ thuật số ít sưng đau, bảo hành minh bạch&#10;- SKU: IMPLANT-KR | Tên: Trụ Implant Hàn Quốc trọn gói | Giá bán: 14.500.000 VND"
+        ></textarea>
+        <div class="modal-actions">
+          <button id="btn-ob-recon" class="btn btn-primary">
+            Tiếp tục: Quét Tự Động &amp; Chọn Phễu →
+          </button>
+        </div>
+      </div>
+
+      <div id="onboard-step-2" class="hidden">
+        <div id="ob-recon-result" class="subtle-box" style="margin-bottom: 12px"></div>
+        <div class="form-grid">
+          <div>
+            <label class="field-label">Tỉ lệ Giá vốn COGS (0.05 – 0.85)</label>
+            <input id="ob-cogs" type="number" step="0.05" value="0.30" class="full-input" />
+          </div>
+          <div>
+            <label class="field-label">Tỉ lệ Hoàn/Hủy đơn COD (0 – 0.5)</label>
+            <input id="ob-cod-return" type="number" step="0.02" value="0.08" class="full-input" />
+          </div>
+          <div>
+            <label class="field-label">Chu kỳ khách mua lặp lại (Ngày)</label>
+            <input id="ob-replenish" type="number" value="30" class="full-input" />
+          </div>
+          <div>
+            <label class="field-label">Quy mô Đội hình Robot kích hoạt</label>
+            <select id="ob-team-mode" class="full-input">
+              <option value="FULL_TEAM">Đầy đủ 9 Robot (4 Tầng Khép Kín)</option>
+              <option value="SMALL_TEAM">Đội Vừa (Brain + Browser + Ads)</option>
+              <option value="SOLO_FOUNDER">Tinh Gọn 1 Chủ (Core Brain + Ads)</option>
+            </select>
+          </div>
+        </div>
+        <label class="field-label" style="margin-top: 10px">
+          Từ cấm nội bộ riêng của Thương hiệu (cách nhau dấu phẩy)
+        </label>
+        <input id="ob-banned" class="full-input" placeholder="VD: cam kết vĩnh viễn, rẻ nhất vịnh bắc bộ" />
+        <div class="modal-actions">
+          <button id="btn-ob-back" class="btn btn-ghost">← Quay lại</button>
+          <button id="btn-ob-compile" class="btn btn-primary">
+            ✓ Biên Dịch Bộ Não &amp; Mở Văn Phòng Mới
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

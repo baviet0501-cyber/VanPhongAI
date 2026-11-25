@@ -1,10 +1,25 @@
 # VanPhongAI — Hệ Điều Hành Văn Phòng AI & Hệ Sinh Thái ALL1 (Tầng 1 & Tầng 3)
 
-Bộ mã nguồn trung tâm (**AI Office-in-a-Box**) đóng vai trò **Bộ Não Chiến Lược Tự Học Đa Thương Hiệu (`Tầng 0 CAO + Tầng 1 AI Brain`)** kết hợp **Phân Phối Đa Kênh & Tối Ưu Quảng Cáo Chính Thống (`Tầng 3 — All1 Browser MCP & Meta Ads`)**, đấu nối 2 chiều với **`ALL1 WorkFlow` (Tầng 2)** và **`ALL1 Chat` (Tầng 4)**.
+Bộ mã nguồn trung tâm (**AI Office-in-a-Box**) đóng vai trò **Bộ Não Chiến Lược Tự Học Đa Thương Hiệu (`Tầng 0 CAO + Tầng 1 AI Brain`)** kết hợp **Phân Phối Đa Kênh & Tối Ưu Quảng Cáo Chính Thống (`Tầng 3 — All1 Browser MCP & Meta Ads`)**, đấu nối 2 chiều với **`ALL1 WorkFlow` (Tầng 2)** và **`ALL1 Chat` (Tầng 4)**, kèm **Không Gian Văn Phòng Kính AI 3D & Bàn Điều Hành Đa Brand Trực Tiếp Trên Web**.
 
 ---
 
-## Quickstart 4 Bước — Đưa Bất Kỳ Sản Phẩm & Tài Khoản Meta Ads Nào Vào Chạy Thử Lửa Ngay
+## Mở Ngay Văn Phòng Kính AI 3D Trên Trình Duyệt (`1 Chạm`)
+
+Khi sử dụng repo trên máy, bạn không cần thao tác qua dòng lệnh — chỉ cần bấm đúp **`start-office.bat`** (trên Windows) hoặc chạy:
+
+```powershell
+npm install
+npm start
+```
+
+Hệ thống lập tức khởi động máy chủ cục bộ tại **`http://127.0.0.1:4173`** và bung trình duyệt hiển thị **Văn Phòng Kính AI 3D (5 Khu Kính Hệ Sinh Thái `ALL1` + 9 Robot Trắng Sứ – Khớp Titan)**:
+- **Tạo & Đổi Brand ngay trên Web:** Nhuộm lại toàn bộ bảng hiệu sảnh, dải đèn kiến trúc và màn LED 4 phòng theo `primaryHex` & số liệu thật của từng thương hiệu (`workspace/brands/<slug>/`).
+- **Điều hành All-in-One:** Duyệt/Từ chối `Owner Inbox`, giao lệnh mới cho `CAO`, đọc/sửa 5 file `SSOT` (có tự động sao lưu `.history/`), xem & tải CSV kịch bản Video `5-Hook`, tải file `.csv` chạy `Bác Sĩ Meta Ads`, hoặc bấm **`▶ Mô phỏng Chu kỳ 24/7`** để trình diễn bán hàng.
+
+---
+
+## Quickstart 4 Bước Bằng CLI (Tùy Chọn Cho Tự Động Hóa & Dev)
 
 ### Bước 1: Cài đặt & Khởi tạo Bộ Não Riêng Cho Sản Phẩm Test (`< 30 giây`)
 Mỗi thương hiệu/sản phẩm có một thư mục Bộ Não cô lập hoàn toàn trong `workspace/brands/<slug>/` (đã nằm trong `.gitignore`, không bao giờ làm bẩn khung Repo chung):
@@ -66,8 +81,9 @@ npm run vp -- inbox command "Tập trung thêm 3 video Reels cho tệp dân văn
 
 ---
 
-## Kiến Trúc Kho Mã Nguồn Đã Hoàn Thiện (Phase 1 & Phase 2)
+## Kiến Trúc Kho Mã Nguồn Đã Hoàn Thiện (Phase 1, Phase 2 & Phase 4)
 
+- **[`src/office-server/`](./src/office-server/) & [`src/office-ui/`](./src/office-ui/):** Máy chủ HTTP + REST + SSE thời gian thực (`127.0.0.1:4173`) và giao diện **Văn Phòng Kính AI 3D (`Three.js` Offline-Ready)** gồm 5 Khu Kính Hệ sinh thái `ALL1`, 9 Robot Hình Người Trắng Sứ – Khớp Titan và Bàn Điều Hành Web 5 ngăn.
 - **[`src/autopilot/`](./src/autopilot/):** Động cơ tự hành 24/24 (`daemon-runner.ts`), bộ gọi cấu trúc qua `9Router` (`llm-9router-client.ts`), Cổng Tự Quyết 3 Lớp (`autopilot-gate.ts`), Hộp thư Owner cục bộ (`owner-inbox.ts`) và bộ đàm `Telegram Bot` 2 chiều tùy chọn lúc cài đặt (`telegram-adapter.ts`).
 - **[`src/schemas/`](./src/schemas/) & [`src/brain/`](./src/brain/):** Hệ Schema Zod trung tâm, kho cô lập đa thương hiệu `workspace/brands/<slug>/`, trình kiểm tra mâu thuẫn giá `Brain Lint` và **4 vòng lặp tự tiến hóa** (`Winning Priors`, `VoC Sync`, `Owner Taste-Loop`, `Superseded History`).
 - **[`src/engines/`](./src/engines/):** Toán học biên lãi thực tế sàn TMĐT & hoàn COD, `Gross-Margin Payback`, `TCPL` & `Ads Doctor`, từ điển diệt văn mẫu AI song ngữ Việt–Anh, bộ lọc từ cấm `Nghị định 38/2021/NĐ-CP`, luật không trùng lặp 3 kênh video và bộ chống `Prompt Injection` qua nội dung chuyển khoản `SePay`.
@@ -76,5 +92,5 @@ npm run vp -- inbox command "Tập trung thêm 3 video Reels cho tệp dân văn
   - `chat-bridge.ts`: Biên dịch gói tri thức và kịch bản hậu mãi Hình Nơ cho `ALL1 Chat`.
   - `all1-browser-client.ts`: Kết nối trực tiếp `All1 Browser MCP` (`http://127.0.0.1:47860/mcp`), hỗ trợ cả **Ảnh (`<= 10MB`) và Video ngắn Reels `MP4` (`<= 150MB`)** qua `dataBase64`, tự thả bình luận `firstComment` (`Link-in-reply`) giải quyết bước `ASK` (`5A Kotler`) và dừng an toàn tức thì trước Checkpoint/CAPTCHA.
   - `meta-ads-connector.ts`: Đọc CSV & Graph API `Read-Only`, khóa cứng `status: "PAUSED"` cho mọi bản nháp chiến dịch.
-- **[`skills/`](./skills/) (`23 Skills × 4 files = 92 files`):** Bao gồm Master Skill `cao-24x7-autopilot`, đóng gói chuẩn kép (`SKILL.md` + `input.schema.json` + `output.schema.json` + `tools.json`).
+- **[`skills/`](./skills/) (`26 Skills × 4 files = 104 files`):** Đóng gói chuẩn kép (`SKILL.md` + `input.schema.json` + `output.schema.json` + `tools.json`), bao gồm cả 3 kỹ năng chưng cất mới: `carousel-and-static-ad-architect`, `brand-motion-html-promo` và `multi-platform-ads-audit-and-tiktok`.
 - **[`research/README.md`](./research/README.md):** Kho lưu trữ toàn bộ **19 chuyên đề nghiên cứu gốc** và bản mẫu 3D Giai đoạn 2 ([`research/prototypes-3d/`](./research/prototypes-3d/)).

@@ -6,6 +6,7 @@ import {
   type SkillBlueprintItem
 } from "./skill-specs-tier0-tier1.js";
 import { TIER3_AND_TIER4_SKILLS } from "./skill-specs-tier3-tier4.js";
+import { DISTILLED_POWERUP_SKILLS } from "./skill-specs-distilled-powerups.js";
 import { SkillToolsJsonSchema } from "../src/schemas/skill-manifest.schema.js";
 
 function renderSkillMarkdown(spec: SkillBlueprintItem): string {
@@ -51,7 +52,8 @@ function renderSkillMarkdown(spec: SkillBlueprintItem): string {
 export async function buildAllSkillFolders(rootDir = process.cwd()): Promise<number> {
   const allSpecs: SkillBlueprintItem[] = [
     ...TIER0_AND_TIER1_SKILLS,
-    ...TIER3_AND_TIER4_SKILLS
+    ...TIER3_AND_TIER4_SKILLS,
+    ...DISTILLED_POWERUP_SKILLS
   ];
 
   for (const spec of allSpecs) {

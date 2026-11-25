@@ -44,7 +44,29 @@ function stripHtmlTags(raw: string): string {
     .trim();
 }
 
-async function defaultCrawlWebsite(url: string): Promise<string> {
+async function defaultFetchRawHtml(url: string): Promise<string> {
+  // Optional Firecrawl Cloud/Local endpoint if configured by power users
+  if (process.env.FIRECRAWL_API_KEY) {
+    try {
+      const fcUrl = process.env.FIRECRAWL_BASE_URL ?? "https://api.firecrawl.dev/v1/scrape";
+      const fcRes = await fetch(fcUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${process.env.FIRECRAWL_API_KEY}`
+        },
+        body: JSON.stringify({ url, formats: ["html"] }),
+        signal: AbortSignal.timeout(9000)
+      });
+      if (fcRes.ok) {
+        const fcJson = (await fcRes.json()) as { data?: { html?: string } };
+        if (fcJson.data?.html) return fcJson.data.html;
+      }
+    } catch {
+      // Fallback to Lightpanda / HTTP below
+    }
+  }
+
   try {
     const { stdout } = await execFileAsync(
       "wsl",
@@ -62,7 +84,7 @@ async function defaultCrawlWebsite(url: string): Promise<string> {
       { timeout: 10000 }
     );
     if (stdout && stdout.trim().length > 0) {
-      return stripHtmlTags(stdout);
+      return stdout;
     }
   } catch {
     // Fallback to standard HTTP fetch if WSL Lightpanda is unavailable on client machine
@@ -70,11 +92,54 @@ async function defaultCrawlWebsite(url: string): Promise<string> {
 
   try {
     const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
-    const html = await res.text();
-    return stripHtmlTags(html);
+    return await res.text();
   } catch {
     return "";
   }
+}
+
+async function defaultCrawlWebsite(url: string): Promise<string> {
+  const raw = await defaultFetchRawHtml(url);
+  return stripHtmlTags(raw);
+}
+
+/**
+ * Distilled from Firecrawl `map` concept running zero-cost over Lightpanda/HTML:
+ * Discovers up to 3 high-signal internal money pages (pricing, products, policies) from root HTML.
+ */
+export function discoverPriorityBrandSubpages(baseUrl: string, rawHtml: string): string[] {
+  let rootOrigin: string;
+  try {
+    rootOrigin = new URL(baseUrl).origin;
+  } catch {
+    return [];
+  }
+
+  const priorityRx =
+    /(?:bang-gia|gia-dich-vu|pricing|san-pham|products|cua-hang|shop|dich-vu|chinh-sach|policy|doi-tra|bao-hanh|gioi-thieu|about)/i;
+  const hrefRegex = /href=["']([^"'#]+)["']/gi;
+  const found = new Set<string>();
+  let match: RegExpExecArray | null;
+
+  while ((match = hrefRegex.exec(rawHtml)) !== null) {
+    const href = match[1]?.trim();
+    if (!href || href.startsWith("mailto:") || href.startsWith("tel:") || href.startsWith("javascript:")) {
+      continue;
+    }
+    try {
+      const resolved = new URL(href, baseUrl);
+      if (resolved.origin !== rootOrigin) continue;
+      if (resolved.href.replace(/\/$/, "") === baseUrl.replace(/\/$/, "")) continue;
+      if (priorityRx.test(resolved.pathname)) {
+        found.add(resolved.href);
+        if (found.size >= 3) break;
+      }
+    } catch {
+      // Ignore malformed href
+    }
+  }
+
+  return Array.from(found);
 }
 
 function extractSkusFromText(text: string, source: "input_file" | "website"): ScannedSkuCandidate[] {
@@ -137,6 +202,7 @@ export async function runBrandAutoRecon(
   opts?: {
     websiteUrl?: string;
     crawler?: (url: string) => Promise<string>;
+    rawHtmlCrawler?: (url: string) => Promise<string>;
   }
 ): Promise<BrandAuditCard> {
   const inputDir = path.join(brandRoot, "input");
@@ -161,8 +227,15 @@ export async function runBrandAutoRecon(
 
   let webText = "";
   if (opts?.websiteUrl) {
-    const crawlFn = opts.crawler ?? defaultCrawlWebsite;
-    webText = await crawlFn(opts.websiteUrl);
+    if (opts.crawler) {
+      webText = await opts.crawler(opts.websiteUrl);
+    } else {
+      const fetchHtml = opts.rawHtmlCrawler ?? defaultFetchRawHtml;
+      const rootHtml = await fetchHtml(opts.websiteUrl);
+      const subUrls = discoverPriorityBrandSubpages(opts.websiteUrl, rootHtml);
+      const subHtmls = await Promise.all(subUrls.map((u) => fetchHtml(u)));
+      webText = [rootHtml, ...subHtmls].map(stripHtmlTags).filter(Boolean).join("\n");
+    }
   }
 
   const combinedInputText = fileTexts.join("\n");

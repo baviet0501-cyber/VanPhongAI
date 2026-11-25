@@ -9,6 +9,7 @@ import {
 } from "../engines/ads-math.js";
 import { recordPerformancePriors } from "../brain/evolution.js";
 import { RedLineSecurityError } from "./all1-browser-client.js";
+import { sanitizeUntrustedAdExportText } from "../engines/ads-audit-evidence.js";
 
 const CELL_ID_REGEX = /\b(MA-H[1-5]-[A-D])\b/i;
 
@@ -71,7 +72,8 @@ export function parseMetaAdsCsv(
   }) as Array<Record<string, string>>;
 
   return records.map((rec, index) => {
-    const adName = pickField(rec, ["tên quảng cáo", "ad name", "ad_name"]) || `ad-${index + 1}`;
+    const rawAdName = pickField(rec, ["tên quảng cáo", "ad name", "ad_name"]) || `ad-${index + 1}`;
+    const adName = sanitizeUntrustedAdExportText(rawAdName);
     const cellMatch = CELL_ID_REGEX.exec(adName);
     const spend = parseLocalizedNumber(
       pickField(rec, ["số tiền đã chi tiêu", "amount spent", "spend"])

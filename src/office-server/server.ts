@@ -1,0 +1,687 @@
+import fs from "node:fs/promises";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  BrandIsolationError,
+  getActiveBrand,
+  getBrandPaths,
+  initBrandVault,
+  setActiveBrand
+} from "../brain/vault.js";
+import { runBrandAutoRecon } from "../onboarding/auto-recon.js";
+import { selectFunnelAndDeltaQuiz } from "../onboarding/funnel-selector.js";
+import { compileBrandBrain, type QuizAnswers } from "../onboarding/brand-compiler.js";
+import { exportAll1ChatKnowledgeBase } from "../bridges/chat-bridge.js";
+import { diagnoseBrandMetaAdsFromCsv } from "../bridges/meta-ads-connector.js";
+import {
+  enqueueOwnerEscalation,
+  enqueueRemoteOwnerCommand,
+  resolveOwnerEscalation
+} from "../autopilot/owner-inbox.js";
+import { createGoalPlan } from "../cao/task-router.js";
+import { runAutopilotCycleOnce } from "../autopilot/daemon-runner.js";
+import { generateBrandMotionPromoHtml } from "../engines/motion-html-promo.js";
+import {
+  proposeThreeVisualDirectionsAndPick,
+  type AwarenessStage
+} from "../engines/carousel-and-look-ledger.js";
+import {
+  auditAdAccountWith4StateEvidence,
+  type AdAuditPlatform
+} from "../engines/ads-audit-evidence.js";
+import {
+  OfficeEventBus,
+  createDefaultStarterBatchForBrand,
+  ensureWorkspaceInitialized,
+  listBrandsSummary,
+  readBrandFullSnapshot,
+  updateBrandSsotFileSafely
+} from "./office-state.js";
+
+const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_UI_DIR = path.resolve(MODULE_DIR, "..", "office-ui");
+const DEFAULT_THREE_DIR = path.resolve(MODULE_DIR, "..", "..", "node_modules", "three");
+
+const MIME_MAP: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".csv": "text/csv; charset=utf-8"
+};
+
+export interface OfficeServerOptions {
+  rootDir?: string;
+  port?: number;
+  host?: string;
+  uiDir?: string;
+  threeDir?: string;
+}
+
+export interface RunningOfficeServer {
+  port: number;
+  host: string;
+  baseUrl: string;
+  eventBus: OfficeEventBus;
+  close: () => Promise<void>;
+}
+
+async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > 10 * 1024 * 1024) {
+      throw new Error("Request body exceeds 10MB limit.");
+    }
+    chunks.push(buf);
+  }
+  const raw = Buffer.concat(chunks).toString("utf8").trim();
+  if (!raw) return {};
+  return JSON.parse(raw) as Record<string, unknown>;
+}
+
+function sendJson(res: http.ServerResponse, statusCode: number, data: unknown): void {
+  const body = JSON.stringify(data);
+  res.writeHead(statusCode, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store"
+  });
+  res.end(body);
+}
+
+async function serveSafeStaticFile(
+  res: http.ServerResponse,
+  baseDir: string,
+  subPath: string
+): Promise<void> {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(subPath);
+  } catch {
+    sendJson(res, 400, { error: "Malformed URI encoding." });
+    return;
+  }
+
+  if (decoded.includes("\0") || decoded.includes("..")) {
+    sendJson(res, 403, { error: "Path traversal blocked." });
+    return;
+  }
+
+  const normalizedRel = decoded.replace(/^[/\\]+/, "");
+  const resolved = path.resolve(baseDir, normalizedRel);
+  const relCheck = path.relative(baseDir, resolved);
+  if (relCheck.startsWith("..") || path.isAbsolute(relCheck)) {
+    sendJson(res, 403, { error: "Path escaped static directory." });
+    return;
+  }
+
+  try {
+    const stat = await fs.stat(resolved);
+    if (!stat.isFile()) {
+      sendJson(res, 404, { error: "File not found." });
+      return;
+    }
+    const ext = path.extname(resolved).toLowerCase();
+    const contentType = MIME_MAP[ext] ?? "application/octet-stream";
+    const buf = await fs.readFile(resolved);
+    res.writeHead(200, {
+      "Content-Type": contentType,
+      "Cache-Control": baseDir.includes("three") ? "public, max-age=3600" : "no-cache"
+    });
+    res.end(buf);
+  } catch {
+    sendJson(res, 404, { error: "Static asset not found." });
+  }
+}
+
+export async function startOfficeServer(
+  opts: OfficeServerOptions = {}
+): Promise<RunningOfficeServer> {
+  const rootDir = path.resolve(opts.rootDir ?? process.cwd());
+  const host = opts.host ?? "127.0.0.1";
+  const requestedPort = opts.port ?? 4173;
+  const uiDir = opts.uiDir ?? DEFAULT_UI_DIR;
+  const threeDir = opts.threeDir ?? DEFAULT_THREE_DIR;
+  const eventBus = new OfficeEventBus();
+
+  await ensureWorkspaceInitialized(rootDir);
+
+  let daemonTimer: NodeJS.Timeout | null = null;
+  let daemonIntervalMinutes = 60;
+  const activeSseResponses = new Set<http.ServerResponse>();
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const reqUrl = new URL(req.url ?? "/", `http://${host}`);
+      const pathname = reqUrl.pathname;
+      const method = req.method ?? "GET";
+
+      // 1. Live Server-Sent Events Stream
+      if (method === "GET" && pathname === "/api/events") {
+        const activeBrand = await getActiveBrand(rootDir);
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+          Connection: "keep-alive"
+        });
+        activeSseResponses.add(res);
+
+        const initialEvt = {
+          type: "connected",
+          timestamp: new Date().toISOString(),
+          brandSlug: activeBrand,
+          payload: { recentEvents: eventBus.getRecentEvents().slice(0, 10) }
+        };
+        res.write(`data: ${JSON.stringify(initialEvt)}\n\n`);
+
+        const unsubscribe = eventBus.subscribe((evt) => {
+          res.write(`data: ${JSON.stringify(evt)}\n\n`);
+        });
+
+        const heartbeat = setInterval(() => {
+          res.write(`: heartbeat\n\n`);
+        }, 15_000);
+
+        req.on("close", () => {
+          clearInterval(heartbeat);
+          unsubscribe();
+          activeSseResponses.delete(res);
+        });
+        return;
+      }
+
+      // 2. Full Office State Snapshot
+      if (method === "GET" && pathname === "/api/state") {
+        const activeBrand = await ensureWorkspaceInitialized(rootDir);
+        const [brands, snapshot] = await Promise.all([
+          listBrandsSummary(rootDir),
+          readBrandFullSnapshot(rootDir, activeBrand)
+        ]);
+        sendJson(res, 200, {
+          activeBrand,
+          autopilotDaemonRunning: daemonTimer !== null,
+          autopilotIntervalMinutes: daemonIntervalMinutes,
+          brands,
+          snapshot,
+          recentEvents: eventBus.getRecentEvents().slice(0, 15)
+        });
+        return;
+      }
+
+      // 3. Switch Active Brand (Recolors 3D Office Instantly)
+      if (method === "POST" && pathname === "/api/brands/switch") {
+        const body = await readJsonBody(req);
+        const slug = String(body.brandSlug ?? "").trim();
+        await setActiveBrand(rootDir, slug);
+        const [brands, snapshot] = await Promise.all([
+          listBrandsSummary(rootDir),
+          readBrandFullSnapshot(rootDir, slug)
+        ]);
+        eventBus.emitEvent("brand_switched", slug, {
+          brandName: snapshot.brandContext.brandName,
+          primaryHex: snapshot.brandContext.voiceAndVisuals.hexColors.primary,
+          industryPack: snapshot.brandContext.funnelBlueprint.industryPack
+        });
+        sendJson(res, 200, { activeBrand: slug, brands, snapshot });
+        return;
+      }
+
+      // 4. Web Brand Onboarding Step 1: Auto-Recon + Delta Quiz Preview
+      if (method === "POST" && pathname === "/api/brands/recon-preview") {
+        const body = await readJsonBody(req);
+        const slug = String(body.brandSlug ?? "").trim();
+        const websiteUrl = body.websiteUrl ? String(body.websiteUrl).trim() : undefined;
+        const rawProductNotes = body.rawProductNotes ? String(body.rawProductNotes).trim() : "";
+
+        const paths = await initBrandVault(rootDir, slug);
+        if (rawProductNotes) {
+          await fs.writeFile(
+            path.join(paths.inputDir, "00-web-onboarding-notes.md"),
+            rawProductNotes + "\n",
+            "utf8"
+          );
+        }
+
+        const audit = await runBrandAutoRecon(paths.brandRoot, { websiteUrl });
+        const selection = selectFunnelAndDeltaQuiz(audit);
+        sendJson(res, 200, {
+          brandSlug: slug,
+          audit,
+          funnelBlueprint: selection.funnelBlueprint,
+          deltaQuestions: selection.deltaQuestions
+        });
+        return;
+      }
+
+      // 5. Web Brand Onboarding Step 2: Compile Brand Brain + Custom Primary Color + Switch
+      if (method === "POST" && pathname === "/api/brands/compile") {
+        const body = await readJsonBody(req);
+        const slug = String(body.brandSlug ?? "").trim();
+        const websiteUrl = body.websiteUrl ? String(body.websiteUrl).trim() : undefined;
+        const primaryHexRaw = body.primaryHex ? String(body.primaryHex).trim() : undefined;
+
+        const paths = await initBrandVault(rootDir, slug);
+        const audit = await runBrandAutoRecon(paths.brandRoot, { websiteUrl });
+
+        const quizAnswers: QuizAnswers = {
+          brandSlug: slug,
+          brandNameOverride: body.brandNameOverride ? String(body.brandNameOverride).trim() : undefined,
+          uspOverride: body.uspOverride ? String(body.uspOverride).trim() : undefined,
+          cogsRatio: body.cogsRatio !== undefined ? Number(body.cogsRatio) : undefined,
+          codReturnRate: body.codReturnRate !== undefined ? Number(body.codReturnRate) : undefined,
+          replenishmentCycleDays:
+            body.replenishmentCycleDays !== undefined && body.replenishmentCycleDays !== null
+              ? Number(body.replenishmentCycleDays)
+              : undefined,
+          ahaMomentMilestone: body.ahaMomentMilestone ? String(body.ahaMomentMilestone) : undefined,
+          primaryConversionChannels: Array.isArray(body.primaryConversionChannels)
+            ? (body.primaryConversionChannels as QuizAnswers["primaryConversionChannels"])
+            : ["ALL1_CHAT"],
+          bannedWords: Array.isArray(body.bannedWords)
+            ? body.bannedWords.map((w) => String(w).trim()).filter(Boolean)
+            : [],
+          teamReviewerMode:
+            body.teamReviewerMode === "SOLO_FOUNDER" ||
+            body.teamReviewerMode === "SMALL_TEAM" ||
+            body.teamReviewerMode === "FULL_TEAM"
+              ? body.teamReviewerMode
+              : "FULL_TEAM"
+        };
+
+        const compiled = await compileBrandBrain(paths.brandRoot, audit, quizAnswers);
+
+        if (primaryHexRaw && /^#[0-9A-Fa-f]{6}$/.test(primaryHexRaw)) {
+          compiled.brandContext.voiceAndVisuals.hexColors.primary = primaryHexRaw.toUpperCase();
+          await fs.writeFile(
+            compiled.brandContextPath,
+            JSON.stringify(compiled.brandContext, null, 2),
+            "utf8"
+          );
+          await fs.writeFile(
+            path.join(paths.ssotDir, "04-brand-voice-and-visuals.md"),
+            `# 04. Giọng Văn, Nhận Diện & Từ Cấm\n- Cấp kiểm duyệt: ${compiled.brandContext.complianceLevel}\n- Màu chính: ${compiled.brandContext.voiceAndVisuals.hexColors.primary}\n- Từ cấm riêng: ${compiled.brandContext.voiceAndVisuals.bannedWords.join(", ") || "(Không)"}\n`,
+            "utf8"
+          );
+        }
+
+        await exportAll1ChatKnowledgeBase(paths.brandRoot);
+        await createDefaultStarterBatchForBrand(paths.brandRoot, compiled.brandContext);
+        await setActiveBrand(rootDir, slug);
+
+        const [brands, snapshot] = await Promise.all([
+          listBrandsSummary(rootDir),
+          readBrandFullSnapshot(rootDir, slug)
+        ]);
+
+        eventBus.emitEvent("brand_created", slug, {
+          brandName: snapshot.brandContext.brandName,
+          primaryHex: snapshot.brandContext.voiceAndVisuals.hexColors.primary,
+          industryPack: snapshot.brandContext.funnelBlueprint.industryPack
+        });
+
+        sendJson(res, 200, { activeBrand: slug, brands, snapshot });
+        return;
+      }
+
+      // 6. Resolve Owner Inbox Escalation (Approve / Reject)
+      if (method === "POST" && pathname === "/api/inbox/resolve") {
+        const body = await readJsonBody(req);
+        const activeBrand = await getActiveBrand(rootDir);
+        const { brandRoot } = getBrandPaths(rootDir, activeBrand);
+        const escalationId = String(body.escalationId ?? "");
+        const decision = body.decision === "REJECTED" ? "REJECTED" : "APPROVED";
+        const note = body.note ? String(body.note) : undefined;
+
+        const resolved = await resolveOwnerEscalation(brandRoot, escalationId, decision, note);
+        eventBus.emitEvent("inbox_updated", activeBrand, {
+          escalationId,
+          decision,
+          agentId: "cao",
+          motion: "APPROVAL_PILLAR_CONFIRMED"
+        });
+        const snapshot = await readBrandFullSnapshot(rootDir, activeBrand);
+        sendJson(res, 200, { resolved, snapshot });
+        return;
+      }
+
+      // 7. Send Direct Owner Command to CAO from Web 3D Office
+      if (method === "POST" && pathname === "/api/inbox/command") {
+        const body = await readJsonBody(req);
+        const activeBrand = await getActiveBrand(rootDir);
+        const { brandRoot } = getBrandPaths(rootDir, activeBrand);
+        const text = String(body.text ?? "").trim();
+        if (!text) {
+          sendJson(res, 400, { error: "Command text is required." });
+          return;
+        }
+        const budgetVnd = body.budgetVnd !== undefined ? Number(body.budgetVnd) : 3_000_000;
+
+        const command = await enqueueRemoteOwnerCommand(brandRoot, text, "WEB_OFFICE");
+        const routing = await createGoalPlan(brandRoot, {
+          objective: text,
+          deadlineIso: new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10),
+          budgetVnd,
+          constraints: "Tuân thủ tuyệt đối SSOT, Nghị định 38 và trần cắt lỗ TCPL",
+          doneDefinition: "Đạt điểm chấm chéo >= 8.0/10 và xuất đủ gói kịch bản + nháp PAUSED",
+          approvalGates: ["Owner duyệt trước khi kích hoạt ngân sách thật"]
+        });
+
+        eventBus.emitEvent("command_routed", activeBrand, {
+          commandText: text,
+          tasks: routing.tasks
+        });
+
+        const snapshot = await readBrandFullSnapshot(rootDir, activeBrand);
+        sendJson(res, 200, { command, routing, snapshot });
+        return;
+      }
+
+      // 8. Edit SSOT Markdown Safely with Automatic .history Backup
+      if (method === "POST" && pathname === "/api/ssot/update") {
+        const body = await readJsonBody(req);
+        const activeBrand = await getActiveBrand(rootDir);
+        const fileName = String(body.fileName ?? "");
+        const content = String(body.content ?? "");
+
+        const result = await updateBrandSsotFileSafely(rootDir, activeBrand, fileName, content);
+        eventBus.emitEvent("ssot_updated", activeBrand, {
+          fileName,
+          clean: result.brainLint.clean,
+          agentId: "agent_01_brand_architect"
+        });
+        const snapshot = await readBrandFullSnapshot(rootDir, activeBrand);
+        sendJson(res, 200, { ...result, snapshot });
+        return;
+      }
+
+      // 9. Upload & Diagnose Meta Ads CSV Directly in Browser
+      if (method === "POST" && pathname === "/api/ads/diagnose-csv") {
+        const body = await readJsonBody(req);
+        const activeBrand = await getActiveBrand(rootDir);
+        const { brandRoot } = getBrandPaths(rootDir, activeBrand);
+        const csvContent = String(body.csvContent ?? "");
+        if (!csvContent.trim()) {
+          sendJson(res, 400, { error: "csvContent is empty." });
+          return;
+        }
+        const tcplOverride =
+          body.tcplOverride !== undefined && Number(body.tcplOverride) > 0
+            ? Number(body.tcplOverride)
+            : undefined;
+
+        const diag = await diagnoseBrandMetaAdsFromCsv(brandRoot, csvContent, { tcplOverride });
+        let escalationsTriggered = 0;
+        for (const dec of diag.decisions) {
+          if (
+            dec.action === "COST_KILL_NEW_CREATIVE" ||
+            dec.action === "ABANDON_CONCEPT" ||
+            dec.action === "HOLD_NO_REPLACEMENT_YET"
+          ) {
+            await enqueueOwnerEscalation(brandRoot, {
+              type: "LIVE_AD_BUDGET_OR_LOSS_BREACH",
+              title: `Cảnh báo Ads [${dec.cellId ?? dec.adId}] cần duyệt (${dec.action})`,
+              summary: dec.rationale
+            });
+            escalationsTriggered++;
+          }
+        }
+
+        eventBus.emitEvent("ads_diagnosed", activeBrand, {
+          tcplUsed: diag.tcplUsed,
+          decisionCount: diag.decisions.length,
+          escalationsTriggered
+        });
+
+        const snapshot = await readBrandFullSnapshot(rootDir, activeBrand);
+        sendJson(res, 200, {
+          tcplUsed: diag.tcplUsed,
+          decisions: diag.decisions,
+          escalationsTriggered,
+          snapshot
+        });
+        return;
+      }
+
+      // 10. Download Latest 5-Hook WorkFlow Batch CSV (UTF-8 BOM)
+      if (method === "GET" && pathname === "/api/workflow/latest-csv") {
+        const activeBrand = await getActiveBrand(rootDir);
+        const paths = getBrandPaths(rootDir, activeBrand);
+        const snapshot = await readBrandFullSnapshot(rootDir, activeBrand);
+        if (!snapshot.latestWorkflowCsvFile) {
+          sendJson(res, 404, { error: "No workflow CSV batch available yet." });
+          return;
+        }
+        const csvAbs = path.join(paths.workflowBatchesDir, snapshot.latestWorkflowCsvFile);
+        const buf = await fs.readFile(csvAbs);
+        res.writeHead(200, {
+          "Content-Type": "text/csv; charset=utf-8",
+          "Content-Disposition": `attachment; filename="${snapshot.latestWorkflowCsvFile}"`
+        });
+        res.end(buf);
+        return;
+      }
+
+      // 10B. Playable 9:16 Bang-Motion HTML Promo Preview
+      if (method === "GET" && pathname === "/api/studio/motion-promo") {
+        const activeBrand = await getActiveBrand(rootDir);
+        const paths = getBrandPaths(rootDir, activeBrand);
+        const snapshot = await readBrandFullSnapshot(rootDir, activeBrand);
+        const promo = await generateBrandMotionPromoHtml(paths.brandRoot, snapshot.brandContext);
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+        res.end(promo.html);
+        return;
+      }
+
+      // 10C. Propose 3 Visual Directions & 3:4 Carousel via Look Ledger
+      if (method === "POST" && pathname === "/api/studio/carousel-propose") {
+        const body = await readJsonBody(req);
+        const activeBrand = await getActiveBrand(rootDir);
+        const paths = getBrandPaths(rootDir, activeBrand);
+        const snapshot = await readBrandFullSnapshot(rootDir, activeBrand);
+        const stage = (body.awarenessStage as AwarenessStage) || "PROBLEM_AWARE";
+        const result = await proposeThreeVisualDirectionsAndPick(paths.brandRoot, {
+          awarenessStage: stage,
+          productName: snapshot.brandContext.products[0]?.name ?? snapshot.brandContext.brandName,
+          primaryHex: snapshot.brandContext.voiceAndVisuals.hexColors.primary
+        });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      // 10D. 4-State Multi-Platform Evidence Audit (Claude Ads distilled)
+      if (method === "POST" && pathname === "/api/ads/audit-4state") {
+        const body = await readJsonBody(req);
+        const platform: AdAuditPlatform =
+          body.platform === "GOOGLE" || body.platform === "META" ? body.platform : "TIKTOK";
+        const report = auditAdAccountWith4StateEvidence({
+          platform,
+          creativesInAdGroup: body.creativesInAdGroup !== undefined ? Number(body.creativesInAdGroup) : 4,
+          aspectRatio: "9:16",
+          hookRate2s: body.hookRate2s !== undefined ? Number(body.hookRate2s) : 0.29,
+          safeZoneCleared: true,
+          usesSparkOrExistingPost: true,
+          frequency: 1.9,
+          conversionTrackingVerified: true
+        });
+        sendJson(res, 200, report);
+        return;
+      }
+
+      // 11. Trigger Live 9Router Autopilot Cycle or Toggle Daemon
+      if (method === "POST" && pathname === "/api/autopilot/run-once") {
+        const activeBrand = await getActiveBrand(rootDir);
+        eventBus.emitEvent("autopilot_cycle", activeBrand, { phase: "STARTED" });
+        try {
+          const summary = await runAutopilotCycleOnce(rootDir);
+          eventBus.emitEvent("autopilot_cycle", activeBrand, { phase: "COMPLETED", summary });
+          const snapshot = await readBrandFullSnapshot(rootDir, activeBrand);
+          sendJson(res, 200, { summary, snapshot });
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          eventBus.emitEvent("autopilot_cycle", activeBrand, { phase: "ERROR", message });
+          sendJson(res, 502, {
+            error: `Không kết nối được 9Router hoặc cổng tự hành: ${message}. Bạn có thể bật 9Router (localhost:20128) hoặc dùng nút 'Mô phỏng Chu kỳ 24/7' để trình diễn.`
+          });
+        }
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/autopilot/daemon") {
+        const body = await readJsonBody(req);
+        const activeBrand = await getActiveBrand(rootDir);
+        const enable = Boolean(body.enabled);
+        daemonIntervalMinutes = Math.max(1, Number(body.intervalMinutes ?? 60));
+
+        if (daemonTimer) {
+          clearInterval(daemonTimer);
+          daemonTimer = null;
+        }
+        if (enable) {
+          daemonTimer = setInterval(() => {
+            runAutopilotCycleOnce(rootDir)
+              .then((summary) => {
+                eventBus.emitEvent("autopilot_cycle", summary.activeBrand, {
+                  phase: "COMPLETED",
+                  summary
+                });
+              })
+              .catch(() => undefined);
+          }, daemonIntervalMinutes * 60_000);
+        }
+
+        sendJson(res, 200, {
+          autopilotDaemonRunning: daemonTimer !== null,
+          autopilotIntervalMinutes: daemonIntervalMinutes,
+          activeBrand
+        });
+        return;
+      }
+
+      // 12. One-Click 24/7 Full 4-Tier Sales Demo Choreography
+      if (method === "POST" && pathname === "/api/demo/simulate-cycle") {
+        const body = await readJsonBody(req);
+        const activeBrand = await getActiveBrand(rootDir);
+        const delayMs = Math.min(2500, Math.max(5, Number(body.stepDelayMs ?? 1400)));
+
+        const steps = [
+          {
+            step: 1,
+            tier: 0,
+            action: "ROUNDTABLE_BRIEFING",
+            fromAgent: "cao",
+            toAgent: "agent_01_brand_architect",
+            message: "Tổng Quản CAO triệu tập họp nhanh tại Bàn Kính Tròn, khóa mục tiêu chiến dịch & trần TCPL từ Tủ SSOT."
+          },
+          {
+            step: 2,
+            tier: 1,
+            action: "VOC_AND_MATRIX_SYNTHESIS",
+            fromAgent: "agent_02_competitor_spy",
+            toAgent: "agent_03_content_matrix",
+            message: "Tầng 1 (AI Brain): Agent 02 bàn giao góc đánh đối thủ cho Agent 03 biên tập kịch bản 5-Hook sạch văn mẫu AI."
+          },
+          {
+            step: 3,
+            tier: 2,
+            action: "WORKFLOW_9X16_HANDOFF",
+            fromAgent: "agent_03_content_matrix",
+            toAgent: "agent_04_workflow_packager",
+            message: "Tầng 2 (ALL1 WorkFlow): Agent 03 mang khối kịch bản JSON+CSV sang Studio 9:16 cho Agent 04 xuất 5 video biến thể."
+          },
+          {
+            step: 4,
+            tier: 3,
+            action: "BROWSER_PUBLISH_AND_ADS_GATE",
+            fromAgent: "agent_04_workflow_packager",
+            toAgent: "agent_05_browser_publisher",
+            message: "Tầng 3 (All1 Browser & Meta Ads): Agent 05 đăng Reels chính chủ kèm bình luận đầu tiên; Agent 06 chấm TCPL & khóa nháp PAUSED."
+          },
+          {
+            step: 5,
+            tier: 4,
+            action: "CHAT_BOWTIE_CARE",
+            fromAgent: "agent_06_ads_performance",
+            toAgent: "agent_07_08_chat_bowtie",
+            message: "Tầng 4 (ALL1 Chat): Agent 07 & 08 đón khách từ bài thắng, tư vấn chốt đơn đúng giá SSOT và bật lịch nhắc mua lại Hình Nơ."
+          },
+          {
+            step: 6,
+            tier: 0,
+            action: "SSOT_LEARNING_COMMIT",
+            fromAgent: "agent_08_care_bowtie",
+            toAgent: "cao",
+            message: "Khép vòng tự học: Toàn bộ câu hỏi thật từ ALL1 Chat & mẫu thắng Meta Ads được nạp ngược về Tủ Tri Thức thương hiệu."
+          }
+        ];
+
+        (async () => {
+          for (const st of steps) {
+            eventBus.emitEvent("demo_step", activeBrand, st);
+            await new Promise((r) => setTimeout(r, delayMs));
+          }
+          eventBus.emitEvent("demo_completed", activeBrand, { totalSteps: steps.length });
+        })().catch(() => undefined);
+
+        sendJson(res, 200, { status: "SIMULATION_STARTED", stepCount: steps.length });
+        return;
+      }
+
+      // 13. Offline Three.js ES Module Vendor Route
+      if (method === "GET" && pathname.startsWith("/vendor/three/")) {
+        const sub = pathname.slice("/vendor/three/".length);
+        await serveSafeStaticFile(res, threeDir, sub);
+        return;
+      }
+
+      // 14. Static 3D Office UI Assets
+      if (method === "GET") {
+        const uiSubPath = pathname === "/" ? "index.html" : pathname.slice(1);
+        await serveSafeStaticFile(res, uiDir, uiSubPath);
+        return;
+      }
+
+      sendJson(res, 404, { error: `Route not found: ${method} ${pathname}` });
+    } catch (err) {
+      if (err instanceof BrandIsolationError) {
+        sendJson(res, 400, { error: err.message, code: "BRAND_ISOLATION_ERROR" });
+        return;
+      }
+      const message = err instanceof Error ? err.message : "Unexpected server error";
+      sendJson(res, 500, { error: message });
+    }
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(requestedPort, host, () => resolve());
+  });
+
+  const addr = server.address() as AddressInfo;
+  const actualPort = addr.port;
+  const baseUrl = `http://${host}:${actualPort}`;
+
+  return {
+    port: actualPort,
+    host,
+    baseUrl,
+    eventBus,
+    close: async () => {
+      if (daemonTimer) {
+        clearInterval(daemonTimer);
+        daemonTimer = null;
+      }
+      for (const sseRes of activeSseResponses) {
+        sseRes.end();
+      }
+      activeSseResponses.clear();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  };
+}

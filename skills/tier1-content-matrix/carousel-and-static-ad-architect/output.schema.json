@@ -1,0 +1,65 @@
+{
+  "$ref": "#/definitions/carousel-and-static-ad-architect_output",
+  "definitions": {
+    "carousel-and-static-ad-architect_output": {
+      "type": "object",
+      "properties": {
+        "selectedParadigmId": {
+          "type": "string"
+        },
+        "threeCandidateIds": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "slides": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "slideNumber": {
+                "type": "integer",
+                "exclusiveMinimum": 0
+              },
+              "dimensionsPx": {
+                "type": "string",
+                "const": "1080x1440"
+              },
+              "headline": {
+                "type": "string"
+              },
+              "visualDirection": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "slideNumber",
+              "dimensionsPx",
+              "headline",
+              "visualDirection"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "selectedParadigmId",
+        "threeCandidateIds",
+        "slides"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

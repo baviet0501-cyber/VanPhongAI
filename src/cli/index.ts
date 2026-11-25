@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import readline from "node:readline/promises";
@@ -25,6 +26,17 @@ import {
   runAutopilotCycleOnce,
   startAutopilotDaemon
 } from "../autopilot/daemon-runner.js";
+import { startOfficeServer } from "../office-server/server.js";
+
+function openUrlInDefaultBrowser(url: string): void {
+  if (process.platform === "win32") {
+    execFile("cmd", ["/c", "start", "", url], () => undefined);
+  } else if (process.platform === "darwin") {
+    execFile("open", [url], () => undefined);
+  } else {
+    execFile("xdg-open", [url], () => undefined);
+  }
+}
 
 function getFlag(args: string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);
@@ -220,10 +232,36 @@ export async function runCli(argv: string[], rootDir = process.cwd()): Promise<v
       return;
     }
 
+    case "office": {
+      const port = Number(getFlag(rest, "--port") ?? "4173");
+      const shouldOpen = rest.includes("--open");
+      const running = await startOfficeServer({ rootDir, port });
+      console.log(
+        JSON.stringify(
+          {
+            status: "AI_GLASS_OFFICE_READY",
+            url: running.baseUrl,
+            note: "Nhấn Ctrl+C để dừng máy chủ Văn Phòng AI 3D."
+          },
+          null,
+          2
+        )
+      );
+      if (shouldOpen) {
+        openUrlInDefaultBrowser(running.baseUrl);
+      }
+      await new Promise<void>(() => {
+        // Keep process alive until SIGINT/SIGTERM
+      });
+      return;
+    }
+
     default:
       console.log(
         [
           "VanPhongAI CLI (vp) — Commands:",
+          "  npm start                               (Mở ngay Văn Phòng Kính AI 3D trên trình duyệt)",
+          "  npm run vp -- office [--port 4173] [--open]",
           "  npm run vp -- init-brand <slug>",
           "  npm run vp -- switch <slug>",
           "  npm run vp -- recon [--url https://...]",

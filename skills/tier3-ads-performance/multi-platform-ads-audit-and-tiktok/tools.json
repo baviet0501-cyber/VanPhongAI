@@ -1,0 +1,16 @@
+{
+  "skillName": "multi-platform-ads-audit-and-tiktok",
+  "agentOwner": "agent_06_ads_performance",
+  "reviewerAgent": "cao",
+  "allowedMcpTools": [
+    "meta_ads_diagnose_csv",
+    "calc_unit_economics"
+  ],
+  "allowedScripts": [
+    "npm run vp -- diagnose-ads"
+  ],
+  "redLineLocks": [
+    "NO_LIVE_AD_SPEND",
+    "NO_SSOT_DIRECT_MUTATION"
+  ]
+}
