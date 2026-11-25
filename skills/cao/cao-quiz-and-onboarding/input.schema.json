@@ -1,0 +1,31 @@
+{
+  "$ref": "#/definitions/cao-quiz-and-onboarding_input",
+  "definitions": {
+    "cao-quiz-and-onboarding_input": {
+      "type": "object",
+      "properties": {
+        "brandSlug": {
+          "type": "string"
+        },
+        "websiteUrl": {
+          "type": "string",
+          "format": "uri"
+        },
+        "teamReviewerMode": {
+          "type": "string",
+          "enum": [
+            "SOLO_FOUNDER",
+            "SMALL_TEAM",
+            "FULL_TEAM"
+          ],
+          "default": "SOLO_FOUNDER"
+        }
+      },
+      "required": [
+        "brandSlug"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

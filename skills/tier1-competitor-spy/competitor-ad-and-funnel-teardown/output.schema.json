@@ -1,0 +1,57 @@
+{
+  "$ref": "#/definitions/competitor-ad-and-funnel-teardown_output",
+  "definitions": {
+    "competitor-ad-and-funnel-teardown_output": {
+      "type": "object",
+      "properties": {
+        "competitorsAnalyzed": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        },
+        "teardowns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "competitorName": {
+                "type": "string"
+              },
+              "scannedDate": {
+                "type": "string"
+              },
+              "dominantHookTactics": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "offerAndGuaranteeStructure": {
+                "type": "string"
+              },
+              "unaddressedCustomerGaps": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "competitorName",
+              "scannedDate",
+              "dominantHookTactics",
+              "offerAndGuaranteeStructure",
+              "unaddressedCustomerGaps"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "competitorsAnalyzed",
+        "teardowns"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

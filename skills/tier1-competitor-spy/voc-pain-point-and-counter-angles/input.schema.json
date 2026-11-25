@@ -1,0 +1,38 @@
+{
+  "$ref": "#/definitions/voc-pain-point-and-counter-angles_input",
+  "definitions": {
+    "voc-pain-point-and-counter-angles_input": {
+      "type": "object",
+      "properties": {
+        "brandSlug": {
+          "type": "string"
+        },
+        "rawPublicReviewsOrComments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "sourceUrl": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "sourceUrl"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "brandSlug",
+        "rawPublicReviewsOrComments"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

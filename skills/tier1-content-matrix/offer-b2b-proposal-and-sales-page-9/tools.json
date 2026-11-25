@@ -1,0 +1,16 @@
+{
+  "skillName": "offer-b2b-proposal-and-sales-page-9",
+  "agentOwner": "agent_03_content_matrix",
+  "reviewerAgent": "cao",
+  "allowedMcpTools": [
+    "calc_unit_economics",
+    "lint_copy_gates"
+  ],
+  "allowedScripts": [
+    "npm run vp -- lint-copy"
+  ],
+  "redLineLocks": [
+    "NO_UNAUTHORIZED_DISCOUNT",
+    "NO_UNAPPROVED_PUBLISH"
+  ]
+}

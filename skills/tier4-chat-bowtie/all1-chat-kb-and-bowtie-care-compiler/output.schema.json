@@ -1,0 +1,198 @@
+{
+  "$ref": "#/definitions/all1-chat-kb-and-bowtie-care-compiler_output",
+  "definitions": {
+    "all1-chat-kb-and-bowtie-care-compiler_output": {
+      "type": "object",
+      "properties": {
+        "brandSlug": {
+          "type": "string"
+        },
+        "compiledAt": {
+          "type": "string"
+        },
+        "pricingSkus": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "sku": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "sellingPriceVnd": {
+                "type": "number",
+                "minimum": 0
+              },
+              "moqSummary": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "sku",
+              "name",
+              "sellingPriceVnd",
+              "moqSummary"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "handoffConfig": {
+          "type": "object",
+          "properties": {
+            "debounceMsMin": {
+              "type": "integer",
+              "default": 3000
+            },
+            "debounceMsMax": {
+              "type": "integer",
+              "default": 5000
+            },
+            "autoHidePhoneCommentsOnFanpage": {
+              "type": "boolean",
+              "default": true
+            },
+            "angerRedFlagKeywords": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            },
+            "wholesaleMoqEscalationQty": {
+              "type": "integer",
+              "exclusiveMinimum": 0
+            },
+            "handoffSummaryTemplateLines": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "required": [
+            "angerRedFlagKeywords",
+            "wholesaleMoqEscalationQty",
+            "handoffSummaryTemplateLines"
+          ],
+          "additionalProperties": false
+        },
+        "bowtieSequence": {
+          "type": "object",
+          "properties": {
+            "brandSlug": {
+              "type": "string"
+            },
+            "replenishmentCycleDays": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "exclusiveMinimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "touchpoints": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "stepId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "bowtieStage": {
+                    "type": "string",
+                    "enum": [
+                      "SILENT_FOLLOWUP_2H",
+                      "SILENT_FOLLOWUP_20H",
+                      "ONBOARDING_DAY_0",
+                      "CHECKIN_DAY_2",
+                      "ADVOCATE_REVIEW_DAY_7",
+                      "REPLENISHMENT_REMINDER"
+                    ]
+                  },
+                  "triggerHoursAfterEvent": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "allowedChannelsByPlatform": {
+                    "type": "object",
+                    "properties": {
+                      "messenger": {
+                        "type": "string",
+                        "enum": [
+                          "MESSENGER_FREE_24H",
+                          "FALLBACK_ZNS_OR_EMAIL_OR_HUMAN"
+                        ]
+                      },
+                      "zaloOa": {
+                        "type": "string",
+                        "enum": [
+                          "ZALO_OA_FREE_48H",
+                          "ZALO_ZNS_TEMPLATE_OR_EMAIL"
+                        ]
+                      },
+                      "personalZaloRateLimitPerHour": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 25
+                      }
+                    },
+                    "required": [
+                      "messenger",
+                      "zaloOa",
+                      "personalZaloRateLimitPerHour"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "messageTemplate": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "stepId",
+                  "bowtieStage",
+                  "triggerHoursAfterEvent",
+                  "allowedChannelsByPlatform",
+                  "messageTemplate"
+                ],
+                "additionalProperties": false
+              },
+              "minItems": 4
+            }
+          },
+          "required": [
+            "brandSlug",
+            "replenishmentCycleDays",
+            "touchpoints"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "brandSlug",
+        "compiledAt",
+        "pricingSkus",
+        "handoffConfig",
+        "bowtieSequence"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

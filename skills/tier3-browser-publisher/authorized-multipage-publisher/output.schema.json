@@ -1,0 +1,42 @@
+{
+  "$ref": "#/definitions/authorized-multipage-publisher_output",
+  "definitions": {
+    "authorized-multipage-publisher_output": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "PUBLISHED",
+            "SCHEDULED",
+            "HALTED_SECURITY_CHECKPOINT"
+          ]
+        },
+        "postUrl": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uri"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "runId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "status",
+        "postUrl",
+        "runId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

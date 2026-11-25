@@ -1,0 +1,63 @@
+{
+  "$ref": "#/definitions/brand-voice-visuals-and-legal-shield_output",
+  "definitions": {
+    "brand-voice-visuals-and-legal-shield_output": {
+      "type": "object",
+      "properties": {
+        "pronouns": {
+          "type": "object",
+          "properties": {
+            "brand": {
+              "type": "string"
+            },
+            "customer": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "brand",
+            "customer"
+          ],
+          "additionalProperties": false
+        },
+        "hexPalette": {
+          "type": "object",
+          "properties": {
+            "primary": {
+              "type": "string"
+            },
+            "accent": {
+              "type": "string"
+            },
+            "background": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "primary",
+            "accent",
+            "background"
+          ],
+          "additionalProperties": false
+        },
+        "ttsVoicePreset": {
+          "type": "string"
+        },
+        "enforcedBannedLexicon": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "pronouns",
+        "hexPalette",
+        "ttsVoicePreset",
+        "enforcedBannedLexicon"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

@@ -1,0 +1,145 @@
+{
+  "$ref": "#/definitions/brand-positioning-and-unit-economics_output",
+  "definitions": {
+    "brand-positioning-and-unit-economics_output": {
+      "type": "object",
+      "properties": {
+        "uspStatement": {
+          "type": "string"
+        },
+        "funnelBlueprint": {
+          "type": "object",
+          "properties": {
+            "industryPack": {
+              "type": "string",
+              "enum": [
+                "PACK_01_FAST_RETAIL",
+                "PACK_02_HIGH_TICKET_SERVICE",
+                "PACK_03_REPEAT_ECOM",
+                "PACK_04_B2B_WHOLESALE",
+                "PACK_05_SAAS_TECH",
+                "CUSTOM_HYBRID"
+              ]
+            },
+            "secondaryPack": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/brand-positioning-and-unit-economics_output/properties/funnelBlueprint/properties/industryPack"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "persuasionFrameworks": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "AIDA",
+                  "AISDALSLove",
+                  "DAGMAR",
+                  "ACCA",
+                  "PAS"
+                ]
+              },
+              "minItems": 1
+            },
+            "contentAllocationModel": {
+              "type": "string",
+              "enum": [
+                "TOFU_MOFU_BOFU",
+                "SEE_THINK_DO_CARE",
+                "RARRA"
+              ]
+            },
+            "stageWeights": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              }
+            },
+            "lifecycleFramework": {
+              "type": "string",
+              "enum": [
+                "KOTLER_5A",
+                "KOTLER_5A_AND_FLYWHEEL",
+                "BOWTIE",
+                "FLYWHEEL",
+                "AARRR_HEART"
+              ]
+            },
+            "replenishmentCycleDays": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "exclusiveMinimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "ahaMomentMilestone": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "northStarKpis": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            }
+          },
+          "required": [
+            "industryPack",
+            "secondaryPack",
+            "persuasionFrameworks",
+            "contentAllocationModel",
+            "stageWeights",
+            "lifecycleFramework",
+            "replenishmentCycleDays",
+            "ahaMomentMilestone",
+            "northStarKpis"
+          ],
+          "additionalProperties": false
+        },
+        "skuUnitEconomics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "sku": {
+                "type": "string"
+              },
+              "expectedGrossMarginPerPlacedOrderVnd": {
+                "type": "number"
+              },
+              "recommendedTcplCeilingVnd": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "sku",
+              "expectedGrossMarginPerPlacedOrderVnd",
+              "recommendedTcplCeilingVnd"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "uspStatement",
+        "funnelBlueprint",
+        "skuUnitEconomics"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

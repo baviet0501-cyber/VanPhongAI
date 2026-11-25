@@ -1,0 +1,108 @@
+{
+  "$ref": "#/definitions/ad-creative-matrix-builder_output",
+  "definitions": {
+    "ad-creative-matrix-builder_output": {
+      "type": "object",
+      "properties": {
+        "maxActiveAdsAllowed": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        },
+        "scalingBudgetVnd": {
+          "type": "number"
+        },
+        "testingBudgetVnd": {
+          "type": "number"
+        },
+        "adMatrix": {
+          "type": "object",
+          "properties": {
+            "brandSlug": {
+              "type": "string"
+            },
+            "updatedAt": {
+              "type": "string"
+            },
+            "cells": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "cellId": {
+                    "type": "string",
+                    "pattern": "^MA-H[1-5]-[A-D]$"
+                  },
+                  "hookTactic": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "hookText": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "angleType": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "format": {
+                    "type": "string",
+                    "enum": [
+                      "SHORT_VIDEO_9_16",
+                      "STATIC_CARD",
+                      "CAROUSEL"
+                    ]
+                  },
+                  "postUrl": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "format": "uri"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "DRAFT",
+                      "ORGANIC_TESTING",
+                      "PAUSED_AD_DRAFT",
+                      "SCALING",
+                      "KILLED"
+                    ],
+                    "default": "DRAFT"
+                  }
+                },
+                "required": [
+                  "cellId",
+                  "hookTactic",
+                  "hookText",
+                  "angleType",
+                  "format"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "brandSlug",
+            "updatedAt",
+            "cells"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "maxActiveAdsAllowed",
+        "scalingBudgetVnd",
+        "testingBudgetVnd",
+        "adMatrix"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

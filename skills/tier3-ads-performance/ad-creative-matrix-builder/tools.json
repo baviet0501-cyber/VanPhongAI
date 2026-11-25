@@ -1,0 +1,13 @@
+{
+  "skillName": "ad-creative-matrix-builder",
+  "agentOwner": "agent_06_ads_performance",
+  "reviewerAgent": "cao",
+  "allowedMcpTools": [
+    "calc_unit_economics",
+    "lint_copy_gates"
+  ],
+  "allowedScripts": [],
+  "redLineLocks": [
+    "NO_LIVE_AD_SPEND"
+  ]
+}

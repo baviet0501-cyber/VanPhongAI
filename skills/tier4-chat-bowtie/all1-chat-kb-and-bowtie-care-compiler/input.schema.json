@@ -1,0 +1,26 @@
+{
+  "$ref": "#/definitions/all1-chat-kb-and-bowtie-care-compiler_input",
+  "definitions": {
+    "all1-chat-kb-and-bowtie-care-compiler_input": {
+      "type": "object",
+      "properties": {
+        "brandSlug": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "file",
+            "api"
+          ],
+          "default": "file"
+        }
+      },
+      "required": [
+        "brandSlug"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

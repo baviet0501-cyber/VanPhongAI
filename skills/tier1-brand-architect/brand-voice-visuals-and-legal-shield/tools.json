@@ -1,0 +1,16 @@
+{
+  "skillName": "brand-voice-visuals-and-legal-shield",
+  "agentOwner": "agent_01_brand_architect",
+  "reviewerAgent": "cao",
+  "allowedMcpTools": [
+    "lint_copy_gates",
+    "brand_compile_context"
+  ],
+  "allowedScripts": [
+    "npm run vp -- lint-copy"
+  ],
+  "redLineLocks": [
+    "NO_SSOT_DIRECT_MUTATION",
+    "NO_UNAPPROVED_PUBLISH"
+  ]
+}

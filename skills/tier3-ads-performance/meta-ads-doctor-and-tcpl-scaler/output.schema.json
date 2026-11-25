@@ -1,0 +1,40 @@
+{
+  "$ref": "#/definitions/meta-ads-doctor-and-tcpl-scaler_output",
+  "definitions": {
+    "meta-ads-doctor-and-tcpl-scaler_output": {
+      "type": "object",
+      "properties": {
+        "tcplUsed": {
+          "type": "number"
+        },
+        "diagnosticsPath": {
+          "type": "string"
+        },
+        "graduatedCells": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "killedCells": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "winningPriorsUpdated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "tcplUsed",
+        "diagnosticsPath",
+        "graduatedCells",
+        "killedCells",
+        "winningPriorsUpdated"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

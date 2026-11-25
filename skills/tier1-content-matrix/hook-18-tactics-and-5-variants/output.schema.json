@@ -1,0 +1,55 @@
+{
+  "$ref": "#/definitions/hook-18-tactics-and-5-variants_output",
+  "definitions": {
+    "hook-18-tactics-and-5-variants_output": {
+      "type": "object",
+      "properties": {
+        "scriptId": {
+          "type": "string"
+        },
+        "hookVariants": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "variantId": {
+                "type": "string"
+              },
+              "tactic": {
+                "type": "string"
+              },
+              "visualOpen": {
+                "type": "string"
+              },
+              "ttsOpen": {
+                "type": "string"
+              },
+              "onscreenOpen": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "variantId",
+              "tactic",
+              "visualOpen",
+              "ttsOpen",
+              "onscreenOpen"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 5
+        },
+        "onRampBridge3to15s": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "scriptId",
+        "hookVariants",
+        "onRampBridge3to15s"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

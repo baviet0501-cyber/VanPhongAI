@@ -1,0 +1,15 @@
+{
+  "skillName": "multi-channel-and-page-persona-adapter",
+  "agentOwner": "agent_03_content_matrix",
+  "reviewerAgent": "agent_05_browser_publisher",
+  "allowedMcpTools": [
+    "lint_copy_gates"
+  ],
+  "allowedScripts": [
+    "npm run vp -- lint-copy"
+  ],
+  "redLineLocks": [
+    "NO_UNAPPROVED_PUBLISH",
+    "NO_FAKE_CROWD_SEEDING"
+  ]
+}

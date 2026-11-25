@@ -1,0 +1,30 @@
+{
+  "$ref": "#/definitions/cao-skill-factory_input",
+  "definitions": {
+    "cao-skill-factory_input": {
+      "type": "object",
+      "properties": {
+        "targetSkillName": {
+          "type": "string"
+        },
+        "targetAgentOwner": {
+          "type": "string"
+        },
+        "sopSourceOrRepeatedRuleTag": {
+          "type": "string"
+        },
+        "isUpgradeOfExistingSkill": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "targetSkillName",
+        "targetAgentOwner",
+        "sopSourceOrRepeatedRuleTag",
+        "isUpgradeOfExistingSkill"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

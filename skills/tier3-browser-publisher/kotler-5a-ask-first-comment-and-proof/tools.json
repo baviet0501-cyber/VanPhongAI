@@ -1,0 +1,15 @@
+{
+  "skillName": "kotler-5a-ask-first-comment-and-proof",
+  "agentOwner": "agent_05_browser_publisher",
+  "reviewerAgent": "cao",
+  "allowedMcpTools": [
+    "lint_copy_gates"
+  ],
+  "allowedScripts": [
+    "npm run vp -- lint-copy"
+  ],
+  "redLineLocks": [
+    "NO_FAKE_CROWD_SEEDING",
+    "NO_UNAPPROVED_PUBLISH"
+  ]
+}

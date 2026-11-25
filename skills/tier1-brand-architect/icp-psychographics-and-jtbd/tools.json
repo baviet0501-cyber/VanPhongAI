@@ -1,0 +1,12 @@
+{
+  "skillName": "icp-psychographics-and-jtbd",
+  "agentOwner": "agent_01_brand_architect",
+  "reviewerAgent": "agent_03_content_matrix",
+  "allowedMcpTools": [
+    "brand_compile_context"
+  ],
+  "allowedScripts": [],
+  "redLineLocks": [
+    "NO_SSOT_DIRECT_MUTATION"
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "$ref": "#/definitions/cao-gatekeeper-3-tests_input",
+  "definitions": {
+    "cao-gatekeeper-3-tests_input": {
+      "type": "object",
+      "properties": {
+        "brandSlug": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "brandSlug"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

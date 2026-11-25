@@ -1,0 +1,33 @@
+{
+  "$ref": "#/definitions/brand-voice-visuals-and-legal-shield_input",
+  "definitions": {
+    "brand-voice-visuals-and-legal-shield_input": {
+      "type": "object",
+      "properties": {
+        "brandSlug": {
+          "type": "string"
+        },
+        "complianceLevel": {
+          "type": "string",
+          "enum": [
+            "R1_STRICT",
+            "R2_STANDARD"
+          ]
+        },
+        "customBannedWords": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      },
+      "required": [
+        "brandSlug",
+        "complianceLevel"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

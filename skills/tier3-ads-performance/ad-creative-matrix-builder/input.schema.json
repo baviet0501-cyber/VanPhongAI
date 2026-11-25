@@ -1,0 +1,28 @@
+{
+  "$ref": "#/definitions/ad-creative-matrix-builder_input",
+  "definitions": {
+    "ad-creative-matrix-builder_input": {
+      "type": "object",
+      "properties": {
+        "brandSlug": {
+          "type": "string"
+        },
+        "dailyAdBudgetVnd": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "tcplVnd": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      },
+      "required": [
+        "brandSlug",
+        "dailyAdBudgetVnd",
+        "tcplVnd"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

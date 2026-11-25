@@ -1,0 +1,48 @@
+{
+  "$ref": "#/definitions/author-comment-reply-6-tier_output",
+  "definitions": {
+    "author-comment-reply-6-tier_output": {
+      "type": "object",
+      "properties": {
+        "triagedReplies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "commentId": {
+                "type": "string"
+              },
+              "priorityTier": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 6
+              },
+              "hideCommentForPrivacy": {
+                "type": "boolean"
+              },
+              "suggestedPublicReply": {
+                "type": "string"
+              },
+              "escalateToHuman": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "commentId",
+              "priorityTier",
+              "hideCommentForPrivacy",
+              "suggestedPublicReply",
+              "escalateToHuman"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "triagedReplies"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

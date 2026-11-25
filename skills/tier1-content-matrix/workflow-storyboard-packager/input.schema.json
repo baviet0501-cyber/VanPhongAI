@@ -1,0 +1,196 @@
+{
+  "$ref": "#/definitions/workflow-storyboard-packager_input",
+  "definitions": {
+    "workflow-storyboard-packager_input": {
+      "type": "object",
+      "properties": {
+        "batchId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "brandSlug": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "brandVisualOverlay": {
+          "type": "object",
+          "properties": {
+            "primaryHex": {
+              "type": "string"
+            },
+            "accentHex": {
+              "type": "string"
+            },
+            "ttsVoicePreset": {
+              "type": "string"
+            },
+            "logoAssetPath": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "primaryHex",
+            "accentHex",
+            "ttsVoicePreset",
+            "logoAssetPath"
+          ],
+          "additionalProperties": false
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "scriptId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "cellId": {
+                "type": "string",
+                "pattern": "^MA-H[1-5]-[A-D]$"
+              },
+              "funnelStage": {
+                "type": "string",
+                "enum": [
+                  "TOFU",
+                  "MOFU",
+                  "BOFU",
+                  "SEE",
+                  "THINK",
+                  "DO",
+                  "CARE"
+                ]
+              },
+              "persuasionModel": {
+                "type": "string",
+                "enum": [
+                  "AIDA",
+                  "AISDALSLove",
+                  "DAGMAR",
+                  "ACCA",
+                  "PAS"
+                ]
+              },
+              "totalDurationSec": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "hookVariants": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "variantId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "tactic": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "visualOpen": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "ttsOpen": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "onscreenOpen": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "variantId",
+                    "tactic",
+                    "visualOpen",
+                    "ttsOpen",
+                    "onscreenOpen"
+                  ],
+                  "additionalProperties": false
+                },
+                "minItems": 5
+              },
+              "bodyScenes": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "sceneIndex": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "durationSec": {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    },
+                    "visualAction": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "ttsLine": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "onscreenText": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "assetHint": {
+                      "type": "string",
+                      "default": ""
+                    }
+                  },
+                  "required": [
+                    "sceneIndex",
+                    "durationSec",
+                    "visualAction",
+                    "ttsLine",
+                    "onscreenText"
+                  ],
+                  "additionalProperties": false
+                },
+                "minItems": 1
+              },
+              "ctaText": {
+                "type": "string",
+                "minLength": 1
+              },
+              "firstCommentFaq": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "scriptId",
+              "cellId",
+              "funnelStage",
+              "persuasionModel",
+              "totalDurationSec",
+              "hookVariants",
+              "bodyScenes",
+              "ctaText",
+              "firstCommentFaq"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "batchId",
+        "brandSlug",
+        "createdAt",
+        "items"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

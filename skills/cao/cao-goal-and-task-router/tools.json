@@ -1,0 +1,16 @@
+{
+  "skillName": "cao-goal-and-task-router",
+  "agentOwner": "cao",
+  "reviewerAgent": "human_owner",
+  "allowedMcpTools": [
+    "cao_gatekeeper_and_lint"
+  ],
+  "allowedScripts": [
+    "npm run vp -- gatekeeper"
+  ],
+  "redLineLocks": [
+    "NO_LIVE_AD_SPEND",
+    "NO_UNAPPROVED_PUBLISH",
+    "NO_UNAUTHORIZED_DISCOUNT"
+  ]
+}

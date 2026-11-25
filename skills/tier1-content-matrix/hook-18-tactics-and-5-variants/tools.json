@@ -1,0 +1,14 @@
+{
+  "skillName": "hook-18-tactics-and-5-variants",
+  "agentOwner": "agent_03_content_matrix",
+  "reviewerAgent": "cao",
+  "allowedMcpTools": [
+    "lint_copy_gates"
+  ],
+  "allowedScripts": [
+    "npm run vp -- lint-copy"
+  ],
+  "redLineLocks": [
+    "NO_UNAPPROVED_PUBLISH"
+  ]
+}

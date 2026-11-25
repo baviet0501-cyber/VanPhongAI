@@ -1,0 +1,24 @@
+{
+  "$ref": "#/definitions/monthly-funnel-content-matrix_input",
+  "definitions": {
+    "monthly-funnel-content-matrix_input": {
+      "type": "object",
+      "properties": {
+        "brandSlug": {
+          "type": "string"
+        },
+        "totalPostsCount": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 90,
+          "default": 30
+        }
+      },
+      "required": [
+        "brandSlug"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}
