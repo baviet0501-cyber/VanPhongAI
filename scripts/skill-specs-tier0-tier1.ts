@@ -284,6 +284,68 @@ export const TIER0_AND_TIER1_SKILLS: SkillBlueprintItem[] = [
     optionalPowerUp:
       "Kết hợp dữ liệu đối soát từ `real-cash-sepay-and-roi-reconciler` để gắn doanh thu tiền thật vào báo cáo tuần."
   },
+  {
+    group: "cao",
+    name: "cao-24x7-autopilot",
+    description:
+      "Master Skill vận hành tự động 24/24 không cần người quản lý (treo trực tiếp trên Claude Code / Antigravity hoặc chạy Daemon qua 9Router localhost:20128/v1): tự xuất & đăng bài khi qua 3 cổng cơ học, chỉ gọi Owner ở 3 ca nhạy cảm.",
+    tools: {
+      skillName: "cao-24x7-autopilot",
+      agentOwner: "cao",
+      reviewerAgent: "human_owner",
+      allowedMcpTools: [
+        "cao_run_autopilot_cycle",
+        "owner_inbox_manage",
+        "cao_gatekeeper_and_lint",
+        "lint_copy_gates",
+        "meta_ads_diagnose_csv"
+      ],
+      allowedScripts: [
+        "npm run vp -- autopilot",
+        "npm run vp -- autopilot --daemon --interval-min 60",
+        "npm run vp -- inbox"
+      ],
+      redLineLocks: ["NO_LIVE_AD_SPEND", "NO_SSOT_DIRECT_MUTATION", "NO_FAKE_CROWD_SEEDING"]
+    },
+    inputSchema: z.object({
+      brandSlug: z.string(),
+      intervalMinutes: z.number().int().positive().default(60),
+      targetPageUrl: z.string().url().optional()
+    }),
+    outputSchema: z.object({
+      consumedOwnerCommands: z.number().int().nonnegative(),
+      workflowExported: z.boolean(),
+      publishedPostUrl: z.string().url().nullable(),
+      adsEscalationsTriggered: z.number().int().nonnegative()
+    }),
+    step0Context: [
+      "Đọc `workspace/autopilot.config.json`, `workspace/brands/active.json` và hộp thư `campaigns/owner-inbox.json` (đồng bộ thêm từ Telegram nếu Owner đã bật tùy chọn lúc chạy `vp setup`).",
+      "Đọc `memory/winning-priors.json` và `dist/brand_context.json` trước khi phát lệnh chu kỳ mới."
+    ],
+    executionSteps: [
+      "Chế độ vận hành 1 (Treo Client Claude Code / Google Antigravity 24/24): Kích hoạt lịch lặp định kỳ (`/schedule` / `/goal` / `/loop` mỗi 60 phút) gọi MCP tool `cao_run_autopilot_cycle` hoặc chuỗi Skills Tầng 1 -> Tầng 3.",
+      "Chế độ vận hành 2 (Daemon độc lập qua `9Router`): Chạy `npm run vp -- autopilot --daemon --interval-min 60` gọi thẳng `http://localhost:20128/v1` (tự đảo tài khoản/model khi hết quota giữa đêm).",
+      "Kiểm tra qua `Cổng Tự Quyết 3 Lớp`: nếu bài/video có `0` lỗi pháp lý Nghị định 38 & Sloplint + `Brain Lint` khớp 100% giá SSOT + điểm chấm chéo `>= 8.0/10` -> tự động xuất `ALL1 WorkFlow` và tự động đăng kèm `firstComment` lên Fanpage mà không làm phiền Owner.",
+      "Giữ yên lặng hoàn toàn với công việc thường nhật; CHỈ ghi vào `owner-inbox` (và bắn tin Telegram nếu đã bật) khi gặp đúng 3 ca nhạy cảm: (1) Đụng tiền Ads thật hoặc mẫu lỗ `> 1.5x TCPL`, (2) Đề xuất sửa giá/chính sách `ssot/`, hoặc (3) Hồ sơ `All1 Browser` báo dính Checkpoint/CAPTCHA."
+    ],
+    quantitativeAndDomainRules: [
+      "Tỷ lệ sản xuất mỗi chu kỳ luôn giữ cứng `70%` khai thác từ các quy luật thắng trong `winning-priors.json` và `30%` thử nghiệm góc mới.",
+      "Tuyệt đối không tự ý chuyển chiến dịch quảng cáo sang `ACTIVE` dù đang ở chế độ Autopilot 24/24."
+    ],
+    floorGates: [
+      "Cấm làm phiền Owner bằng thông báo rác khi mọi chỉ số đang nằm trong ngưỡng an toàn.",
+      "Cấm tự đăng bài nếu thiếu bất kỳ điều kiện nào trong Cổng Tự Quyết 3 Lớp."
+    ],
+    rubric5Criteria: [
+      "Tiêu thụ và thực thi đầy đủ các lệnh mới Owner nhắn vào hộp thư / Telegram (2đ).",
+      "Duy trì chuỗi sản xuất & xuất bản tự động đạt chuẩn Cổng 3 Lớp (2đ).",
+      "Bắt trúng 100% nhóm quảng cáo lỗ vượt `1.5x TCPL` báo ngay cho Owner (2đ).",
+      "Dừng an toàn tức thì và cảnh báo ngay khi gặp Checkpoint trên `All1 Browser` (2đ).",
+      "Không rò rỉ dữ liệu chéo giữa các thư mục Brand (2đ)."
+    ],
+    optionalPowerUp:
+      "Nếu Owner muốn nhận nút bấm Duyệt/Hủy từ xa trên điện thoại, chạy lại `npm run vp -- setup --telegram true` bất cứ lúc nào."
+  },
 
   // ==================== TIER 1: AGENT 01 BRAND ARCHITECT (3 SKILLS) ====================
   {

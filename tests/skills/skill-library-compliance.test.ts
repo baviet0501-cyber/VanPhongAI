@@ -12,6 +12,7 @@ const EXPECTED_22_SKILLS: Array<{ group: string; name: string }> = [
   { group: "cao", name: "cao-goal-and-task-router" },
   { group: "cao", name: "cao-gatekeeper-3-tests" },
   { group: "cao", name: "cao-audit-lessons-and-roi" },
+  { group: "cao", name: "cao-24x7-autopilot" },
   { group: "tier1-brand-architect", name: "brand-positioning-and-unit-economics" },
   { group: "tier1-brand-architect", name: "icp-psychographics-and-jtbd" },
   { group: "tier1-brand-architect", name: "brand-voice-visuals-and-legal-shield" },

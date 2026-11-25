@@ -1,0 +1,40 @@
+{
+  "$ref": "#/definitions/cao-24x7-autopilot_output",
+  "definitions": {
+    "cao-24x7-autopilot_output": {
+      "type": "object",
+      "properties": {
+        "consumedOwnerCommands": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "workflowExported": {
+          "type": "boolean"
+        },
+        "publishedPostUrl": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uri"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "adsEscalationsTriggered": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "consumedOwnerCommands",
+        "workflowExported",
+        "publishedPostUrl",
+        "adsEscalationsTriggered"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}
