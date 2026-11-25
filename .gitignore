@@ -1,0 +1,24 @@
+# Dependencies
+**/node_modules/
+
+# Environment & Secrets (Never commit API keys or tokens)
+.env
+.env.*
+!.env.example
+
+# Isolated Client / Test Product Workspace Data
+workspace/*
+!workspace/.gitkeep
+
+# Build outputs & Logs
+dist/
+build/
+*.log
+npm-debug.log*
+
+# OS & Editor metadata
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
