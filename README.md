@@ -47,18 +47,34 @@ npm run vp -- diagnose-ads --csv duong-dan-file-meta-ads.csv
 
 Hệ thống tự động chạy `Ads Doctor` + Cây quyết định `TCPL` 2 giai đoạn, xuất `campaigns/ad_diagnostics.json` và ghi nhớ các góc thắng/thua vào `memory/winning-priors.json` để đợt làm kịch bản kế tiếp tự động thông minh hơn!
 
-*(Để gắn trực tiếp làm MCP Server cho Claude Code / Cowork / Antigravity / Cursor, chạy `npm run vp -- setup`).*
+*(Để gắn trực tiếp làm MCP Server cho Claude Code / Cowork / Antigravity / Cursor và cấu hình tùy chọn nhận cảnh báo qua Telegram — mặc định không bắt buộc — chạy `npm run vp -- setup`).*
+
+### Bước 5: Treo Chế Độ Tự Hành 24/24 Không Cần Người Quản Lý (`Autopilot 24/7`)
+Sau khi cấu hình xong, hệ thống tự vận hành 24/24 (chỉ đánh thức Owner ở đúng 3 ca nhạy cảm: *tiền Ads thật / lỗ > `1.5x TCPL`*, *đề xuất đổi giá SSOT*, hoặc *nick dính Checkpoint*):
+
+```powershell
+# Cách 1: Chạy Daemon ngầm 24/24 nối thẳng qua 9Router (http://localhost:20128/v1)
+npm run vp -- autopilot --daemon --interval-min 60 --page-url https://www.facebook.com/fanpage-chinh-chu
+
+# Cách 2: Treo trực tiếp trên Claude Code (/loop) hoặc Antigravity (/schedule + /goal)
+# -> Gọi Master Skill: skills/cao/cao-24x7-autopilot/SKILL.md
+
+# Xem hộp thư các ca nhạy cảm hoặc nhắn giao thêm lệnh mới bất cứ lúc nào:
+npm run vp -- inbox
+npm run vp -- inbox command "Tập trung thêm 3 video Reels cho tệp dân văn phòng"
+```
 
 ---
 
-## Kiến Trúc Kho Mã Nguồn Đã Hoàn Thiện (Giai Đoạn 1)
+## Kiến Trúc Kho Mã Nguồn Đã Hoàn Thiện (Phase 1 & Phase 2)
 
+- **[`src/autopilot/`](./src/autopilot/):** Động cơ tự hành 24/24 (`daemon-runner.ts`), bộ gọi cấu trúc qua `9Router` (`llm-9router-client.ts`), Cổng Tự Quyết 3 Lớp (`autopilot-gate.ts`), Hộp thư Owner cục bộ (`owner-inbox.ts`) và bộ đàm `Telegram Bot` 2 chiều tùy chọn lúc cài đặt (`telegram-adapter.ts`).
 - **[`src/schemas/`](./src/schemas/) & [`src/brain/`](./src/brain/):** Hệ Schema Zod trung tâm, kho cô lập đa thương hiệu `workspace/brands/<slug>/`, trình kiểm tra mâu thuẫn giá `Brain Lint` và **4 vòng lặp tự tiến hóa** (`Winning Priors`, `VoC Sync`, `Owner Taste-Loop`, `Superseded History`).
 - **[`src/engines/`](./src/engines/):** Toán học biên lãi thực tế sàn TMĐT & hoàn COD, `Gross-Margin Payback`, `TCPL` & `Ads Doctor`, từ điển diệt văn mẫu AI song ngữ Việt–Anh, bộ lọc từ cấm `Nghị định 38/2021/NĐ-CP`, luật không trùng lặp 3 kênh video và bộ chống `Prompt Injection` qua nội dung chuyển khoản `SePay`.
 - **[`src/bridges/`](./src/bridges/):**
   - `workflow-bridge.ts`: Xuất kép `storyboard_batch.json` + `.csv` (UTF-8 BOM cho Excel) kèm **5 biến thể Hook** sang `ALL1 WorkFlow`.
   - `chat-bridge.ts`: Biên dịch gói tri thức và kịch bản hậu mãi Hình Nơ cho `ALL1 Chat`.
-  - `all1-browser-client.ts`: Kết nối trực tiếp `All1 Browser MCP` (`http://127.0.0.1:47860/mcp`), lọc profile nhân `Chrome` đang `live`, tải ảnh qua `dataBase64`, thu `postUrl` thật, thả bình luận FAQ chính chủ giải quyết bước `ASK` (`5A Kotler`) và dừng an toàn tức thì trước Checkpoint/CAPTCHA.
+  - `all1-browser-client.ts`: Kết nối trực tiếp `All1 Browser MCP` (`http://127.0.0.1:47860/mcp`), hỗ trợ cả **Ảnh (`<= 10MB`) và Video ngắn Reels `MP4` (`<= 150MB`)** qua `dataBase64`, tự thả bình luận `firstComment` (`Link-in-reply`) giải quyết bước `ASK` (`5A Kotler`) và dừng an toàn tức thì trước Checkpoint/CAPTCHA.
   - `meta-ads-connector.ts`: Đọc CSV & Graph API `Read-Only`, khóa cứng `status: "PAUSED"` cho mọi bản nháp chiến dịch.
-- **[`skills/`](./skills/) (`22 Skills × 4 files = 88 files`):** Đóng gói chuẩn kép (`SKILL.md` + `input.schema.json` + `output.schema.json` + `tools.json`) chạy ngay trên cả ứng dụng AI lẫn Backend SaaS của đội Dev `ALL1`.
+- **[`skills/`](./skills/) (`23 Skills × 4 files = 92 files`):** Bao gồm Master Skill `cao-24x7-autopilot`, đóng gói chuẩn kép (`SKILL.md` + `input.schema.json` + `output.schema.json` + `tools.json`).
 - **[`research/README.md`](./research/README.md):** Kho lưu trữ toàn bộ **19 chuyên đề nghiên cứu gốc** và bản mẫu 3D Giai đoạn 2 ([`research/prototypes-3d/`](./research/prototypes-3d/)).

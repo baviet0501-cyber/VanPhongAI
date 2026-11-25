@@ -42,7 +42,8 @@ export interface PublishPageResult {
   haltReason?: string;
 }
 
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB per profiledeck-pure-rust store/mod.rs
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB for JPG/PNG/WebP
+const MAX_VIDEO_BYTES = 150 * 1024 * 1024; // 150 MB for MP4 Reels video
 const SECURITY_HALT_PATTERNS = /(checkpoint|956|282|captcha|2fa|login_required|domain_mismatch)/i;
 
 export class All1BrowserClient {
@@ -144,18 +145,22 @@ export class All1BrowserClient {
       );
     }
 
-    // Upload images strictly via dataBase64 (never send disk "path" -> blocked 403 when from_ui=false!)
+    // Upload images & MP4 Reels strictly via dataBase64 (never send disk "path" -> blocked 403 when from_ui=false!)
     const mediaIds: string[] = [];
-    for (const imgPath of req.imagePaths.slice(0, 10)) {
-      const buf = await fs.readFile(imgPath);
-      if (buf.byteLength > MAX_IMAGE_BYTES) {
-        throw new Error(`Image exceeds 10MB All1 Browser limit: ${imgPath}`);
+    for (const mediaPath of req.imagePaths.slice(0, 10)) {
+      const buf = await fs.readFile(mediaPath);
+      const isMp4 = path.extname(mediaPath).toLowerCase() === ".mp4";
+      const maxAllowed = isMp4 ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES;
+      if (buf.byteLength > maxAllowed) {
+        throw new Error(
+          `Media exceeds ${isMp4 ? "150MB MP4" : "10MB image"} All1 Browser limit: ${mediaPath}`
+        );
       }
       const mediaRes = await this.callMcpTool<{ id: string }>("all1_api_request", {
         method: "POST",
         path: "/api/v1/automation/media",
         body: {
-          name: path.basename(imgPath),
+          name: path.basename(mediaPath),
           dataBase64: buf.toString("base64")
         }
       });
@@ -166,7 +171,8 @@ export class All1BrowserClient {
       targetType: "page",
       targetUrl: req.targetUrl,
       content: req.content,
-      mediaIds
+      mediaIds,
+      ...(req.firstCommentFaq.trim() ? { firstComment: req.firstCommentFaq.trim() } : {})
     };
 
     const validation = await this.callMcpTool<{ valid: boolean }>("all1_api_request", {
