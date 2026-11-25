@@ -1,0 +1,174 @@
+import {
+  enqueueRemoteOwnerCommand,
+  readOwnerInbox,
+  resolveOwnerEscalation,
+  saveOwnerInbox,
+  type OwnerEscalationItem
+} from "./owner-inbox.js";
+
+export interface TelegramConfig {
+  enabled: boolean;
+  botToken: string;
+  ownerChatId: string;
+}
+
+interface TelegramUpdate {
+  update_id: number;
+  message?: {
+    chat?: { id?: number | string };
+    from?: { id?: number | string };
+    text?: string;
+  };
+  callback_query?: {
+    id: string;
+    from?: { id?: number | string };
+    message?: { chat?: { id?: number | string } };
+    data?: string;
+  };
+}
+
+export class OptionalTelegramAdapter {
+  private readonly cfg: TelegramConfig;
+  private readonly apiBaseUrl: string;
+
+  constructor(cfg: TelegramConfig, opts?: { apiBaseUrl?: string }) {
+    this.cfg = cfg;
+    this.apiBaseUrl = opts?.apiBaseUrl ?? "https://api.telegram.org";
+  }
+
+  private get isActive(): boolean {
+    return (
+      this.cfg.enabled &&
+      this.cfg.botToken.trim().length > 0 &&
+      this.cfg.ownerChatId.trim().length > 0
+    );
+  }
+
+  async notifyEscalationIfEnabled(
+    escalation: OwnerEscalationItem
+  ): Promise<{ sent: boolean; reason?: string }> {
+    if (!this.isActive) {
+      return { sent: false, reason: "TELEGRAM_DISABLED_STANDALONE_MODE" };
+    }
+
+    const url = `${this.apiBaseUrl}/bot${this.cfg.botToken}/sendMessage`;
+    const text = [
+      `🚨 [VanPhongAI 24/7 — Cần Owner Quyết Định]`,
+      `Loại: ${escalation.type}`,
+      `Tiêu đề: ${escalation.title}`,
+      `Chi tiết: ${escalation.summary}`,
+      `Mã: ${escalation.id}`
+    ].join("\n");
+
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chat_id: this.cfg.ownerChatId,
+        text,
+        reply_markup: {
+          inline_keyboard: [
+            [
+              { text: "✅ Duyệt", callback_data: `approve:${escalation.id}` },
+              { text: "❌ Từ chối", callback_data: `reject:${escalation.id}` }
+            ]
+          ]
+        }
+      })
+    });
+
+    if (!res.ok) {
+      return { sent: false, reason: `HTTP_${res.status}` };
+    }
+    return { sent: true };
+  }
+
+  async pollTelegramUpdatesOnce(brandRoot: string): Promise<{
+    polled: boolean;
+    commandsAdded: number;
+    callbacksResolved: number;
+    unauthorizedIgnoredCount: number;
+  }> {
+    if (!this.isActive) {
+      return {
+        polled: false,
+        commandsAdded: 0,
+        callbacksResolved: 0,
+        unauthorizedIgnoredCount: 0
+      };
+    }
+
+    const inbox = await readOwnerInbox(brandRoot);
+    const offset = inbox.lastTelegramUpdateId > 0 ? inbox.lastTelegramUpdateId + 1 : 0;
+    const url = `${this.apiBaseUrl}/bot${this.cfg.botToken}/getUpdates?offset=${offset}&timeout=0`;
+
+    const res = await fetch(url, { method: "GET" });
+    if (!res.ok) {
+      throw new Error(`Telegram getUpdates HTTP ${res.status}`);
+    }
+
+    const payload = (await res.json()) as { ok?: boolean; result?: TelegramUpdate[] };
+    const updates = payload.result ?? [];
+
+    let maxUpdateId = inbox.lastTelegramUpdateId;
+    let commandsAdded = 0;
+    let callbacksResolved = 0;
+    let unauthorizedIgnoredCount = 0;
+    const authorizedId = String(this.cfg.ownerChatId).trim();
+
+    for (const upd of updates) {
+      if (upd.update_id > maxUpdateId) {
+        maxUpdateId = upd.update_id;
+      }
+
+      if (upd.message?.text) {
+        const senderChatId = String(upd.message.chat?.id ?? "").trim();
+        const senderUserId = String(upd.message.from?.id ?? "").trim();
+        if (senderChatId !== authorizedId && senderUserId !== authorizedId) {
+          unauthorizedIgnoredCount++;
+          continue;
+        }
+        await enqueueRemoteOwnerCommand(brandRoot, upd.message.text, "TELEGRAM");
+        commandsAdded++;
+      }
+
+      if (upd.callback_query?.data) {
+        const fromId = String(upd.callback_query.from?.id ?? "").trim();
+        const chatId = String(upd.callback_query.message?.chat?.id ?? "").trim();
+        if (fromId !== authorizedId && chatId !== authorizedId) {
+          unauthorizedIgnoredCount++;
+          continue;
+        }
+
+        const [action, escId] = upd.callback_query.data.split(":");
+        if (escId && (action === "approve" || action === "reject")) {
+          await resolveOwnerEscalation(
+            brandRoot,
+            escId,
+            action === "approve" ? "APPROVED" : "REJECTED",
+            "Resolved via Telegram inline button"
+          );
+          callbacksResolved++;
+
+          // Best-effort callback acknowledgement
+          await fetch(`${this.apiBaseUrl}/bot${this.cfg.botToken}/answerCallbackQuery`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ callback_query_id: upd.callback_query.id })
+          }).catch(() => undefined);
+        }
+      }
+    }
+
+    const refreshed = await readOwnerInbox(brandRoot);
+    refreshed.lastTelegramUpdateId = maxUpdateId;
+    await saveOwnerInbox(brandRoot, refreshed);
+
+    return {
+      polled: true,
+      commandsAdded,
+      callbacksResolved,
+      unauthorizedIgnoredCount
+    };
+  }
+}

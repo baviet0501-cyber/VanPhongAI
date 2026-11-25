@@ -5,6 +5,7 @@
 .env
 .env.*
 !.env.example
+.mcp.json
 
 # Isolated Client / Test Product Workspace Data
 workspace/*
