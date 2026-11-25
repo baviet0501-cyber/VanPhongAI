@@ -1,32 +1,55 @@
-# 18. Kiến Trúc "Bộ Não Chung Của Brand" Tự Học & Tự Phát Triển (`Self-Evolving Brand Brain`)
+# 18. Kiến Trúc "Bộ Não Chung Của Brand" Tự Học & Tự Phát Triển (`Per-Brand Isolated & Self-Evolving Brain`)
 
-Tài liệu này hợp nhất toàn bộ các mảnh ghép bộ nhớ trước đó (`8 file SSOT` từ Ebook, `brand_context.json` từ Slide Dev `ALL1`, `voc.json` + `Taste-Loop` từ `boring-marketing-skills`, và `Retro 1/5` + lịch sử có ngày tháng từ `mattpocock/skills`) thành **một khối kiến trúc trung tâm duy nhất: `Brand Brain` (`workspace/hive/brain/`)** — đảm bảo văn phòng AI **không đứng yên như bộ prompt tĩnh**, mà càng chạy thực chiến càng hiểu sâu thương hiệu, hiểu khách và tự nâng tỉ lệ thắng quảng cáo.
+Tài liệu này hợp nhất toàn bộ các mảnh ghép bộ nhớ trước đó (`8 file SSOT` từ Ebook, `brand_context.json` từ Slide Dev `ALL1`, `voc.json` + `Taste-Loop` + cơ chế đa thương hiệu `brands/<slug>/` từ `boring-marketing-skills`, và `Retro 1/5` từ `mattpocock/skills`) thành **kiến trúc `Mỗi Brand Một Thư Mục Bộ Não Độc Lập` (`workspace/brands/<brand-slug>/`)** — đảm bảo không bao giờ lẫn dữ liệu giữa các sản phẩm/khách hàng, đồng thời mỗi Brand tự tích lũy trí khôn riêng qua từng chiến dịch.
 
 ---
 
-## 1. Giải Quyết Triệt Để Vấn Đề "Rời Rạc Giữa Hồ Sơ Chữ & JSON Hệ Thống"
+## 1. Kiến Trúc "Mỗi Brand 1 Folder Bộ Não Riêng" (`workspace/brands/<brand-slug>/`)
 
-Trước đây, tài liệu cho người đọc (`SSOT .md`) và dữ liệu máy đọc (`brand_context.json`) dễ bị lệch nhau. Kiến trúc mới gom về **1 nguồn gốc duy nhất trong `workspace/hive/brain/`** kèm bộ biên dịch tự động (`brain-compiler`):
+Thay vì dùng chung một thư mục phẳng dễ bị ghi đè khi bạn test sản phẩm thứ 2, thứ 3 (hoặc khi một doanh nghiệp có nhiều thương hiệu con / Agency quản lý nhiều khách hàng), **mỗi Brand sở hữu một thư mục Bộ Não khép kín hoàn toàn**, trong khi toàn bộ `CAO` và `Skills` ở gốc Repo dùng chung:
 
 ```text
-workspace/hive/brain/                  # BỘ NÃO CHUNG DUY NHẤT CỦA BRAND
-├── manifest.json                      # Chỉ mục phiên bản, thời hạn làm mới (TTL) & ma trận quyền đọc/ghi
-├── ssot/                              # TẦNG 1 — SỰ THẬT CỐT LÕI (Chỉ sửa khi Chủ duyệt, cấm AI tự bịa)
-│   ├── 01-business-and-usp.md         # Định vị, cơ chế giải quyết vấn đề, điểm khác biệt độc nhất
-│   ├── 02-products-pricing-margins.md # Bảng giá, biên lãi gộp, hoàn COD, chính sách bảo hành/đổi trả
-│   ├── 03-icp-and-segments.md         # Phân khúc khách hàng, nỗi đau, rào cản mua & người ra quyết định
-│   ├── 04-brand-voice-and-visuals.md  # Xưng hô, tông giọng theo kênh, mã màu/font, từ cấm Nghị định 38
-│   └── 05-approved-faq-and-proof.md   # Câu hỏi thường gặp đã duyệt & Bằng chứng/con số thật có nguồn
-├── memory/                            # TẦNG 2 — KÝ ỨC SỐNG TỰ HỌC & TÍCH LŨY MỖI NGÀY
-│   ├── voc-bank.json                  # Kho câu chữ thật của khách từ ALL1 Chat & Đối thủ (VOC-P/O/S/V)
-│   ├── winning-priors.json            # "Phản xạ thắng cuộc": góc Hook, định dạng, giờ đăng đã chứng minh ra đơn
-│   ├── lessons-and-checks.md          # Lỗi đã bắt + các câu kiểm tra Có/Không (lặp 3 lần -> nâng cấp Skill)
-│   └── gold-samples/                  # Các bài mẫu chuẩn gu đã được chính tay bạn biên tập duyệt
-├── .history/                          # Tự động lưu bản cũ theo ngày YYYY-MM-DD trước mỗi lần cập nhật
-└── dist/                              # TẦNG 3 — BẢN BIÊN DỊCH TỰ ĐỘNG XUẤT CHO CẢ HỆ SINH THÁI ALL1
-    ├── brand_context.json             # Chuẩn TenantBrandProfile bơm tự động vào cả 8 Agents, WorkFlow & Browser
-    └── all1-chat-kb/                  # Gói tri thức sạch đẩy thẳng xuống huấn luyện AI Sale trên ALL1 Chat
+VanPhongAI/
+├── skills/                                  # KỸ NĂNG NGHỀ NGHIỆP CHUNG (Nâng cấp 1 lần, mọi Brand cùng khôn lên)
+├── workspace/                               # Vùng dữ liệu thực tế (Gitignored khỏi Repo khung)
+│   └── brands/
+│       ├── active.json                      # Con trỏ đang làm việc với Brand nào (VD: { "activeBrand": "serum-acne" })
+│       │
+│       ├── serum-acne/                      # 📁 BỘ NÃO ĐỘC LẬP CỦA BRAND 1
+│       │   ├── .env                         # (Tùy chọn) Token Meta Ads / Cấu hình nhóm All1 Browser riêng của Brand 1
+│       │   ├── input/                       # Tài liệu sản phẩm thô công ty giao cho Brand 1
+│       │   ├── manifest.json                # Phiên bản, gói ngành (Pack #01..#04), TTL & quyền đọc/ghi
+│       │   ├── ssot/                        # TẦNG 1 — SỰ THẬT CỐT LÕI CỦA RIÊNG BRAND 1 (Chủ duyệt)
+│       │   │   ├── 01-business-and-usp.md
+│       │   │   ├── 02-products-pricing-margins.md
+│       │   │   ├── 03-icp-and-segments.md
+│       │   │   ├── 04-brand-voice-and-visuals.md
+│       │   │   └── 05-approved-faq-and-proof.md
+│       │   ├── memory/                      # TẦNG 2 — KÝ ỨC SỐNG TỰ HỌC CỦA RIÊNG BRAND 1
+│       │   │   ├── voc-bank.json            # Câu chữ thật khách của Brand 1 hay hỏi/than phiền
+│       │   │   ├── winning-priors.json      # Góc Hook, định dạng, giờ đăng đã ra đơn thật cho Brand 1
+│       │   │   ├── lessons-and-checks.md    # Lỗi đã bắt & checklist riêng của Brand 1
+│       │   │   └── gold-samples/            # Các bài mẫu chuẩn gu bạn đã sửa duyệt cho Brand 1
+│       │   ├── campaigns/                   # Lịch 30 ngày, kịch bản, ad-matrix (MA-H1..H4) & tasks của Brand 1
+│       │   ├── .history/                    # Lưu lịch sử tự động theo ngày mỗi khi cập nhật SSOT
+│       │   └── dist/                        # TẦNG 3 — BẢN BIÊN DỊCH XUẤT CHO HỆ SINH THÁI ALL1
+│       │       ├── brand_context.json       # Chuẩn TenantBrandProfile truyền sang WorkFlow & All1 Browser
+│       │       └── all1-chat-kb/            # Gói tri thức đẩy thẳng xuống huấn luyện ALL1 Chat cho Brand 1
+│       │
+│       └── nha-khoa-smile/                  # 📁 BỘ NÃO ĐỘC LẬP CỦA BRAND 2 (Cách ly tuyệt đối với Brand 1!)
+│           ├── input/
+│           ├── ssot/
+│           ├── memory/
+│           ├── campaigns/
+│           └── dist/
 ```
+
+### 3 Lợi thế thực chiến cực lớn của cấu trúc "Mỗi Brand 1 Folder Bộ Não":
+1. **Cách ly tuyệt đối (`Zero Cross-Brand Leakage`):** Khi `activeBrand = "serum-acne"`, khóa cứng đường dẫn chỉ cho phép các Agent đọc/ghi bên trong `workspace/brands/serum-acne/` — không bao giờ rò rỉ bảng giá, giọng văn hay số liệu Ads từ Brand này sang Brand khác.
+2. **Test nhiều sản phẩm song song không cần xóa cài lại:** Hôm nay công ty giao Sản phẩm A, tuần sau giao thêm Sản phẩm B — bạn chỉ cần tạo `brands/san-pham-b/`, giữ nguyên 100% trí nhớ đã dày công huấn luyện của Sản phẩm A. Gõ 1 lệnh chuyển Brand là cả dàn AI đổi bộ não ngay tức thì.
+3. **Tách bạch "Trí nhớ riêng từng Brand" và "Trình độ nghề nghiệp chung của Repo":**
+   - *Tri thức riêng của Brand* (giá, màu thương hiệu, góc Hook hợp tệp mỹ phẩm, từ cấm riêng) → Nằm trong `workspace/brands/<slug>/`.
+   - *Kinh nghiệm nghề nghiệp phổ quát* (cách bắt bệnh Meta Ads chuẩn hơn, công thức viết chuyển đổi mượt hơn cho mọi ngành) → Đúc lên thư mục `skills/` ở gốc Repo để tất cả các Brand cũ và mới đều mạnh lên cùng lúc!
 
 ---
 
