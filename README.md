@@ -1,29 +1,64 @@
 # VanPhongAI — Hệ Điều Hành Văn Phòng AI & Hệ Sinh Thái ALL1 (Tầng 1 & Tầng 3)
 
-Bộ mã nguồn trung tâm (**AI Office-in-a-Box**) đóng vai trò **Bộ Não Chiến Lược & Điều Phối Đa Agent (`Tầng 1 — AI Brain`)** kết hợp **Phân Phối Đa Kênh & Tối Ưu Quảng Cáo (`Tầng 3 — Multi-Channel & Ads Performance`)**, đấu nối trực tiếp với **`ALL1 WorkFlow` (Tầng 2)** và **`ALL1 Chat` (Tầng 4)**.
+Bộ mã nguồn trung tâm (**AI Office-in-a-Box**) đóng vai trò **Bộ Não Chiến Lược Tự Học Đa Thương Hiệu (`Tầng 0 CAO + Tầng 1 AI Brain`)** kết hợp **Phân Phối Đa Kênh & Tối Ưu Quảng Cáo Chính Thống (`Tầng 3 — All1 Browser MCP & Meta Ads`)**, đấu nối 2 chiều với **`ALL1 WorkFlow` (Tầng 2)** và **`ALL1 Chat` (Tầng 4)**.
 
 ---
 
-## Trạng Thái Dự Án Hiện Tại
+## Quickstart 4 Bước — Đưa Bất Kỳ Sản Phẩm & Tài Khoản Meta Ads Nào Vào Chạy Thử Lửa Ngay
 
-- **Giai đoạn 0 — Nghiên cứu & Chốt Kiến trúc Kỹ thuật (`Hoàn tất`):**
-  Toàn bộ **19 tài liệu nghiên cứu chuyên sâu**, bản thiết kế kỹ thuật đã khóa, 12 mô hình phễu bán hàng (`Bowtie / 5A / See-Think-Do-Care / ACCA / RARRA`), công thức định lượng, đặc tả Skills chuẩn 4 file, giải phẫu `All1 Browser MCP` và kịch bản quét dữ liệu bằng `Lightpanda` được lưu trữ đầy đủ tại **[`research/README.md`](./research/README.md)**.
-- **Giai đoạn 1 — Xây dựng Lõi Văn Phòng AI, Đa Bộ Não Thương Hiệu & Bộ Skill Tầng 1 + Tầng 3 (`Chuẩn bị triển khai`):**
-  - **Con `CAO` + Luồng Onboarding tự chọn Phễu (< 5 phút chạm "Aha Moment"):** Tự quét khảo sát thương hiệu (`Auto-Recon`) → Khớp **Ma trận 5 Gói Ngành & Mô Hình Phễu (`PACK #01..#05` hoặc lai ghép)** → Hỏi bù `Delta Quiz` 3–5 câu → Xuất `brand_context.json` chuẩn mực.
-  - **Tầng 1 (`AI Brain` — Agents 01, 02, 03):** `Brand Architect`, `Competitor Spy`, `Content Matrix` (12 mô hình phễu tâm lý & kênh số, 18 chiến thuật Hook + nhân bản 5 mở đầu, bộ lọc chống văn mẫu AI, xuất kép `JSON + CSV` sang `ALL1 WorkFlow` và gói tri thức Hình Nơ `all1-chat-kb/` sang `ALL1 Chat`).
-  - **Tầng 3 (`Phân phối & Ads` — Agents 05, 06):** Điều khiển trình duyệt chính chủ qua **`All1 Browser MCP` (`127.0.0.1:47860/mcp`) / Claude / Antigravity / `Chrome DevTools MCP`**, quản trị hệ thống đa Fanpage chuyên đề không trùng lặp, bình luận đầu tiên chính chủ giải quyết bước `ASK` (`5A Kotler`), và kết nối **Meta Ads thật** (`Read-Only API + CSV` + tạo nháp `PAUSED`) xuất `ad_diagnostics.json`.
-  - **Mỗi Brand Một Folder Bộ Não Độc Lập & Tự Học (`workspace/brands/<slug>/`):** Cách ly tuyệt đối từng sản phẩm/khách hàng (`input/`, `ssot/`, `memory/`, `campaigns/`, `dist/`), tự động khôn lên qua 4 vòng lặp học từ số liệu Ads thật, câu hỏi khách trên `ALL1 Chat` và gu sửa bài của chủ mà không làm bẩn khung mã nguồn chung.
-- **Giai đoạn 2 — Không gian Văn Phòng Robot Công Nghệ Cao 3D (`Three.js`):** Tạm để dành sau khi hoàn thiện và thử lửa thực chiến Giai đoạn 1 (bản mẫu nghiên cứu lưu tại [`research/prototypes-3d/`](./research/prototypes-3d/)).
+### Bước 1: Cài đặt & Khởi tạo Bộ Não Riêng Cho Sản Phẩm Test (`< 30 giây`)
+Mỗi thương hiệu/sản phẩm có một thư mục Bộ Não cô lập hoàn toàn trong `workspace/brands/<slug>/` (đã nằm trong `.gitignore`, không bao giờ làm bẩn khung Repo chung):
+
+```powershell
+npm install
+npm run vp -- init-brand san-pham-test
+```
+
+Thả toàn bộ tài liệu sản phẩm công ty giao (`.md`, `.txt`, `.csv`, `.json`) vào `workspace/brands/san-pham-test/input/`.
+
+### Bước 2: Tự Quét Brand, Khớp Ma Trận Phễu 5 Ngành & Biên Dịch Bộ Não (`< 5 phút chạm "Aha Moment"`)
+
+```powershell
+# Quét tài liệu input/ + Website (tự động dùng Lightpanda nếu có) & gợi ý 3-5 câu Delta Quiz
+npm run vp -- recon --url https://ten-mien-san-pham.vn
+
+# Biên dịch 5 file SSOT + dist/brand_context.json + gói ALL1 Chat Bowtie KB
+npm run vp -- compile --cogs 0.30 --cod-return 0.15 --replenish-days 30
+```
+
+Kết quả sinh ra ngay lập tức trong `workspace/brands/san-pham-test/`:
+- `ssot/01..05.md`: Sự thật gốc về USP, Bảng giá & Biên lãi trừ hoàn COD, Chân dung ICP, Giọng văn & Khiên pháp lý.
+- `dist/brand_context.json`: Hồ sơ chuẩn `TenantBrandProfile` + `FunnelBlueprint` (`PACK #01..#05` / `CUSTOM_HYBRID`).
+- `dist/all1-chat-kb/`: Bảng giá cứng `pricing-skus.json` (chống bịa giá), cẩm nang 8 lời từ chối, cấu hình gộp tin `3–5s`, bàn giao người thật 3 dòng và chuỗi chăm sóc **Phễu Hình Nơ (`Bowtie`)** tuân thủ cửa sổ `24h Messenger / 48h Zalo OA / ZNS`.
+
+### Bước 3: Kiểm Định Chống Văn Mẫu AI, Từ Cấm `Nghị Định 38` & 3 Bài Test Cổng Chặn
+
+```powershell
+npm run vp -- lint-copy "Nội dung bài quảng cáo hoặc kịch bản cần kiểm duyệt"
+npm run vp -- gatekeeper
+```
+
+### Bước 4: Đọc Báo Cáo `Meta Ads` Thật & Tự Học Quy Luật Thắng/Thua (`Winning Priors`)
+Xuất file báo cáo `.csv` từ Meta Ads Manager (hỗ trợ cả giao diện tiếng Việt & tiếng Anh) rồi chạy:
+
+```powershell
+npm run vp -- diagnose-ads --csv duong-dan-file-meta-ads.csv
+```
+
+Hệ thống tự động chạy `Ads Doctor` + Cây quyết định `TCPL` 2 giai đoạn, xuất `campaigns/ad_diagnostics.json` và ghi nhớ các góc thắng/thua vào `memory/winning-priors.json` để đợt làm kịch bản kế tiếp tự động thông minh hơn!
+
+*(Để gắn trực tiếp làm MCP Server cho Claude Code / Cowork / Antigravity / Cursor, chạy `npm run vp -- setup`).*
 
 ---
 
-## Tài Liệu Trọng Tâm Nên Đọc Trước
+## Kiến Trúc Kho Mã Nguồn Đã Hoàn Thiện (Giai Đoạn 1)
 
-1. **[Mục lục toàn bộ 19 chuyên đề nghiên cứu](./research/README.md)**
-2. **[Đồng bộ Slide Dev V2 (`12 Slides`): 4 Nhóm Mô Hình Phễu, Sơ Đồ Hình Nơ & Ma Trận 5 Ngành (`19-funnel-models-and-bowtie-v2-alignment.md`)](./research/19-funnel-models-and-bowtie-v2-alignment.md)**
-3. **[Kiến trúc "Mỗi Brand Một Folder Bộ Não Riêng" Tự Học & Tự Phát Triển (`18-self-evolving-brand-brain-architecture.md`)](./research/18-self-evolving-brand-brain-architecture.md)**
-4. **[Giải phẫu mã nguồn `All1 Browser` (`profiledeck-pure-rust`) & Đấu nối Kịch bản Đăng bài (`17-all1-browser-native-mcp-and-post-integration.md`)](./research/17-all1-browser-native-mcp-and-post-integration.md)**
-5. **[Đồng bộ chuẩn bàn giao Dev ALL1 — Trọng tâm Tầng 1 & Tầng 3 (`15-all1-dev-handover-alignment-t1-t3.md`)](./research/15-all1-dev-handover-alignment-t1-t3.md)**
-6. **[Chưng cất 3 Repo Slide 08 & Giao thức Trình duyệt Hợp pháp (`16-slide08-repos-deep-dive-and-browser-ops.md`)](./research/16-slide08-repos-deep-dive-and-browser-ops.md)**
-7. **[Bộ Quiz Đa Chiều 5 Trục & Tự Đọc Thư Mục (`04-b2b-diagnostic-quiz-engine.md`)](./research/04-b2b-diagnostic-quiz-engine.md)**
-8. **[Đặc tả chi tiết Bộ 20 Skill Chính (`10-master-20-skills-specification.md`)](./research/10-master-20-skills-specification.md)**
+- **[`src/schemas/`](./src/schemas/) & [`src/brain/`](./src/brain/):** Hệ Schema Zod trung tâm, kho cô lập đa thương hiệu `workspace/brands/<slug>/`, trình kiểm tra mâu thuẫn giá `Brain Lint` và **4 vòng lặp tự tiến hóa** (`Winning Priors`, `VoC Sync`, `Owner Taste-Loop`, `Superseded History`).
+- **[`src/engines/`](./src/engines/):** Toán học biên lãi thực tế sàn TMĐT & hoàn COD, `Gross-Margin Payback`, `TCPL` & `Ads Doctor`, từ điển diệt văn mẫu AI song ngữ Việt–Anh, bộ lọc từ cấm `Nghị định 38/2021/NĐ-CP`, luật không trùng lặp 3 kênh video và bộ chống `Prompt Injection` qua nội dung chuyển khoản `SePay`.
+- **[`src/bridges/`](./src/bridges/):**
+  - `workflow-bridge.ts`: Xuất kép `storyboard_batch.json` + `.csv` (UTF-8 BOM cho Excel) kèm **5 biến thể Hook** sang `ALL1 WorkFlow`.
+  - `chat-bridge.ts`: Biên dịch gói tri thức và kịch bản hậu mãi Hình Nơ cho `ALL1 Chat`.
+  - `all1-browser-client.ts`: Kết nối trực tiếp `All1 Browser MCP` (`http://127.0.0.1:47860/mcp`), lọc profile nhân `Chrome` đang `live`, tải ảnh qua `dataBase64`, thu `postUrl` thật, thả bình luận FAQ chính chủ giải quyết bước `ASK` (`5A Kotler`) và dừng an toàn tức thì trước Checkpoint/CAPTCHA.
+  - `meta-ads-connector.ts`: Đọc CSV & Graph API `Read-Only`, khóa cứng `status: "PAUSED"` cho mọi bản nháp chiến dịch.
+- **[`skills/`](./skills/) (`22 Skills × 4 files = 88 files`):** Đóng gói chuẩn kép (`SKILL.md` + `input.schema.json` + `output.schema.json` + `tools.json`) chạy ngay trên cả ứng dụng AI lẫn Backend SaaS của đội Dev `ALL1`.
+- **[`research/README.md`](./research/README.md):** Kho lưu trữ toàn bộ **19 chuyên đề nghiên cứu gốc** và bản mẫu 3D Giai đoạn 2 ([`research/prototypes-3d/`](./research/prototypes-3d/)).
