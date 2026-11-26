@@ -22,6 +22,12 @@ import {
   type ClaudeCliRunResult,
   type ClaudeCliRunner
 } from "../llm/claude-cli-provider.js";
+import {
+  MIN_CLAUDE_CLI_AGENTS_FILE_VERSION,
+  checkClaudeCliAgentsSupport,
+  readAgentRuntime
+} from "../agents/agent-runtime-config.js";
+import { checkCodexCliStatus } from "../llm/codex-cli-provider.js";
 
 export type DoctorCheckSeverity = "ĐẠT" | "LỖI" | "CẢNH BÁO" | "THÔNG TIN" | "BỎ QUA";
 
@@ -53,6 +59,13 @@ export interface RunVpDoctorOptions {
   claudeRunner?: ClaudeCliRunner;
   metaGraphBaseUrl?: string;
   telegramApiBaseUrl?: string;
+  claudeVersionOverride?: string;
+  codexStatusRunner?: (req: {
+    command: string;
+    args: string[];
+    env: NodeJS.ProcessEnv;
+    timeoutMs: number;
+  }) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
 }
 
 function scrubSecrets(text: string, knownSecrets: Array<string | undefined | null>): string {
@@ -770,6 +783,16 @@ export async function runVpDoctor(opts?: RunVpDoctorOptions): Promise<VpDoctorRe
   }
 
   // Final strict secret scrubbing across every row & rendered table
+  rows.push(
+    await checkModelRuntimeForDoctor({
+      rootDir,
+      claudeCliPath: globalCfg.claudeCliPath,
+      skipClaude: Boolean(opts?.skipClaude),
+      claudeVersionOverride: opts?.claudeVersionOverride,
+      codexStatusRunner: opts?.codexStatusRunner
+    })
+  );
+
   const scrubbedRows: DoctorCheckRow[] = rows.map((r) => ({
     ...r,
     detail: scrubSecrets(r.detail, secretsToScrub),
@@ -791,5 +814,84 @@ export async function runVpDoctor(opts?: RunVpDoctorOptions): Promise<VpDoctorRe
     warningCount,
     rows: scrubbedRows,
     formattedTable
+  };
+}
+
+export async function checkModelRuntimeForDoctor(params: {
+  rootDir: string;
+  claudeCliPath?: string;
+  skipClaude?: boolean;
+  claudeVersionOverride?: string;
+  codexStatusRunner?: RunVpDoctorOptions["codexStatusRunner"];
+}): Promise<DoctorCheckRow> {
+  let runtimeState: Awaited<ReturnType<typeof readAgentRuntime>>;
+  try {
+    runtimeState = await readAgentRuntime(params.rootDir);
+  } catch (err) {
+    return {
+      id: "10_MODEL_RUNTIME",
+      label: "10. Cấu hình Model theo vai (agent-runtime.json)",
+      status: "LỖI",
+      detail: `workspace/agent-runtime.json không hợp lệ: ${err instanceof Error ? err.message : String(err)}`,
+      fix: "Chỉnh lại qua Giao diện Web (🧠 Model) hoặc lệnh: npm run vp -- models preset can-bang"
+    };
+  }
+
+  if (!runtimeState.exists) {
+    return {
+      id: "10_MODEL_RUNTIME",
+      label: "10. Cấu hình Model theo vai (agent-runtime.json)",
+      status: "THÔNG TIN",
+      detail: "Chưa cấu hình model theo vai (đang dùng mặc định hệ thống).",
+      fix: ""
+    };
+  }
+
+  const issues: string[] = [];
+  const fixes: string[] = [];
+
+  if (!params.skipClaude || params.claudeVersionOverride !== undefined) {
+    const claudeSupport = await checkClaudeCliAgentsSupport({
+      claudeCliPath: params.claudeCliPath,
+      versionStringOverride: params.claudeVersionOverride
+    });
+    if (!claudeSupport.supported) {
+      issues.push(
+        claudeSupport.reason ??
+          `Claude CLI chưa đạt phiên bản >= ${MIN_CLAUDE_CLI_AGENTS_FILE_VERSION} để dùng --agents <file>.`
+      );
+      fixes.push(`Cập nhật Claude Code lên >= ${MIN_CLAUDE_CLI_AGENTS_FILE_VERSION} (claude update).`);
+    }
+  }
+
+  const usesCodex = Object.values(runtimeState.config.roles).some((r) => r.provider === "CODEX");
+  if (usesCodex) {
+    const codexStatus = await checkCodexCliStatus({ runner: params.codexStatusRunner });
+    if (!codexStatus.installed) {
+      issues.push(`Vai reviewer đang chọn CODEX nhưng chưa cài Codex CLI (${codexStatus.detail}).`);
+      fixes.push("Cài đặt Codex CLI (npm i -g @openai/codex) rồi chạy 'codex login'.");
+    } else if (!codexStatus.loggedIn) {
+      issues.push(`Vai reviewer đang chọn CODEX nhưng chưa đăng nhập (${codexStatus.detail}).`);
+      fixes.push("Mở terminal và chạy 'codex login' trước khi vận hành.");
+    }
+  }
+
+  if (issues.length > 0) {
+    return {
+      id: "10_MODEL_RUNTIME",
+      label: "10. Cấu hình Model theo vai (agent-runtime.json)",
+      status: "LỖI",
+      detail: issues.join(" | "),
+      fix: fixes.join(" | ")
+    };
+  }
+
+  const rev = runtimeState.config.roles.reviewer;
+  return {
+    id: "10_MODEL_RUNTIME",
+    label: "10. Cấu hình Model theo vai (agent-runtime.json)",
+    status: "ĐẠT",
+    detail: `Cấu hình hợp lệ (orchestrator=${runtimeState.config.roles.orchestrator.model}, reviewer=${rev.provider}:${rev.model}).`,
+    fix: ""
   };
 }

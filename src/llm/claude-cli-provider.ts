@@ -7,8 +7,11 @@ import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import { getActiveBrand, getBrandPaths } from "../brain/vault.js";
 import { enqueueOwnerEscalation } from "../autopilot/owner-inbox.js";
+import { readAgentRuntime } from "../agents/agent-runtime-config.js";
+import { CodexCliProvider } from "./codex-cli-provider.js";
+import { appendUsageLedgerEntry, parseClaudeJsonUsage } from "./usage-ledger.js";
 
-export type LlmProviderKind = "CLAUDE_CODE" | "NINEROUTER";
+export type LlmProviderKind = "CLAUDE_CODE" | "NINEROUTER" | "CODEX";
 
 export type ClaudeCliErrorCode =
   | "CLAUDE_CLI_NOT_FOUND"
@@ -446,9 +449,14 @@ export interface ClaudeCliProviderOptions {
   claudeCliPath?: string;
   command?: string;
   model?: string;
+  fallbackModel?: string;
+  role?: "orchestrator" | "reviewer";
+  disableRuntimeRoleOverride?: boolean;
   timeoutMs?: number;
   maxClaudeCallsPerDay?: number;
+  maxCodexCallsPerDay?: number;
   skipQuotaTracking?: boolean;
+  skipUsageLedger?: boolean;
   nowDateFn?: () => Date;
   runner?: ClaudeCliRunner;
 }
@@ -459,9 +467,14 @@ export class ClaudeCliProvider implements StructuredLlmProvider {
   private readonly brandRoot?: string;
   private readonly resolution: ClaudeExecutableResolution;
   private readonly model: string;
+  private readonly fallbackModel: string;
+  private readonly role?: "orchestrator" | "reviewer";
+  private readonly disableRuntimeRoleOverride: boolean;
   private readonly timeoutMs: number;
   private readonly maxClaudeCallsPerDay: number;
+  private readonly maxCodexCallsPerDay: number;
   private readonly skipQuotaTracking: boolean;
+  private readonly skipUsageLedger: boolean;
   private readonly nowDateFn: () => Date;
   private readonly runner?: ClaudeCliRunner;
 
@@ -473,12 +486,20 @@ export class ClaudeCliProvider implements StructuredLlmProvider {
       legacyCommand: opts?.command
     });
     this.model = (opts?.model ?? process.env.CLAUDE_MODEL ?? "").trim();
+    this.fallbackModel = (opts?.fallbackModel ?? "").trim();
+    this.role = opts?.role;
+    this.disableRuntimeRoleOverride = Boolean(opts?.disableRuntimeRoleOverride);
     this.timeoutMs = Math.max(50, opts?.timeoutMs ?? DEFAULT_CLAUDE_TIMEOUT_MS);
     this.maxClaudeCallsPerDay = Math.max(
       1,
       Math.floor(opts?.maxClaudeCallsPerDay ?? DEFAULT_MAX_CLAUDE_CALLS_PER_DAY)
     );
+    this.maxCodexCallsPerDay = Math.max(
+      1,
+      Math.floor(opts?.maxCodexCallsPerDay ?? DEFAULT_MAX_CLAUDE_CALLS_PER_DAY)
+    );
     this.skipQuotaTracking = Boolean(opts?.skipQuotaTracking);
+    this.skipUsageLedger = Boolean(opts?.skipUsageLedger);
     this.nowDateFn = opts?.nowDateFn ?? (() => new Date());
     this.runner = opts?.runner;
   }
@@ -535,6 +556,41 @@ export class ClaudeCliProvider implements StructuredLlmProvider {
     purpose?: string;
   }): Promise<T> {
     const purpose = params.purpose ?? "structured-call";
+    const isReviewerCall = this.role === "reviewer" || purpose === "independent-reviewer";
+
+    let effectiveModel = this.model;
+    let effectiveFallbackModel = this.fallbackModel;
+    if (isReviewerCall && !this.disableRuntimeRoleOverride) {
+      try {
+        const runtime = await readAgentRuntime(this.rootDir);
+        if (runtime.exists) {
+          const reviewerCfg = runtime.config.roles.reviewer;
+          if (reviewerCfg.provider === "CODEX") {
+            const codexProvider = new CodexCliProvider({
+              rootDir: this.rootDir,
+              brandRoot: this.brandRoot,
+              model: reviewerCfg.model,
+              timeoutMs: this.timeoutMs,
+              maxCodexCallsPerDay: this.maxCodexCallsPerDay,
+              skipQuotaTracking: this.skipQuotaTracking,
+              skipUsageLedger: this.skipUsageLedger,
+              nowDateFn: this.nowDateFn
+            });
+            return codexProvider.completeStructured(params);
+          }
+          effectiveModel =
+            reviewerCfg.model !== "inherit"
+              ? reviewerCfg.model
+              : runtime.config.roles.orchestrator.model;
+          if (reviewerCfg.fallbackModel) {
+            effectiveFallbackModel = reviewerCfg.fallbackModel;
+          }
+        }
+      } catch {
+        // Fallback to instance-configured model if runtime config is unreadable
+      }
+    }
+
     await this.checkAndConsumeDailyBudget(purpose);
 
     const rawSchema = zodToJsonSchema(params.outputSchema, {
@@ -553,8 +609,11 @@ export class ClaudeCliProvider implements StructuredLlmProvider {
       "--strict-mcp-config",
       "--no-session-persistence"
     ];
-    if (this.model.length > 0) {
-      args.push("--model", this.model);
+    if (effectiveModel.length > 0) {
+      args.push("--model", effectiveModel);
+    }
+    if (effectiveFallbackModel.length > 0) {
+      args.push("--fallback-model", effectiveFallbackModel);
     }
 
     const stdinPrompt = [
@@ -569,8 +628,35 @@ export class ClaudeCliProvider implements StructuredLlmProvider {
 
     const activeRunner = this.runner ?? defaultRunnerOverrideForTests ?? spawnClaudeCliRunner;
     const executable = this.resolution.executablePath;
+    const startedAtMs = Date.now();
 
     let execRes: ClaudeCliRunResult;
+    const recordClaudeLedger = async (
+      outcome: "OK" | "ERROR",
+      errorCode: string | null,
+      rawStdout = ""
+    ): Promise<void> => {
+      if (this.skipUsageLedger || purpose === "claude-selftest") return;
+      const usageParsed = parseClaudeJsonUsage(rawStdout);
+      await appendUsageLedgerEntry(this.rootDir, {
+        timestamp: this.nowDateFn().toISOString(),
+        runType: `structured-call:${purpose}`,
+        role: isReviewerCall ? "reviewer" : (this.role ?? "orchestrator"),
+        provider: "CLAUDE_CODE",
+        model: effectiveModel || "default",
+        inputTokens: usageParsed.inputTokens,
+        outputTokens: usageParsed.outputTokens,
+        cacheReadTokens: usageParsed.cacheReadTokens,
+        cacheCreationTokens: usageParsed.cacheCreationTokens,
+        totalCostUsd: usageParsed.totalCostUsd,
+        modelUsage: usageParsed.modelUsage,
+        durationMs: usageParsed.durationMs ?? Math.max(0, Date.now() - startedAtMs),
+        numTurns: usageParsed.numTurns,
+        outcome,
+        errorCode
+      }).catch(() => undefined);
+    };
+
     try {
       execRes = await activeRunner({
         command: executable,
@@ -583,11 +669,13 @@ export class ClaudeCliProvider implements StructuredLlmProvider {
       const errCode = (err as NodeJS.ErrnoException | undefined)?.code;
       const msg = err instanceof Error ? err.message : String(err);
       if (errCode === "ENOENT" || NOT_FOUND_DIAGNOSTIC_REGEX.test(msg)) {
+        await recordClaudeLedger("ERROR", "CLAUDE_CLI_NOT_FOUND");
         throw new ClaudeCliProviderError(
           "CLAUDE_CLI_NOT_FOUND",
           buildNotFoundVietnameseMessage(executable, msg)
         );
       }
+      await recordClaudeLedger("ERROR", "CLAUDE_CLI_EXEC_ERROR");
       throw new ClaudeCliProviderError(
         "CLAUDE_CLI_EXEC_ERROR",
         `Không thể khởi chạy tiến trình '${executable}': ${msg}`
@@ -595,6 +683,7 @@ export class ClaudeCliProvider implements StructuredLlmProvider {
     }
 
     if (execRes.timedOut) {
+      await recordClaudeLedger("ERROR", "CLAUDE_CLI_TIMEOUT", execRes.stdout);
       throw new ClaudeCliProviderError(
         "CLAUDE_CLI_TIMEOUT",
         `Lệnh '${executable}' quá hạn chờ ${this.timeoutMs}ms.`
@@ -621,12 +710,14 @@ export class ClaudeCliProvider implements StructuredLlmProvider {
 
     if (execRes.exitCode !== 0) {
       if (execRes.exitCode === 127 || NOT_FOUND_DIAGNOSTIC_REGEX.test(combinedDiagnostics)) {
+        await recordClaudeLedger("ERROR", "CLAUDE_CLI_NOT_FOUND", execRes.stdout);
         throw new ClaudeCliProviderError(
           "CLAUDE_CLI_NOT_FOUND",
           buildNotFoundVietnameseMessage(executable, combinedDiagnostics.slice(0, 200))
         );
       }
       if (NOT_LOGGED_IN_REGEX.test(combinedDiagnostics)) {
+        await recordClaudeLedger("ERROR", "CLAUDE_CLI_NOT_LOGGED_IN", execRes.stdout);
         throw new ClaudeCliProviderError(
           "CLAUDE_CLI_NOT_LOGGED_IN",
           buildNotLoggedInVietnameseMessage(
@@ -635,11 +726,13 @@ export class ClaudeCliProvider implements StructuredLlmProvider {
         );
       }
       if (QUOTA_EXHAUSTED_REGEX.test(combinedDiagnostics)) {
+        await recordClaudeLedger("ERROR", "CLAUDE_MAX_QUOTA_EXCEEDED", execRes.stdout);
         throw new ClaudeCliProviderError(
           "CLAUDE_MAX_QUOTA_EXCEEDED",
           `Tài khoản Claude hết lượt sử dụng hoặc chạm giới hạn tốc độ: ${combinedDiagnostics.slice(0, 300)}`
         );
       }
+      await recordClaudeLedger("ERROR", "CLAUDE_CLI_EXEC_ERROR", execRes.stdout);
       throw new ClaudeCliProviderError(
         "CLAUDE_CLI_EXEC_ERROR",
         `Tiến trình '${executable}' kết thúc với mã lỗi ${execRes.exitCode}: ${(earlyEnvelopeError || execRes.stderr || execRes.stdout || "unknown error").trim().slice(0, 300)}`
@@ -647,6 +740,7 @@ export class ClaudeCliProvider implements StructuredLlmProvider {
     }
 
     if (!execRes.stdout.trim()) {
+      await recordClaudeLedger("ERROR", "CLAUDE_INVALID_JSON_OUTPUT");
       throw new ClaudeCliProviderError(
         "CLAUDE_INVALID_JSON_OUTPUT",
         "Tiến trình Claude CLI trả về stdout rỗng."
@@ -658,17 +752,20 @@ export class ClaudeCliProvider implements StructuredLlmProvider {
       unwrapped = unwrapClaudeCliJsonOutput(execRes.stdout);
     } catch (err) {
       if (NOT_LOGGED_IN_REGEX.test(combinedDiagnostics)) {
+        await recordClaudeLedger("ERROR", "CLAUDE_CLI_NOT_LOGGED_IN", execRes.stdout);
         throw new ClaudeCliProviderError(
           "CLAUDE_CLI_NOT_LOGGED_IN",
           buildNotLoggedInVietnameseMessage(combinedDiagnostics.slice(0, 240))
         );
       }
       if (QUOTA_EXHAUSTED_REGEX.test(combinedDiagnostics)) {
+        await recordClaudeLedger("ERROR", "CLAUDE_MAX_QUOTA_EXCEEDED", execRes.stdout);
         throw new ClaudeCliProviderError(
           "CLAUDE_MAX_QUOTA_EXCEEDED",
           `Tài khoản Claude chạm giới hạn sử dụng: ${combinedDiagnostics.slice(0, 300)}`
         );
       }
+      await recordClaudeLedger("ERROR", "CLAUDE_INVALID_JSON_OUTPUT", execRes.stdout);
       throw new ClaudeCliProviderError(
         "CLAUDE_INVALID_JSON_OUTPUT",
         `Không phân tích được JSON từ Claude CLI: ${err instanceof Error ? err.message : String(err)}`
@@ -678,14 +775,17 @@ export class ClaudeCliProvider implements StructuredLlmProvider {
     if (unwrapped.isErrorEnvelope) {
       const errMsg = unwrapped.envelopeErrorMessage ?? "Claude CLI returned is_error=true";
       if (NOT_LOGGED_IN_REGEX.test(errMsg)) {
+        await recordClaudeLedger("ERROR", "CLAUDE_CLI_NOT_LOGGED_IN", execRes.stdout);
         throw new ClaudeCliProviderError(
           "CLAUDE_CLI_NOT_LOGGED_IN",
           buildNotLoggedInVietnameseMessage(errMsg)
         );
       }
       if (QUOTA_EXHAUSTED_REGEX.test(errMsg)) {
+        await recordClaudeLedger("ERROR", "CLAUDE_MAX_QUOTA_EXCEEDED", execRes.stdout);
         throw new ClaudeCliProviderError("CLAUDE_MAX_QUOTA_EXCEEDED", errMsg);
       }
+      await recordClaudeLedger("ERROR", "CLAUDE_CLI_EXEC_ERROR", execRes.stdout);
       throw new ClaudeCliProviderError("CLAUDE_CLI_EXEC_ERROR", errMsg);
     }
 
@@ -694,12 +794,14 @@ export class ClaudeCliProvider implements StructuredLlmProvider {
       const issues = parsed.error.issues
         .map((i) => `${i.path.join(".") || "<root>"}: ${i.message}`)
         .join("; ");
+      await recordClaudeLedger("ERROR", "CLAUDE_SCHEMA_VALIDATION_ERROR", execRes.stdout);
       throw new ClaudeCliProviderError(
         "CLAUDE_SCHEMA_VALIDATION_ERROR",
         `Đầu ra Claude CLI không khớp schema Zod (${issues}).`
       );
     }
 
+    await recordClaudeLedger("OK", null, execRes.stdout);
     return parsed.data;
   }
 }

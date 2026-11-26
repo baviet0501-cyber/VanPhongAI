@@ -102,6 +102,7 @@ import {
   resolveActiveBrandOrNull,
   updateBrandSsotFileSafely
 } from "./office-state.js";
+import { handleModelsApiRoute } from "./routes-models.js";
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_UI_DIR = path.resolve(MODULE_DIR, "..", "office-ui");
@@ -1577,6 +1578,10 @@ export async function startOfficeServer(
         })().catch(() => undefined);
 
         sendJson(res, 200, { status: "SIMULATION_STARTED", stepCount: steps.length });
+        return;
+      }
+
+      if (await handleModelsApiRoute(req, res, { rootDir, pathname, method, readJsonBody, sendJson })) {
         return;
       }
 

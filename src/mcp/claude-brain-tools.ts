@@ -49,6 +49,7 @@ import {
 } from "../autopilot/brand-autonomy.js";
 import { readAdsLedger } from "../bridges/meta-ads-writer.js";
 import { readClaudeDailyUsage } from "../llm/claude-cli-provider.js";
+import { summarizeUsageLast7Days } from "../llm/usage-ledger.js";
 import {
   addManualCompetitorTarget,
   checkCompetitorsDiscoveryDue,
@@ -1152,6 +1153,10 @@ export async function handleReportSummary(rootDir: string, rawArgs?: unknown) {
     todayYmd,
     globalCfg.maxClaudeCallsPerDay
   );
+  const usageLast7Days = await summarizeUsageLast7Days(rootDir, {
+    now,
+    drafts
+  });
 
   // 1. Drafts: published today / 7 days & drafts awaiting Owner decision
   const realDrafts = drafts.filter((d) => d.dataMode !== "DEMO");
@@ -1417,6 +1422,7 @@ export async function handleReportSummary(rootDir: string, rawArgs?: unknown) {
       maxClaudeCallsPerDay: globalCfg.maxClaudeCallsPerDay,
       remainingCallsToday: Math.max(0, globalCfg.maxClaudeCallsPerDay - claudeUsage.count)
     },
+    usageLast7Days,
     runtime: {
       llmProvider: globalCfg.llmProvider,
       lastGuardRunAt,
