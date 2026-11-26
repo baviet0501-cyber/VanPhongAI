@@ -36,6 +36,18 @@ import {
 } from "../onboarding/selftest.js";
 import { runVpDoctor } from "../onboarding/vp-doctor.js";
 import { notifyVpChayFailureIfTelegramConfigured } from "../autopilot/vp-chay-run-tracker.js";
+import {
+  applyAgentRuntimePreset,
+  readAgentRuntime,
+  renderClaudeLaunch,
+  updateRoleModel,
+  type AgentProviderKind
+} from "../agents/agent-runtime-config.js";
+import {
+  recordVpChayUsageRun,
+  summarizeUsageLast7Days
+} from "../llm/usage-ledger.js";
+import { compareReviewerModels } from "../llm/reviewer-compare.js";
 
 function openUrlInDefaultBrowser(url: string): void {
   if (process.platform === "win32") {
@@ -434,6 +446,113 @@ export async function runCli(argv: string[], rootDir = process.cwd()): Promise<v
       return;
     }
 
+    case "models": {
+      const sub = (rest[0] ?? "show").trim().toLowerCase();
+      if (sub === "show") {
+        const [runtimeState, usageLast7Days] = await Promise.all([
+          readAgentRuntime(rootDir),
+          summarizeUsageLast7Days(rootDir)
+        ]);
+        console.log(JSON.stringify({ ...runtimeState, usageLast7Days }, null, 2));
+        return;
+      }
+      if (sub === "set") {
+        const roleId = rest[1];
+        const spec = rest[2];
+        if (!roleId || !spec || !spec.includes(":")) {
+          throw new Error(
+            "Usage: npm run vp -- models set <role> <CLAUDE_CODE|CODEX>:<model> [--fallback <model|none>]"
+          );
+        }
+        const colonIdx = spec.indexOf(":");
+        const rawProv = spec.slice(0, colonIdx).trim().toUpperCase();
+        const model = spec.slice(colonIdx + 1).trim();
+        const provider: AgentProviderKind =
+          rawProv === "CODEX"
+            ? "CODEX"
+            : rawProv === "CLAUDE_CODE" || rawProv === "CLAUDE"
+              ? "CLAUDE_CODE"
+              : (rawProv as AgentProviderKind);
+        if (provider !== "CLAUDE_CODE" && provider !== "CODEX") {
+          throw new Error(`Provider '${rawProv}' không hợp lệ. Chỉ nhận CLAUDE_CODE hoặc CODEX.`);
+        }
+        const fbFlag = getFlag(rest, "--fallback");
+        const fallbackModel =
+          fbFlag === undefined ? undefined : fbFlag.toLowerCase() === "none" ? null : fbFlag;
+        const updated = await updateRoleModel(
+          rootDir,
+          roleId,
+          { provider, model, fallbackModel },
+          "OWNER_CLI"
+        );
+        console.log(JSON.stringify({ status: "OK", updatedBy: "OWNER_CLI", config: updated }, null, 2));
+        return;
+      }
+      if (sub === "preset") {
+        const preset = rest[1];
+        if (!preset) {
+          throw new Error("Usage: npm run vp -- models preset <tiet-kiem|can-bang|chat-luong>");
+        }
+        const updated = await applyAgentRuntimePreset(rootDir, preset, "OWNER_CLI");
+        console.log(
+          JSON.stringify({ status: "OK", preset, updatedBy: "OWNER_CLI", config: updated }, null, 2)
+        );
+        return;
+      }
+      if (sub === "compare") {
+        const role = getFlag(rest, "--role") ?? "reviewer";
+        const sampleCount = Number(getFlag(rest, "--mau") ?? "3");
+        const claudeModel = getFlag(rest, "--claude-model");
+        const codexModel = getFlag(rest, "--codex-model");
+        const report = await compareReviewerModels(rootDir, {
+          role,
+          sampleCount,
+          claudeModel,
+          codexModel
+        });
+        console.log(JSON.stringify(report, null, 2));
+        return;
+      }
+      throw new Error(
+        "Usage: npm run vp -- models [show | set <role> <provider>:<model> | preset <tiet-kiem|can-bang|chat-luong> | compare --role reviewer --mau <n>]"
+      );
+    }
+
+    case "agents": {
+      const sub = (rest[0] ?? "render").trim().toLowerCase();
+      if (sub === "render") {
+        const targetRoot = getFlag(rest, "--root") ? path.resolve(getFlag(rest, "--root")!) : rootDir;
+        const claudeCliPath = getFlag(rest, "--claude-cli-path");
+        const rendered = await renderClaudeLaunch(targetRoot, { claudeCliPath });
+        console.log(JSON.stringify(rendered, null, 2));
+        return;
+      }
+      throw new Error("Usage: npm run vp -- agents render [--root <dir>] [--claude-cli-path <exe>]");
+    }
+
+    case "usage": {
+      const sub = (rest[0] ?? "").trim().toLowerCase();
+      if (sub === "record-vp-chay") {
+        const targetRoot = getFlag(rest, "--root") ? path.resolve(getFlag(rest, "--root")!) : rootDir;
+        const exitCode = Number(getFlag(rest, "--exit-code") ?? "0");
+        const durationMs = Number(getFlag(rest, "--duration-ms") ?? "0");
+        const outputFile = getFlag(rest, "--output-file");
+        const model = getFlag(rest, "--model");
+        const rawStdout = outputFile
+          ? await fs.readFile(path.resolve(outputFile), "utf8").catch(() => "")
+          : "";
+        const ledgerPath = await recordVpChayUsageRun(targetRoot, {
+          rawStdout,
+          exitCode,
+          durationMs,
+          orchestratorModel: model
+        });
+        console.log(JSON.stringify({ status: "OK", ledgerPath }));
+        return;
+      }
+      throw new Error("Usage: npm run vp -- usage record-vp-chay --root <dir> --exit-code <n> --duration-ms <n> --output-file <path>");
+    }
+
     default:
       console.log(
         [
@@ -452,7 +571,9 @@ export async function runCli(argv: string[], rootDir = process.cwd()): Promise<v
           "  npm run vp -- guard [--once] [--interval-sec 120]",
           "  npm run vp -- setup [--telegram true|false] [--claude-cli-path <path>] [--9router-url http://localhost:20128/v1]",
           "  npm run vp -- autopilot [--daemon --interval-min 60] [--page-url https://...]",
-          "  npm run vp -- inbox [list | approve <id> | reject <id> | command \"<text>\"]"
+          "  npm run vp -- inbox [list | approve <id> | reject <id> | command \"<text>\"]",
+          "  npm run vp -- models [show | set <role> <provider>:<model> | preset <tiet-kiem|can-bang|chat-luong> | compare --role reviewer --mau <n>]",
+          "  npm run vp -- agents render [--root <dir>]"
         ].join("\n")
       );
   }
