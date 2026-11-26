@@ -4,9 +4,10 @@ Bộ mã nguồn trung tâm (**AI Office-in-a-Box**) đóng vai trò **Bộ Não
 
 ---
 
-## Mở Ngay Văn Phòng Kính AI 3D Trên Trình Duyệt (`1 Chạm`)
+## Mở Ngay Văn Phòng Kính AI 3D & Cài Đặt Cho Doanh Nghiệp (`1 Chạm`)
 
-Khi sử dụng repo trên máy, bạn không cần thao tác qua dòng lệnh — chỉ cần bấm đúp **`start-office.bat`** (trên Windows) hoặc chạy:
+- **Cài đặt lần đầu trên máy tính của doanh nghiệp (Tự kiểm tra/cài `Node.js >= 22`, tạo icon Desktop `Van Phong AI 3D` & mở Trình Định Hình Doanh Nghiệp 4 Bước sạch 100%):** Bấm đúp **[`install-client.bat`](./install-client.bat)** và xem trọn bộ **[Sổ Tay Cài Đặt Tận Nơi & Bàn Giao Vận Hành (`HUONG_DAN_CAI_DAT_VA_BAN_GIAO.md`)](./HUONG_DAN_CAI_DAT_VA_BAN_GIAO.md)**.
+- **Mở hàng ngày trên máy đã cài:** Chỉ cần bấm đúp **`Van Phong AI 3D`** ngoài Desktop (hoặc **`start-office.bat`**) hay chạy:
 
 ```powershell
 npm install

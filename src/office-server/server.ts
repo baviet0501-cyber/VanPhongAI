@@ -32,11 +32,27 @@ import {
   type AdAuditPlatform
 } from "../engines/ads-audit-evidence.js";
 import {
+  getMaskedConnectionsView,
+  probeAll1BrowserProfiles,
+  probeNineRouterModels,
+  readGlobalConnections,
+  saveTwoTierConnections
+} from "./connections-manager.js";
+import {
+  composeBrandDraftVia9Router,
+  publishWebDraftViaBrowser,
+  pullAndDiagnoseMetaAdsReadOnly,
+  type StagedMediaUpload
+} from "./live-web-composer.js";
+import {
   OfficeEventBus,
+  bootstrapDemoBrand,
   createDefaultStarterBatchForBrand,
-  ensureWorkspaceInitialized,
+  deleteBrandSafely,
   listBrandsSummary,
   readBrandFullSnapshot,
+  resetAllBrandsClean,
+  resolveActiveBrandOrNull,
   updateBrandSsotFileSafely
 } from "./office-state.js";
 
@@ -71,14 +87,17 @@ export interface RunningOfficeServer {
   close: () => Promise<void>;
 }
 
-async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+async function readJsonBody(
+  req: http.IncomingMessage,
+  maxBytes = 10 * 1024 * 1024
+): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     total += buf.length;
-    if (total > 10 * 1024 * 1024) {
-      throw new Error("Request body exceeds 10MB limit.");
+    if (total > maxBytes) {
+      throw new Error(`Request body exceeds ${Math.round(maxBytes / (1024 * 1024))}MB limit.`);
     }
     chunks.push(buf);
   }
@@ -151,7 +170,7 @@ export async function startOfficeServer(
   const threeDir = opts.threeDir ?? DEFAULT_THREE_DIR;
   const eventBus = new OfficeEventBus();
 
-  await ensureWorkspaceInitialized(rootDir);
+  await fs.mkdir(path.resolve(rootDir, "workspace", "brands"), { recursive: true });
 
   let daemonTimer: NodeJS.Timeout | null = null;
   let daemonIntervalMinutes = 60;
@@ -165,7 +184,7 @@ export async function startOfficeServer(
 
       // 1. Live Server-Sent Events Stream
       if (method === "GET" && pathname === "/api/events") {
-        const activeBrand = await getActiveBrand(rootDir);
+        const activeBrand = (await resolveActiveBrandOrNull(rootDir)) ?? "uninitialized";
         res.writeHead(200, {
           "Content-Type": "text/event-stream; charset=utf-8",
           "Cache-Control": "no-cache, no-transform",
@@ -197,20 +216,123 @@ export async function startOfficeServer(
         return;
       }
 
-      // 2. Full Office State Snapshot
+      // 1B. On-Site Pre-Flight System Health Doctor
+      if (method === "GET" && pathname === "/api/system/preflight") {
+        const nodeMajor = Number(process.versions.node.split(".")[0] ?? "0");
+        const globalCfg = await readGlobalConnections(rootDir);
+        const [nineRouterProbe, browserProbe] = await Promise.all([
+          probeNineRouterModels({
+            baseUrl: globalCfg.nineRouter.baseUrl,
+            apiKey: globalCfg.nineRouter.apiKey
+          }),
+          probeAll1BrowserProfiles({
+            endpointUrl: globalCfg.all1Browser.endpointUrl,
+            apiKey: globalCfg.all1Browser.apiKey
+          })
+        ]);
+
+        sendJson(res, 200, {
+          nodeVersion: process.version,
+          nodeOk: nodeMajor >= 22,
+          workspaceWritable: true,
+          nineRouter: {
+            baseUrl: globalCfg.nineRouter.baseUrl,
+            reachable: nineRouterProbe.reachable,
+            models: nineRouterProbe.models
+          },
+          all1Browser: {
+            endpointUrl: globalCfg.all1Browser.endpointUrl,
+            reachable: browserProbe.reachable,
+            liveChromeProfiles: browserProbe.profiles
+          }
+        });
+        return;
+      }
+
+      // 2. Full Office State Snapshot (Supports Clean First-Run Setup Mode!)
       if (method === "GET" && pathname === "/api/state") {
-        const activeBrand = await ensureWorkspaceInitialized(rootDir);
+        const activeBrand = await resolveActiveBrandOrNull(rootDir);
+        if (!activeBrand) {
+          sendJson(res, 200, {
+            needsFirstTimeSetup: true,
+            activeBrand: null,
+            autopilotDaemonRunning: daemonTimer !== null,
+            autopilotIntervalMinutes: daemonIntervalMinutes,
+            brands: [],
+            snapshot: null,
+            recentEvents: eventBus.getRecentEvents().slice(0, 15)
+          });
+          return;
+        }
+
         const [brands, snapshot] = await Promise.all([
           listBrandsSummary(rootDir),
           readBrandFullSnapshot(rootDir, activeBrand)
         ]);
         sendJson(res, 200, {
+          needsFirstTimeSetup: false,
           activeBrand,
           autopilotDaemonRunning: daemonTimer !== null,
           autopilotIntervalMinutes: daemonIntervalMinutes,
           brands,
           snapshot,
           recentEvents: eventBus.getRecentEvents().slice(0, 15)
+        });
+        return;
+      }
+
+      // 2B. Explicit Demo Brand Bootstrap & Brand Delete / Clean Reset
+      if (method === "POST" && pathname === "/api/demo/bootstrap") {
+        const demoSlug = await bootstrapDemoBrand(rootDir);
+        const [brands, snapshot] = await Promise.all([
+          listBrandsSummary(rootDir),
+          readBrandFullSnapshot(rootDir, demoSlug)
+        ]);
+        eventBus.emitEvent("brand_created", demoSlug, {
+          brandName: snapshot.brandContext.brandName
+        });
+        sendJson(res, 200, {
+          needsFirstTimeSetup: false,
+          activeBrand: demoSlug,
+          brands,
+          snapshot
+        });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/brands/delete") {
+        const body = await readJsonBody(req);
+        const slug = String(body.brandSlug ?? "").trim();
+        const delResult = await deleteBrandSafely(rootDir, slug);
+        if (delResult.needsFirstTimeSetup || !delResult.remainingActiveBrand) {
+          sendJson(res, 200, {
+            needsFirstTimeSetup: true,
+            activeBrand: null,
+            brands: [],
+            snapshot: null
+          });
+          return;
+        }
+        const [brands, snapshot] = await Promise.all([
+          listBrandsSummary(rootDir),
+          readBrandFullSnapshot(rootDir, delResult.remainingActiveBrand)
+        ]);
+        sendJson(res, 200, {
+          needsFirstTimeSetup: false,
+          activeBrand: delResult.remainingActiveBrand,
+          brands,
+          snapshot
+        });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/workspace/reset-clean") {
+        await resetAllBrandsClean(rootDir);
+        sendJson(res, 200, {
+          needsFirstTimeSetup: true,
+          activeBrand: null,
+          brands: [],
+          snapshot: null
         });
         return;
       }
@@ -233,20 +355,62 @@ export async function startOfficeServer(
         return;
       }
 
-      // 4. Web Brand Onboarding Step 1: Auto-Recon + Delta Quiz Preview
+      // 4. Web Brand Onboarding Step 1: Auto-Recon + Structured SKUs + Uploaded Files (Website Optional!)
       if (method === "POST" && pathname === "/api/brands/recon-preview") {
         const body = await readJsonBody(req);
         const slug = String(body.brandSlug ?? "").trim();
         const websiteUrl = body.websiteUrl ? String(body.websiteUrl).trim() : undefined;
+        const uspText = body.uspText ? String(body.uspText).trim() : "";
         const rawProductNotes = body.rawProductNotes ? String(body.rawProductNotes).trim() : "";
 
         const paths = await initBrandVault(rootDir, slug);
+
+        const structuredSkus = Array.isArray(body.structuredSkus)
+          ? (body.structuredSkus as Array<{ sku?: string; name?: string; priceVnd?: number }>)
+          : [];
+
+        const formattedLines: string[] = [];
+        if (uspText) {
+          formattedLines.push(`USP: ${uspText}`);
+        }
+        structuredSkus.forEach((item, idx) => {
+          const name = String(item.name ?? "").trim();
+          const price = Number(item.priceVnd ?? 0);
+          if (name && price > 0) {
+            const skuCode =
+              item.sku && String(item.sku).trim()
+                ? String(item.sku).trim()
+                : `SKU-${String(idx + 1).padStart(2, "0")}`;
+            formattedLines.push(`- SKU: ${skuCode} | Tên: ${name} | Giá bán: ${price} VND`);
+          }
+        });
         if (rawProductNotes) {
+          formattedLines.push(rawProductNotes);
+        }
+
+        if (formattedLines.length > 0) {
           await fs.writeFile(
             path.join(paths.inputDir, "00-web-onboarding-notes.md"),
-            rawProductNotes + "\n",
+            formattedLines.join("\n") + "\n",
             "utf8"
           );
+        }
+
+        const uploadedFiles = Array.isArray(body.uploadedFiles)
+          ? (body.uploadedFiles as Array<{ fileName?: string; content?: string }>)
+          : [];
+        for (const uf of uploadedFiles.slice(0, 10)) {
+          const safeName =
+            String(uf.fileName ?? "client-doc.txt").replace(/[^a-zA-Z0-9._-]/g, "_") ||
+            "client-doc.txt";
+          const ext = path.extname(safeName).toLowerCase();
+          const finalName = [".md", ".txt", ".csv", ".json"].includes(ext)
+            ? safeName
+            : `${safeName}.txt`;
+          const content = String(uf.content ?? "").trim();
+          if (content) {
+            await fs.writeFile(path.join(paths.inputDir, finalName), content + "\n", "utf8");
+          }
         }
 
         const audit = await runBrandAutoRecon(paths.brandRoot, { websiteUrl });
@@ -314,6 +478,16 @@ export async function startOfficeServer(
         await exportAll1ChatKnowledgeBase(paths.brandRoot);
         await createDefaultStarterBatchForBrand(paths.brandRoot, compiled.brandContext);
         await setActiveBrand(rootDir, slug);
+
+        if (body.browserProfileId || body.targetPageUrl) {
+          await saveTwoTierConnections(rootDir, slug, {
+            brand: {
+              browserProfileId: String(body.browserProfileId ?? ""),
+              browserProfileName: String(body.browserProfileName ?? ""),
+              targetPageUrl: String(body.targetPageUrl ?? "")
+            }
+          });
+        }
 
         const [brands, snapshot] = await Promise.all([
           listBrandsSummary(rootDir),
@@ -511,6 +685,122 @@ export async function startOfficeServer(
           conversionTrackingVerified: true
         });
         sendJson(res, 200, report);
+        return;
+      }
+
+      // 10E. 2-Tier Connections Manager (Global Machine + Isolated Per-Brand; works even before first brand!)
+      if (method === "GET" && pathname === "/api/connections") {
+        const activeBrand = await resolveActiveBrandOrNull(rootDir);
+        const view = await getMaskedConnectionsView(rootDir, activeBrand);
+        sendJson(res, 200, view);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/connections/save") {
+        const body = await readJsonBody(req);
+        const activeBrand = await resolveActiveBrandOrNull(rootDir);
+        const saved = await saveTwoTierConnections(rootDir, activeBrand, {
+          global: body.global as Record<string, unknown> | undefined,
+          brand: body.brand as Record<string, unknown> | undefined
+        });
+        const snapshot = activeBrand ? await readBrandFullSnapshot(rootDir, activeBrand) : null;
+        sendJson(res, 200, { connections: saved, snapshot });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/connections/probe-9router") {
+        const body = await readJsonBody(req);
+        const stored = await readGlobalConnections(rootDir);
+        const rawKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
+        const apiKey = !rawKey || rawKey.includes("••••") ? stored.nineRouter.apiKey : rawKey;
+        const baseUrl =
+          typeof body.baseUrl === "string" && body.baseUrl.trim()
+            ? body.baseUrl.trim()
+            : stored.nineRouter.baseUrl;
+        const result = await probeNineRouterModels({ baseUrl, apiKey });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/connections/probe-browser") {
+        const body = await readJsonBody(req);
+        const stored = await readGlobalConnections(rootDir);
+        const rawKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
+        const apiKey = !rawKey || rawKey.includes("••••") ? stored.all1Browser.apiKey : rawKey;
+        const endpointUrl =
+          typeof body.endpointUrl === "string" && body.endpointUrl.trim()
+            ? body.endpointUrl.trim()
+            : stored.all1Browser.endpointUrl;
+        const result = await probeAll1BrowserProfiles({ endpointUrl, apiKey });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      // 10F. Compose Real Post + 5-Hook Batch via 9Router & Optional Auto-Browser Publish
+      if (method === "POST" && pathname === "/api/cao/compose-live") {
+        const body = await readJsonBody(req);
+        const activeBrand = await getActiveBrand(rootDir);
+        const directive = String(body.directive ?? "").trim();
+        if (!directive) {
+          sendJson(res, 400, { error: "Vui lòng nhập yêu cầu/chủ đề cho CAO." });
+          return;
+        }
+        const result = await composeBrandDraftVia9Router(rootDir, activeBrand, {
+          directive,
+          autoPublishIfPassed: Boolean(body.autoPublishIfPassed)
+        });
+        eventBus.emitEvent("command_routed", activeBrand, {
+          commandText: `[9Router Live] ${directive}`,
+          cellId: result.draft.cellId,
+          status: result.draft.status
+        });
+        const snapshot = await readBrandFullSnapshot(rootDir, activeBrand);
+        sendJson(res, 200, { ...result, snapshot });
+        return;
+      }
+
+      // 10G. Execute 100% Browser-Native UI Post via All1 Browser (Supports <=150MB MP4 + Images)
+      if (method === "POST" && pathname === "/api/browser/publish-draft") {
+        const body = await readJsonBody(req, 220 * 1024 * 1024);
+        const activeBrand = await getActiveBrand(rootDir);
+        const mediaFiles = Array.isArray(body.mediaFiles)
+          ? (body.mediaFiles as StagedMediaUpload[])
+          : [];
+        const result = await publishWebDraftViaBrowser(rootDir, activeBrand, {
+          captionOverride: typeof body.captionOverride === "string" ? body.captionOverride : undefined,
+          firstCommentOverride:
+            typeof body.firstCommentOverride === "string" ? body.firstCommentOverride : undefined,
+          mediaFiles
+        });
+        eventBus.emitEvent("autopilot_cycle", activeBrand, {
+          phase: "BROWSER_NATIVE_PUBLISHED",
+          postUrl: result.publishResult.postUrl,
+          status: result.publishResult.status
+        });
+        const snapshot = await readBrandFullSnapshot(rootDir, activeBrand);
+        sendJson(res, 200, { ...result, snapshot });
+        return;
+      }
+
+      // 10H. Pull Read-Only Meta Ads Insights (Solely Reading Metrics for TCPL Doctor)
+      if (method === "POST" && pathname === "/api/ads/pull-readonly") {
+        const body = await readJsonBody(req);
+        const activeBrand = await getActiveBrand(rootDir);
+        const tcplOverride =
+          body.tcplOverride !== undefined && Number(body.tcplOverride) > 0
+            ? Number(body.tcplOverride)
+            : undefined;
+        const diag = await pullAndDiagnoseMetaAdsReadOnly(rootDir, activeBrand, {
+          datePreset: typeof body.datePreset === "string" ? body.datePreset : "last_14d",
+          tcplOverride
+        });
+        eventBus.emitEvent("ads_diagnosed", activeBrand, {
+          tcplUsed: diag.tcplUsed,
+          decisionCount: diag.decisions.length,
+          escalationsTriggered: diag.escalationsTriggered
+        });
+        const snapshot = await readBrandFullSnapshot(rootDir, activeBrand);
+        sendJson(res, 200, { ...diag, snapshot });
         return;
       }
 

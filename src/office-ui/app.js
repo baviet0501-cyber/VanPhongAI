@@ -250,7 +250,15 @@ async function apiFetch(url, options = {}) {
 }
 
 function renderAllFromState() {
-  if (!appState?.snapshot) return;
+  if (!appState?.snapshot || appState?.needsFirstTimeSetup) {
+    document.getElementById('brand-select').innerHTML =
+      `<option value="">-- Chưa cài đặt doanh nghiệp --</option>`;
+    document.getElementById('pack-badge').textContent = 'CHƯA CÀI ĐẶT';
+    document.getElementById('inbox-badge').textContent = '0';
+    document.getElementById('inbox-badge').classList.remove('has-pending');
+    openOnboardingWizard(1);
+    return;
+  }
   const { activeBrand, brands, snapshot } = appState;
   const ctx = snapshot.brandContext;
   const primaryHex = ctx.voiceAndVisuals?.hexColors?.primary || '#2563EB';
@@ -309,6 +317,42 @@ function renderAllFromState() {
         `;
       })
       .join('');
+  }
+
+  // Live Web Campaign Draft (9Router + 100% All1 Browser UI Publish)
+  const draftBox = document.getElementById('live-draft-box');
+  const draft = snapshot.latestWebDraft;
+  if (!draft) {
+    draftBox.classList.add('hidden');
+    draftBox.innerHTML = '';
+  } else {
+    draftBox.classList.remove('hidden');
+    const connBrand = snapshot.connectionsSummary?.brand;
+    const boundLabel = connBrand?.targetPageUrl
+      ? `${connBrand.browserProfileName || connBrand.browserProfileId} → ${connBrand.targetPageUrl}`
+      : 'Chưa gắn Profile Chrome & Link Fanpage (bấm 🔌 Kết Nối trên thanh đỉnh)';
+
+    draftBox.innerHTML = `
+      <div class="section-head" style="margin-bottom:6px">
+        <strong>Bản Nháp Thực Chiến [${escapeHtml(draft.cellId)}]</strong>
+        <span class="tag-pill ${draft.gatePassed ? 'tag-safe' : ''}">${escapeHtml(draft.status)} · ${draft.crossReviewScore}/10</span>
+      </div>
+      <div class="helper-note" style="margin-bottom:5px">Kênh thao tác trình duyệt: <strong>${escapeHtml(boundLabel)}</strong></div>
+      <label class="field-label">Nội dung bài đăng Fanpage</label>
+      <textarea id="draft-caption-edit" rows="3">${escapeHtml(draft.postCaption)}</textarea>
+      <label class="field-label" style="margin-top:5px">Bình luận đầu tiên (First-Comment gõ tự động)</label>
+      <input id="draft-comment-edit" type="text" class="full-input" value="${escapeHtml(draft.firstCommentFaq)}" />
+      <label class="field-label" style="margin-top:5px">Đính kèm Ảnh (<=10MB) hoặc Video Reels MP4 (<=150MB)</label>
+      <input id="draft-media-files" type="file" accept="image/*,video/mp4" multiple />
+      ${
+        draft.postUrl
+          ? `<div style="margin-top:6px">✅ <strong>Đã đăng trên cửa sổ trình duyệt:</strong> <a href="${escapeHtml(draft.postUrl)}" target="_blank">${escapeHtml(draft.postUrl)}</a></div>`
+          : ''
+      }
+      <button id="btn-publish-browser-now" class="btn btn-approve full-btn" style="margin-top:8px">
+        🚀 Mở Trình Duyệt Đăng Ngay (All1 Browser — Không Dùng API)
+      </button>
+    `;
   }
 
   // Routed Goal Plan
@@ -484,6 +528,7 @@ document.getElementById('btn-close-drawer').addEventListener('click', () => {
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     document.getElementById('onboard-modal').classList.add('hidden');
+    document.getElementById('connections-modal').classList.add('hidden');
     setDrawerOpen(false);
   }
 });
@@ -531,15 +576,88 @@ document.getElementById('escalations-list').addEventListener('click', async (e) 
   setBanner(`Đã ghi nhận quyết định ${decision} cho mục ${escalationId}.`);
 });
 
-// Send CAO Command
+// Compose Real AI Post + 5-Hook Batch via 9Router & Browser-Native Publish
+document.getElementById('btn-compose-live').addEventListener('click', async () => {
+  const inputEl = document.getElementById('cao-command-input');
+  const directive = inputEl.value.trim();
+  if (!directive) {
+    setBanner('Vui lòng nhập chủ đề hoặc mục tiêu bài viết cho CAO.');
+    return;
+  }
+  const autoPublishIfPassed = document.getElementById('chk-auto-browser-pub').checked;
+  setBanner('CAO đang gọi 9Router biên soạn bài đăng thật + 5-Hook & kiểm duyệt Nghị định 38...', 12000);
+  robotsCtrl.handoffDataBriefcase('cao', 'agent_03_content_matrix', `Soạn bài thật: ${directive.slice(0, 38)}`);
+  try {
+    const res = await apiFetch('/api/cao/compose-live', {
+      method: 'POST',
+      body: JSON.stringify({ directive, autoPublishIfPassed })
+    });
+    inputEl.value = '';
+    appState.snapshot = res.snapshot;
+    renderAllFromState();
+    if (res.autoPublishedResult?.status === 'PUBLISHED') {
+      robotsCtrl.handoffDataBriefcase('agent_03_content_matrix', 'agent_05_browser_publisher', 'Tự động mở All1 Browser đăng bài');
+      setBanner(`Đã soạn & mở trình duyệt đăng thành công: ${res.autoPublishedResult.postUrl || ''}`);
+    } else {
+      robotsCtrl.handoffDataBriefcase('agent_03_content_matrix', 'agent_04_workflow_packager', 'Xuất kèm 5-Hook sang Studio 9:16');
+      setBanner('Đã sinh xong Bản nháp thật + Lô 5-Hook! Kiểm tra bên dưới rồi bấm Mở Trình Duyệt Đăng Ngay.');
+    }
+  } catch (err) {
+    setBanner(`Lỗi gọi 9Router: ${err.message} (Kiểm tra mục 🔌 Kết Nối trên thanh đỉnh).`, 7000);
+  }
+});
+
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error(`Không đọc được file ${file.name}`));
+    reader.readAsDataURL(file);
+  });
+}
+
+document.getElementById('live-draft-box').addEventListener('click', async (e) => {
+  const btn = e.target.closest('#btn-publish-browser-now');
+  if (!btn) return;
+  const captionOverride = document.getElementById('draft-caption-edit')?.value || '';
+  const firstCommentOverride = document.getElementById('draft-comment-edit')?.value || '';
+  const filesInput = document.getElementById('draft-media-files');
+  const selectedFiles = Array.from(filesInput?.files || []);
+
+  setBanner('Đang điều khiển cửa sổ Chrome thật trên All1 Browser gõ bài & đăng trực tiếp...', 15000);
+  robotsCtrl.handoffDataBriefcase('agent_05_browser_publisher', 'cao', 'Đang thao tác đăng trực tiếp trên cửa sổ All1 Browser');
+
+  try {
+    const mediaFiles = await Promise.all(
+      selectedFiles.map(async (f) => ({
+        fileName: f.name,
+        dataBase64: await readFileAsBase64(f)
+      }))
+    );
+    const res = await apiFetch('/api/browser/publish-draft', {
+      method: 'POST',
+      body: JSON.stringify({ captionOverride, firstCommentOverride, mediaFiles })
+    });
+    appState.snapshot = res.snapshot;
+    renderAllFromState();
+    if (res.publishResult.status === 'HALTED_SECURITY_CHECKPOINT') {
+      setBanner(`Dừng an toàn: ${res.publishResult.haltReason}`, 8000);
+    } else {
+      setBanner(`Đã thao tác đăng thành công trên trình duyệt thật! Link: ${res.publishResult.postUrl || 'Hoàn tất'}`);
+    }
+  } catch (err) {
+    setBanner(`Lỗi mở trình duyệt All1 Browser: ${err.message}`, 7000);
+  }
+});
+
+// Send CAO Mechanical Goal Plan
 document.getElementById('btn-send-command').addEventListener('click', async () => {
   const inputEl = document.getElementById('cao-command-input');
   const text = inputEl.value.trim();
   if (!text) return;
-  const budgetVnd = Number(document.getElementById('cao-budget-input').value || 5000000);
   const res = await apiFetch('/api/inbox/command', {
     method: 'POST',
-    body: JSON.stringify({ text, budgetVnd })
+    body: JSON.stringify({ text, budgetVnd: 5_000_000 })
   });
   inputEl.value = '';
   appState.snapshot = res.snapshot;
@@ -637,6 +755,215 @@ document.getElementById('btn-audit-tiktok').addEventListener('click', async () =
   setBanner(`Hoàn tất kiểm toán bằng chứng ${report.platform}: độ phủ ${report.evidenceCoveragePct}% (${report.coverageGrade}).`);
 });
 
+document.getElementById('btn-pull-meta-api').addEventListener('click', async () => {
+  const tcplVal = Number(document.getElementById('ads-tcpl-override').value || 0);
+  try {
+    setBanner('Đang đọc bảng số liệu thống kê (Read-Only) từ tài khoản Meta Ads của Brand...');
+    const res = await apiFetch('/api/ads/pull-readonly', {
+      method: 'POST',
+      body: JSON.stringify({ tcplOverride: tcplVal > 0 ? tcplVal : undefined })
+    });
+    appState.snapshot = res.snapshot;
+    renderAllFromState();
+    robotsCtrl.handoffDataBriefcase('agent_06_ads_performance', 'cao', 'Báo cáo số liệu đọc từ tài khoản Meta Ads');
+    setBanner(`Đã đọc & khám xong ${res.decisions.length} mẫu quảng cáo từ tài khoản Ads!`);
+  } catch (err) {
+    setBanner(err.message, 6500);
+  }
+});
+
+// 2-Tier Live Connections Modal Handlers
+const connModal = document.getElementById('connections-modal');
+const connProbeStatus = document.getElementById('conn-probe-status');
+
+function syncTelegramFieldsVisibility() {
+  const tgOn = document.getElementById('conn-tg-enabled').checked;
+  document.getElementById('conn-tg-fields').classList.toggle('hidden', !tgOn);
+}
+document.getElementById('conn-tg-enabled').addEventListener('change', syncTelegramFieldsVisibility);
+
+document.getElementById('btn-open-connections').addEventListener('click', async () => {
+  await openConnectionsModal();
+});
+
+async function openConnectionsModal() {
+  const view = await apiFetch('/api/connections');
+  document.getElementById('conn-active-brand-slug').textContent =
+    view.activeBrand || '(Chưa tạo Brand — Chỉ lưu Tầng 1 Toàn Máy)';
+  document.getElementById('btn-delete-brand').disabled = !view.activeBrand;
+  document.getElementById('conn-9r-url').value = view.global.nineRouter.baseUrl;
+  document.getElementById('conn-9r-model').value = view.global.nineRouter.model;
+  document.getElementById('conn-9r-key').value = '';
+  document.getElementById('conn-9r-key').placeholder =
+    view.global.nineRouter.apiKeyMasked || '9router-local';
+  document.getElementById('conn-exec-mode').value = view.global.executionMode;
+
+  document.getElementById('conn-br-url').value = view.global.all1Browser.endpointUrl;
+  document.getElementById('conn-br-key').value = '';
+  document.getElementById('conn-br-key').placeholder =
+    view.global.all1Browser.apiKeyMasked || 'Nhập Bearer Key của All1 Browser';
+
+  document.getElementById('conn-tg-enabled').checked = Boolean(view.global.telegram.enabled);
+  document.getElementById('conn-tg-chat').value = view.global.telegram.ownerChatId || '';
+  document.getElementById('conn-tg-token').value = '';
+  document.getElementById('conn-tg-token').placeholder =
+    view.global.telegram.botTokenMasked || 'Bot Token';
+  syncTelegramFieldsVisibility();
+
+  const profSelect = document.getElementById('conn-brand-profile');
+  if (view.brand.browserProfileId) {
+    profSelect.innerHTML = `<option value="${escapeHtml(view.brand.browserProfileId)}" data-name="${escapeHtml(view.brand.browserProfileName)}" selected>${escapeHtml(view.brand.browserProfileName || view.brand.browserProfileId)}</option>`;
+  } else {
+    profSelect.innerHTML = `<option value="">-- Bấm 'Tải Profile Chrome Đang Mở' --</option>`;
+  }
+  document.getElementById('conn-brand-page').value = view.brand.targetPageUrl || '';
+  document.getElementById('conn-meta-acct').value = view.brand.metaAdsReadOnly.adAccountId || '';
+  document.getElementById('conn-meta-token').value = '';
+  document.getElementById('conn-meta-token').placeholder =
+    view.brand.metaAdsReadOnly.accessTokenMasked || 'Để trống nếu dùng file CSV';
+
+  connProbeStatus.textContent = '';
+  connModal.classList.remove('hidden');
+}
+
+document.getElementById('btn-close-connections').addEventListener('click', () => {
+  connModal.classList.add('hidden');
+});
+
+document.getElementById('btn-probe-9router').addEventListener('click', async () => {
+  connProbeStatus.textContent = 'Đang quét danh sách model sống từ 9Router...';
+  const res = await apiFetch('/api/connections/probe-9router', {
+    method: 'POST',
+    body: JSON.stringify({
+      baseUrl: document.getElementById('conn-9r-url').value,
+      apiKey: document.getElementById('conn-9r-key').value
+    })
+  });
+  if (!res.reachable) {
+    connProbeStatus.textContent = `❌ Không kết nối được 9Router: ${res.error || 'Kiểm tra cổng 20128'}`;
+    return;
+  }
+  const datalist = document.getElementById('nine-router-models-list');
+  datalist.innerHTML = res.models.map((m) => `<option value="${escapeHtml(m)}"></option>`).join('');
+  if (res.models[0] && !document.getElementById('conn-9r-model').value) {
+    document.getElementById('conn-9r-model').value = res.models[0];
+  }
+  connProbeStatus.textContent = `✅ Đã kết nối 9Router! Tìm thấy ${res.models.length} model (${res.models.slice(0, 5).join(', ')}).`;
+});
+
+document.getElementById('btn-probe-browser').addEventListener('click', async () => {
+  connProbeStatus.textContent = 'Đang dò danh sách Profile Chrome đang mở trên All1 Browser...';
+  const res = await apiFetch('/api/connections/probe-browser', {
+    method: 'POST',
+    body: JSON.stringify({
+      endpointUrl: document.getElementById('conn-br-url').value,
+      apiKey: document.getElementById('conn-br-key').value
+    })
+  });
+  if (!res.reachable) {
+    connProbeStatus.textContent = `❌ Chưa thấy All1 Browser mở cổng MCP: ${res.error || ''}`;
+    return;
+  }
+  const profSelect = document.getElementById('conn-brand-profile');
+  if (res.profiles.length === 0) {
+    connProbeStatus.textContent =
+      '⚠ Đã thông cổng All1 Browser nhưng chưa có Profile nhân Chrome nào đang mở (health = live). Hãy mở Profile Fanpage trên All1 Browser trước!';
+    return;
+  }
+  profSelect.innerHTML = res.profiles
+    .map(
+      (p) =>
+        `<option value="${escapeHtml(p.id)}" data-name="${escapeHtml(p.name)}">${escapeHtml(p.name)} (${escapeHtml(p.id)})</option>`
+    )
+    .join('');
+  connProbeStatus.textContent = `✅ Tìm thấy ${res.profiles.length} cửa sổ Chrome đang mở sẵn sàng thao tác!`;
+});
+
+document.getElementById('btn-save-connections').addEventListener('click', async () => {
+  const profSelect = document.getElementById('conn-brand-profile');
+  const selectedOpt = profSelect.options[profSelect.selectedIndex];
+  const browserProfileId = profSelect.value;
+  const browserProfileName =
+    selectedOpt?.dataset?.name || (browserProfileId ? selectedOpt.textContent : '');
+
+  const res = await apiFetch('/api/connections/save', {
+    method: 'POST',
+    body: JSON.stringify({
+      global: {
+        executionMode: document.getElementById('conn-exec-mode').value,
+        nineRouter: {
+          baseUrl: document.getElementById('conn-9r-url').value,
+          model: document.getElementById('conn-9r-model').value,
+          apiKey: document.getElementById('conn-9r-key').value
+        },
+        all1Browser: {
+          endpointUrl: document.getElementById('conn-br-url').value,
+          apiKey: document.getElementById('conn-br-key').value
+        },
+        telegram: {
+          enabled: document.getElementById('conn-tg-enabled').checked,
+          ownerChatId: document.getElementById('conn-tg-chat').value,
+          botToken: document.getElementById('conn-tg-token').value
+        }
+      },
+      brand: {
+        browserProfileId,
+        browserProfileName,
+        targetPageUrl: document.getElementById('conn-brand-page').value,
+        metaAdsReadOnly: {
+          adAccountId: document.getElementById('conn-meta-acct').value,
+          accessToken: document.getElementById('conn-meta-token').value
+        }
+      }
+    })
+  });
+  if (res.snapshot) {
+    appState.snapshot = res.snapshot;
+    renderAllFromState();
+  }
+  connModal.classList.add('hidden');
+  loadPreflightStatus().catch(() => undefined);
+  setBanner(
+    res.connections.activeBrand
+      ? `Đã lưu kết nối 2 tầng (Toàn máy + khóa riêng Fanpage cho ${res.connections.activeBrand})!`
+      : 'Đã lưu kết nối Tầng 1 Toàn Máy (9Router & All1 Browser)!'
+  );
+});
+
+document.getElementById('btn-delete-brand').addEventListener('click', async () => {
+  const slug = appState?.activeBrand;
+  if (!slug) return;
+  if (!window.confirm(`Xác nhận xóa toàn bộ thư mục Bộ Não của thương hiệu "${slug}" khỏi máy này?`)) {
+    return;
+  }
+  const res = await apiFetch('/api/brands/delete', {
+    method: 'POST',
+    body: JSON.stringify({ brandSlug: slug })
+  });
+  connModal.classList.add('hidden');
+  appState = { ...appState, ...res };
+  renderAllFromState();
+  setBanner(`Đã xóa thương hiệu "${slug}".`);
+});
+
+document.getElementById('btn-reset-workspace').addEventListener('click', async () => {
+  if (
+    !window.confirm(
+      'Xác nhận xóa sạch mọi Brand nháp/Demo trên máy để quay về Màn Hình Cài Đặt Lần Đầu cho doanh nghiệp mới?'
+    )
+  ) {
+    return;
+  }
+  const res = await apiFetch('/api/workspace/reset-clean', {
+    method: 'POST',
+    body: '{}'
+  });
+  connModal.classList.add('hidden');
+  appState = { ...appState, ...res };
+  renderAllFromState();
+  setBanner('Đã Reset sạch 100%! Sẵn sàng định hình doanh nghiệp mới từ Bước 1.');
+});
+
 // Quick Floor Controls & Sales Demo Simulation
 document.getElementById('btn-call-meeting').addEventListener('click', () => {
   robotsCtrl.callRoundtableMeeting(null, 'Họp giao ban toàn công ty tại Bàn Kính Tròn');
@@ -680,10 +1007,125 @@ document.getElementById('chk-daemon').addEventListener('change', async (e) => {
   setBanner(enabled ? 'Đã bật chế độ Trực Ngầm 24/7 (60 phút/chu kỳ).' : 'Đã tạm dừng chế độ Trực Ngầm 24/7.');
 });
 
-// 2-Step Web Brand Onboarding Modal
+// 4-Step Guided On-Site Client Setup & Brand Onboarding Wizard
 const modal = document.getElementById('onboard-modal');
-const step1 = document.getElementById('onboard-step-1');
-const step2 = document.getElementById('onboard-step-2');
+const wizardSteps = [
+  document.getElementById('onboard-step-1'),
+  document.getElementById('onboard-step-2'),
+  document.getElementById('onboard-step-3'),
+  document.getElementById('onboard-step-4')
+];
+const wizardPills = [
+  document.getElementById('wiz-pill-1'),
+  document.getElementById('wiz-pill-2'),
+  document.getElementById('wiz-pill-3'),
+  document.getElementById('wiz-pill-4')
+];
+
+function showWizardStep(stepNumber) {
+  wizardSteps.forEach((el, idx) => {
+    el.classList.toggle('hidden', idx + 1 !== stepNumber);
+  });
+  wizardPills.forEach((pill, idx) => {
+    pill.classList.toggle('active', idx + 1 === stepNumber);
+    pill.classList.toggle('done', idx + 1 < stepNumber);
+  });
+}
+
+function addSkuRow(nameVal = '', priceVal = '') {
+  const container = document.getElementById('ob-sku-rows');
+  const row = document.createElement('div');
+  row.className = 'sku-row';
+  row.innerHTML = `
+    <input type="text" class="full-input ob-sku-name" placeholder="Tên sản phẩm / gói dịch vụ (VD: Serum Phục Hồi B5)" value="${escapeHtml(nameVal)}" />
+    <input type="number" class="full-input ob-sku-price" placeholder="Giá bán VND (VD: 420000)" step="1000" value="${escapeHtml(priceVal)}" />
+    <button type="button" class="btn btn-ghost btn-xs btn-remove-sku" title="Xóa dòng">✕</button>
+  `;
+  row.querySelector('.btn-remove-sku').addEventListener('click', () => {
+    if (container.children.length > 1) {
+      row.remove();
+    } else {
+      row.querySelector('.ob-sku-name').value = '';
+      row.querySelector('.ob-sku-price').value = '';
+    }
+  });
+  container.appendChild(row);
+}
+
+function ensureInitialSkuRows() {
+  const container = document.getElementById('ob-sku-rows');
+  if (container.children.length === 0) {
+    addSkuRow('', '');
+    addSkuRow('', '');
+  }
+}
+
+async function loadPreflightStatus() {
+  const box = document.getElementById('ob-preflight-box');
+  box.innerHTML = `<div class="subtle-box">Đang dò sức khỏe máy, 9Router và các cửa sổ Chrome trên All1 Browser...</div>`;
+  try {
+    const pf = await apiFetch('/api/system/preflight');
+    const nrOk = pf.nineRouter.reachable;
+    const brOk = pf.all1Browser.reachable;
+    const liveCount = pf.all1Browser.liveChromeProfiles?.length || 0;
+
+    box.innerHTML = `
+      <div class="preflight-card ${pf.nodeOk ? 'ok' : 'warn'}">
+        <div>
+          <strong>1. Nền tảng máy chủ &amp; Kho dữ liệu cô lập</strong>
+          <div class="helper-note">Node.js <code>${escapeHtml(pf.nodeVersion)}</code> · Quyền ghi <code>workspace/brands/</code> sẵn sàng</div>
+        </div>
+        <span class="tag-pill tag-safe">Sẵn sàng</span>
+      </div>
+      <div class="preflight-card ${nrOk ? 'ok' : 'warn'}">
+        <div>
+          <strong>2. Bộ não ngôn ngữ 9Router (AI Gateway)</strong>
+          <div class="helper-note">${
+            nrOk
+              ? `Đã thông cổng <code>${escapeHtml(pf.nineRouter.baseUrl)}</code> (${pf.nineRouter.models.length} model sẵn sàng)`
+              : `Chưa thấy 9Router tại <code>${escapeHtml(pf.nineRouter.baseUrl)}</code> — Vẫn tạo Bộ Não SSOT bình thường, bật 9Router khi cần viết bài AI tự động.`
+          }</div>
+        </div>
+        <span class="tag-pill ${nrOk ? 'tag-safe' : ''}">${nrOk ? 'Đã kết nối' : 'Chưa bật'}</span>
+      </div>
+      <div class="preflight-card ${brOk && liveCount > 0 ? 'ok' : 'warn'}">
+        <div>
+          <strong>3. Trình duyệt All1 Browser (Đăng bài trực tiếp 0% API)</strong>
+          <div class="helper-note">${
+            brOk
+              ? `Đã thông MCP · Đang mở <strong>${liveCount}</strong> cửa sổ Chrome thật. (Nhờ chủ doanh nghiệp tự đăng nhập sẵn Facebook quản trị Fanpage trên Chrome).`
+              : `Chưa mở All1 Browser tại <code>${escapeHtml(pf.all1Browser.endpointUrl)}</code> — Có thể định hình Bộ Não trước, mở All1 Browser gắn Fanpage sau.`
+          }</div>
+        </div>
+        <span class="tag-pill ${brOk && liveCount > 0 ? 'tag-safe' : ''}">${brOk ? `${liveCount} Chrome mở` : 'Gắn sau'}</span>
+      </div>
+    `;
+
+    // Also populate Step 4 browser profile dropdown if live profiles exist
+    if (liveCount > 0) {
+      const sel = document.getElementById('ob-browser-profile');
+      sel.innerHTML =
+        `<option value="">-- Chọn cửa sổ Chrome của Fanpage --</option>` +
+        pf.all1Browser.liveChromeProfiles
+          .map(
+            (p) =>
+              `<option value="${escapeHtml(p.id)}" data-name="${escapeHtml(p.name)}">${escapeHtml(p.name)} (${escapeHtml(p.id)})</option>`
+          )
+          .join('');
+    }
+  } catch (err) {
+    box.innerHTML = `<div class="subtle-box">Không kiểm tra được trạng thái máy: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function openOnboardingWizard(startStep = 1) {
+  ensureInitialSkuRows();
+  showWizardStep(startStep);
+  modal.classList.remove('hidden');
+  if (startStep === 1) {
+    loadPreflightStatus().catch(() => undefined);
+  }
+}
 
 function slugifyVi(str) {
   return str
@@ -705,45 +1147,108 @@ document.getElementById('ob-brand-slug').addEventListener('input', (e) => {
   e.target.dataset.manual = e.target.value ? '1' : '';
 });
 
+document.getElementById('btn-add-sku-row').addEventListener('click', () => addSkuRow('', ''));
+document.getElementById('btn-refresh-preflight').addEventListener('click', () => loadPreflightStatus());
+document.getElementById('btn-wiz-open-conn').addEventListener('click', () => openConnectionsModal());
+
+document.getElementById('btn-demo-bootstrap').addEventListener('click', async () => {
+  setBanner('Đang khởi tạo Bản Demo Mẫu ALL1 Flagship Studio để trình diễn...');
+  const res = await apiFetch('/api/demo/bootstrap', { method: 'POST', body: '{}' });
+  modal.classList.add('hidden');
+  appState = { ...appState, ...res };
+  renderAllFromState();
+  flyCameraTo('overview');
+  setBanner('Đã mở Bản Demo Mẫu! Khi cài thật cho khách, vào 🔌 Kết Nối → ♻ Reset Sạch Máy.');
+});
+
 document.getElementById('btn-new-brand').addEventListener('click', () => {
-  step1.classList.remove('hidden');
-  step2.classList.add('hidden');
-  modal.classList.remove('hidden');
+  openOnboardingWizard(appState?.needsFirstTimeSetup ? 1 : 2);
 });
 
 document.getElementById('btn-close-modal').addEventListener('click', () => {
   modal.classList.add('hidden');
 });
 
-document.getElementById('btn-ob-back').addEventListener('click', () => {
-  step2.classList.add('hidden');
-  step1.classList.remove('hidden');
+document.getElementById('btn-ob-to-step2').addEventListener('click', () => showWizardStep(2));
+document.getElementById('btn-ob-back-1').addEventListener('click', () => showWizardStep(1));
+document.getElementById('btn-ob-back-2').addEventListener('click', () => showWizardStep(2));
+document.getElementById('btn-ob-to-step4').addEventListener('click', () => showWizardStep(4));
+document.getElementById('btn-ob-back-3').addEventListener('click', () => showWizardStep(3));
+
+document.getElementById('btn-ob-probe-profiles').addEventListener('click', async () => {
+  const statusEl = document.getElementById('ob-step4-status');
+  statusEl.textContent = 'Đang quét cửa sổ Chrome đang mở trên All1 Browser...';
+  const res = await apiFetch('/api/connections/probe-browser', { method: 'POST', body: '{}' });
+  if (!res.reachable) {
+    statusEl.textContent = `⚠ Chưa kết nối được All1 Browser (${res.error || 'kiểm tra 🔌 Kết Nối'}). Bạn vẫn có thể bấm Hoàn Tất trước rồi gắn Chrome sau.`;
+    return;
+  }
+  const sel = document.getElementById('ob-browser-profile');
+  if (res.profiles.length === 0) {
+    statusEl.textContent = '⚠ Chưa có cửa sổ Chrome nào đang mở (health = live) trên All1 Browser.';
+    return;
+  }
+  sel.innerHTML = res.profiles
+    .map(
+      (p) =>
+        `<option value="${escapeHtml(p.id)}" data-name="${escapeHtml(p.name)}">${escapeHtml(p.name)} (${escapeHtml(p.id)})</option>`
+    )
+    .join('');
+  statusEl.textContent = `✅ Đã tìm thấy ${res.profiles.length} cửa sổ Chrome thật sẵn sàng thao tác!`;
 });
 
 document.getElementById('btn-ob-recon').addEventListener('click', async () => {
   const brandName = document.getElementById('ob-brand-name').value.trim();
   const brandSlug = document.getElementById('ob-brand-slug').value.trim() || slugifyVi(brandName);
   const websiteUrl = document.getElementById('ob-website').value.trim();
+  const uspText = document.getElementById('ob-usp').value.trim();
   const rawProductNotes = document.getElementById('ob-raw-notes').value.trim();
 
-  if (!brandSlug) {
-    setBanner('Vui lòng nhập Tên Thương Hiệu và Mã slug hợp lệ.');
+  const structuredSkus = Array.from(document.querySelectorAll('#ob-sku-rows .sku-row'))
+    .map((row) => ({
+      name: row.querySelector('.ob-sku-name')?.value.trim() || '',
+      priceVnd: Number(row.querySelector('.ob-sku-price')?.value || 0)
+    }))
+    .filter((s) => s.name && s.priceVnd > 0);
+
+  if (!brandName || !brandSlug) {
+    setBanner('Vui lòng nhập Tên Thương Hiệu và Mã thư mục (slug) ở Bước 2.');
+    return;
+  }
+  if (!uspText && structuredSkus.length === 0 && !websiteUrl) {
+    setBanner('Vui lòng nhập ít nhất Điểm mạnh USP và 1 Sản phẩm kèm giá bán VND.');
     return;
   }
 
   try {
+    const fileInput = document.getElementById('ob-upload-files');
+    const files = Array.from(fileInput?.files || []);
+    const uploadedFiles = await Promise.all(
+      files.slice(0, 10).map(async (f) => ({
+        fileName: f.name,
+        content: await f.text()
+      }))
+    );
+
+    setBanner('CAO đang phân tích sản phẩm, pháp lý ngành & chọn Gói Phễu 5 Ngành...');
     const res = await apiFetch('/api/brands/recon-preview', {
       method: 'POST',
-      body: JSON.stringify({ brandSlug, websiteUrl: websiteUrl || undefined, rawProductNotes })
+      body: JSON.stringify({
+        brandSlug,
+        websiteUrl: websiteUrl || undefined,
+        uspText,
+        structuredSkus,
+        uploadedFiles,
+        rawProductNotes
+      })
     });
     document.getElementById('ob-brand-slug').value = brandSlug;
     document.getElementById('ob-recon-result').innerHTML = `
-      <strong>Kết quả CAO Auto-Recon cho <code>${escapeHtml(brandSlug)}</code>:</strong><br/>
-      • Gói Phễu 5 Ngành đề xuất: <strong>${escapeHtml(res.funnelBlueprint.industryPack)}</strong> (${escapeHtml(res.funnelBlueprint.persuasionFrameworks.join(' + '))})<br/>
-      • Số SKU quét được: <strong>${res.audit.scannedSkus.length}</strong> · Mức pháp lý: <code>${escapeHtml(res.audit.complianceLevel)}</code>
+      <strong>Kết quả CAO Định Hình cho <code>${escapeHtml(brandName)}</code> (<code>${escapeHtml(brandSlug)}</code>):</strong><br/>
+      • Gói Phễu 5 Ngành tự động khớp: <strong>${escapeHtml(res.funnelBlueprint.industryPack)}</strong> (${escapeHtml(res.funnelBlueprint.persuasionFrameworks.join(' + '))})<br/>
+      • Số sản phẩm/SKU đã nạp: <strong>${res.audit.scannedSkus.length}</strong> · Chế độ kiểm duyệt pháp lý: <code>${escapeHtml(res.audit.complianceLevel)}</code>
     `;
-    step1.classList.add('hidden');
-    step2.classList.remove('hidden');
+    showWizardStep(3);
   } catch (err) {
     setBanner(`Lỗi quét thông tin: ${err.message}`);
   }
@@ -754,6 +1259,7 @@ document.getElementById('btn-ob-compile').addEventListener('click', async () => 
   const brandSlug = document.getElementById('ob-brand-slug').value.trim();
   const primaryHex = document.getElementById('ob-primary-hex').value;
   const websiteUrl = document.getElementById('ob-website').value.trim();
+  const uspOverride = document.getElementById('ob-usp').value.trim();
   const cogsRatio = Number(document.getElementById('ob-cogs').value || 0.3);
   const codReturnRate = Number(document.getElementById('ob-cod-return').value || 0.08);
   const replenishmentCycleDays = Number(document.getElementById('ob-replenish').value || 30);
@@ -764,30 +1270,43 @@ document.getElementById('btn-ob-compile').addEventListener('click', async () => 
     .map((s) => s.trim())
     .filter(Boolean);
 
+  const profSelect = document.getElementById('ob-browser-profile');
+  const selectedOpt = profSelect.options[profSelect.selectedIndex];
+  const browserProfileId = profSelect.value || '';
+  const browserProfileName =
+    selectedOpt?.dataset?.name || (browserProfileId ? selectedOpt.textContent : '');
+  const targetPageUrl = document.getElementById('ob-target-page').value.trim();
+
   try {
+    setBanner('Đang biên dịch 5 file SSOT, Phễu Hình Nơ ALL1 Chat & nhuộm màu Văn Phòng 3D...');
     const res = await apiFetch('/api/brands/compile', {
       method: 'POST',
       body: JSON.stringify({
         brandSlug,
         brandNameOverride: brandNameOverride || undefined,
+        uspOverride: uspOverride || undefined,
         primaryHex,
         websiteUrl: websiteUrl || undefined,
         cogsRatio,
         codReturnRate,
         replenishmentCycleDays,
         teamReviewerMode,
-        bannedWords
+        bannedWords,
+        browserProfileId: browserProfileId || undefined,
+        browserProfileName: browserProfileName || undefined,
+        targetPageUrl: targetPageUrl || undefined
       })
     });
     modal.classList.add('hidden');
+    appState.needsFirstTimeSetup = false;
     appState.activeBrand = res.activeBrand;
     appState.brands = res.brands;
     appState.snapshot = res.snapshot;
     renderAllFromState();
     flyCameraTo('overview');
-    robotsCtrl.callRoundtableMeeting(null, `Ra mắt Bộ Não mới: ${res.snapshot.brandContext.brandName}`);
+    robotsCtrl.callRoundtableMeeting(null, `Khai trương Bộ Não: ${res.snapshot.brandContext.brandName}`);
     setTimeout(() => robotsCtrl.returnAllToDesks(), 3500);
-    setBanner(`Đã khởi tạo thành công Bộ Não "${res.snapshot.brandContext.brandName}" và nhuộm màu toàn văn phòng!`);
+    setBanner(`Khai trương thành công Bộ Não "${res.snapshot.brandContext.brandName}"! Mở ⚙ Điều Hành để ra lệnh đầu tiên.`);
   } catch (err) {
     setBanner(`Lỗi biên dịch Brand: ${err.message}`);
   }
@@ -865,9 +1384,16 @@ window.addEventListener('resize', () => {
 
 refreshFullState()
   .then(() => {
-    setBanner(
-      `Văn Phòng Kính AI 3D sẵn sàng — Đang mở thương hiệu "${appState.snapshot.brandContext.brandName}".`
-    );
+    if (appState?.snapshot) {
+      setBanner(
+        `Văn Phòng Kính AI 3D sẵn sàng — Đang mở thương hiệu "${appState.snapshot.brandContext.brandName}".`
+      );
+    } else {
+      setBanner(
+        'Chế độ Cài Đặt Máy Mới Sạch 100% — Thực hiện 4 bước định hình doanh nghiệp trên màn hình!',
+        8000
+      );
+    }
     connectLiveEvents();
   })
   .catch((err) => {

@@ -31,6 +31,8 @@ import {
   type BrandManifest
 } from "../schemas/brand-context.schema.js";
 import type { StoryboardBatch } from "../schemas/workflow-and-chat.schema.js";
+import { readLatestWebDraft, type WebCampaignDraft } from "./live-web-composer.js";
+import { getMaskedConnectionsView, type MaskedConnectionsView } from "./connections-manager.js";
 
 export interface OfficeLiveEvent {
   type:
@@ -116,6 +118,8 @@ export interface BrandOfficeSnapshot {
     replenishmentCycleDays: number | null;
   } | null;
   winningPriors: Record<string, unknown> | null;
+  latestWebDraft: WebCampaignDraft | null;
+  connectionsSummary: MaskedConnectionsView;
 }
 
 export async function createDefaultStarterBatchForBrand(
@@ -189,10 +193,9 @@ export async function createDefaultStarterBatchForBrand(
   });
 }
 
-export async function ensureWorkspaceInitialized(rootDir: string): Promise<string> {
+export async function listCompiledBrandSlugs(rootDir: string): Promise<string[]> {
   const brandsDir = path.resolve(rootDir, "workspace", "brands");
   await fs.mkdir(brandsDir, { recursive: true });
-
   const entries = await fs.readdir(brandsDir, { withFileTypes: true });
   const validSlugs: string[] = [];
 
@@ -203,72 +206,20 @@ export async function ensureWorkspaceInitialized(rootDir: string): Promise<strin
       await fs.access(path.join(brandsDir, entry.name, "dist", "brand_context.json"));
       validSlugs.push(entry.name);
     } catch {
-      // Skip incomplete folders
+      // Skip uncompiled folders
     }
   }
+  return validSlugs.sort();
+}
 
+/**
+ * Clean First-Run Resolution:
+ * Returns null if no compiled brand exists yet on the client machine (triggers Guided Setup Wizard without demo clutter).
+ */
+export async function resolveActiveBrandOrNull(rootDir: string): Promise<string | null> {
+  const validSlugs = await listCompiledBrandSlugs(rootDir);
   if (validSlugs.length === 0) {
-    const demoSlug = "all1-flagship-demo";
-    const paths = await initBrandVault(rootDir, demoSlug);
-
-    await fs.writeFile(
-      path.join(paths.inputDir, "00-flagship-product-brief.md"),
-      [
-        "# ALL1 Studio Pro — Giải Pháp Vận Hành Đa Kênh Chuẩn Hóa",
-        "- Màu thương hiệu: #2563EB",
-        "- USP: Đồng bộ kịch bản nội dung, trình duyệt đăng bài chính chủ và chăm sóc khách hàng khép kín.",
-        "- SKU: ALL1-STARTER | Tên: Gói Khởi Động ALL1 Studio | Giá bán: 1.490.000 VND",
-        "- SKU: ALL1-GROWTH | Tên: Gói Tăng Trưởng Đa Kênh | Giá bán: 3.490.000 VND",
-        "- Bằng chứng: Rút ngắn thời gian phối hợp thủ công giữa đội nội dung, quảng cáo và trực tin nhắn."
-      ].join("\n"),
-      "utf8"
-    );
-
-    const audit = await runBrandAutoRecon(paths.brandRoot, {});
-    const compiled = await compileBrandBrain(paths.brandRoot, audit, {
-      brandSlug: demoSlug,
-      brandNameOverride: "ALL1 Flagship Studio",
-      primaryConversionChannels: ["ALL1_CHAT", "WEB_CHECKOUT"],
-      cogsRatio: 0.28,
-      codReturnRate: 0.05,
-      replenishmentCycleDays: 30,
-      teamReviewerMode: "FULL_TEAM"
-    });
-
-    await exportAll1ChatKnowledgeBase(paths.brandRoot);
-    await createDefaultStarterBatchForBrand(paths.brandRoot, compiled.brandContext);
-
-    const sampleCsv = [
-      "Tên quảng cáo,Số tiền đã chi tiêu (VND),Lượt hiển thị,Nhấp liên kết ra bên ngoài,Phát video trong tối thiểu 3 giây,Kết quả,Tần suất,Số ngày chạy",
-      "Video MA-H1-A Góc Đau Thực Tế,1200000,32000,720,12800,8,1.35,7",
-      "Video MA-H2-B Cảnh Báo Chi Phí,850000,21000,390,7400,4,1.60,7",
-      "Video MA-H4-C Thử Nghiệm Chậm,1650000,14000,85,2100,1,2.85,8"
-    ].join("\n");
-
-    await diagnoseBrandMetaAdsFromCsv(paths.brandRoot, sampleCsv, {
-      tcplOverride: 250_000
-    });
-
-    const draft = buildPausedCampaignDraftPayload({
-      campaignName: "Scale Winner MA-H1-A",
-      dailyBudgetVnd: 500_000,
-      existingPostId: "1220987654321_998877"
-    });
-    await fs.writeFile(
-      path.join(paths.pendingApprovalsDir, "draft-ma-h1-a.json"),
-      JSON.stringify(draft, null, 2),
-      "utf8"
-    );
-
-    await enqueueOwnerEscalation(paths.brandRoot, {
-      type: "LIVE_AD_BUDGET_OR_LOSS_BREACH",
-      title: "Mẫu [MA-H4-C] vượt trần 1.5x TCPL (1.650.000đ / 1 kết quả) — Chờ lệnh ngắt",
-      summary:
-        "Agent 06 (Bác Sĩ Meta Ads) phát hiện mẫu MA-H4-C có CTR ra ngoài thấp (0.61%) và CPL gấp 6.6 lần trần TCPL. Đồng thời đã chuẩn bị sẵn bản nháp Scale cho mẫu thắng MA-H1-A ở trạng thái PAUSED."
-    });
-
-    await setActiveBrand(rootDir, demoSlug);
-    return demoSlug;
+    return null;
   }
 
   try {
@@ -280,9 +231,104 @@ export async function ensureWorkspaceInitialized(rootDir: string): Promise<strin
     // Fallback to first valid brand below
   }
 
-  const fallback = validSlugs.sort()[0]!;
+  const fallback = validSlugs[0]!;
   await setActiveBrand(rootDir, fallback);
   return fallback;
+}
+
+/**
+ * Explicit Sales Demo Bootstrap: Only invoked when the user clicks "Mở Bản Demo Mẫu".
+ */
+export async function bootstrapDemoBrand(rootDir: string): Promise<string> {
+  const demoSlug = "all1-flagship-demo";
+  const paths = await initBrandVault(rootDir, demoSlug);
+
+  await fs.writeFile(
+    path.join(paths.inputDir, "00-flagship-product-brief.md"),
+    [
+      "# ALL1 Studio Pro — Giải Pháp Vận Hành Đa Kênh Chuẩn Hóa",
+      "- Màu thương hiệu: #2563EB",
+      "- USP: Đồng bộ kịch bản nội dung, trình duyệt đăng bài chính chủ và chăm sóc khách hàng khép kín.",
+      "- SKU: ALL1-STARTER | Tên: Gói Khởi Động ALL1 Studio | Giá bán: 1.490.000 VND",
+      "- SKU: ALL1-GROWTH | Tên: Gói Tăng Trưởng Đa Kênh | Giá bán: 3.490.000 VND",
+      "- Bằng chứng: Rút ngắn thời gian phối hợp thủ công giữa đội nội dung, quảng cáo và trực tin nhắn."
+    ].join("\n"),
+    "utf8"
+  );
+
+  const audit = await runBrandAutoRecon(paths.brandRoot, {});
+  const compiled = await compileBrandBrain(paths.brandRoot, audit, {
+    brandSlug: demoSlug,
+    brandNameOverride: "ALL1 Flagship Studio",
+    primaryConversionChannels: ["ALL1_CHAT", "WEB_CHECKOUT"],
+    cogsRatio: 0.28,
+    codReturnRate: 0.05,
+    replenishmentCycleDays: 30,
+    teamReviewerMode: "FULL_TEAM"
+  });
+
+  await exportAll1ChatKnowledgeBase(paths.brandRoot);
+  await createDefaultStarterBatchForBrand(paths.brandRoot, compiled.brandContext);
+
+  const sampleCsv = [
+    "Tên quảng cáo,Số tiền đã chi tiêu (VND),Lượt hiển thị,Nhấp liên kết ra bên ngoài,Phát video trong tối thiểu 3 giây,Kết quả,Tần suất,Số ngày chạy",
+    "Video MA-H1-A Góc Đau Thực Tế,1200000,32000,720,12800,8,1.35,7",
+    "Video MA-H2-B Cảnh Báo Chi Phí,850000,21000,390,7400,4,1.60,7",
+    "Video MA-H4-C Thử Nghiệm Chậm,1650000,14000,85,2100,1,2.85,8"
+  ].join("\n");
+
+  await diagnoseBrandMetaAdsFromCsv(paths.brandRoot, sampleCsv, {
+    tcplOverride: 250_000
+  });
+
+  const draft = buildPausedCampaignDraftPayload({
+    campaignName: "Scale Winner MA-H1-A",
+    dailyBudgetVnd: 500_000,
+    existingPostId: "1220987654321_998877"
+  });
+  await fs.writeFile(
+    path.join(paths.pendingApprovalsDir, "draft-ma-h1-a.json"),
+    JSON.stringify(draft, null, 2),
+    "utf8"
+  );
+
+  await enqueueOwnerEscalation(paths.brandRoot, {
+    type: "LIVE_AD_BUDGET_OR_LOSS_BREACH",
+    title: "Mẫu [MA-H4-C] vượt trần 1.5x TCPL (1.650.000đ / 1 kết quả) — Chờ lệnh ngắt",
+    summary:
+      "Agent 06 (Bác Sĩ Meta Ads) phát hiện mẫu MA-H4-C có CTR ra ngoài thấp (0.61%) và CPL gấp 6.6 lần trần TCPL. Đồng thời đã chuẩn bị sẵn bản nháp Scale cho mẫu thắng MA-H1-A ở trạng thái PAUSED."
+  });
+
+  await setActiveBrand(rootDir, demoSlug);
+  return demoSlug;
+}
+
+export async function deleteBrandSafely(
+  rootDir: string,
+  brandSlug: string
+): Promise<{ remainingActiveBrand: string | null; needsFirstTimeSetup: boolean }> {
+  const paths = getBrandPaths(rootDir, brandSlug);
+  await fs.rm(paths.brandRoot, { recursive: true, force: true });
+
+  const remaining = await listCompiledBrandSlugs(rootDir);
+  const activeFile = path.resolve(rootDir, "workspace", "brands", "active.json");
+  if (remaining.length === 0) {
+    await fs.rm(activeFile, { force: true });
+    return { remainingActiveBrand: null, needsFirstTimeSetup: true };
+  }
+
+  await setActiveBrand(rootDir, remaining[0]!);
+  return { remainingActiveBrand: remaining[0]!, needsFirstTimeSetup: false };
+}
+
+export async function resetAllBrandsClean(rootDir: string): Promise<void> {
+  const brandsDir = path.resolve(rootDir, "workspace", "brands");
+  await fs.mkdir(brandsDir, { recursive: true });
+  const entries = await fs.readdir(brandsDir, { withFileTypes: true });
+  for (const e of entries) {
+    if (e.name === ".gitkeep") continue;
+    await fs.rm(path.join(brandsDir, e.name), { recursive: true, force: true });
+  }
 }
 
 export async function listBrandsSummary(rootDir: string): Promise<BrandSummaryItem[]> {
@@ -447,6 +493,11 @@ export async function readBrandFullSnapshot(
     winningPriors = null;
   }
 
+  const [latestWebDraft, connectionsSummary] = await Promise.all([
+    readLatestWebDraft(paths.brandRoot),
+    getMaskedConnectionsView(rootDir, brandSlug)
+  ]);
+
   return {
     brandContext,
     manifest,
@@ -460,7 +511,9 @@ export async function readBrandFullSnapshot(
     pausedDrafts,
     routedGoalPlan,
     chatKbSummary,
-    winningPriors
+    winningPriors,
+    latestWebDraft,
+    connectionsSummary
   };
 }
 

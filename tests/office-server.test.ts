@@ -20,12 +20,50 @@ describe("Phase 4 — Office HTTP + SSE Web Command Center Server", () => {
     await fs.rm(tmpRoot, { recursive: true, force: true });
   });
 
-  it("bootstraps all1-flagship-demo on an empty workspace and serves Three.js vendor safely", async () => {
+  it("starts in Clean First-Run Setup Mode on an empty client PC, supports Demo Bootstrap, Pre-Flight check, and Clean Reset", async () => {
     server = await startOfficeServer({ rootDir: tmpRoot, port: 0 });
+
+    // 1. Fresh client PC starts clean (zero fake demo brand clutter!)
+    const emptyStateRes = await fetch(`${server.baseUrl}/api/state`);
+    expect(emptyStateRes.status).toBe(200);
+    const emptyState = (await emptyStateRes.json()) as {
+      needsFirstTimeSetup: boolean;
+      activeBrand: string | null;
+      brands: unknown[];
+      snapshot: unknown;
+    };
+    expect(emptyState.needsFirstTimeSetup).toBe(true);
+    expect(emptyState.activeBrand).toBeNull();
+    expect(emptyState.brands).toHaveLength(0);
+    expect(emptyState.snapshot).toBeNull();
+
+    // 2. Pre-Flight System Health Doctor & Global Connections work even when activeBrand is null
+    const preflightRes = await fetch(`${server.baseUrl}/api/system/preflight`);
+    expect(preflightRes.status).toBe(200);
+    const preflight = (await preflightRes.json()) as {
+      nodeOk: boolean;
+      workspaceWritable: boolean;
+    };
+    expect(preflight.nodeOk).toBe(true);
+    expect(preflight.workspaceWritable).toBe(true);
+
+    const connEmptyRes = await fetch(`${server.baseUrl}/api/connections`);
+    expect(connEmptyRes.status).toBe(200);
+    const connEmpty = (await connEmptyRes.json()) as { activeBrand: string };
+    expect(connEmpty.activeBrand).toBe("");
+
+    // 3. Explicit Demo Bootstrap button loads all1-flagship-demo when desired
+    const demoBootRes = await fetch(`${server.baseUrl}/api/demo/bootstrap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}"
+    });
+    expect(demoBootRes.status).toBe(200);
 
     const stateRes = await fetch(`${server.baseUrl}/api/state`);
     expect(stateRes.status).toBe(200);
     const state = (await stateRes.json()) as {
+      needsFirstTimeSetup: boolean;
       activeBrand: string;
       brands: Array<{ brandSlug: string; brandName: string; primaryHex: string }>;
       snapshot: {
@@ -40,6 +78,7 @@ describe("Phase 4 — Office HTTP + SSE Web Command Center Server", () => {
       };
     };
 
+    expect(state.needsFirstTimeSetup).toBe(false);
     expect(state.activeBrand).toBe("all1-flagship-demo");
     expect(state.brands.length).toBe(1);
     expect(state.snapshot.ssotFiles.length).toBe(5);
@@ -77,18 +116,45 @@ describe("Phase 4 — Office HTTP + SSE Web Command Center Server", () => {
     // Path traversal blocked
     const evilRes = await fetch(`${server.baseUrl}/vendor/three/..%2F..%2Fpackage.json`);
     expect(evilRes.status).toBeGreaterThanOrEqual(400);
+
+    // 4. Delete Brand / Reset Clean returns PC back to Clean First-Run Setup Mode
+    const badDel = await fetch(`${server.baseUrl}/api/brands/delete`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ brandSlug: "../evil" })
+    });
+    expect(badDel.status).toBe(400);
+
+    const delRes = await fetch(`${server.baseUrl}/api/brands/delete`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ brandSlug: "all1-flagship-demo" })
+    });
+    expect(delRes.status).toBe(200);
+    const delJson = (await delRes.json()) as { needsFirstTimeSetup: boolean };
+    expect(delJson.needsFirstTimeSetup).toBe(true);
   });
 
-  it("onboards a new brand in 2 steps via Web API, switches brands, and enforces BrandIsolationError", async () => {
+  it("onboards a new brand in 2 steps via Web API (without website, using structuredSkus + uploadedFiles), switches brands, and enforces BrandIsolationError", async () => {
     server = await startOfficeServer({ rootDir: tmpRoot, port: 0 });
+    await fetch(`${server.baseUrl}/api/demo/bootstrap`, { method: "POST", body: "{}" });
 
     const reconRes = await fetch(`${server.baseUrl}/api/brands/recon-preview`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         brandSlug: "serum-aha-lab",
-        rawProductNotes:
-          "# Serum AHA Phục Hồi\n- SKU: SERUM-30ML | Giá bán: 420.000 VND\nMỹ phẩm chăm sóc da chu kỳ mua lại 30 ngày."
+        uspText: "Phục hồi da nhạy cảm dịu nhẹ chuẩn phòng lab, đổi trả 14 ngày",
+        structuredSkus: [
+          { name: "Serum AHA Phục Hồi 30ml", priceVnd: 420_000 },
+          { name: "Kem Dưỡng Khóa Ẩm B5 50g", priceVnd: 360_000 }
+        ],
+        uploadedFiles: [
+          {
+            fileName: "chinh-sach-cskh.md",
+            content: "Bằng chứng: Hoàn tiền trong 14 ngày nếu kích ứng theo phiếu theo dõi da."
+          }
+        ]
       })
     });
     expect(reconRes.status).toBe(200);
@@ -114,11 +180,20 @@ describe("Phase 4 — Office HTTP + SSE Web Command Center Server", () => {
     expect(compileRes.status).toBe(200);
     const compileJson = (await compileRes.json()) as {
       activeBrand: string;
-      snapshot: { brandContext: { brandName: string; voiceAndVisuals: { hexColors: { primary: string } } } };
+      snapshot: {
+        brandContext: {
+          brandName: string;
+          products: Array<{ name: string; sellingPriceVnd: number }>;
+          voiceAndVisuals: { hexColors: { primary: string } };
+        };
+      };
     };
     expect(compileJson.activeBrand).toBe("serum-aha-lab");
     expect(compileJson.snapshot.brandContext.brandName).toBe("Serum AHA Lab");
     expect(compileJson.snapshot.brandContext.voiceAndVisuals.hexColors.primary).toBe("#E11D48");
+    expect(
+      compileJson.snapshot.brandContext.products.some((p) => p.sellingPriceVnd === 420_000)
+    ).toBe(true);
 
     // Switch back to all1-flagship-demo
     const switchRes = await fetch(`${server.baseUrl}/api/brands/switch`, {
@@ -139,6 +214,7 @@ describe("Phase 4 — Office HTTP + SSE Web Command Center Server", () => {
 
   it("resolves Owner Inbox escalations, routes Web CAO commands, snapshots SSOT edits, and diagnoses uploaded Meta Ads CSV", async () => {
     server = await startOfficeServer({ rootDir: tmpRoot, port: 0 });
+    await fetch(`${server.baseUrl}/api/demo/bootstrap`, { method: "POST", body: "{}" });
 
     const initial = (await (await fetch(`${server.baseUrl}/api/state`)).json()) as {
       snapshot: { ownerInbox: { escalations: Array<{ id: string; status: string }> } };
@@ -227,6 +303,7 @@ describe("Phase 4 — Office HTTP + SSE Web Command Center Server", () => {
 
   it("streams live SSE events when simulating the 24/7 4-Tier sales demo cycle", async () => {
     server = await startOfficeServer({ rootDir: tmpRoot, port: 0 });
+    await fetch(`${server.baseUrl}/api/demo/bootstrap`, { method: "POST", body: "{}" });
 
     const abortController = new AbortController();
     const sseRes = await fetch(`${server.baseUrl}/api/events`, {

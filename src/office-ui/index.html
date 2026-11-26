@@ -48,6 +48,9 @@
       <button id="btn-sim-cycle" class="btn btn-gold btn-xs" title="Diễn hoạt chu kỳ 4 Tầng để trình diễn">
         ▶ Demo 24/7
       </button>
+      <button id="btn-open-connections" class="btn btn-outline btn-xs" title="Cấu hình 9Router, All1 Browser &amp; Fanpage riêng từng Brand">
+        🔌 Kết Nối
+      </button>
       <button id="btn-toggle-drawer" class="btn btn-drawer-toggle btn-xs">
         <span>⚙ Điều Hành</span>
         <span id="inbox-badge" class="count-badge">0</span>
@@ -99,24 +102,26 @@
       <div class="pane-block">
         <div class="section-head">
           <h3>Giao Việc Cho Tổng Quản CAO</h3>
-          <span class="tag-pill">Goal Contract</span>
+          <span class="tag-pill">9Router + All1 Browser</span>
         </div>
         <textarea
           id="cao-command-input"
           rows="2"
-          placeholder="Nhập mục tiêu chiến dịch để CAO chia việc cho đội Robot..."
+          placeholder="Nhập chủ đề / mục tiêu để CAO viết bài thật, sinh 5-Hook &amp; chuẩn bị đăng trình duyệt..."
         ></textarea>
         <div class="inline-row">
-          <input
-            id="cao-budget-input"
-            type="number"
-            value="5000000"
-            min="0"
-            step="500000"
-            title="Ngân sách dự kiến (VND)"
-          />
-          <button id="btn-send-command" class="btn btn-primary">Giao Lệnh</button>
+          <button id="btn-compose-live" class="btn btn-primary btn-xs" style="flex:1">
+            ✨ Viết Bài &amp; 5-Hook Thật (9Router)
+          </button>
+          <button id="btn-send-command" class="btn btn-outline btn-xs" title="Chỉ lập hợp đồng mục tiêu cơ học">
+            Chia Việc Nháp
+          </button>
         </div>
+        <label class="daemon-toggle" style="margin-top:2px">
+          <input type="checkbox" id="chk-auto-browser-pub" />
+          <span>Tự mở trình duyệt All1 Browser đăng thẳng nếu vượt cổng 3 lớp</span>
+        </label>
+        <div id="live-draft-box" class="subtle-box hidden"></div>
         <div id="routed-tasks-box" class="subtle-box"></div>
       </div>
 
@@ -189,8 +194,11 @@
             step="10000"
           />
         </div>
-        <div class="inline-row" style="margin-top: 6px">
+        <div class="inline-row" style="margin-top: 6px; flex-wrap: wrap">
           <button id="btn-run-ads-csv" class="btn btn-primary btn-xs">Khám CSV</button>
+          <button id="btn-pull-meta-api" class="btn btn-outline btn-xs" title="Chỉ đọc số liệu thống kê Read-Only từ tài khoản Ads của Brand này">
+            📥 Kéo Số Liệu Ads
+          </button>
           <button id="btn-load-demo-csv" class="btn btn-outline btn-xs">CSV Mẫu</button>
           <button id="btn-audit-tiktok" class="btn btn-outline btn-xs">Audit TikTok 9:16</button>
         </div>
@@ -219,53 +227,112 @@
     </section>
   </aside>
 
-  <!-- 2-Step Web Brand Onboarding Modal -->
+  <!-- 4-Step Guided On-Site Client Setup & Brand Onboarding Wizard -->
   <div id="onboard-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="glass-card modal-card">
       <div class="section-head">
-        <h2>Khởi Tạo Bộ Não Thương Hiệu Mới (Cô Lập 100%)</h2>
+        <h2>🧭 Định Hình Doanh Nghiệp &amp; Khởi Tạo Bộ Não AI (Cô Lập 100%)</h2>
         <button id="btn-close-modal" class="btn btn-ghost btn-xs">✕ Đóng</button>
       </div>
 
+      <div class="wizard-steps">
+        <div id="wiz-pill-1" class="wizard-step-pill active">1. Khám Sức Khỏe Máy</div>
+        <div id="wiz-pill-2" class="wizard-step-pill">2. Hồ Sơ &amp; Bảng Giá</div>
+        <div id="wiz-pill-3" class="wizard-step-pill">3. Biên Lãi &amp; Luật Cấm</div>
+        <div id="wiz-pill-4" class="wizard-step-pill">4. Gắn Chrome Fanpage</div>
+      </div>
+
+      <!-- STEP 1: PRE-FLIGHT SYSTEM DOCTOR -->
       <div id="onboard-step-1">
         <p class="helper-note">
-          Bước 1/2 — Khai báo thông tin cơ bản để Tổng Quản CAO tự động quét sản phẩm và chọn đúng Gói Phễu 5 Ngành.
+          Bước 1/4 — Kiểm tra nhanh môi trường trên máy doanh nghiệp trước khi định hình thương hiệu thật (hoặc chọn mở Bản Demo Mẫu nếu bạn chỉ đang trình diễn bán hàng).
         </p>
-        <div class="form-grid">
-          <div>
-            <label class="field-label">Tên Thương Hiệu *</label>
-            <input id="ob-brand-name" class="full-input" placeholder="VD: Nha Khoa Quốc Tế Aura" />
-          </div>
-          <div>
-            <label class="field-label">Mã Thư Mục (slug a-z0-9-) *</label>
-            <input id="ob-brand-slug" class="full-input" placeholder="VD: nha-khoa-aura" />
-          </div>
-          <div>
-            <label class="field-label">Màu Nhận Diện Chủ Đạo (Nhuộm Văn Phòng 3D)</label>
-            <input id="ob-primary-hex" type="color" value="#0d9488" class="color-input" />
-          </div>
-          <div>
-            <label class="field-label">Website (Tùy chọn)</label>
-            <input id="ob-website" class="full-input" placeholder="https://..." />
-          </div>
+        <div id="ob-preflight-box" class="preflight-grid">
+          <div class="subtle-box">Đang kiểm tra Node.js, 9Router và cửa sổ Chrome thật trên All1 Browser...</div>
         </div>
-        <label class="field-label" style="margin-top: 10px">
-          Mô tả nhanh Sản phẩm, Bảng giá SKU &amp; Điểm mạnh (USP) *
-        </label>
-        <textarea
-          id="ob-raw-notes"
-          rows="4"
-          placeholder="- USP: Trồng răng Implant kỹ thuật số ít sưng đau, bảo hành minh bạch&#10;- SKU: IMPLANT-KR | Tên: Trụ Implant Hàn Quốc trọn gói | Giá bán: 14.500.000 VND"
-        ></textarea>
+        <div class="inline-row" style="justify-content: space-between; flex-wrap: wrap; margin-top: 6px">
+          <div class="inline-row">
+            <button id="btn-refresh-preflight" class="btn btn-outline btn-xs">🔄 Kiểm tra lại máy</button>
+            <button id="btn-wiz-open-conn" class="btn btn-outline btn-xs">🔌 Cấu hình 9Router / Browser</button>
+          </div>
+          <button id="btn-demo-bootstrap" class="btn btn-gold btn-xs" title="Chỉ dùng khi đi chào hàng / trình diễn mẫu">
+            🎬 Chỉ mở Bản Demo Mẫu (Trình diễn)
+          </button>
+        </div>
         <div class="modal-actions">
-          <button id="btn-ob-recon" class="btn btn-primary">
-            Tiếp tục: Quét Tự Động &amp; Chọn Phễu →
+          <button id="btn-ob-to-step2" class="btn btn-primary">
+            Tiếp tục Bước 2: Định Hình Doanh Nghiệp →
           </button>
         </div>
       </div>
 
+      <!-- STEP 2: BRAND IDENTITY, STRUCTURED SKUS & DOCUMENT UPLOAD (WEBSITE OPTIONAL) -->
       <div id="onboard-step-2" class="hidden">
-        <div id="ob-recon-result" class="subtle-box" style="margin-bottom: 12px"></div>
+        <p class="helper-note">
+          Bước 2/4 — Khai báo thông tin gốc của doanh nghiệp. <strong>Không bắt buộc phải có Website</strong> (nếu khách chỉ bán qua Fanpage / Zalo thì bỏ trống ô Website).
+        </p>
+        <div class="form-grid">
+          <div>
+            <label class="field-label">Tên Thương Hiệu <span class="req-badge">Bắt buộc</span></label>
+            <input id="ob-brand-name" class="full-input" placeholder="VD: Nha Khoa Quốc Tế Aura" />
+          </div>
+          <div>
+            <label class="field-label">Mã Thư Mục Cô Lập (slug) <span class="req-badge">Bắt buộc</span></label>
+            <input id="ob-brand-slug" class="full-input" placeholder="VD: nha-khoa-aura" />
+          </div>
+          <div>
+            <label class="field-label">Màu Chủ Đạo Nhuộm Văn Phòng 3D <span class="req-badge">Bắt buộc</span></label>
+            <input id="ob-primary-hex" type="color" value="#0d9488" class="color-input" />
+          </div>
+          <div>
+            <label class="field-label">Website / Landing Page <span class="opt-badge">Không có thì bỏ trống</span></label>
+            <input id="ob-website" class="full-input" placeholder="https://... (Bỏ trống nếu chỉ bán qua Page/Zalo)" />
+          </div>
+        </div>
+
+        <div style="margin-top: 8px">
+          <label class="field-label">Điểm mạnh cốt lõi (USP) &amp; Cam kết bảo hành/đổi trả thật <span class="req-badge">Bắt buộc</span></label>
+          <input
+            id="ob-usp"
+            type="text"
+            class="full-input"
+            placeholder="VD: Trồng răng Implant kỹ thuật số ít sưng đau, hợp đồng bảo hành chính hãng minh bạch"
+          />
+        </div>
+
+        <div style="margin-top: 8px">
+          <div class="section-head" style="margin-bottom: 4px">
+            <label class="field-label" style="margin: 0">Bảng Giá Sản Phẩm / Gói Dịch Vụ Chủ Lực (1–5 món) <span class="req-badge">Bắt buộc</span></label>
+            <button id="btn-add-sku-row" type="button" class="btn btn-outline btn-xs">+ Thêm sản phẩm</button>
+          </div>
+          <div id="ob-sku-rows"></div>
+        </div>
+
+        <div class="form-grid" style="margin-top: 6px">
+          <div>
+            <label class="field-label">Đính kèm tài liệu sẵn có (.txt, .md, .csv, .json) <span class="opt-badge">Tùy chọn</span></label>
+            <input id="ob-upload-files" type="file" accept=".txt,.md,.csv,.json" multiple />
+          </div>
+          <div>
+            <label class="field-label">Ghi chú bổ sung (Câu hỏi khách hay hỏi / Phản hồi) <span class="opt-badge">Tùy chọn</span></label>
+            <input id="ob-raw-notes" type="text" class="full-input" placeholder="VD: Khách hay lo sưng đau, hỏi trả góp..." />
+          </div>
+        </div>
+
+        <div class="modal-actions">
+          <button id="btn-ob-back-1" class="btn btn-ghost">← Quay lại Bước 1</button>
+          <button id="btn-ob-recon" class="btn btn-primary">
+            Tiếp tục Bước 3: Quét Tự Động &amp; Chọn Phễu →
+          </button>
+        </div>
+      </div>
+
+      <!-- STEP 3: UNIT ECONOMICS, TCPL & COMPLIANCE QUIZ -->
+      <div id="onboard-step-3" class="hidden">
+        <p class="helper-note">
+          Bước 3/4 — Khóa biên lợi nhuận gộp, tỉ lệ hoàn đơn COD và từ cấm nội bộ để hệ thống tính trần cắt lỗ <code>TCPL</code> &amp; kiểm duyệt bài tự động.
+        </p>
+        <div id="ob-recon-result" class="subtle-box" style="margin-bottom: 10px"></div>
         <div class="form-grid">
           <div>
             <label class="field-label">Tỉ lệ Giá vốn COGS (0.05 – 0.85)</label>
@@ -288,16 +355,157 @@
             </select>
           </div>
         </div>
-        <label class="field-label" style="margin-top: 10px">
-          Từ cấm nội bộ riêng của Thương hiệu (cách nhau dấu phẩy)
+        <label class="field-label" style="margin-top: 8px">
+          Từ cấm nội bộ riêng của Thương hiệu (cách nhau dấu phẩy) <span class="opt-badge">Tùy chọn</span>
         </label>
-        <input id="ob-banned" class="full-input" placeholder="VD: cam kết vĩnh viễn, rẻ nhất vịnh bắc bộ" />
+        <input id="ob-banned" class="full-input" placeholder="VD: cam kết vĩnh viễn, trị dứt điểm 100%, rẻ nhất" />
         <div class="modal-actions">
-          <button id="btn-ob-back" class="btn btn-ghost">← Quay lại</button>
-          <button id="btn-ob-compile" class="btn btn-primary">
-            ✓ Biên Dịch Bộ Não &amp; Mở Văn Phòng Mới
+          <button id="btn-ob-back-2" class="btn btn-ghost">← Quay lại Bước 2</button>
+          <button id="btn-ob-to-step4" class="btn btn-primary">
+            Tiếp tục Bước 4: Gắn Cửa Sổ Chrome Fanpage →
           </button>
         </div>
+      </div>
+
+      <!-- STEP 4: BIND REAL CHROME PROFILE FOR 100% BROWSER-NATIVE PUBLISHING -->
+      <div id="onboard-step-4" class="hidden">
+        <p class="helper-note">
+          Bước 4/4 — Gắn riêng cửa sổ Chrome thật trên <strong>All1 Browser</strong> cho thương hiệu này.
+          <strong>Tuyệt đối không đăng bài qua API</strong> — Robot sẽ thao tác gõ chữ, tải ảnh/video và đăng trực tiếp trên trình duyệt như người thật để giữ nguyên tương tác tự nhiên.
+        </p>
+        <div class="subtle-box">
+          <div class="section-head" style="margin-bottom: 6px">
+            <strong>Khóa Kênh Trình Duyệt Riêng Cho Brand Này <span class="opt-badge">Có thể gắn sau</span></strong>
+            <button id="btn-ob-probe-profiles" type="button" class="btn btn-outline btn-xs">🔄 Tải Cửa Sổ Chrome Đang Mở</button>
+          </div>
+          <div class="form-grid">
+            <div>
+              <label class="field-label">Profile Chrome thật (Khách đã tự đăng nhập Facebook)</label>
+              <select id="ob-browser-profile" class="full-input">
+                <option value="">-- Gắn sau trong mục 🔌 Kết Nối hoặc bấm Tải Cửa Sổ Chrome --</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label">Link Fanpage Đích của Doanh nghiệp</label>
+              <input id="ob-target-page" type="text" class="full-input" placeholder="https://www.facebook.com/ten-fanpage" />
+            </div>
+          </div>
+          <div id="ob-step4-status" class="helper-note" style="margin-top: 6px"></div>
+        </div>
+        <div class="modal-actions">
+          <button id="btn-ob-back-3" class="btn btn-ghost">← Quay lại Bước 3</button>
+          <button id="btn-ob-compile" class="btn btn-primary">
+            🚀 Hoàn Tất &amp; Khai Trương Văn Phòng AI 3D
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2-Tier Live Connections Modal (Global Machine + Per-Brand Browser Profile & Fanpage) -->
+  <div id="connections-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="glass-card modal-card" style="max-height: 90vh; overflow-y: auto">
+      <div class="section-head">
+        <h2>🔌 Cấu Hình Kết Nối 2 Tầng (Chạy Thật 100% Qua Trình Duyệt)</h2>
+        <button id="btn-close-connections" class="btn btn-ghost btn-xs">✕ Đóng</button>
+      </div>
+
+      <div class="subtle-box">
+        <div class="section-head" style="margin-bottom: 6px">
+          <strong>Tầng 1 — Dùng Chung Toàn Máy (9Router, Cổng All1 Browser &amp; Telegram)</strong>
+          <button id="btn-probe-9router" class="btn btn-outline btn-xs">🔄 Quét Model 9Router</button>
+        </div>
+        <div class="form-grid">
+          <div>
+            <label class="field-label">9Router Base URL</label>
+            <input id="conn-9r-url" type="text" class="full-input" value="http://localhost:20128/v1" />
+          </div>
+          <div>
+            <label class="field-label">Model AI đang dùng</label>
+            <input id="conn-9r-model" type="text" list="nine-router-models-list" class="full-input" value="claude-sonnet-4-5" />
+            <datalist id="nine-router-models-list"></datalist>
+          </div>
+          <div>
+            <label class="field-label">9Router API Key (Để trống nếu giữ nguyên)</label>
+            <input id="conn-9r-key" type="password" class="full-input" placeholder="9router-local" />
+          </div>
+          <div>
+            <label class="field-label">Chế độ thực thi mặc định</label>
+            <select id="conn-exec-mode" class="full-input">
+              <option value="MANUAL_REVIEW">Xem trước bản nháp rồi bấm Mở Trình Duyệt Đăng</option>
+              <option value="AUTOPILOT_24X7">Tự mở Trình Duyệt đăng thẳng khi vượt cổng 3 lớp</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">All1 Browser MCP URL (Điều khiển Chrome thật)</label>
+            <input id="conn-br-url" type="text" class="full-input" value="http://127.0.0.1:47860/mcp" />
+          </div>
+          <div>
+            <label class="field-label">All1 Browser Bearer Key</label>
+            <input id="conn-br-key" type="password" class="full-input" placeholder="Nhập API Key từ All1 Browser" />
+          </div>
+        </div>
+
+        <div style="margin-top: 8px">
+          <label class="daemon-toggle">
+            <input type="checkbox" id="conn-tg-enabled" />
+            <span>Bật cảnh báo từ xa qua Telegram Bot (Tùy chọn — không bắt buộc)</span>
+          </label>
+          <div id="conn-tg-fields" class="form-grid hidden">
+            <div>
+              <label class="field-label">Telegram Bot Token</label>
+              <input id="conn-tg-token" type="password" class="full-input" />
+            </div>
+            <div>
+              <label class="field-label">Owner Chat ID</label>
+              <input id="conn-tg-chat" type="text" class="full-input" />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="subtle-box">
+        <div class="section-head" style="margin-bottom: 6px">
+          <strong>Tầng 2 — Khóa Riêng Cho Brand Đang Mở: <code id="conn-active-brand-slug"></code></strong>
+          <button id="btn-probe-browser" class="btn btn-outline btn-xs">🔄 Tải Profile Chrome Đang Mở</button>
+        </div>
+        <p class="helper-note" style="margin-bottom: 6px">
+          Đăng bài 100% bằng thao tác trực tiếp trên cửa sổ Chrome thật của All1 Browser (tuyệt đối không đăng qua API để tránh bóp tương tác / cờ bot).
+        </p>
+        <div class="form-grid">
+          <div>
+            <label class="field-label">Profile Chrome thật trên All1 Browser</label>
+            <select id="conn-brand-profile" class="full-input">
+              <option value="">-- Bấm 'Tải Profile Chrome' hoặc chọn --</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">Link Fanpage Đích của Brand này</label>
+            <input id="conn-brand-page" type="text" class="full-input" placeholder="https://www.facebook.com/ten-fanpage" />
+          </div>
+          <div>
+            <label class="field-label">Mã Tài khoản Meta Ads (Chỉ đọc số liệu)</label>
+            <input id="conn-meta-acct" type="text" class="full-input" placeholder="VD: act_123456789 (Tùy chọn)" />
+          </div>
+          <div>
+            <label class="field-label">Meta Read-Only Token (ads_read — Tùy chọn)</label>
+            <input id="conn-meta-token" type="password" class="full-input" placeholder="Để trống nếu chỉ dùng file CSV" />
+          </div>
+        </div>
+      </div>
+
+      <div id="conn-probe-status" class="helper-note"></div>
+
+      <div class="danger-strip">
+        <span><strong>Quản trị kho dữ liệu trên máy:</strong> Xóa bản Demo/nháp để cài sạch cho khách hàng</span>
+        <div class="inline-row">
+          <button id="btn-delete-brand" type="button" class="btn btn-reject btn-xs">🗑 Xóa Brand Đang Mở</button>
+          <button id="btn-reset-workspace" type="button" class="btn btn-outline btn-xs">♻ Reset Sạch Máy (Về Cài Đặt Đầu)</button>
+        </div>
+      </div>
+
+      <div class="modal-actions">
+        <button id="btn-save-connections" class="btn btn-primary">✓ Lưu Cấu Hình 2 Tầng</button>
       </div>
     </div>
   </div>
