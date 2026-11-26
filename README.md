@@ -187,3 +187,34 @@ Chủ doanh nghiệp có thể chọn AI và model cho từng trong **7 vai ch�
   - Không sửa `.claude/agents/*.md`; khi chạy `/vp-chay`, `scripts/run-tang1.ps1` gọi `agents render` để sinh `workspace/.runs/agents.generated.json` (yêu cầu Claude CLI `>= 2.1.281` hỗ trợ `--agents <file>`).
   - Đợt này `CODEX` chỉ dùng cho vai `reviewer` độc lập (`--sandbox read-only`, thư mục tạm rỗng, biến môi trường đã lọc token của repo); mọi vai chạy chuỗi khác từ chối `CODEX`.
   - Agent bị chặn đọc/ghi `workspace/agent-runtime.json` trong `.claude/settings.json`; không có tool MCP hay lệnh `/vp-*` nào đổi model.
+
+---
+
+## Trang xem từ xa
+
+Máy chủ Trang Xem (`src/viewer-server/`, cổng mặc định `4186`) là một máy chủ **riêng biệt, 100% chỉ đọc** chỉ nghe trên `127.0.0.1` — **tuyệt đối không** đưa máy chủ Văn Phòng (`127.0.0.1:4173`) ra Internet.
+
+### 1. Chế độ mật khẩu (`PASSWORD` — mặc định, dùng được với cả Quick Tunnel)
+
+```powershell
+# Tạo tài khoản chỉ xem (tối đa 5 tài khoản; mật khẩu nhập ẩn trong terminal)
+npm run vp -- viewer add-user sep-xem
+
+# Khởi động máy chủ Trang Xem (mặc định 127.0.0.1:4186)
+npm run vp -- viewer start
+
+# Hoặc đăng ký tự khởi động cùng Windows Task Scheduler (tùy chọn -WithViewer)
+powershell -ExecutionPolicy Bypass -File .\scripts\register-schedule.ps1 -WithViewer
+```
+
+- Chỉ dùng để thử nghiệm nhanh: `powershell -ExecutionPolicy Bypass -File .\scripts\start-quick-tunnel.ps1` (mở `cloudflared tunnel --url http://localhost:4186`; không tự tải `cloudflared`, không cam kết uptime, URL đổi mỗi lần chạy và không hỗ trợ SSE — giao diện tự cập nhật mỗi 5 giây).
+
+### 2. Chạy thật bằng Tunnel có tên + Cloudflare Access
+
+> **Bảo mật bắt buộc:** Token của Tunnel và bí mật cấu hình **không bao giờ** đưa vào repo, log hay chat. Xem chi tiết chính thức tại [Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/get-started/) và [Cloudflare Access Self-Hosted](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/).
+
+1. **Đưa tên miền lên Cloudflare.**
+2. **Tạo Tunnel có tên** trên bảng điều khiển Cloudflare Zero Trust.
+3. **Cài dịch vụ trên VPS Windows:** Mở Command Prompt bằng quyền Administrator và chạy `cloudflared.exe service install <TUNNEL_TOKEN>`.
+4. **Thêm Published application** trỏ hostname tới **`http://localhost:4186`** (**chỉ khai báo cổng 4186**, tuyệt đối không mở cổng `4173` của Văn phòng) và kết thúc danh sách luật bằng luật bắt-tất-cả `http_status:404`.
+5. **Tạo ứng dụng Cloudflare Access (Self-hosted)** cho hostname theo hướng dẫn chính thức (cấu hình chính sách cho phép theo email/One-time PIN trên dashboard Cloudflare), sau đó bật kiểm chứng JWT ở máy gốc (`authMode: "CLOUDFLARE_ACCESS"`, điền `teamDomain` và `aud` trong `workspace/viewer.json` theo [hướng dẫn xác thực JWT của Cloudflare](https://developers.cloudflare.com/cloudflare-one/access-controls/authorization-cookie/validating-json/)).
