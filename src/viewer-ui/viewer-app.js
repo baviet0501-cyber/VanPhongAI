@@ -22,6 +22,7 @@ const CAMERA_PRESETS = {
 };
 
 let sceneReady = false;
+let sceneInitAttempted = false;
 let officeArch = null;
 let robotsCtrl = null;
 let camera = null;
@@ -174,11 +175,15 @@ function renderSnapshot(snapshot) {
     syncEl.textContent = `Đồng bộ lúc: ${formatTime(snapshot.generatedAt)}`;
   }
 
-  // Update 3D boards & robots safely with display-only allowlisted data
+  // Lazy-initialize 3D scene only after authenticated snapshot arrives (avoids GPU/CPU work behind login modal)
   const sceneSection = document.getElementById('scene-section');
   const hideScene = Boolean(snapshot.hiddenSections?.scene3d);
   if (sceneSection) {
     sceneSection.classList.toggle('hidden', hideScene);
+  }
+  if (!hideScene && !sceneReady && !sceneInitAttempted) {
+    sceneInitAttempted = true;
+    init3DScene();
   }
   if (!hideScene && sceneReady && officeArch && brand) {
     officeArch.applyBrandThemeToOffice({
@@ -511,6 +516,5 @@ document.getElementById('btn-logout')?.addEventListener('click', async () => {
   showLoginOverlay(true);
 });
 
-init3DScene();
 startPolling();
 void fetchSnapshotOnce();
