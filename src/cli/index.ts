@@ -34,6 +34,7 @@ import {
   runClaudeCliSelfTest,
   runHandoverSelfTestSuite
 } from "../onboarding/selftest.js";
+import { runVpDoctor } from "../onboarding/vp-doctor.js";
 import { notifyVpChayFailureIfTelegramConfigured } from "../autopilot/vp-chay-run-tracker.js";
 
 function openUrlInDefaultBrowser(url: string): void {
@@ -171,6 +172,14 @@ export async function runCli(argv: string[], rootDir = process.cwd()): Promise<v
       });
       console.log(JSON.stringify(report, null, 2));
       if (!report.ok) process.exitCode = 1;
+      return;
+    }
+
+    case "doctor": {
+      const skipClaude = rest.includes("--skip-claude");
+      const report = await runVpDoctor({ rootDir, skipClaude });
+      console.log(report.formattedTable);
+      if (report.hasErrors) process.exitCode = 1;
       return;
     }
 
@@ -438,6 +447,7 @@ export async function runCli(argv: string[], rootDir = process.cwd()): Promise<v
           "  npm run vp -- lint-copy \"<text>\"",
           "  npm run vp -- diagnose-ads --csv <meta-ads.csv> [--tcpl 100000]",
           "  npm run vp -- gatekeeper",
+          "  npm run vp -- doctor [--skip-claude]",
           "  npm run vp -- claude-selftest [--claude-cli-path <path-to-claude.exe>]",
           "  npm run vp -- guard [--once] [--interval-sec 120]",
           "  npm run vp -- setup [--telegram true|false] [--claude-cli-path <path>] [--9router-url http://localhost:20128/v1]",

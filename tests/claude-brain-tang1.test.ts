@@ -3608,4 +3608,165 @@ describe("Claude Code 100% Brain — Floor 1 -> Text Post -> Meta Ads (Mandatory
     expect(rep.runtime.lastVpChayRunAt).toBe(lastRunJson.finishedAt);
     expect(rep.runtime.lastVpChayRun?.exitCode).toBe(0);
   });
+
+  // ==========================================================================
+  // ĐẶT LỊCH VPS (Mục 5 — Mandatory Test 12): Read-only `vp doctor` Preflight Checks & Zero Token Leak
+  // ==========================================================================
+  it("40. [VPS Mục 5] validates read-only vp doctor: missing autonomy.json -> LỖI, timezone != UTC+07:00 -> CẢNH BÁO, < 3 competitors -> CẢNH BÁO, and zero secret token leakage", async () => {
+    const { paths } = await setupCompiledTestBrand(tmpRoot, "derma-doctor-test");
+    const { runVpDoctor } = await import("../src/onboarding/vp-doctor.js");
+
+    // Seed valid `.mcp.json` in tmpRoot
+    await fs.writeFile(
+      path.join(tmpRoot, ".mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          "vanphongai-mcp": { command: "npx", args: ["tsx", "src/mcp/server.ts"] }
+        }
+      }),
+      "utf8"
+    );
+
+    const fakeMetaSecret = "EAAB_SUPER_SECRET_DOCTOR_META_TOKEN_99887766";
+    const fakeTgSecret = "887766554:AAH_SUPER_SECRET_DOCTOR_TG_TOKEN_1122";
+    const fakeAll1Key = "sk-all1-secret-bearer-doctor-55443322";
+
+    await saveTwoTierConnections(tmpRoot, "derma-doctor-test", {
+      global: {
+        llmProvider: "CLAUDE_CODE",
+        all1Browser: {
+          endpointUrl: "http://127.0.0.1:47860/mcp",
+          apiKey: fakeAll1Key
+        },
+        telegram: {
+          enabled: true,
+          botToken: fakeTgSecret,
+          ownerChatId: "99887766"
+        }
+      },
+      brand: {
+        browserProfileId: "prof-chrome-live-01",
+        browserProfileName: "Derma Chrome Live",
+        targetPageUrl: "https://www.facebook.com/dermacalm",
+        pageId: "123456",
+        metaAdsReadOnly: {
+          adAccountId: "act_55667788",
+          accessToken: fakeMetaSecret
+        }
+      }
+    });
+
+    const mockFetch: typeof fetch = (async (inputUrl: string | URL | Request) => {
+      const urlStr = String(inputUrl);
+      if (urlStr.includes("47860/mcp")) {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: {
+              structuredContent: {
+                profiles: [
+                  {
+                    id: "prof-chrome-live-01",
+                    name: "Derma Chrome Live",
+                    browserType: "chrome",
+                    health: "live"
+                  }
+                ]
+              }
+            }
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (urlStr.includes("/me?fields=id")) {
+        return new Response(JSON.stringify({ id: "sys_user_01" }), {
+          status: 200,
+          headers: { "content-type": "application/json" }
+        });
+      }
+      if (urlStr.includes("/act_55667788?fields=currency")) {
+        return new Response(JSON.stringify({ currency: "VND" }), {
+          status: 200,
+          headers: { "content-type": "application/json" }
+        });
+      }
+      if (urlStr.includes("/getMe")) {
+        return new Response(
+          JSON.stringify({ ok: true, result: { id: 887766554, username: "vp_guard_bot" } }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    // Case A: `autonomy.json` DOES NOT EXIST yet + timezone UTC+00:00 (offset 0 != 420) + 0 competitors (< 3)
+    const reportMissingAutonomy = await runVpDoctor({
+      rootDir: tmpRoot,
+      skipClaude: true,
+      timezoneOffsetMinutes: 0,
+      fetchFn: mockFetch
+    });
+
+    expect(reportMissingAutonomy.hasErrors).toBe(true);
+    const rowAutMissing = reportMissingAutonomy.rows.find((r) => r.id === "4_BRAND_SSOT_AUTONOMY");
+    expect(rowAutMissing?.status).toBe("LỖI");
+    expect(rowAutMissing?.detail).toContain("autonomy.json");
+
+    const rowTzWarn = reportMissingAutonomy.rows.find((r) => r.id === "3_TIMEZONE");
+    expect(rowTzWarn?.status).toBe("CẢNH BÁO");
+
+    const rowCompWarn = reportMissingAutonomy.rows.find((r) => r.id === "4B_COMPETITORS");
+    expect(rowCompWarn?.status).toBe("CẢNH BÁO");
+    expect(rowCompWarn?.detail).toContain("sẽ tự tìm ở lần chạy tới");
+
+    // Zero secret token leakage in both happy & error paths!
+    expect(reportMissingAutonomy.formattedTable).not.toContain(fakeMetaSecret);
+    expect(reportMissingAutonomy.formattedTable).not.toContain(fakeTgSecret);
+    expect(reportMissingAutonomy.formattedTable).not.toContain(fakeAll1Key);
+
+    // Case B: Create `autonomy.json`, simulate Meta returning an error echoing the token back -> still scrubbed!
+    await updateAutonomyByOwner(paths.brandRoot, "SETUP", {
+      autoPublish: { enabled: true, maxPostsPerDay: 1 },
+      autoAds: {
+        enabled: true,
+        dailyCapVnd: 100_000,
+        totalCapVnd: 500_000,
+        startDate: "2026-11-26",
+        endDate: "2026-12-03"
+      }
+    });
+
+    const reportHealthyWithWarnings = await runVpDoctor({
+      rootDir: tmpRoot,
+      skipClaude: true,
+      timezoneOffsetMinutes: 0, // still UTC+00:00 -> CẢNH BÁO (not LỖI)
+      fetchFn: mockFetch
+    });
+    expect(reportHealthyWithWarnings.hasErrors).toBe(false);
+    expect(reportHealthyWithWarnings.errorCount).toBe(0);
+    expect(reportHealthyWithWarnings.warningCount).toBeGreaterThanOrEqual(2);
+    expect(reportHealthyWithWarnings.formattedTable).toContain("VND");
+    expect(reportHealthyWithWarnings.formattedTable).not.toContain(fakeMetaSecret);
+    expect(reportHealthyWithWarnings.formattedTable).not.toContain(fakeTgSecret);
+    expect(reportHealthyWithWarnings.formattedTable).not.toContain(fakeAll1Key);
+
+    // Even if upstream API echoes raw token in error message, doctor MUST scrub it
+    const reportEchoError = await runVpDoctor({
+      rootDir: tmpRoot,
+      skipClaude: true,
+      timezoneOffsetMinutes: 420,
+      fetchFn: (async () =>
+        new Response(
+          JSON.stringify({
+            error: { message: `Invalid OAuth token ${fakeMetaSecret} and ${fakeTgSecret}` }
+          }),
+          { status: 401, headers: { "content-type": "application/json" } }
+        )) as unknown as typeof fetch
+    });
+    expect(reportEchoError.hasErrors).toBe(true);
+    expect(reportEchoError.formattedTable).not.toContain(fakeMetaSecret);
+    expect(reportEchoError.formattedTable).not.toContain(fakeTgSecret);
+    expect(reportEchoError.formattedTable).not.toContain(fakeAll1Key);
+  });
 });
