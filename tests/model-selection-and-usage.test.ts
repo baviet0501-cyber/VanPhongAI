@@ -187,9 +187,15 @@ describe("Model Selection, Codex Reviewer & 7-Day Usage Accounting (Branch B)", 
     // Valid presets + CODEX on reviewer + updateRoleSkills (A2 contract)
     await applyAgentRuntimePreset(root, "tiet-kiem", "OWNER_CLI");
     await updateRoleModel(root, "reviewer", { provider: "CODEX", model: "gpt-5.4" }, "OWNER_CLI");
-    const withSkills = await updateRoleSkills(root, "noi-dung", ["copywriting-gate", "voc-70-30"]);
+    const withSkills = await updateRoleSkills(root, "noi-dung", [
+      "tier1-content-matrix/monthly-funnel-content-matrix",
+      "tier1-content-matrix/hook-18-tactics-and-5-variants"
+    ]);
     expect(withSkills.roles.reviewer.provider).toBe("CODEX");
-    expect(withSkills.roles["noi-dung"].skills).toEqual(["copywriting-gate", "voc-70-30"]);
+    expect(withSkills.roles["noi-dung"].skills).toEqual([
+      "tier1-content-matrix/monthly-funnel-content-matrix",
+      "tier1-content-matrix/hook-18-tactics-and-5-variants"
+    ]);
     expect(Object.keys(withSkills.roles).sort()).toEqual([...AGENT_ROLE_IDS].sort());
   });
 
@@ -210,7 +216,9 @@ describe("Model Selection, Codex Reviewer & 7-Day Usage Accounting (Branch B)", 
       { provider: "CLAUDE_CODE", model: "opus", fallbackModel: "sonnet,haiku" },
       "OWNER_CLI"
     );
-    await updateRoleSkills(root, "doi-thu", ["competitor-quote-audit"]);
+    await updateRoleSkills(root, "doi-thu", [
+      "tier1-competitor-spy/competitor-ad-and-funnel-teardown"
+    ]);
 
     // Older Claude CLI (< 2.1.281) must skip per-role config and emit warning
     const oldVerRes = await renderClaudeLaunch(root, { claudeVersionOverride: "2.1.280" });
@@ -231,7 +239,9 @@ describe("Model Selection, Codex Reviewer & 7-Day Usage Accounting (Branch B)", 
       "--agents",
       path.join(root, "workspace", ".runs", "agents.generated.json"),
       "--fallback-model",
-      "sonnet,haiku"
+      "sonnet,haiku",
+      "--plugin-dir",
+      path.join(root, "workspace", ".runtime", "vp-skills")
     ]);
 
     const genJson = JSON.parse(
@@ -249,7 +259,7 @@ describe("Model Selection, Codex Reviewer & 7-Day Usage Accounting (Branch B)", 
     }
 
     expect(genJson["doi-thu"]!.model).toBe("sonnet");
-    expect(genJson["doi-thu"]!.skills).toEqual(["competitor-quote-audit"]);
+    expect(genJson["doi-thu"]!.skills).toEqual(["vp-pin-competitor-ad-and-funnel-teardown"]);
     expect(genJson["tin-tuc"]!.model).toBe("haiku");
     expect(genJson["dang-bai"]!.model).toBe("haiku");
     expect(genJson["quang-cao"]!.model).toBe("haiku");
@@ -259,7 +269,9 @@ describe("Model Selection, Codex Reviewer & 7-Day Usage Accounting (Branch B)", 
     const { writeAgentRuntime } = await import("../src/agents/agent-runtime-config.js");
     const root = await makeTempWorkspace("vp-b-t3c-");
     await applyAgentRuntimePreset(root, "tiet-kiem", "OWNER_CLI");
-    await updateRoleSkills(root, "noi-dung", ["voc-70-30"]);
+    await updateRoleSkills(root, "noi-dung", [
+      "tier1-content-matrix/monthly-funnel-content-matrix"
+    ]);
 
     const stale = (await readAgentRuntime(root)).config;
     const clientRoles = JSON.parse(JSON.stringify(stale.roles));
@@ -269,7 +281,9 @@ describe("Model Selection, Codex Reviewer & 7-Day Usage Accounting (Branch B)", 
 
     const saved = await writeAgentRuntime(root, { roles: clientRoles }, "OWNER_UI");
     expect(saved.roles["tin-tuc"].model).toBe("sonnet");
-    expect(saved.roles["noi-dung"].skills).toEqual(["voc-70-30"]);
+    expect(saved.roles["noi-dung"].skills).toEqual([
+      "tier1-content-matrix/monthly-funnel-content-matrix"
+    ]);
     expect(saved.roles["doi-thu"].skills).toBeUndefined();
   });
 

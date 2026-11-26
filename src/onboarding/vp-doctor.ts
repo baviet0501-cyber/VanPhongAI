@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { getActiveBrand, getBrandPaths } from "../brain/vault.js";
 import { readBrandAutonomy } from "../autopilot/brand-autonomy.js";
 import { readBrandCompetitors, MIN_HEALTHY_COMPETITOR_TARGETS } from "../brain/competitors-registry.js";
@@ -24,9 +26,15 @@ import {
 } from "../llm/claude-cli-provider.js";
 import {
   MIN_CLAUDE_CLI_AGENTS_FILE_VERSION,
+  SUBAGENT_ROLE_IDS,
   checkClaudeCliAgentsSupport,
+  inspectAttachedRoleSkills,
   readAgentRuntime
 } from "../agents/agent-runtime-config.js";
+import {
+  EXTRA_SKILL_FILES_WARNING_VI,
+  readSkillCatalog
+} from "../agents/skill-catalog.js";
 import { checkCodexCliStatus } from "../llm/codex-cli-provider.js";
 import {
   isLoopbackHost,
@@ -65,6 +73,7 @@ export interface RunVpDoctorOptions {
   metaGraphBaseUrl?: string;
   telegramApiBaseUrl?: string;
   claudeVersionOverride?: string;
+  userClaudeDir?: string;
   codexStatusRunner?: (req: {
     command: string;
     args: string[];
@@ -803,6 +812,13 @@ export async function runVpDoctor(opts?: RunVpDoctorOptions): Promise<VpDoctorRe
   const viewerRows = await checkRemoteViewerDoctor(rootDir, opts);
   rows.push(...viewerRows);
 
+  rows.push(
+    await checkAttachedSkillsForDoctor({
+      rootDir,
+      userClaudeDir: opts?.userClaudeDir
+    })
+  );
+
   // Final strict secret scrubbing across every row & rendered table
   const scrubbedRows: DoctorCheckRow[] = rows.map((r) => ({
     ...r,
@@ -1019,4 +1035,117 @@ export async function checkRemoteViewerDoctor(
   }
 
   return rows;
+}
+
+export async function checkAttachedSkillsForDoctor(params: {
+  rootDir: string;
+  userClaudeDir?: string;
+}): Promise<DoctorCheckRow> {
+  let runtimeState: Awaited<ReturnType<typeof readAgentRuntime>>;
+  try {
+    runtimeState = await readAgentRuntime(params.rootDir);
+  } catch (err) {
+    return {
+      id: "11_ATTACHED_SKILLS",
+      label: "11. Kỹ năng gắn cho Subagent (skills & sha256)",
+      status: "LỖI",
+      detail: `Không đọc được workspace/agent-runtime.json: ${err instanceof Error ? err.message : String(err)}`,
+      fix: "Kiểm tra lại workspace/agent-runtime.json hoặc chạy 'npm run vp -- agents skills list'."
+    };
+  }
+
+  const totalAttached = SUBAGENT_ROLE_IDS.reduce(
+    (sum, roleId) => sum + (runtimeState.config.roles[roleId].skills?.length ?? 0),
+    0
+  );
+  if (!runtimeState.exists || totalAttached === 0) {
+    return {
+      id: "11_ATTACHED_SKILLS",
+      label: "11. Kỹ năng gắn cho Subagent (skills & sha256)",
+      status: "THÔNG TIN",
+      detail: "Chưa gắn thêm skill nào cho 5 subagent (đang dùng prompt chuẩn).",
+      fix: ""
+    };
+  }
+
+  const repoFallback = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+  const effectiveCatalogRoot = fsSync.existsSync(path.join(params.rootDir, "skills"))
+    ? params.rootDir
+    : repoFallback;
+
+  const [inspection, catalog] = await Promise.all([
+    inspectAttachedRoleSkills(params.rootDir, {
+      catalogRootDir: effectiveCatalogRoot,
+      ...(params.userClaudeDir ? { userClaudeDir: params.userClaudeDir } : {})
+    }),
+    readSkillCatalog({
+      rootDir: effectiveCatalogRoot,
+      runtimeRootDir: params.rootDir,
+      ...(params.userClaudeDir ? { userClaudeDir: params.userClaudeDir } : {}),
+      skipRuntimeLookup: true
+    })
+  ]);
+
+  const installedPluginNames = new Set(
+    catalog.pluginDiscovery.installedPluginsFound.map((p) => p.name)
+  );
+  const issues: string[] = [];
+  const extraFileRefs: string[] = [];
+  let rolesWithSkills = 0;
+
+  for (const roleId of SUBAGENT_ROLE_IDS) {
+    const items = inspection.roles[roleId] ?? [];
+    if (items.length > 0) rolesWithSkills++;
+    for (const item of items) {
+      if (item.skillId.startsWith("plugin:")) {
+        const parts = item.skillId.split(":");
+        const pluginName = parts[1] ?? "";
+        if (pluginName && !installedPluginNames.has(pluginName)) {
+          issues.push(
+            `Vai '${roleId}' gắn '${item.skillId}' nhưng thiếu plugin '${pluginName}' trên máy`
+          );
+          continue;
+        }
+      }
+      if (item.state === "MISSING_ON_DISK") {
+        issues.push(`Vai '${roleId}': không tìm thấy file SKILL.md của '${item.skillId}'`);
+      } else if (item.state === "DISABLED_INVOCATION") {
+        issues.push(`Vai '${roleId}': skill '${item.skillId}' đặt disable-model-invocation: true`);
+      } else if (item.state === "UNPINNED" || item.state === "SHA256_MISMATCH") {
+        issues.push(
+          `Vai '${roleId}': skill '${item.skillId}' lệch sha256 so với bản đã gắn (cần Chủ xác nhận lại)`
+        );
+      } else if (item.hasExtraFiles) {
+        extraFileRefs.push(`${roleId}:${item.skillId}`);
+      }
+    }
+  }
+
+  if (issues.length > 0) {
+    return {
+      id: "11_ATTACHED_SKILLS",
+      label: "11. Kỹ năng gắn cho Subagent (skills & sha256)",
+      status: "LỖI",
+      detail: issues.join(" | "),
+      fix: "Chạy 'npm run vp -- agents skills confirm <vai> <id>' sau khi kiểm tra nội dung SKILL.md, hoặc gỡ bằng 'npm run vp -- agents skills remove <vai> <id>'."
+    };
+  }
+
+  if (extraFileRefs.length > 0) {
+    return {
+      id: "11_ATTACHED_SKILLS",
+      label: "11. Kỹ năng gắn cho Subagent (skills & sha256)",
+      status: "CẢNH BÁO",
+      detail: `${EXTRA_SKILL_FILES_WARNING_VI} (${extraFileRefs.join(", ")}).`,
+      fix: "Hệ thống cố ý không chép file phụ ngoài mã băm đã ghim; kiểm tra SKILL.md tự đủ nội dung hướng dẫn khi chạy."
+    };
+  }
+
+  return {
+    id: "11_ATTACHED_SKILLS",
+    label: "11. Kỹ năng gắn cho Subagent (skills & sha256)",
+    status: "ĐẠT",
+    detail: `Tất cả ${totalAttached} lượt gắn skill trên ${rolesWithSkills} subagent đều tìm thấy trên đĩa, khớp sha256 và đủ plugin nguồn.`,
+    fix: ""
+  };
 }
