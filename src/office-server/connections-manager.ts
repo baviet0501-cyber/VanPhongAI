@@ -3,6 +3,7 @@ import path from "node:path";
 import { getBrandPaths } from "../brain/vault.js";
 import { All1BrowserClient, type All1Profile } from "../bridges/all1-browser-client.js";
 import type { TelegramConfig } from "../autopilot/telegram-adapter.js";
+import { DEFAULT_NINE_ROUTER_MODEL } from "../autopilot/llm-9router-client.js";
 
 export interface GlobalMachineConnections {
   executionMode: "MANUAL_REVIEW" | "AUTOPILOT_24X7";
@@ -89,7 +90,7 @@ export async function readGlobalConnections(rootDir: string): Promise<GlobalMach
     nineRouter: {
       baseUrl: process.env.ALL1_AI_GATEWAY_BASE_URL ?? "http://localhost:20128/v1",
       apiKey: process.env.NINE_ROUTER_API_KEY ?? "",
-      model: process.env.NINE_ROUTER_MODEL ?? "claude-sonnet-4-5"
+      model: process.env.NINE_ROUTER_MODEL ?? DEFAULT_NINE_ROUTER_MODEL
     },
     all1Browser: {
       endpointUrl: process.env.ALL1_BROWSER_MCP_URL ?? "http://127.0.0.1:47860/mcp",

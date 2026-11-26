@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { getActiveBrand, getBrandPaths } from "../brain/vault.js";
+import { BrandIsolationError, getActiveBrand, getBrandPaths } from "../brain/vault.js";
 import { BrandContextSchema } from "../schemas/brand-context.schema.js";
 import { HookVariantSchema } from "../schemas/workflow-and-chat.schema.js";
 import { readAutopilotConfig } from "../cli/setup-wizard.js";
@@ -16,6 +16,8 @@ import { evaluateAutopilotPublishGate } from "./autopilot-gate.js";
 import { exportWorkflowBatch } from "../bridges/workflow-bridge.js";
 import { All1BrowserClient } from "../bridges/all1-browser-client.js";
 import { diagnoseBrandMetaAdsFromCsv } from "../bridges/meta-ads-connector.js";
+import { formatCompactPriorsForPrompt } from "../brain/evolution.js";
+import { readBrandConnections } from "../office-server/connections-manager.js";
 
 const GeneratedCyclePackageSchema = z.object({
   cellId: z.string().regex(/^MA-H[1-5]-[A-D]$/),
@@ -32,6 +34,7 @@ const GeneratedCyclePackageSchema = z.object({
 export interface AutopilotCycleOptions {
   browserMcpUrl?: string;
   browserApiKey?: string;
+  browserProfileId?: string;
   targetPageUrl?: string;
   mediaPaths?: string[];
   tcplOverrideVnd?: number;
@@ -59,28 +62,22 @@ export async function runAutopilotCycleOnce(
   });
   await telegram.pollTelegramUpdatesOnce(brandRoot).catch(() => undefined);
 
-  // 1. Consume pending remote Owner commands
+  // 1. Read pending remote Owner commands (P1-6: DO NOT mark processed until cycle succeeds!)
   const inbox = await readOwnerInbox(brandRoot);
-  const pendingCommands = inbox.ownerCommands.filter((c) => !c.processed);
-  const ownerDirectives = pendingCommands.map((c) => c.text).join(" | ");
-  for (const cmd of pendingCommands) {
-    cmd.processed = true;
-  }
-  if (pendingCommands.length > 0) {
-    await saveOwnerInbox(brandRoot, inbox);
-  }
+  const pendingCommandIds = new Set(
+    inbox.ownerCommands.filter((c) => !c.processed).map((c) => c.id)
+  );
+  const ownerDirectives = inbox.ownerCommands
+    .filter((c) => pendingCommandIds.has(c.id))
+    .map((c) => c.text)
+    .join(" | ");
 
-  // 2. Load Brand Context + Winning Priors (70/30 rule)
+  // 2. Load Brand Context + Bounded Verified Priors (70/30 rule, P0-1)
   const brandContext = BrandContextSchema.parse(
     JSON.parse(await fs.readFile(path.join(brandRoot, "dist", "brand_context.json"), "utf8"))
   );
-
-  let priorsText = "Chưa có lịch sử thắng/thua.";
-  try {
-    priorsText = await fs.readFile(path.join(brandRoot, "memory", "winning-priors.json"), "utf8");
-  } catch {
-    // First cycle before Ads data
-  }
+  const brandCfg = await readBrandConnections(rootDir, activeBrand);
+  const priorsText = await formatCompactPriorsForPrompt(brandRoot);
 
   // 3. Call 9Router to synthesize next content & 5-hook video package
   const router = new NineRouterClient(cfg.nineRouter);
@@ -144,18 +141,40 @@ export async function runAutopilotCycleOnce(
     });
     workflowExported = true;
 
-    // 5B. Auto-publish to official Fanpage via All1 Browser MCP if targetPageUrl or officialPages configured
-    const pageUrl = opts?.targetPageUrl ?? brandContext.officialPages[0]?.targetUrl;
+    // 5B. Auto-publish to official Fanpage strictly via Brand-Isolated Chrome Profile (P0-3: NEVER blindly use profiles[0] across brands!)
+    const pageUrl =
+      opts?.targetPageUrl ??
+      (brandCfg.targetPageUrl || brandContext.officialPages[0]?.targetUrl);
     if (pageUrl) {
       const browser = new All1BrowserClient({
         endpointUrl: opts?.browserMcpUrl,
         apiKey: opts?.browserApiKey
       });
       const profiles = await browser.listEligiblePageProfiles();
-      if (profiles[0]) {
+      const boundProfileId = (opts?.browserProfileId ?? brandCfg.browserProfileId).trim();
+
+      let chosenProfile = boundProfileId
+        ? profiles.find((p) => p.id === boundProfileId)
+        : undefined;
+
+      if (!boundProfileId) {
+        const brandsDir = path.resolve(rootDir, "workspace", "brands");
+        const dirEntries = await fs.readdir(brandsDir, { withFileTypes: true }).catch(() => []);
+        const brandFoldersCount = dirEntries.filter((d) => d.isDirectory()).length;
+        if (brandFoldersCount > 1 || profiles.length > 1) {
+          throw new BrandIsolationError(
+            `BRAND_PROFILE_ISOLATION_LOCK: Thương hiệu "${activeBrand}" chưa khóa riêng browserProfileId trong khi máy có nhiều Brand hoặc nhiều cửa sổ Chrome đang mở. Từ chối lấy đại profiles[0] để chống đăng nhầm Fanpage.`
+          );
+        }
+        if (opts?.targetPageUrl && profiles.length === 1) {
+          chosenProfile = profiles[0];
+        }
+      }
+
+      if (chosenProfile) {
         const pubRes = await browser.publishApprovedPagePost(brandRoot, {
           autopilotGateReceipt: verdict.receipt,
-          profileId: profiles[0].id,
+          profileId: chosenProfile.id,
           targetUrl: pageUrl,
           cellId: pkg.cellId,
           content: pkg.postCaption,
@@ -166,7 +185,7 @@ export async function runAutopilotCycleOnce(
         if (pubRes.status === "HALTED_SECURITY_CHECKPOINT") {
           const esc = await enqueueOwnerEscalation(brandRoot, {
             type: "BROWSER_SECURITY_CHECKPOINT",
-            title: `Hồ sơ ${profiles[0].name} gặp cổng bảo mật khi đăng tự động`,
+            title: `Hồ sơ ${chosenProfile.name} gặp cổng bảo mật khi đăng tự động`,
             summary: pubRes.haltReason ?? "Cần mở All1 Browser kiểm tra trực tiếp."
           });
           await telegram.notifyEscalationIfEnabled(esc);
@@ -192,22 +211,37 @@ export async function runAutopilotCycleOnce(
         dec.action === "ABANDON_CONCEPT" ||
         dec.action === "HOLD_NO_REPLACEMENT_YET"
       ) {
+        const cellTag = dec.cellId ?? dec.adId;
         const esc = await enqueueOwnerEscalation(brandRoot, {
           type: "LIVE_AD_BUDGET_OR_LOSS_BREACH",
-          title: `Cảnh báo Ads [${dec.cellId ?? dec.adId}] cần Owner quyết (${dec.action})`,
-          summary: dec.rationale
+          title: `Cảnh báo Ads [${cellTag}] cần Owner quyết (${dec.action})`,
+          summary: dec.rationale,
+          dedupeKey: `LIVE_AD_BUDGET_OR_LOSS_BREACH:${cellTag}:${dec.action}:${new Date().toISOString().slice(0, 10)}`
         });
-        await telegram.notifyEscalationIfEnabled(esc);
-        adsEscalationsTriggered++;
+        if (!esc.wasDeduplicated) {
+          await telegram.notifyEscalationIfEnabled(esc);
+          adsEscalationsTriggered++;
+        }
       }
     }
   } catch {
     // No Meta Ads CSV dropped yet in campaigns/imports/
   }
 
+  // 7. Commit pending Owner commands as processed ONLY AFTER cycle completed without throwing (P1-6)
+  if (pendingCommandIds.size > 0) {
+    const latestInbox = await readOwnerInbox(brandRoot);
+    for (const cmd of latestInbox.ownerCommands) {
+      if (pendingCommandIds.has(cmd.id)) {
+        cmd.processed = true;
+      }
+    }
+    await saveOwnerInbox(brandRoot, latestInbox);
+  }
+
   return {
     activeBrand,
-    consumedOwnerCommands: pendingCommands.length,
+    consumedOwnerCommands: pendingCommandIds.size,
     workflowExported,
     publishedPostUrl,
     adsEscalationsTriggered
@@ -220,7 +254,11 @@ export async function startAutopilotDaemon(
   signal?: AbortSignal
 ): Promise<void> {
   while (!signal?.aborted) {
-    await runAutopilotCycleOnce(rootDir);
+    try {
+      await runAutopilotCycleOnce(rootDir);
+    } catch {
+      // Fault-isolated cycle (P1-6): never crash the long-running daemon on a transient network error
+    }
     await new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, intervalMs);
       signal?.addEventListener(

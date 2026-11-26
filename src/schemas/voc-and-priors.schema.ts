@@ -39,11 +39,27 @@ export const AdMatrixSchema = z.object({
   cells: z.array(AdMatrixCellSchema)
 });
 
+export const PriorDataOriginEnum = z.enum([
+  "REAL_API",
+  "CSV_IMPORT",
+  "DEMO",
+  "ESTIMATED",
+  "META_ADS_REAL_DATA"
+]);
+
+export const BlockedAngleEntrySchema = z.object({
+  label: z.string().min(1),
+  cellId: z.string().regex(/^MA-H[1-5]-[A-D]$/),
+  blockedAt: z.string(),
+  expiresAt: z.string(),
+  sampleSize: z.number().int().positive()
+});
+
 export const WinningPriorRuleSchema = z.object({
   id: z.string().min(1),
   recordedAt: z.string(),
   cellId: z.string().regex(/^MA-H[1-5]-[A-D]$/),
-  evidenceSource: z.string().min(1),
+  evidenceSource: PriorDataOriginEnum,
   sampleSize: z.number().int().positive(),
   verdict: z.enum(["WINNER", "LOSER"]),
   ruleSummary: z.string().min(1),
@@ -56,6 +72,7 @@ export const WinningPriorsSchema = z.object({
   exploitRatio: z.number().default(0.7),
   exploreRatio: z.number().default(0.3),
   blockedAngles: z.array(z.string()).default([]),
+  blockedAngleEntries: z.array(BlockedAngleEntrySchema).default([]),
   rules: z.array(WinningPriorRuleSchema)
 });
 

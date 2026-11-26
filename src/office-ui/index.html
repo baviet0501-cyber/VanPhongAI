@@ -45,8 +45,12 @@
     </div>
 
     <div class="glass-pill hud-group">
+      <button id="btn-open-approval-desk" class="btn btn-primary btn-xs" title="Màn hình làm việc hàng ngày: Duyệt nháp, Thang tin cậy &amp; Báo cáo giá trị">
+        <span>📋 Duyệt Nháp</span>
+        <span id="draft-queue-badge" class="count-badge">0</span>
+      </button>
       <button id="btn-sim-cycle" class="btn btn-gold btn-xs" title="Diễn hoạt chu kỳ 4 Tầng để trình diễn">
-        ▶ Demo 24/7
+        ▶ Demo
       </button>
       <button id="btn-open-connections" class="btn btn-outline btn-xs" title="Cấu hình 9Router, All1 Browser &amp; Fanpage riêng từng Brand">
         🔌 Kết Nối
@@ -209,18 +213,104 @@
       </div>
     </section>
 
-    <!-- TAB 5: ROBOT INSPECTOR & LIVE EVENTS -->
+    <!-- TAB 5: 4-PANEL PER-AGENT COWORK WORKSPACE (1 AGENT = 1 JOB) -->
     <section id="tab-robot" class="tab-pane">
       <div class="pane-block">
         <div class="section-head">
-          <h3>Hồ Sơ Nhân Sự Robot</h3>
-          <select id="robot-picker"></select>
+          <h3>Bàn Làm Việc Riêng Từng Agent</h3>
         </div>
-        <div id="robot-detail-card" class="subtle-box"></div>
+        <select id="robot-picker" class="full-input"></select>
+        <div class="agent-subtabs">
+          <button type="button" class="agent-sub-btn active" data-asub="run">1. Giao Việc</button>
+          <button type="button" class="agent-sub-btn" data-asub="playbook">2. Playbook</button>
+          <button type="button" class="agent-sub-btn" data-asub="output">3. Đầu Ra</button>
+          <button type="button" class="agent-sub-btn" data-asub="schedule">4. Lịch Riêng</button>
+        </div>
+
+        <!-- Sub-panel 1: Run & Feedback -->
+        <div id="agent-sub-run" class="agent-sub-pane">
+          <div id="robot-detail-card" class="subtle-box"></div>
+          <label class="field-label" style="margin-top: 6px">Đầu vào cho riêng Agent này (Link video, lời thoại, web đối thủ hoặc câu hỏi khách)</label>
+          <textarea
+            id="agent-task-input"
+            rows="2"
+            placeholder="VD: Dán link video/livestream, danh sách website cần soi, hoặc câu hỏi khách hàng..."
+          ></textarea>
+          <button id="btn-run-specialist" type="button" class="btn btn-primary full-btn">
+            ▶ Chạy Ngay Việc Chuyên Trách Của Agent Này
+          </button>
+
+          <div style="margin-top: 8px; border-top: 1px dashed #cbd5e1; padding-top: 7px">
+            <label class="field-label">Góp ý để Agent cải tiến Playbook (Có bước Chủ duyệt trước khi lưu)</label>
+            <div class="inline-row">
+              <input id="agent-feedback-input" type="text" class="full-input" placeholder="VD: Luôn chèn link đặt lịch ở cuối bài..." />
+              <button id="btn-propose-playbook" type="button" class="btn btn-outline btn-xs">Đề xuất</button>
+            </div>
+          </div>
+
+          <div style="margin-top: 6px">
+            <strong style="font-size: 11px">Nhật ký Tiến độ của Agent (`runs.jsonl`):</strong>
+            <div id="agent-runs-list" class="stack-list" style="margin-top: 4px"></div>
+          </div>
+        </div>
+
+        <!-- Sub-panel 2: Living Playbook & Diff Approval -->
+        <div id="agent-sub-playbook" class="agent-sub-pane hidden">
+          <div id="agent-proposals-box"></div>
+          <div id="agent-intake-box" class="subtle-box" style="margin-bottom: 6px"></div>
+          <label class="field-label">Playbook đang áp dụng (<strong id="agent-pb-hist-count">0</strong> bản lưu `.history/`)</label>
+          <textarea id="agent-playbook-viewer" rows="10" readonly spellcheck="false"></textarea>
+        </div>
+
+        <!-- Sub-panel 3: Outputs & Step-0 Deduplication Tracker -->
+        <div id="agent-sub-output" class="agent-sub-pane hidden">
+          <label class="field-label">Kết quả đầu ra gần nhất</label>
+          <textarea id="agent-output-viewer" rows="8" readonly spellcheck="false"></textarea>
+          <label class="field-label" style="margin-top: 6px">Bảng chống làm trùng `Step-0 Dedupe` (`tracker.csv`)</label>
+          <div id="agent-tracker-list" class="stack-list"></div>
+        </div>
+
+        <!-- Sub-panel 4: Connected Account & Independent Schedule -->
+        <div id="agent-sub-schedule" class="agent-sub-pane hidden">
+          <div id="agent-conn-kind" class="subtle-box" style="margin-bottom: 6px"></div>
+          <label class="daemon-toggle" style="margin-bottom: 6px">
+            <input type="checkbox" id="agent-sched-enabled" />
+            <span>Bật lịch tự động chạy riêng cho Agent này</span>
+          </label>
+          <div class="form-grid">
+            <div>
+              <label class="field-label">Kiểu lịch</label>
+              <select id="agent-sched-mode" class="full-input">
+                <option value="DAILY_CLOCK">Theo giờ cố định mỗi ngày</option>
+                <option value="INTERVAL_MINUTES">Lặp theo chu kỳ phút</option>
+                <option value="MANUAL_ONLY">Chỉ chạy khi bấm tay</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label">Giờ chạy (VD 07:00 / 08:00)</label>
+              <input id="agent-sched-time" type="text" class="full-input" value="08:00" />
+            </div>
+            <div>
+              <label class="field-label">Chu kỳ lặp (Phút — VD 15, 240)</label>
+              <input id="agent-sched-interval" type="number" class="full-input" value="60" min="5" />
+            </div>
+            <div style="display:flex;align-items:center">
+              <label class="daemon-toggle">
+                <input type="checkbox" id="agent-sched-catchup" checked />
+                <span>Tự chạy bù khi bật lại máy</span>
+              </label>
+            </div>
+          </div>
+          <button id="btn-save-agent-schedule" type="button" class="btn btn-primary full-btn" style="margin-top: 8px">
+            ✓ Lưu Lịch Chạy Riêng Của Agent
+          </button>
+          <div id="agent-sched-meta" class="helper-note" style="margin-top: 6px"></div>
+        </div>
       </div>
+
       <div class="pane-block">
         <div class="section-head">
-          <h3>Nhật Ký Sự Kiện (SSE)</h3>
+          <h3>Nhật Ký Sự Kiện Toàn Văn Phòng (SSE)</h3>
         </div>
         <div id="live-events-log" class="stack-list"></div>
       </div>
@@ -506,6 +596,54 @@
 
       <div class="modal-actions">
         <button id="btn-save-connections" class="btn btn-primary">✓ Lưu Cấu Hình 2 Tầng</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2D Daily Operator Approval Queue, Trust Ladder, Voice Samples & Self-Test Desk (P2-12 & P2-14) -->
+  <div id="approval-desk-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="glass-card modal-card" style="width: 820px; max-height: 92vh; overflow-y: auto">
+      <div class="section-head">
+        <h2>📋 Bàn Duyệt Hàng Ngày — Hàng Chờ Nháp, Thang Tin Cậy &amp; Tự Kiểm Định</h2>
+        <button id="btn-close-approval-desk" class="btn btn-ghost btn-xs">✕ Đóng</button>
+      </div>
+
+      <div class="inline-row" style="justify-content: space-between; flex-wrap: wrap">
+        <div id="trust-ladder-banner" class="subtle-box" style="flex: 1"></div>
+        <div class="inline-row">
+          <button id="btn-toggle-voice-form" type="button" class="btn btn-outline btn-xs">🎤 Nạp Giọng Văn Thật</button>
+          <button id="btn-run-selftest" type="button" class="btn btn-gold btn-xs">🛡 Chạy Tự Kiểm Định Bẫy (Self-Test)</button>
+        </div>
+      </div>
+
+      <div id="voice-sample-form" class="subtle-box hidden">
+        <strong>Nạp bài đăng / tin nhắn trả lời thật của Chủ doanh nghiệp vào <code>memory/gold-samples/</code>:</strong>
+        <textarea
+          id="voice-sample-content"
+          rows="3"
+          style="margin-top: 5px"
+          placeholder="Dán 2–5 bài đăng Fanpage hiệu quả hoặc tin nhắn trả lời khách thật của chủ shop vào đây để các Agent học đúng cách xưng hô &amp; độ dài câu..."
+        ></textarea>
+        <div class="modal-actions" style="margin-top: 6px">
+          <button id="btn-save-voice-sample" type="button" class="btn btn-primary btn-xs">✓ Lưu &amp; Đúc Hồ Sơ Giọng Văn</button>
+        </div>
+      </div>
+
+      <div id="selftest-result-box" class="subtle-box hidden"></div>
+
+      <div>
+        <div class="section-head" style="margin-bottom: 6px">
+          <h3>1. Hàng Chờ Bản Nháp (`campaigns/drafts/` — Khóa chống đăng đúp `contentHash`)</h3>
+          <span class="tag-pill tag-safe">Draft-First</span>
+        </div>
+        <div id="draft-queue-list" class="stack-list"></div>
+      </div>
+
+      <div style="margin-top: 8px">
+        <div class="section-head" style="margin-bottom: 6px">
+          <h3>2. Hộp Thư Phân Loại 4 Nhãn (`Cần Chủ Quyết · Đã Soạn Nháp · Đọc Sau · Bỏ Qua`)</h3>
+        </div>
+        <div id="triage-4labels-list" class="stack-list"></div>
       </div>
     </div>
   </div>

@@ -45,19 +45,26 @@ export function isValidAutopilotReceipt(
 export async function evaluateAutopilotPublishGate(
   brandRoot: string,
   candidate: AutopilotCandidateInput,
-  telegramAdapter?: OptionalTelegramAdapter
-): Promise<AutopilotGateVerdict> {
+  telegramAdapter?: OptionalTelegramAdapter,
+  opts?: { suppressEscalationOnFirstAttempt?: boolean }
+): Promise<AutopilotGateVerdict & { failureReasons: string[] }> {
   const brainLint = await runBrainLint(brandRoot);
   if (!brainLint.clean) {
     const esc = await enqueueOwnerEscalation(brandRoot, {
       type: "SSOT_PRICE_OR_POLICY_CHANGE",
       title: `Phát hiện lệch dữ liệu giá/SSOT khi chuẩn bị đăng [${candidate.cellId}]`,
-      summary: brainLint.issues.map((i) => i.message).join(" | ")
+      summary: brainLint.issues.map((i) => i.message).join(" | "),
+      dedupeKey: `SSOT_PRICE_OR_POLICY_CHANGE:${candidate.cellId}:${new Date().toISOString().slice(0, 10)}`
     });
-    if (telegramAdapter) {
+    if (telegramAdapter && !esc.wasDeduplicated) {
       await telegramAdapter.notifyEscalationIfEnabled(esc);
     }
-    return { autoApproved: false, receipt: null, escalation: esc };
+    return {
+      autoApproved: false,
+      receipt: null,
+      escalation: esc,
+      failureReasons: [esc.summary]
+    };
   }
 
   const contextPath = path.join(brandRoot, "dist", "brand_context.json");
@@ -83,15 +90,26 @@ export async function evaluateAutopilotPublishGate(
       reasons.push(`Điểm chấm chéo ${candidate.crossReviewScore}/10 < 8.0`);
     }
 
+    // P1-7: Allow caller to run 1 self-revision attempt first before firing QUALITY_GATE_FAILED_TWICE!
+    if (opts?.suppressEscalationOnFirstAttempt) {
+      return {
+        autoApproved: false,
+        receipt: null,
+        escalation: null,
+        failureReasons: reasons
+      };
+    }
+
     const esc = await enqueueOwnerEscalation(brandRoot, {
       type: "QUALITY_GATE_FAILED_TWICE",
       title: `Bài [${candidate.cellId}] chưa qua Cổng Tự Quyết 3 Lớp`,
-      summary: reasons.join(" | ")
+      summary: reasons.join(" | "),
+      dedupeKey: `QUALITY_GATE_FAILED_TWICE:${candidate.cellId}:${new Date().toISOString().slice(0, 10)}`
     });
-    if (telegramAdapter) {
+    if (telegramAdapter && !esc.wasDeduplicated) {
       await telegramAdapter.notifyEscalationIfEnabled(esc);
     }
-    return { autoApproved: false, receipt: null, escalation: esc };
+    return { autoApproved: false, receipt: null, escalation: esc, failureReasons: reasons };
   }
 
   return {
@@ -103,6 +121,7 @@ export async function evaluateAutopilotPublishGate(
       brainLintClean: true,
       floorViolationsCount: 0
     },
-    escalation: null
+    escalation: null,
+    failureReasons: []
   };
 }

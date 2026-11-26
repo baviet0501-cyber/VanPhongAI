@@ -12,6 +12,9 @@ export interface OwnerEscalationItem {
   type: OwnerEscalationType;
   title: string;
   summary: string;
+  dedupeKey?: string;
+  snoozedUntil?: string | null;
+  wasDeduplicated?: boolean;
   status: "PENDING" | "APPROVED" | "REJECTED";
   createdAt: string;
   resolvedAt: string | null;
@@ -65,22 +68,59 @@ export async function enqueueOwnerEscalation(
     type: OwnerEscalationType;
     title: string;
     summary: string;
+    dedupeKey?: string;
   }
 ): Promise<OwnerEscalationItem> {
   const inbox = await readOwnerInbox(brandRoot);
+  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  const todayYmd = nowIso.slice(0, 10);
+  const dedupeKey = input.dedupeKey ?? `${input.type}:${input.title.trim()}:${todayYmd}`;
+
+  // Alert Deduplication & Snooze Guard (P1-7): never spam duplicate alerts on the same day or while snoozed!
+  const existingDup = inbox.escalations.find((e) => {
+    if (e.dedupeKey !== dedupeKey) return false;
+    if (e.status === "PENDING") return true;
+    if (e.snoozedUntil && new Date(e.snoozedUntil).getTime() > nowMs) return true;
+    return false;
+  });
+  if (existingDup) {
+    return { ...existingDup, wasDeduplicated: true };
+  }
+
   const item: OwnerEscalationItem = {
     id: `esc-${Date.now()}-${inbox.escalations.length + 1}`,
     type: input.type,
     title: input.title,
     summary: input.summary,
+    dedupeKey,
+    snoozedUntil: null,
     status: "PENDING",
-    createdAt: new Date().toISOString(),
+    createdAt: nowIso,
     resolvedAt: null,
     resolutionNote: null
   };
   inbox.escalations.unshift(item);
   await saveOwnerInbox(brandRoot, inbox);
   return item;
+}
+
+export async function snoozeOwnerEscalation(
+  brandRoot: string,
+  escalationId: string,
+  snoozeHours = 24
+): Promise<OwnerEscalationItem> {
+  const inbox = await readOwnerInbox(brandRoot);
+  const target = inbox.escalations.find((e) => e.id === escalationId);
+  if (!target) {
+    throw new Error(`Escalation not found in owner-inbox: ${escalationId}`);
+  }
+  target.snoozedUntil = new Date(Date.now() + snoozeHours * 3600_000).toISOString();
+  target.status = "REJECTED";
+  target.resolvedAt = new Date().toISOString();
+  target.resolutionNote = `Tạm hoãn nhắc lại ${snoozeHours} giờ`;
+  await saveOwnerInbox(brandRoot, inbox);
+  return target;
 }
 
 export async function resolveOwnerEscalation(

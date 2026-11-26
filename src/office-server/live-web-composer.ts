@@ -19,7 +19,22 @@ import {
 } from "../bridges/meta-ads-connector.js";
 import { evaluateAdAction, type AdDecision, type AdPerformanceRow } from "../engines/ads-math.js";
 import { sanitizeUntrustedAdExportText } from "../engines/ads-audit-evidence.js";
-import { recordPerformancePriors } from "../brain/evolution.js";
+import {
+  formatCompactPriorsForPrompt,
+  recordPerformancePriors,
+  type PriorDataOrigin
+} from "../brain/evolution.js";
+import {
+  acquireDraftPublishLock,
+  computeDraftContentHash,
+  evaluateIndependentReviewerScore,
+  getDraftByIdOrLatest,
+  listBrandDraftQueue,
+  readTrustLadder,
+  saveDraftToQueue,
+  type DraftQueueItem
+} from "../autopilot/draft-queue-and-trust.js";
+import { loadVoiceProfilePromptBlock } from "../brain/voice-profile.js";
 import {
   readBrandConnections,
   readGlobalConnections
@@ -37,41 +52,14 @@ const LiveSynthesizedPackageSchema = z.object({
   ctaText: z.string().min(1)
 });
 
-export interface WebCampaignDraft {
-  draftId: string;
-  brandSlug: string;
-  directive: string;
-  createdAt: string;
-  publishMethod: "ALL1_BROWSER_NATIVE_UI_ONLY";
-  status:
-    | "READY_FOR_BROWSER_PUBLISH"
-    | "BLOCKED_BY_GATE"
-    | "PUBLISHED_ON_BROWSER"
-    | "HALTED_SECURITY_CHECKPOINT";
-  cellId: string;
-  postCaption: string;
-  firstCommentFaq: string;
-  crossReviewScore: number;
-  gatePassed: boolean;
-  gateFailureReasons: string[];
-  workflowBatchId: string | null;
-  hookVariants: HookVariant[];
-  postUrl: string | null;
-  boundBrowserProfileName: string;
-  boundTargetPageUrl: string;
-}
-
-function webDraftFilePath(brandRoot: string): string {
-  return path.join(brandRoot, "campaigns", "latest-web-draft.json");
-}
+export type WebCampaignDraft = DraftQueueItem;
 
 export async function readLatestWebDraft(brandRoot: string): Promise<WebCampaignDraft | null> {
-  try {
-    const raw = await fs.readFile(webDraftFilePath(brandRoot), "utf8");
-    return JSON.parse(raw) as WebCampaignDraft;
-  } catch {
-    return null;
-  }
+  return getDraftByIdOrLatest(brandRoot);
+}
+
+export async function readBrandDraftQueue(brandRoot: string): Promise<WebCampaignDraft[]> {
+  return listBrandDraftQueue(brandRoot, 30);
 }
 
 export async function composeBrandDraftVia9Router(
@@ -95,12 +83,11 @@ export async function composeBrandDraftVia9Router(
     JSON.parse(await fs.readFile(path.join(paths.distDir, "brand_context.json"), "utf8"))
   );
 
-  let priorsText = "Chưa có dữ liệu thắng/thua trước đó.";
-  try {
-    priorsText = await fs.readFile(path.join(paths.memoryDir, "winning-priors.json"), "utf8");
-  } catch {
-    // Optional
-  }
+  const [priorsText, voiceProfileMd, trustLadder] = await Promise.all([
+    formatCompactPriorsForPrompt(paths.brandRoot),
+    loadVoiceProfilePromptBlock(paths.brandRoot),
+    readTrustLadder(paths.brandRoot)
+  ]);
 
   const router = new NineRouterClient({
     baseUrl: globalCfg.nineRouter.baseUrl,
@@ -108,14 +95,17 @@ export async function composeBrandDraftVia9Router(
     model: globalCfg.nineRouter.model
   });
 
-  const pkg = await router.completeStructured({
-    systemInstruction: [
-      "Bạn là Tổng Quản CAO điều phối Agent 03 biên soạn bài đăng Fanpage thực chiến và kịch bản Video 9:16 5-Hook.",
-      "LUẬT CỨNG:",
-      "1. Tuân thủ đúng 100% tên sản phẩm và mức giá niêm yết trong SSOT.",
-      "2. Cấm dùng nhịp phản đề 'Không phải X mà là Y', cấm từ so sánh nhất/tuyệt đối hóa theo Nghị định 38/2021/NĐ-CP.",
-      "3. Trong mỗi HookVariant, visualOpen (hành động hình ảnh), ttsOpen (lời nói) và onscreenOpen (nhãn chữ ngắn <= 4 từ) KHÔNG được lặp quá 60% từ vựng của nhau."
-    ].join("\n"),
+  const baseSystemInstruction = [
+    "Bạn là Chuyên gia Nội dung (Agent 03) biên soạn bài đăng Fanpage thực chiến và kịch bản Video 9:16 5-Hook.",
+    "LUẬT CỨNG:",
+    "1. Tuân thủ đúng 100% tên sản phẩm và mức giá niêm yết trong SSOT.",
+    "2. Cấm dùng nhịp phản đề 'Không phải X mà là Y', cấm từ so sánh nhất/tuyệt đối hóa theo Nghị định 38/2021/NĐ-CP.",
+    "3. Trong mỗi HookVariant, visualOpen (hành động hình ảnh), ttsOpen (lời nói) và onscreenOpen (nhãn chữ ngắn <= 4 từ) KHÔNG được lặp quá 60% từ vựng của nhau.",
+    "4. Bám sát Hồ sơ Giọng văn thật của chủ thương hiệu bên dưới:\n" + voiceProfileMd
+  ].join("\n");
+
+  let pkg = await router.completeStructured({
+    systemInstruction: baseSystemInstruction,
     userPrompt: JSON.stringify({
       brandName: brandContext.brandName,
       usp: brandContext.uspStatement,
@@ -127,17 +117,70 @@ export async function composeBrandDraftVia9Router(
     outputSchema: LiveSynthesizedPackageSchema
   });
 
+  // P0-4: Independent Reviewer pass (never trust writer's self-reported crossReviewScore alone!)
+  let indRev = await evaluateIndependentReviewerScore(
+    brandContext,
+    {
+      postCaption: pkg.postCaption,
+      firstCommentFaq: pkg.firstCommentFaq,
+      hookVariants: pkg.hookVariants
+    },
+    router
+  );
+
   const telegram = new OptionalTelegramAdapter(globalCfg.telegram);
-  const verdict = await evaluateAutopilotPublishGate(
+  let verdict = await evaluateAutopilotPublishGate(
     paths.brandRoot,
     {
       cellId: pkg.cellId,
       content: pkg.postCaption,
       firstCommentFaq: pkg.firstCommentFaq,
-      crossReviewScore: pkg.crossReviewScore
+      crossReviewScore: indRev.independentScore
     },
-    telegram
+    telegram,
+    { suppressEscalationOnFirstAttempt: true }
   );
+
+  // P1-7: Give writer 1 automatic revision retry with exact failure reasons BEFORE escalating QUALITY_GATE_FAILED_TWICE!
+  if (!verdict.autoApproved && verdict.failureReasons.length > 0) {
+    try {
+      pkg = await router.completeStructured({
+        systemInstruction: baseSystemInstruction,
+        userPrompt: JSON.stringify({
+          brandName: brandContext.brandName,
+          usp: brandContext.uspStatement,
+          products: brandContext.products,
+          bannedWords: brandContext.voiceAndVisuals.bannedWords,
+          ownerDirective: input.directive,
+          revisionRequiredBecause: verdict.failureReasons,
+          reviewerCritique: indRev.critique
+        }),
+        outputSchema: LiveSynthesizedPackageSchema
+      });
+      indRev = await evaluateIndependentReviewerScore(
+        brandContext,
+        {
+          postCaption: pkg.postCaption,
+          firstCommentFaq: pkg.firstCommentFaq,
+          hookVariants: pkg.hookVariants
+        },
+        router
+      );
+    } catch {
+      // Proceed to final gate evaluation below if retry network call failed
+    }
+    verdict = await evaluateAutopilotPublishGate(
+      paths.brandRoot,
+      {
+        cellId: pkg.cellId,
+        content: pkg.postCaption,
+        firstCommentFaq: pkg.firstCommentFaq,
+        crossReviewScore: indRev.independentScore
+      },
+      telegram,
+      { suppressEscalationOnFirstAttempt: false }
+    );
+  }
 
   let workflowBatchId: string | null = null;
   if (verdict.autoApproved) {
@@ -172,40 +215,55 @@ export async function composeBrandDraftVia9Router(
     });
   }
 
-  const draft: WebCampaignDraft = {
-    draftId: `draft-${Date.now()}`,
+  const nowIso = new Date().toISOString();
+  const draftId = `draft-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const draft: DraftQueueItem = {
+    draftId,
     brandSlug,
+    agentId: "agent_03_content_matrix",
     directive: input.directive,
-    createdAt: new Date().toISOString(),
+    createdAt: nowIso,
+    updatedAt: nowIso,
     publishMethod: "ALL1_BROWSER_NATIVE_UI_ONLY",
     status: verdict.autoApproved ? "READY_FOR_BROWSER_PUBLISH" : "BLOCKED_BY_GATE",
     cellId: pkg.cellId,
+    originalCaption: pkg.postCaption,
     postCaption: pkg.postCaption,
     firstCommentFaq: pkg.firstCommentFaq,
-    crossReviewScore: pkg.crossReviewScore,
+    factCheckFlags: indRev.factCheckFlags,
+    contentHash: computeDraftContentHash(pkg.postCaption, pkg.firstCommentFaq),
+    approvedContentHash: null,
+    crossReviewScore: indRev.independentScore,
+    reviewerCritique: indRev.critique,
     gatePassed: verdict.autoApproved,
-    gateFailureReasons: verdict.escalation ? [verdict.escalation.summary] : [],
+    gateFailureReasons: verdict.failureReasons,
     workflowBatchId,
     hookVariants: pkg.hookVariants,
     postUrl: null,
+    rejectionReason: null,
     boundBrowserProfileName: brandCfg.browserProfileName,
     boundTargetPageUrl: brandCfg.targetPageUrl
   };
 
-  await fs.mkdir(paths.campaignsDir, { recursive: true });
-  await fs.writeFile(webDraftFilePath(paths.brandRoot), JSON.stringify(draft, null, 2), "utf8");
+  await saveDraftToQueue(paths.brandRoot, draft);
 
-  const shouldAutoPublish =
-    Boolean(input.autoPublishIfPassed) || globalCfg.executionMode === "AUTOPILOT_24X7";
+  // P0-4 Draft-First + Trust Ladder:
+  // Only auto-publish without human click if explicitly requested OR (AUTOPILOT_24X7 AND Trust Ladder >= threshold)!
+  const canAutoPublishWithoutHumanClick =
+    Boolean(input.autoPublishIfPassed) ||
+    (globalCfg.executionMode === "AUTOPILOT_24X7" && trustLadder.autoPublishUnlocked);
 
   if (
-    shouldAutoPublish &&
+    canAutoPublishWithoutHumanClick &&
     verdict.autoApproved &&
     verdict.receipt &&
+    indRev.factCheckFlags.length === 0 &&
     brandCfg.browserProfileId &&
     brandCfg.targetPageUrl
   ) {
     const pub = await publishWebDraftViaBrowser(rootDir, brandSlug, {
+      draftId: draft.draftId,
+      expectedContentHash: draft.contentHash,
       autopilotReceiptOverride: verdict.receipt
     });
     return { draft: pub.draft, autoPublishedResult: pub.publishResult };
@@ -227,6 +285,8 @@ export async function publishWebDraftViaBrowser(
   rootDir: string,
   brandSlug: string,
   input?: {
+    draftId?: string;
+    expectedContentHash?: string;
     captionOverride?: string;
     firstCommentOverride?: string;
     mediaFiles?: StagedMediaUpload[];
@@ -237,23 +297,24 @@ export async function publishWebDraftViaBrowser(
   draft: WebCampaignDraft;
 }> {
   const paths = getBrandPaths(rootDir, brandSlug);
-  const [globalCfg, brandCfg, existingDraft] = await Promise.all([
+  const [globalCfg, brandCfg] = await Promise.all([
     readGlobalConnections(rootDir),
-    readBrandConnections(rootDir, brandSlug),
-    readLatestWebDraft(paths.brandRoot)
+    readBrandConnections(rootDir, brandSlug)
   ]);
 
-  if (!existingDraft) {
-    throw new Error("Chưa có bản nháp nào để đăng. Hãy bấm Giao Lệnh cho CAO tạo bản nháp trước.");
-  }
   if (!brandCfg.browserProfileId || !brandCfg.targetPageUrl) {
     throw new Error(
       `Thương hiệu "${brandSlug}" chưa gắn Profile Chrome và Link Fanpage trong mục 🔌 Kết Nối.`
     );
   }
 
-  const finalCaption = input?.captionOverride?.trim() || existingDraft.postCaption;
-  const finalComment = input?.firstCommentOverride?.trim() ?? existingDraft.firstCommentFaq;
+  // P0-5: Atomic lock by draftId + contentHash (blocks duplicate clicks & wrong-draft race conditions!)
+  const lockedDraft = await acquireDraftPublishLock(paths.brandRoot, {
+    draftId: input?.draftId,
+    expectedContentHash: input?.expectedContentHash,
+    captionOverride: input?.captionOverride,
+    firstCommentOverride: input?.firstCommentOverride
+  });
 
   // Stage any browser-uploaded images / MP4 Reels into isolated brand folder so All1BrowserClient reads & encodes safely
   const stagedMediaPaths: string[] = [];
@@ -276,43 +337,45 @@ export async function publishWebDraftViaBrowser(
     apiKey: globalCfg.all1Browser.apiKey
   });
 
-  const publishResult = await browserClient.publishApprovedPagePost(paths.brandRoot, {
-    humanApproved: input?.autopilotReceiptOverride ? undefined : true,
-    autopilotGateReceipt: input?.autopilotReceiptOverride,
-    profileId: brandCfg.browserProfileId,
-    targetUrl: brandCfg.targetPageUrl,
-    cellId: existingDraft.cellId,
-    content: finalCaption,
-    imagePaths: stagedMediaPaths,
-    firstCommentFaq: finalComment
-  });
+  let publishResult: PublishPageResult;
+  try {
+    publishResult = await browserClient.publishApprovedPagePost(paths.brandRoot, {
+      humanApproved: input?.autopilotReceiptOverride ? undefined : true,
+      autopilotGateReceipt: input?.autopilotReceiptOverride,
+      profileId: brandCfg.browserProfileId,
+      targetUrl: brandCfg.targetPageUrl,
+      cellId: lockedDraft.cellId,
+      content: lockedDraft.postCaption,
+      imagePaths: stagedMediaPaths,
+      firstCommentFaq: lockedDraft.firstCommentFaq
+    });
+  } catch (err) {
+    lockedDraft.status = "READY_FOR_BROWSER_PUBLISH";
+    await saveDraftToQueue(paths.brandRoot, lockedDraft);
+    throw err;
+  }
 
-  existingDraft.postCaption = finalCaption;
-  existingDraft.firstCommentFaq = finalComment;
-  existingDraft.boundBrowserProfileName = brandCfg.browserProfileName;
-  existingDraft.boundTargetPageUrl = brandCfg.targetPageUrl;
+  lockedDraft.boundBrowserProfileName = brandCfg.browserProfileName;
+  lockedDraft.boundTargetPageUrl = brandCfg.targetPageUrl;
 
   if (publishResult.status === "HALTED_SECURITY_CHECKPOINT") {
-    existingDraft.status = "HALTED_SECURITY_CHECKPOINT";
+    lockedDraft.status = "HALTED_SECURITY_CHECKPOINT";
     await enqueueOwnerEscalation(paths.brandRoot, {
       type: "BROWSER_SECURITY_CHECKPOINT",
       title: `Cửa sổ All1 Browser (${brandCfg.browserProfileName || brandCfg.browserProfileId}) gặp cổng bảo mật`,
-      summary: publishResult.haltReason ?? "Cần mở trực tiếp All1 Browser để xác minh."
+      summary: publishResult.haltReason ?? "Cần mở trực tiếp All1 Browser để xác minh.",
+      dedupeKey: `BROWSER_SECURITY_CHECKPOINT:${brandCfg.browserProfileId}:${new Date().toISOString().slice(0, 10)}`
     });
   } else {
-    existingDraft.status = "PUBLISHED_ON_BROWSER";
-    existingDraft.postUrl = publishResult.postUrl;
+    lockedDraft.status = "PUBLISHED_ON_BROWSER";
+    lockedDraft.postUrl = publishResult.postUrl;
   }
 
-  await fs.writeFile(
-    webDraftFilePath(paths.brandRoot),
-    JSON.stringify(existingDraft, null, 2),
-    "utf8"
-  );
+  await saveDraftToQueue(paths.brandRoot, lockedDraft);
 
   return {
     publishResult,
-    draft: existingDraft
+    draft: lockedDraft
   };
 }
 
@@ -352,6 +415,7 @@ export async function pullAndDiagnoseMetaAdsReadOnly(
   const dataRows = Array.isArray(rawInsights.data) ? rawInsights.data : [];
   const cellRegex = /\b(MA-H[1-5]-[A-D])\b/i;
 
+  let hadEstimatedFields = false;
   const perfRows: AdPerformanceRow[] = dataRows.map((r, idx) => {
     const adName = sanitizeUntrustedAdExportText(String(r.ad_name ?? `api-ad-${idx + 1}`));
     const cellMatch = cellRegex.exec(adName);
@@ -363,24 +427,45 @@ export async function pullAndDiagnoseMetaAdsReadOnly(
     );
     const leads = leadObj ? parseLocalizedNumber(leadObj.value) : 0;
 
+    const videoArr = Array.isArray(r.video_p25_watched_actions)
+      ? (r.video_p25_watched_actions as Array<{ value?: string | number }>)
+      : [];
+    const hasRealVideo3s = videoArr.length > 0 && videoArr[0]?.value !== undefined;
+    const hasRealDaysRunning = r.days_running !== undefined;
+    const hasRealDailyBudget = r.daily_budget !== undefined;
+    if (!hasRealVideo3s || !hasRealDaysRunning || !hasRealDailyBudget) {
+      hadEstimatedFields = true;
+    }
+
+    const impressions = parseLocalizedNumber(r.impressions);
+    const video3sViews = hasRealVideo3s
+      ? parseLocalizedNumber(videoArr[0]!.value)
+      : Math.round(impressions * 0.28);
+
     return {
       adId: String(r.ad_id ?? `api-ad-${idx + 1}`),
       adName,
       cellId: cellMatch?.[1]?.toUpperCase() ?? null,
-      daysRunning: 14,
+      daysRunning: hasRealDaysRunning ? Math.max(1, parseLocalizedNumber(r.days_running)) : 14,
       spend: parseLocalizedNumber(r.spend),
-      dailySetBudget: 400_000,
+      dailySetBudget: hasRealDailyBudget ? Math.max(1, parseLocalizedNumber(r.daily_budget)) : 400_000,
       activeAdsInSet: Math.max(1, dataRows.length),
-      impressions: parseLocalizedNumber(r.impressions),
+      impressions,
       outboundClicks: parseLocalizedNumber(r.outbound_clicks),
-      video3sViews: Math.round(parseLocalizedNumber(r.impressions) * 0.28),
+      video3sViews,
       leads,
       qualifiedLeads: leads,
-      recent7dQualifiedLeads: leads > 0 ? Math.max(1, Math.ceil(leads / 2)) : 0,
+      recent7dQualifiedLeads:
+        r.recent_7d_leads !== undefined
+          ? parseLocalizedNumber(r.recent_7d_leads)
+          : leads > 0
+            ? Math.max(1, Math.ceil(leads / 2))
+            : 0,
       frequency: parseLocalizedNumber(r.frequency) || 1
     };
   });
 
+  const dataOrigin: PriorDataOrigin = hadEstimatedFields ? "ESTIMATED" : "REAL_API";
   const decisions = perfRows.map((row) => evaluateAdAction(row, tcplUsed, true));
   await fs.writeFile(
     path.join(paths.campaignsDir, "ad_diagnostics.json"),
@@ -389,6 +474,7 @@ export async function pullAndDiagnoseMetaAdsReadOnly(
         brandSlug,
         analyzedAt: new Date().toISOString(),
         source: "META_GRAPH_READ_ONLY",
+        dataOrigin,
         tcplUsed,
         decisions
       },
@@ -408,10 +494,11 @@ export async function pullAndDiagnoseMetaAdsReadOnly(
       hookSummary: row.adName ?? row.cellId!,
       outboundCtr: dec.doctor.outboundCtr,
       cpl: dec.doctor.cpl,
-      sampleSize: Math.max(1, row.leads || 1)
+      sampleSize: Math.max(1, row.leads || 1),
+      spendVnd: row.spend
     }));
   if (outcomesForPriors.length > 0) {
-    await recordPerformancePriors(paths.brandRoot, outcomesForPriors);
+    await recordPerformancePriors(paths.brandRoot, outcomesForPriors, { dataOrigin });
   }
 
   let escalationsTriggered = 0;

@@ -159,7 +159,11 @@ describe("Phase 4.5 — 2-Tier Web Connections, Live 9Router Composer & 100% Bro
 
   it("isolates Per-Brand Chrome profile + Fanpage bindings while sharing Global 9Router & All1 Browser endpoint with masked secrets", async () => {
     officeServer = await startOfficeServer({ rootDir: tmpRoot, port: 0 });
-    await fetch(`${officeServer.baseUrl}/api/demo/bootstrap`, { method: "POST", body: "{}" });
+    await fetch(`${officeServer.baseUrl}/api/demo/bootstrap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}"
+    });
 
     // 1. Probe live 9Router models & All1 Browser Chrome profiles from Web API
     const modelsRes = await fetch(`${officeServer.baseUrl}/api/connections/probe-9router`, {
@@ -253,7 +257,11 @@ describe("Phase 4.5 — 2-Tier Web Connections, Live 9Router Composer & 100% Bro
 
   it("composes live copy + 5-Hook batch via 9Router and publishes 100% through All1 Browser UI (never Graph API)", async () => {
     officeServer = await startOfficeServer({ rootDir: tmpRoot, port: 0 });
-    await fetch(`${officeServer.baseUrl}/api/demo/bootstrap`, { method: "POST", body: "{}" });
+    await fetch(`${officeServer.baseUrl}/api/demo/bootstrap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}"
+    });
 
     await fetch(`${officeServer.baseUrl}/api/connections/save`, {
       method: "POST",

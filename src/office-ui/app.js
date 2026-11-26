@@ -237,10 +237,17 @@ function selectRobotAndOpenTab(agentId) {
   }
 }
 
+const SESSION_TOKEN =
+  document.querySelector('meta[name="vp-session-token"]')?.getAttribute('content') || '';
+
 async function apiFetch(url, options = {}) {
   const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
-    ...options
+    ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(SESSION_TOKEN ? { 'X-VP-Session-Token': SESSION_TOKEN } : {}),
+      ...(options.headers || {})
+    }
   });
   const data = await res.json();
   if (!res.ok) {
@@ -282,6 +289,16 @@ function renderAllFromState() {
   officeArch.applyBrandThemeToOffice(snapshot);
   robotsCtrl.syncActiveBrandRoster(snapshot.manifest);
 
+  // Update 2D Approval Queue Badge on Top HUD
+  const pendingDraftsCount = (snapshot.draftQueue || []).filter(
+    (d) => d.status === 'READY_FOR_BROWSER_PUBLISH' || d.status === 'APPROVED'
+  ).length;
+  const dqBadge = document.getElementById('draft-queue-badge');
+  if (dqBadge) {
+    dqBadge.textContent = String(pendingDraftsCount);
+    dqBadge.classList.toggle('has-pending', pendingDraftsCount > 0);
+  }
+
   // Owner Inbox Escalations
   const escalations = snapshot.ownerInbox?.escalations || [];
   const pendingCount = escalations.filter((e) => e.status === 'PENDING').length;
@@ -310,8 +327,9 @@ function renderAllFromState() {
                 ? `<div class="inline-row">
                     <button class="btn btn-approve btn-sm" data-esc-action="APPROVED" data-esc-id="${escapeHtml(esc.id)}">✓ Duyệt thực thi</button>
                     <button class="btn btn-reject btn-sm" data-esc-action="REJECTED" data-esc-id="${escapeHtml(esc.id)}">✕ Từ chối</button>
+                    <button class="btn btn-ghost btn-sm" data-esc-snooze="${escapeHtml(esc.id)}">💤 Hoãn 24h</button>
                   </div>`
-                : `<small class="helper-note">Đã xử lý lúc ${escapeHtml(esc.resolvedAt || '')}</small>`
+                : `<small class="helper-note">Đã xử lý lúc ${escapeHtml(esc.resolvedAt || '')} ${esc.resolutionNote ? `(${escapeHtml(esc.resolutionNote)})` : ''}</small>`
             }
           </div>
         `;
@@ -349,7 +367,7 @@ function renderAllFromState() {
           ? `<div style="margin-top:6px">✅ <strong>Đã đăng trên cửa sổ trình duyệt:</strong> <a href="${escapeHtml(draft.postUrl)}" target="_blank">${escapeHtml(draft.postUrl)}</a></div>`
           : ''
       }
-      <button id="btn-publish-browser-now" class="btn btn-approve full-btn" style="margin-top:8px">
+      <button id="btn-publish-browser-now" data-draft-id="${escapeHtml(draft.draftId)}" data-content-hash="${escapeHtml(draft.contentHash || '')}" class="btn btn-approve full-btn" style="margin-top:8px">
         🚀 Mở Trình Duyệt Đăng Ngay (All1 Browser — Không Dùng API)
       </button>
     `;
@@ -441,6 +459,139 @@ function renderAllFromState() {
   }
 
   renderRobotInspector();
+  renderApprovalDeskFromState();
+}
+
+let currentAgentWorkspace = null;
+
+async function loadSelectedAgentWorkspace() {
+  if (!appState?.activeBrand) return;
+  try {
+    const res = await apiFetch(
+      `/api/agents/workspace?agentId=${encodeURIComponent(selectedRobotId)}`
+    );
+    currentAgentWorkspace = res.workspace;
+    renderAgentWorkspacePanels();
+  } catch {
+    // Ignore if brand switching
+  }
+}
+
+function renderAgentWorkspacePanels() {
+  const ws = currentAgentWorkspace;
+  if (!ws) return;
+
+  // Sub-panel 1: Run history
+  const runsList = document.getElementById('agent-runs-list');
+  if (!ws.recentRuns || ws.recentRuns.length === 0) {
+    runsList.innerHTML = `<div class="helper-note">Chưa có phiên chạy nào cho Agent này.</div>`;
+  } else {
+    runsList.innerHTML = ws.recentRuns
+      .slice(0, 5)
+      .map(
+        (r) => `
+        <div class="item-card ${r.status === 'SUCCESS' ? 'approved' : 'pending'}">
+          <div class="section-head">
+            <strong>${escapeHtml(r.trigger)} · ${escapeHtml(r.status)}</strong>
+            <small>${new Date(r.finishedAt).toLocaleTimeString('vi-VN')}</small>
+          </div>
+          <div>${escapeHtml(r.summary)}</div>
+          <small class="helper-note">${(r.stepsCompleted || []).map(escapeHtml).join(' → ')}</small>
+        </div>
+      `
+      )
+      .join('');
+  }
+
+  // Sub-panel 2: Pending Playbook Diff Proposals + Intake Quiz + Playbook Viewer
+  document.getElementById('agent-pb-hist-count').textContent = String(
+    ws.playbookHistoryCount || 0
+  );
+  document.getElementById('agent-playbook-viewer').value = ws.playbookMarkdown || '';
+
+  const propBox = document.getElementById('agent-proposals-box');
+  if (!ws.pendingProposals || ws.pendingProposals.length === 0) {
+    propBox.innerHTML = '';
+  } else {
+    propBox.innerHTML = ws.pendingProposals
+      .map(
+        (p) => `
+        <div class="item-card pending" style="margin-bottom:6px">
+          <div class="section-head">
+            <strong>Đề xuất bổ sung quy tắc vào Playbook</strong>
+            <span class="tag-pill">Chờ Chủ duyệt</span>
+          </div>
+          <div><code>+ ${escapeHtml(p.proposedRuleLine)}</code></div>
+          <div class="inline-row">
+            <button type="button" class="btn btn-approve btn-xs" data-pb-resolve="ACCEPT" data-pb-id="${escapeHtml(p.proposalId)}">✓ Chấp nhận &amp; Sao lưu .history</button>
+            <button type="button" class="btn btn-reject btn-xs" data-pb-resolve="REJECT" data-pb-id="${escapeHtml(p.proposalId)}">✕ Bỏ qua</button>
+          </div>
+        </div>
+      `
+      )
+      .join('');
+  }
+
+  const intakeBox = document.getElementById('agent-intake-box');
+  const qs = ws.spec?.intakeQuestions || [];
+  if (qs.length === 0) {
+    intakeBox.innerHTML = '';
+  } else {
+    intakeBox.innerHTML =
+      `<strong>Câu hỏi định hình ban đầu cho Agent:</strong>` +
+      qs
+        .map(
+          (q) => `
+          <div style="margin-top:5px">
+            <label class="field-label">${escapeHtml(q.question)}</label>
+            <select class="full-input agent-intake-sel" data-qid="${escapeHtml(q.id)}">
+              ${q.options
+                .map(
+                  (opt) =>
+                    `<option value="${escapeHtml(opt)}" ${(ws.intakeAnswers?.[q.id] || q.defaultAnswer) === opt ? 'selected' : ''}>${escapeHtml(opt)}</option>`
+                )
+                .join('')}
+            </select>
+          </div>
+        `
+        )
+        .join('') +
+      `<button id="btn-save-agent-intake" type="button" class="btn btn-outline btn-xs full-btn" style="margin-top:6px">✓ Cập nhật thiết lập vào Playbook</button>`;
+  }
+
+  // Sub-panel 3: Outputs & Step-0 Dedupe Tracker
+  document.getElementById('agent-output-viewer').value = ws.latestOutputMarkdown || '';
+  const trackerList = document.getElementById('agent-tracker-list');
+  if (!ws.dedupeTrackerRows || ws.dedupeTrackerRows.length === 0) {
+    trackerList.innerHTML = `<div class="helper-note">Bảng tracker.csv đang trống (0 mục đã xử lý).</div>`;
+  } else {
+    trackerList.innerHTML = ws.dedupeTrackerRows
+      .slice(0, 8)
+      .map(
+        (row) => `
+        <div class="item-card">
+          <div class="section-head">
+            <strong>${escapeHtml(row.key)}</strong>
+            <span class="tag-pill">${escapeHtml(row.category)}</span>
+          </div>
+          <div>${escapeHtml(row.findingSummary)}</div>
+          <small class="helper-note">${escapeHtml(row.recordedAt)} · ${escapeHtml(row.draftStatus)}</small>
+        </div>
+      `
+      )
+      .join('');
+  }
+
+  // Sub-panel 4: Connected Account & Schedule
+  document.getElementById('agent-conn-kind').innerHTML =
+    `<strong>Tài khoản &amp; Công cụ kết nối riêng:</strong><br/><code>${escapeHtml(ws.spec?.connectedAccountKind || '')}</code>`;
+  document.getElementById('agent-sched-enabled').checked = Boolean(ws.schedule?.enabled);
+  document.getElementById('agent-sched-mode').value = ws.schedule?.mode || 'MANUAL_ONLY';
+  document.getElementById('agent-sched-time').value = ws.schedule?.dailyTimeHHMM || '08:00';
+  document.getElementById('agent-sched-interval').value = String(ws.schedule?.intervalMinutes || 60);
+  document.getElementById('agent-sched-catchup').checked = Boolean(ws.schedule?.catchUpOnBoot);
+  document.getElementById('agent-sched-meta').textContent =
+    `Lần chạy gần nhất: ${ws.schedule?.lastRunAt ? new Date(ws.schedule.lastRunAt).toLocaleString('vi-VN') : 'Chưa chạy'} · Lần tới: ${ws.schedule?.nextRunAt ? new Date(ws.schedule.nextRunAt).toLocaleString('vi-VN') : 'Chạy tay'}`;
 }
 
 function renderRobotInspector() {
@@ -449,30 +600,115 @@ function renderRobotInspector() {
     picker.innerHTML = OFFICE_ROSTER.map(
       (r) => `<option value="${r.id}">${escapeHtml(r.fullName)}</option>`
     ).join('');
-    picker.value = selectedRobotId;
   }
+  picker.value = selectedRobotId;
 
   const bot = robotsCtrl.robots.get(selectedRobotId);
-  const perms = appState?.snapshot?.manifest?.agentPermissions?.[bot?.spec.manifestId || 'cao'];
   const card = document.getElementById('robot-detail-card');
   if (!bot) return;
 
   card.innerHTML = `
-    <div style="margin-bottom:6px">
-      <div class="section-head">
-        <strong style="font-size:13.5px">${escapeHtml(bot.spec.fullName)}</strong>
-        <span class="tag-pill">${escapeHtml(bot.spec.rankBadge || bot.spec.rank)}</span>
-      </div>
-      <div class="helper-note">${escapeHtml(bot.spec.tierLabel)} · Tỉ lệ bậc: <code>${bot.spec.scale}x</code> · Trạng thái: <strong>${escapeHtml(bot.statusBubble)}</strong></div>
+    <div class="section-head" style="margin-bottom:4px">
+      <strong style="font-size:13px">${escapeHtml(bot.spec.fullName)}</strong>
+      <span class="tag-pill">${escapeHtml(bot.spec.rankBadge || bot.spec.rank)}</span>
     </div>
-    <p style="margin-bottom:6px">${escapeHtml(bot.spec.roleDesc)}</p>
-    <div><strong>Người chấm chéo:</strong> <code>${escapeHtml(perms?.reviewerAgentId || 'cao')}</code></div>
-    <div style="margin-top:4px"><strong>Kỹ năng được cấp quyền:</strong><br/>${
-      (perms?.allowedSkills || ['Theo gói ALL1 Chat Bowtie'])
-        .map((s) => `<code>${escapeHtml(s)}</code>`)
-        .join(', ')
-    }</div>
+    <div class="helper-note" style="margin-bottom:4px">${escapeHtml(bot.spec.tierLabel)} · Trạng thái: <strong>${escapeHtml(bot.statusBubble)}</strong></div>
+    <div>${escapeHtml(bot.spec.roleDesc)}</div>
   `;
+
+  loadSelectedAgentWorkspace();
+}
+
+function renderApprovalDeskFromState() {
+  const snap = appState?.snapshot;
+  if (!snap) return;
+
+  const ladder = snap.trustLadder || {
+    consecutiveCleanApprovals: 0,
+    trustThreshold: 10,
+    autoPublishUnlocked: false,
+    totalApprovedClean: 0,
+    totalEdited: 0,
+    totalRejected: 0
+  };
+  const roi = snap.weeklyValueReport;
+  document.getElementById('trust-ladder-banner').innerHTML =
+    `<strong>Thang Tin Cậy (Trust Ladder):</strong> <code>${ladder.consecutiveCleanApprovals}/${ladder.trustThreshold}</code> bài duyệt thẳng không sửa · ` +
+    `<span class="tag-pill ${ladder.autoPublishUnlocked ? 'tag-safe' : ''}">${ladder.autoPublishUnlocked ? 'Đã mở khóa Auto-Publish' : 'Đang khóa an toàn Draft-First'}</span>` +
+    (roi
+      ? `<br/><small class="helper-note">Giá trị tuần: Tiết kiệm ~<strong>${roi.estimatedHoursSaved}h</strong> · Duyệt thẳng <strong>${roi.cleanZeroEditApprovalRatePct}%</strong> · Chặn <strong>${roi.losingAdsStoppedCount}</strong> mẫu Ads lỗ</small>`
+      : '');
+
+  const queueList = document.getElementById('draft-queue-list');
+  const drafts = snap.draftQueue || [];
+  if (drafts.length === 0) {
+    queueList.innerHTML = `<div class="subtle-box">Hàng chờ bản nháp đang trống. Bấm vào Agent 03 (Content Strategist) hoặc ô Giao Việc CAO để tạo bản nháp mới.</div>`;
+  } else {
+    queueList.innerHTML = drafts
+      .slice(0, 12)
+      .map((d) => {
+        const wasEdited = d.originalCaption && d.originalCaption !== d.postCaption;
+        const flagsHtml =
+          Array.isArray(d.factCheckFlags) && d.factCheckFlags.length > 0
+            ? `<div class="helper-note" style="color:#dc2626">⚠ <strong>Fact-Check:</strong> ${d.factCheckFlags.map(escapeHtml).join(' | ')}</div>`
+            : '';
+        return `
+          <div class="item-card ${d.status === 'PUBLISHED_ON_BROWSER' || d.status === 'APPROVED' ? 'approved' : 'pending'}">
+            <div class="section-head">
+              <strong>[${escapeHtml(d.cellId)}] <code>${escapeHtml(d.draftId)}</code> (${escapeHtml(d.agentId || 'agent_03')})</strong>
+              <span class="tag-pill">${escapeHtml(d.status)} · ${d.crossReviewScore}/10</span>
+            </div>
+            ${flagsHtml}
+            ${
+              wasEdited
+                ? `<div class="helper-note"><strong>Bản gốc trước khi sửa:</strong> ${escapeHtml(d.originalCaption)}</div>`
+                : ''
+            }
+            <textarea class="dq-caption-edit" data-draft-id="${escapeHtml(d.draftId)}" rows="2">${escapeHtml(d.postCaption)}</textarea>
+            <input type="text" class="full-input dq-comment-edit" data-draft-id="${escapeHtml(d.draftId)}" value="${escapeHtml(d.firstCommentFaq)}" />
+            ${
+              d.zaloOaBroadcast
+                ? `<div class="helper-note"><strong>Tin Zalo OA đi kèm:</strong> ${escapeHtml(d.zaloOaBroadcast)}</div>`
+                : ''
+            }
+            ${
+              d.postUrl
+                ? `<div>✅ Đã đăng trình duyệt: <a href="${escapeHtml(d.postUrl)}" target="_blank">${escapeHtml(d.postUrl)}</a></div>`
+                : `<div class="inline-row" style="flex-wrap:wrap;margin-top:4px">
+                    <button type="button" class="btn btn-approve btn-xs" data-dq-action="APPROVE" data-draft-id="${escapeHtml(d.draftId)}">✓ Duyệt Thẳng (+1 Trust)</button>
+                    <button type="button" class="btn btn-outline btn-xs" data-dq-action="EDIT_AND_APPROVE" data-draft-id="${escapeHtml(d.draftId)}">✎ Lưu Sửa &amp; Duyệt</button>
+                    <button type="button" class="btn btn-reject btn-xs" data-dq-action="REJECT" data-draft-id="${escapeHtml(d.draftId)}">✕ Từ Chối + Lý Do</button>
+                    <button type="button" class="btn btn-primary btn-xs" data-dq-publish="${escapeHtml(d.draftId)}" data-content-hash="${escapeHtml(d.contentHash || '')}">🚀 Mở Chrome Đăng</button>
+                  </div>`
+            }
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  const triageList = document.getElementById('triage-4labels-list');
+  const triaged = snap.triagedInboxItems || [];
+  if (triaged.length === 0) {
+    triageList.innerHTML = `<div class="subtle-box">Chưa có tin nhắn phân loại 4 nhãn. Mở Agent 07 (Hộp Thư 4 Nhãn) hoặc Agent 08 (CSKH 24/7) bấm Chạy để thử nghiệm.</div>`;
+  } else {
+    triageList.innerHTML = triaged
+      .slice(0, 10)
+      .map(
+        (t) => `
+        <div class="item-card ${t.needsHuman ? 'pending' : 'approved'}">
+          <div class="section-head">
+            <strong>${escapeHtml(t.sender)}</strong>
+            <span class="tag-pill">${escapeHtml(t.bucket)}${t.needsHuman ? ' · 🚩 NEEDS_HUMAN' : ''}</span>
+          </div>
+          <div>"${escapeHtml(t.originalText)}"</div>
+          ${t.draftReply ? `<div class="subtle-box"><strong>Nháp phản hồi:</strong> ${escapeHtml(t.draftReply)}</div>` : ''}
+          <small class="helper-note">${escapeHtml(t.reason)}</small>
+        </div>
+      `
+      )
+      .join('');
+  }
 }
 
 function appendEventLog(evt) {
@@ -529,7 +765,196 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     document.getElementById('onboard-modal').classList.add('hidden');
     document.getElementById('connections-modal').classList.add('hidden');
+    document.getElementById('approval-desk-modal').classList.add('hidden');
     setDrawerOpen(false);
+  }
+});
+
+// 4-Panel Per-Agent Subtabs & Controls
+document.querySelectorAll('.agent-sub-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const key = btn.dataset.asub;
+    document.querySelectorAll('.agent-sub-btn').forEach((b) =>
+      b.classList.toggle('active', b.dataset.asub === key)
+    );
+    ['run', 'playbook', 'output', 'schedule'].forEach((paneKey) => {
+      document
+        .getElementById(`agent-sub-${paneKey}`)
+        .classList.toggle('hidden', paneKey !== key);
+    });
+  });
+});
+
+document.getElementById('btn-run-specialist').addEventListener('click', async () => {
+  const promptOrUrl = document.getElementById('agent-task-input').value.trim();
+  setBanner(`Đang chạy tác vụ chuyên trách của ${selectedRobotId}...`, 10000);
+  robotsCtrl.handoffDataBriefcase('cao', selectedRobotId, promptOrUrl || 'Thực thi nhiệm vụ chuyên trách');
+  try {
+    const res = await apiFetch('/api/agents/run', {
+      method: 'POST',
+      body: JSON.stringify({ agentId: selectedRobotId, promptOrUrl })
+    });
+    document.getElementById('agent-task-input').value = '';
+    appState.snapshot = res.snapshot;
+    currentAgentWorkspace = res.workspace;
+    renderAllFromState();
+    renderAgentWorkspacePanels();
+    setBanner(`✅ ${res.runEntry.summary}`);
+  } catch (err) {
+    setBanner(`Lỗi chạy Agent: ${err.message}`, 7000);
+  }
+});
+
+document.getElementById('btn-propose-playbook').addEventListener('click', async () => {
+  const fbInput = document.getElementById('agent-feedback-input');
+  const feedbackText = fbInput.value.trim();
+  if (!feedbackText) return;
+  const res = await apiFetch('/api/agents/playbook/propose', {
+    method: 'POST',
+    body: JSON.stringify({ agentId: selectedRobotId, feedbackText })
+  });
+  fbInput.value = '';
+  currentAgentWorkspace = res.workspace;
+  renderAgentWorkspacePanels();
+  document.querySelector('.agent-sub-btn[data-asub="playbook"]').click();
+  setBanner('Đã tạo bản đề xuất sửa Playbook! Hãy kiểm tra và bấm ✓ Chấp nhận ở ngăn 2. Playbook.');
+});
+
+document.getElementById('agent-proposals-box').addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-pb-resolve]');
+  if (!btn) return;
+  const res = await apiFetch('/api/agents/playbook/resolve', {
+    method: 'POST',
+    body: JSON.stringify({
+      agentId: selectedRobotId,
+      proposalId: btn.dataset.pbId,
+      decision: btn.dataset.pbResolve
+    })
+  });
+  currentAgentWorkspace = res.workspace;
+  renderAgentWorkspacePanels();
+  setBanner(
+    btn.dataset.pbResolve === 'ACCEPT'
+      ? 'Đã sao lưu bản cũ vào .history/ và cập nhật Playbook mới cho Agent!'
+      : 'Đã bỏ qua đề xuất sửa Playbook.'
+  );
+});
+
+document.getElementById('agent-intake-box').addEventListener('click', async (e) => {
+  const btn = e.target.closest('#btn-save-agent-intake');
+  if (!btn) return;
+  const answers = {};
+  document.querySelectorAll('.agent-intake-sel').forEach((sel) => {
+    answers[sel.dataset.qid] = sel.value;
+  });
+  const res = await apiFetch('/api/agents/intake', {
+    method: 'POST',
+    body: JSON.stringify({ agentId: selectedRobotId, answers })
+  });
+  currentAgentWorkspace = res.workspace;
+  renderAgentWorkspacePanels();
+  setBanner('Đã cập nhật câu trả lời định hình vào Playbook của Agent!');
+});
+
+document.getElementById('btn-save-agent-schedule').addEventListener('click', async () => {
+  const res = await apiFetch('/api/agents/schedule', {
+    method: 'POST',
+    body: JSON.stringify({
+      agentId: selectedRobotId,
+      enabled: document.getElementById('agent-sched-enabled').checked,
+      mode: document.getElementById('agent-sched-mode').value,
+      dailyTimeHHMM: document.getElementById('agent-sched-time').value.trim(),
+      intervalMinutes: Number(document.getElementById('agent-sched-interval').value || 60),
+      catchUpOnBoot: document.getElementById('agent-sched-catchup').checked
+    })
+  });
+  currentAgentWorkspace = res.workspace;
+  renderAgentWorkspacePanels();
+  setBanner(`Đã lưu lịch chạy độc lập cho ${selectedRobotId}!`);
+});
+
+// 2D Daily Approval Desk Modal Handlers
+const approvalModal = document.getElementById('approval-desk-modal');
+document.getElementById('btn-open-approval-desk').addEventListener('click', () => {
+  renderApprovalDeskFromState();
+  approvalModal.classList.remove('hidden');
+});
+document.getElementById('btn-close-approval-desk').addEventListener('click', () => {
+  approvalModal.classList.add('hidden');
+});
+document.getElementById('btn-toggle-voice-form').addEventListener('click', () => {
+  document.getElementById('voice-sample-form').classList.toggle('hidden');
+});
+document.getElementById('btn-save-voice-sample').addEventListener('click', async () => {
+  const content = document.getElementById('voice-sample-content').value.trim();
+  if (!content) return;
+  const res = await apiFetch('/api/voice/samples', {
+    method: 'POST',
+    body: JSON.stringify({ title: 'mau-bai-chu-shop', content })
+  });
+  document.getElementById('voice-sample-content').value = '';
+  document.getElementById('voice-sample-form').classList.add('hidden');
+  appState.snapshot = res.snapshot;
+  renderAllFromState();
+  setBanner(
+    `Đã đúc Hồ sơ Giọng văn thật từ ${res.voiceProfile.sampleCount} mẫu (Xưng hô: ${res.voiceProfile.detectedPronouns})!`
+  );
+});
+
+document.getElementById('btn-run-selftest').addEventListener('click', async () => {
+  const box = document.getElementById('selftest-result-box');
+  box.classList.remove('hidden');
+  box.innerHTML = 'Đang chạy thử 6 bẫy kiểm định an toàn trong hộp cát cô lập (0 bài đăng thật, 0đ chi tiêu)...';
+  const report = await apiFetch('/api/system/selftest', { method: 'POST', body: '{}' });
+  box.innerHTML =
+    `<strong>Kết quả Kiểm định Bàn giao (Self-Test): ${report.passedCount}/${report.totalCount} bài đạt chuẩn (${report.allPassed ? '✅ AN TOÀN 100%' : '⚠ CẦN KIỂM TRA'})</strong><br/>` +
+    report.checks
+      .map(
+        (c) =>
+          `• ${c.passed ? '✅' : '❌'} <strong>${escapeHtml(c.title)}:</strong> ${escapeHtml(c.evidence)}`
+      )
+      .join('<br/>');
+});
+
+document.getElementById('draft-queue-list').addEventListener('click', async (e) => {
+  const actBtn = e.target.closest('[data-dq-action]');
+  if (actBtn) {
+    const draftId = actBtn.dataset.draftId;
+    const decision = actBtn.dataset.dqAction;
+    const editedCaption = document.querySelector(`.dq-caption-edit[data-draft-id="${draftId}"]`)?.value;
+    const editedFirstComment = document.querySelector(`.dq-comment-edit[data-draft-id="${draftId}"]`)?.value;
+    let rejectionReason = '';
+    if (decision === 'REJECT') {
+      rejectionReason = window.prompt('Nhập lý do từ chối để AI rút kinh nghiệm (Owner Taste-Loop):', 'Câu mở đầu còn dài') || '';
+    }
+    const res = await apiFetch('/api/drafts/review', {
+      method: 'POST',
+      body: JSON.stringify({ draftId, decision, editedCaption, editedFirstComment, rejectionReason })
+    });
+    appState.snapshot = res.snapshot;
+    renderAllFromState();
+    setBanner(`Đã cập nhật trạng thái "${decision}" cho ${draftId} (Trust Ladder: ${res.trustLadder.consecutiveCleanApprovals}/${res.trustLadder.trustThreshold}).`);
+    return;
+  }
+
+  const pubBtn = e.target.closest('[data-dq-publish]');
+  if (pubBtn) {
+    const draftId = pubBtn.dataset.dqPublish;
+    const expectedContentHash = pubBtn.dataset.contentHash;
+    const captionOverride = document.querySelector(`.dq-caption-edit[data-draft-id="${draftId}"]`)?.value;
+    const firstCommentOverride = document.querySelector(`.dq-comment-edit[data-draft-id="${draftId}"]`)?.value;
+    try {
+      setBanner(`Đang mở All1 Browser đăng bản nháp ${draftId}...`, 12000);
+      const res = await apiFetch('/api/browser/publish-draft', {
+        method: 'POST',
+        body: JSON.stringify({ draftId, expectedContentHash, captionOverride, firstCommentOverride })
+      });
+      appState.snapshot = res.snapshot;
+      renderAllFromState();
+      setBanner(`✅ Đã đăng ${draftId} trên trình duyệt thật: ${res.publishResult.postUrl || res.publishResult.status}`);
+    } catch (err) {
+      setBanner(`Chặn an toàn / Lỗi đăng: ${err.message}`, 7000);
+    }
   }
 });
 
@@ -560,8 +985,21 @@ document.getElementById('brand-select').addEventListener('change', async (e) => 
   setBanner(`Đã chuyển sang thương hiệu "${res.snapshot.brandContext.brandName}" — Toàn văn phòng đã đổi nhận diện!`);
 });
 
-// Approve / Reject Escalations
+// Approve / Reject / Snooze Escalations
 document.getElementById('escalations-list').addEventListener('click', async (e) => {
+  const snoozeBtn = e.target.closest('[data-esc-snooze]');
+  if (snoozeBtn) {
+    const escalationId = snoozeBtn.dataset.escSnooze;
+    const res = await apiFetch('/api/inbox/snooze', {
+      method: 'POST',
+      body: JSON.stringify({ escalationId, snoozeHours: 24 })
+    });
+    appState.snapshot = res.snapshot;
+    renderAllFromState();
+    setBanner(`Đã tạm hoãn nhắc lại 24 giờ cho mục ${escalationId}.`);
+    return;
+  }
+
   const btn = e.target.closest('[data-esc-action]');
   if (!btn) return;
   const escalationId = btn.dataset.escId;
@@ -636,7 +1074,13 @@ document.getElementById('live-draft-box').addEventListener('click', async (e) =>
     );
     const res = await apiFetch('/api/browser/publish-draft', {
       method: 'POST',
-      body: JSON.stringify({ captionOverride, firstCommentOverride, mediaFiles })
+      body: JSON.stringify({
+        draftId: btn.dataset.draftId || undefined,
+        expectedContentHash: btn.dataset.contentHash || undefined,
+        captionOverride,
+        firstCommentOverride,
+        mediaFiles
+      })
     });
     appState.snapshot = res.snapshot;
     renderAllFromState();

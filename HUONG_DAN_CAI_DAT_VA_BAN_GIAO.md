@@ -66,13 +66,11 @@ Ngay tại **Bước 1/4 (`Khám Sức Khỏe Máy`)** trên màn hình Web:
    - Chọn đúng cửa sổ Chrome đang đăng nhập Fanpage của khách và dán đường dẫn `https://www.facebook.com/...` của Fanpage đó.
    - Bấm **`🚀 Hoàn Tất & Khai Trương Văn Phòng AI 3D`**.
 
-### Bước 4: Nghiệm thu tại chỗ & Đăng thử bài đầu tiên trước mặt khách (`4 phút`)
-1. Toàn bộ Văn Phòng Kính AI 3D đổi sang màu thương hiệu của doanh nghiệp; 9 Robot họp bàn tròn nhận nhiệm vụ.
-2. Bấm **`⚙ Điều Hành`** (góc trên bên phải):
-   - Vào tab **`SSOT (5)`** cho chủ doanh nghiệp xem tận mắt 5 hồ sơ gốc đã biên dịch sạch (`Brain Lint: SSOT Sạch 100%`).
-   - Quay lại tab **`Điều Hành`**, gõ yêu cầu đầu tiên vào ô **Giao Việc Cho Tổng Quản CAO** (ví dụ: *"Viết bài giới thiệu ưu điểm thực tế của sản phẩm kèm giải đáp thắc mắc giao hàng ở bình luận đầu"*) → bấm **`✨ Viết Bài & 5-Hook Thật (9Router)`**.
-   - Cho khách duyệt nội dung ngay trên khung **Bản Nháp Thực Chiến**, đính kèm 1 tấm ảnh sản phẩm (hoặc video Reels `.mp4 <= 150MB`) rồi bấm **`🚀 Mở Trình Duyệt Đăng Ngay`**.
-   - Cửa sổ Chrome thật trên `All1 Browser` sẽ tự mở Fanpage, tự gõ bài, tự tải ảnh/video, tự bấm Đăng và tự gõ bình luận đầu tiên (`First-Comment`) như người thật thao tác!
+### Bước 4: Nghiệm thu tại chỗ bằng `Self-Test` 6 Bẫy & Bàn Duyệt 2D Hàng Ngày (`4 phút`)
+1. Toàn bộ Văn Phòng Kính AI 3D đổi sang màu thương hiệu của doanh nghiệp; mỗi Robot trên sàn 3D nay là **1 Nhân sự AI độc lập (`1 Agent = 1 Việc`)** có **Bàn Làm Việc 4 Ngăn riêng (`1. Giao Việc · 2. Playbook · 3. Đầu Ra & Bảng chống trùng · 4. Lịch chạy riêng`)**.
+2. Bấm **`📋 Duyệt Nháp`** trên thanh đỉnh → bấm **`🛡 Chạy Tự Kiểm Định Bẫy (Self-Test)`** (hoặc chạy lệnh `npm run vp -- selftest`) ngay trước mặt khách để chứng minh cả **6 hàng rào an toàn** đều xanh 100% (chặn gài lệnh giảm giá 0đ, chặn bịa giá ngoài SSOT, chặn từ cấm Nghị định 38, khóa chống bấm đăng đúp 2 lần, chống nhiễm bẩn bộ nhớ tự học từ dữ liệu mẫu, và chống quét trùng lặp `Step-0 Dedupe`).
+3. Nạp 3–5 bài viết/tin nhắn trả lời thật của chủ doanh nghiệp vào nút **`🎤 Nạp Giọng Văn Thật`** để hệ thống đúc `memory/voice-profile.md` đúng cách xưng hô thật.
+4. Bấm vào **Agent 03 (`Content Strategist`)** giao 1 chủ đề hoặc link livestream → kiểm tra gói nội dung cả tuần (Reels + Fanpage + Zalo OA + cờ `Fact-Check`) trong **`📋 Duyệt Nháp`**, bấm **`✓ Duyệt Thẳng (+1 Trust)`** rồi bấm **`🚀 Mở Chrome Đăng`** để cửa sổ Chrome thật trên `All1 Browser` tự gõ bài, tải ảnh/video `.mp4 <= 150MB` và bình luận đầu như người thật!
 
 ---
 

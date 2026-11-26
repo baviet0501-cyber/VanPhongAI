@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { TelegramConfig } from "../autopilot/telegram-adapter.js";
+import { DEFAULT_NINE_ROUTER_MODEL } from "../autopilot/llm-9router-client.js";
 
 export interface AutopilotWorkspaceConfig {
   executionMode: "AUTOPILOT_24X7" | "MANUAL_REVIEW";
@@ -35,7 +36,7 @@ export async function readAutopilotConfig(rootDir: string): Promise<AutopilotWor
       nineRouter: {
         baseUrl: process.env.ALL1_AI_GATEWAY_BASE_URL ?? "http://localhost:20128/v1",
         apiKey: process.env.NINE_ROUTER_API_KEY ?? "9router-local",
-        model: process.env.NINE_ROUTER_MODEL ?? "claude-sonnet-4-5"
+        model: process.env.NINE_ROUTER_MODEL ?? DEFAULT_NINE_ROUTER_MODEL
       },
       telegram: {
         enabled: false,
@@ -68,7 +69,7 @@ export async function runOnSiteSetupWizard(
     nineRouter: {
       baseUrl: opts?.nineRouterBaseUrl ?? "http://localhost:20128/v1",
       apiKey: opts?.nineRouterApiKey ?? process.env.NINE_ROUTER_API_KEY ?? "9router-local",
-      model: opts?.nineRouterModel ?? "claude-sonnet-4-5"
+      model: opts?.nineRouterModel ?? DEFAULT_NINE_ROUTER_MODEL
     },
     telegram: {
       enabled: telegramEnabled,

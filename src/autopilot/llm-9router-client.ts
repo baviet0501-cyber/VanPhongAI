@@ -1,5 +1,7 @@
 import type { z } from "zod";
 
+export const DEFAULT_NINE_ROUTER_MODEL = "claude-sonnet-4-5";
+
 export interface NineRouterClientOptions {
   baseUrl?: string;
   apiKey?: string;
@@ -33,7 +35,7 @@ export class NineRouterClient {
       "http://localhost:20128/v1"
     ).replace(/\/+$/, "");
     this.apiKey = opts?.apiKey ?? process.env.NINE_ROUTER_API_KEY ?? "9router-local";
-    this.model = opts?.model ?? process.env.NINE_ROUTER_MODEL ?? "claude-sonnet-4-5";
+    this.model = opts?.model ?? process.env.NINE_ROUTER_MODEL ?? DEFAULT_NINE_ROUTER_MODEL;
     this.maxRetries = opts?.maxRetries ?? 2;
   }
 

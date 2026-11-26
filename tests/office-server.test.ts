@@ -137,7 +137,11 @@ describe("Phase 4 — Office HTTP + SSE Web Command Center Server", () => {
 
   it("onboards a new brand in 2 steps via Web API (without website, using structuredSkus + uploadedFiles), switches brands, and enforces BrandIsolationError", async () => {
     server = await startOfficeServer({ rootDir: tmpRoot, port: 0 });
-    await fetch(`${server.baseUrl}/api/demo/bootstrap`, { method: "POST", body: "{}" });
+    await fetch(`${server.baseUrl}/api/demo/bootstrap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}"
+    });
 
     const reconRes = await fetch(`${server.baseUrl}/api/brands/recon-preview`, {
       method: "POST",
@@ -214,7 +218,11 @@ describe("Phase 4 — Office HTTP + SSE Web Command Center Server", () => {
 
   it("resolves Owner Inbox escalations, routes Web CAO commands, snapshots SSOT edits, and diagnoses uploaded Meta Ads CSV", async () => {
     server = await startOfficeServer({ rootDir: tmpRoot, port: 0 });
-    await fetch(`${server.baseUrl}/api/demo/bootstrap`, { method: "POST", body: "{}" });
+    await fetch(`${server.baseUrl}/api/demo/bootstrap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}"
+    });
 
     const initial = (await (await fetch(`${server.baseUrl}/api/state`)).json()) as {
       snapshot: { ownerInbox: { escalations: Array<{ id: string; status: string }> } };
@@ -303,7 +311,11 @@ describe("Phase 4 — Office HTTP + SSE Web Command Center Server", () => {
 
   it("streams live SSE events when simulating the 24/7 4-Tier sales demo cycle", async () => {
     server = await startOfficeServer({ rootDir: tmpRoot, port: 0 });
-    await fetch(`${server.baseUrl}/api/demo/bootstrap`, { method: "POST", body: "{}" });
+    await fetch(`${server.baseUrl}/api/demo/bootstrap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}"
+    });
 
     const abortController = new AbortController();
     const sseRes = await fetch(`${server.baseUrl}/api/events`, {

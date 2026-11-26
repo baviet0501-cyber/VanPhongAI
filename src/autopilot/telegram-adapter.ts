@@ -83,6 +83,25 @@ export class OptionalTelegramAdapter {
     return { sent: true };
   }
 
+  async sendPlainDigestIfEnabled(text: string): Promise<{ sent: boolean; reason?: string }> {
+    if (!this.isActive) {
+      return { sent: false, reason: "TELEGRAM_DISABLED_STANDALONE_MODE" };
+    }
+    const url = `${this.apiBaseUrl}/bot${this.cfg.botToken}/sendMessage`;
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chat_id: this.cfg.ownerChatId,
+        text
+      })
+    });
+    if (!res.ok) {
+      return { sent: false, reason: `HTTP_${res.status}` };
+    }
+    return { sent: true };
+  }
+
   async pollTelegramUpdatesOnce(brandRoot: string): Promise<{
     polled: boolean;
     commandsAdded: number;

@@ -31,8 +31,17 @@ import {
   type BrandManifest
 } from "../schemas/brand-context.schema.js";
 import type { StoryboardBatch } from "../schemas/workflow-and-chat.schema.js";
-import { readLatestWebDraft, type WebCampaignDraft } from "./live-web-composer.js";
+import {
+  readBrandDraftQueue,
+  readLatestWebDraft,
+  type WebCampaignDraft
+} from "./live-web-composer.js";
 import { getMaskedConnectionsView, type MaskedConnectionsView } from "./connections-manager.js";
+import {
+  readTrustLadder,
+  type TrustLadderState
+} from "../autopilot/draft-queue-and-trust.js";
+import type { TriagedInboxItem, WeeklyValueReport } from "../agents/specialist-runners.js";
 
 export interface OfficeLiveEvent {
   type:
@@ -119,6 +128,10 @@ export interface BrandOfficeSnapshot {
   } | null;
   winningPriors: Record<string, unknown> | null;
   latestWebDraft: WebCampaignDraft | null;
+  draftQueue: WebCampaignDraft[];
+  trustLadder: TrustLadderState;
+  triagedInboxItems: TriagedInboxItem[];
+  weeklyValueReport: WeeklyValueReport | null;
   connectionsSummary: MaskedConnectionsView;
 }
 
@@ -278,7 +291,8 @@ export async function bootstrapDemoBrand(rootDir: string): Promise<string> {
   ].join("\n");
 
   await diagnoseBrandMetaAdsFromCsv(paths.brandRoot, sampleCsv, {
-    tcplOverride: 250_000
+    tcplOverride: 250_000,
+    dataOrigin: "DEMO"
   });
 
   const draft = buildPausedCampaignDraftPayload({
@@ -493,8 +507,28 @@ export async function readBrandFullSnapshot(
     winningPriors = null;
   }
 
-  const [latestWebDraft, connectionsSummary] = await Promise.all([
+  let triagedInboxItems: TriagedInboxItem[] = [];
+  try {
+    triagedInboxItems = JSON.parse(
+      await fs.readFile(path.join(paths.campaignsDir, "triage-4labels.json"), "utf8")
+    ) as TriagedInboxItem[];
+  } catch {
+    triagedInboxItems = [];
+  }
+
+  let weeklyValueReport: WeeklyValueReport | null = null;
+  try {
+    weeklyValueReport = JSON.parse(
+      await fs.readFile(path.join(paths.campaignsDir, "weekly-value-report.json"), "utf8")
+    ) as WeeklyValueReport;
+  } catch {
+    weeklyValueReport = null;
+  }
+
+  const [latestWebDraft, draftQueue, trustLadder, connectionsSummary] = await Promise.all([
     readLatestWebDraft(paths.brandRoot),
+    readBrandDraftQueue(paths.brandRoot),
+    readTrustLadder(paths.brandRoot),
     getMaskedConnectionsView(rootDir, brandSlug)
   ]);
 
@@ -513,6 +547,10 @@ export async function readBrandFullSnapshot(
     chatKbSummary,
     winningPriors,
     latestWebDraft,
+    draftQueue,
+    trustLadder,
+    triagedInboxItems,
+    weeklyValueReport,
     connectionsSummary
   };
 }

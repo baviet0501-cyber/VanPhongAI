@@ -7,7 +7,7 @@ import {
   type AdDecision,
   type AdPerformanceRow
 } from "../engines/ads-math.js";
-import { recordPerformancePriors } from "../brain/evolution.js";
+import { recordPerformancePriors, type PriorDataOrigin } from "../brain/evolution.js";
 import { RedLineSecurityError } from "./all1-browser-client.js";
 import { sanitizeUntrustedAdExportText } from "../engines/ads-audit-evidence.js";
 
@@ -120,6 +120,7 @@ export async function diagnoseBrandMetaAdsFromCsv(
     dailySetBudget?: number;
     activeAdsInSet?: number;
     hasReadyReplacement?: boolean;
+    dataOrigin?: PriorDataOrigin;
   }
 ): Promise<{
   diagnosticsPath: string;
@@ -134,6 +135,7 @@ export async function diagnoseBrandMetaAdsFromCsv(
   const mainProduct = brandContext.products[0]!;
   const defaultTcpl = Math.max(20_000, Math.round(mainProduct.expectedGrossMarginVnd * 0.5));
   const tcplUsed = opts?.tcplOverride ?? defaultTcpl;
+  const dataOrigin: PriorDataOrigin = opts?.dataOrigin ?? "CSV_IMPORT";
 
   const rows = parseMetaAdsCsv(csvContent, {
     dailySetBudget: opts?.dailySetBudget,
@@ -147,6 +149,7 @@ export async function diagnoseBrandMetaAdsFromCsv(
   const diagnosticsPayload = {
     brandSlug: brandContext.brandSlug,
     analyzedAt: new Date().toISOString(),
+    dataOrigin,
     tcplUsed,
     decisions
   };
@@ -155,7 +158,7 @@ export async function diagnoseBrandMetaAdsFromCsv(
   await fs.mkdir(path.dirname(diagnosticsPath), { recursive: true });
   await fs.writeFile(diagnosticsPath, JSON.stringify(diagnosticsPayload, null, 2), "utf8");
 
-  // Feed outcomes with valid MA-H cell IDs straight into Loop 1 (winning-priors.json)
+  // Feed outcomes with valid MA-H cell IDs into Loop 1 ONLY if dataOrigin is real (DEMO/ESTIMATED blocked in evolution.ts)
   const outcomesForPriors = rows
     .map((row, idx) => ({ row, dec: decisions[idx]! }))
     .filter((pair) => pair.row.cellId !== null)
@@ -166,11 +169,12 @@ export async function diagnoseBrandMetaAdsFromCsv(
       hookSummary: row.adName ?? row.cellId!,
       outboundCtr: dec.doctor.outboundCtr,
       cpl: dec.doctor.cpl,
-      sampleSize: Math.max(1, row.leads || 1)
+      sampleSize: Math.max(1, row.leads || 1),
+      spendVnd: row.spend
     }));
 
   if (outcomesForPriors.length > 0) {
-    await recordPerformancePriors(brandRoot, outcomesForPriors);
+    await recordPerformancePriors(brandRoot, outcomesForPriors, { dataOrigin });
   }
 
   return {

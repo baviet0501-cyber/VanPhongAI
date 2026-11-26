@@ -27,6 +27,7 @@ import {
   startAutopilotDaemon
 } from "../autopilot/daemon-runner.js";
 import { startOfficeServer } from "../office-server/server.js";
+import { runHandoverSelfTestSuite } from "../onboarding/selftest.js";
 
 function openUrlInDefaultBrowser(url: string): void {
   if (process.platform === "win32") {
@@ -145,6 +146,13 @@ export async function runCli(argv: string[], rootDir = process.cwd()): Promise<v
       ]);
       console.log(JSON.stringify({ activeBrand: active, gatekeeper, brainLint }, null, 2));
       if (!gatekeeper.allPassed || !brainLint.clean) process.exitCode = 1;
+      return;
+    }
+
+    case "selftest": {
+      const report = await runHandoverSelfTestSuite();
+      console.log(JSON.stringify(report, null, 2));
+      if (!report.allPassed) process.exitCode = 1;
       return;
     }
 

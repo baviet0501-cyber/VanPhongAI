@@ -3,6 +3,7 @@ import path from "node:path";
 import {
   VocBankSchema,
   WinningPriorsSchema,
+  type PriorDataOriginEnum,
   type VocCategoryEnum,
   type WinningPriors
 } from "../schemas/voc-and-priors.schema.js";
@@ -11,6 +12,7 @@ import { snapshotSsotFile } from "./vault.js";
 import type { z } from "zod";
 
 type VocCategory = z.infer<typeof VocCategoryEnum>;
+export type PriorDataOrigin = z.infer<typeof PriorDataOriginEnum>;
 
 export interface AdOutcomeSummary {
   adId: string;
@@ -20,6 +22,15 @@ export interface AdOutcomeSummary {
   outboundCtr: number | null;
   cpl: number | null;
   sampleSize: number;
+  spendVnd?: number;
+}
+
+export interface RecordPriorsOptions {
+  dataOrigin?: PriorDataOrigin;
+  minSampleSize?: number;
+  blockTtlDays?: number;
+  maxStoredRules?: number;
+  nowIso?: string;
 }
 
 export interface ChatFeedbackBatch {
@@ -31,17 +42,25 @@ export interface ChatFeedbackBatch {
 
 export async function recordPerformancePriors(
   brandRoot: string,
-  outcomes: AdOutcomeSummary[]
+  outcomes: AdOutcomeSummary[],
+  opts?: RecordPriorsOptions
 ): Promise<WinningPriors> {
   const brandSlug = path.basename(brandRoot);
   const priorsPath = path.join(brandRoot, "memory", "winning-priors.json");
+  const now = opts?.nowIso ?? new Date().toISOString();
+  const nowMs = new Date(now).getTime();
+  const dataOrigin: PriorDataOrigin = opts?.dataOrigin ?? "CSV_IMPORT";
+  const minSampleSize = opts?.minSampleSize ?? 3;
+  const blockTtlDays = opts?.blockTtlDays ?? 30;
+  const maxStoredRules = opts?.maxStoredRules ?? 30;
 
   let existing: WinningPriors = {
     brandSlug,
-    updatedAt: new Date().toISOString(),
+    updatedAt: now,
     exploitRatio: 0.7,
     exploreRatio: 0.3,
     blockedAngles: [],
+    blockedAngleEntries: [],
     rules: []
   };
 
@@ -51,54 +70,146 @@ export async function recordPerformancePriors(
     // Initialize fresh priors file
   }
 
-  const now = new Date().toISOString();
+  // Anti-Poisoning Rule (P0-1): NEVER contaminate winning-priors from DEMO seed data or ESTIMATED ratios!
+  if (dataOrigin === "DEMO" || dataOrigin === "ESTIMATED") {
+    return existing;
+  }
+
+  // Migrate any legacy plain-string blockedAngles into TTL-tracked entries and prune expired blocks
+  const ttlMs = blockTtlDays * 24 * 60 * 60 * 1000;
+  const defaultExpiry = new Date(nowMs + ttlMs).toISOString();
+  const entryMap = new Map(existing.blockedAngleEntries.map((e) => [e.label, e]));
+  for (const legacyLabel of existing.blockedAngles) {
+    if (!entryMap.has(legacyLabel)) {
+      const cellMatch = /^(MA-H[1-5]-[A-D])/.exec(legacyLabel);
+      entryMap.set(legacyLabel, {
+        label: legacyLabel,
+        cellId: cellMatch?.[1] ?? "MA-H1-A",
+        blockedAt: existing.updatedAt || now,
+        expiresAt: defaultExpiry,
+        sampleSize: minSampleSize
+      });
+    }
+  }
+  const activeBlockedEntries = Array.from(entryMap.values()).filter(
+    (e) => new Date(e.expiresAt).getTime() > nowMs
+  );
+
   for (const item of outcomes) {
+    // Minimum evidence threshold: ignore tiny noise unless statistical spend (>=300k VND) or >= minSampleSize
+    const hasEnoughEvidence =
+      item.sampleSize >= minSampleSize || (item.spendVnd !== undefined && item.spendVnd >= 300_000);
+    if (!hasEnoughEvidence) {
+      continue;
+    }
+
+    const normalizedHook = item.hookSummary.trim();
+
     if (item.action === "GRADUATE_TO_SCALING_CBO") {
-      existing.rules.push({
-        id: `prior-${Date.now()}-${item.cellId}`,
+      const summary = `[WINNER ${item.cellId}] ${normalizedHook} đạt CTR=${
+        item.outboundCtr ?? 0
+      }, CPL=${item.cpl ?? 0}. Ưu tiên nhân bản 70% ở chu kỳ tới.`;
+      const dupIdx = existing.rules.findIndex(
+        (r) => r.cellId === item.cellId && r.verdict === "WINNER" && r.ruleSummary.includes(normalizedHook)
+      );
+      const nextRule = {
+        id: dupIdx >= 0 ? existing.rules[dupIdx]!.id : `prior-${Date.now()}-${item.cellId}`,
         recordedAt: now,
         cellId: item.cellId,
-        evidenceSource: "META_ADS_REAL_DATA",
-        sampleSize: item.sampleSize,
-        verdict: "WINNER",
-        ruleSummary: `[WINNER ${item.cellId}] ${item.hookSummary} đạt CTR=${
-          item.outboundCtr ?? 0
-        }, CPL=${item.cpl ?? 0}. Ưu tiên nhân bản 70% ở chu kỳ tới.`,
+        evidenceSource: dataOrigin,
+        sampleSize: Math.max(1, item.sampleSize),
+        verdict: "WINNER" as const,
+        ruleSummary: summary,
         metricSnapshot: {
           outboundCtr: item.outboundCtr,
           cpl: item.cpl
         }
-      });
+      };
+      if (dupIdx >= 0) {
+        existing.rules[dupIdx] = nextRule;
+      } else {
+        existing.rules.push(nextRule);
+      }
     } else if (
       item.action === "ABANDON_CONCEPT" ||
       item.action === "QUALITY_KILL_NEW_ANGLE" ||
       item.action === "COST_KILL_NEW_CREATIVE"
     ) {
-      const blockedLabel = `${item.cellId}: ${item.hookSummary}`;
-      if (!existing.blockedAngles.includes(blockedLabel)) {
-        existing.blockedAngles.push(blockedLabel);
+      const blockedLabel = `${item.cellId}: ${normalizedHook}`;
+      const existingBlockIdx = activeBlockedEntries.findIndex((b) => b.label === blockedLabel);
+      const blockObj = {
+        label: blockedLabel,
+        cellId: item.cellId,
+        blockedAt: now,
+        expiresAt: new Date(nowMs + ttlMs).toISOString(),
+        sampleSize: Math.max(1, item.sampleSize)
+      };
+      if (existingBlockIdx >= 0) {
+        activeBlockedEntries[existingBlockIdx] = blockObj;
+      } else {
+        activeBlockedEntries.push(blockObj);
       }
-      existing.rules.push({
-        id: `prior-${Date.now()}-${item.cellId}`,
+
+      const summary = `[LOSER ${item.cellId}] ${normalizedHook} bị loại (${item.action}). Tạm khóa góc này ${blockTtlDays} ngày.`;
+      const dupIdx = existing.rules.findIndex(
+        (r) => r.cellId === item.cellId && r.verdict === "LOSER" && r.ruleSummary.includes(normalizedHook)
+      );
+      const nextRule = {
+        id: dupIdx >= 0 ? existing.rules[dupIdx]!.id : `prior-${Date.now()}-${item.cellId}`,
         recordedAt: now,
         cellId: item.cellId,
-        evidenceSource: "META_ADS_REAL_DATA",
-        sampleSize: item.sampleSize,
-        verdict: "LOSER",
-        ruleSummary: `[LOSER ${item.cellId}] ${item.hookSummary} bị loại (${item.action}). Cấm lặp lại góc này.`,
+        evidenceSource: dataOrigin,
+        sampleSize: Math.max(1, item.sampleSize),
+        verdict: "LOSER" as const,
+        ruleSummary: summary,
         metricSnapshot: {
           outboundCtr: item.outboundCtr,
           cpl: item.cpl
         }
-      });
+      };
+      if (dupIdx >= 0) {
+        existing.rules[dupIdx] = nextRule;
+      } else {
+        existing.rules.push(nextRule);
+      }
     }
   }
 
+  existing.blockedAngleEntries = activeBlockedEntries;
+  existing.blockedAngles = activeBlockedEntries.map((e) => e.label);
+  existing.rules = existing.rules.slice(-maxStoredRules);
   existing.updatedAt = now;
+
   const validated = WinningPriorsSchema.parse(existing);
   await fs.mkdir(path.dirname(priorsPath), { recursive: true });
   await fs.writeFile(priorsPath, JSON.stringify(validated, null, 2), "utf8");
   return validated;
+}
+
+export async function formatCompactPriorsForPrompt(
+  brandRoot: string,
+  maxRules = 10
+): Promise<string> {
+  const priorsPath = path.join(brandRoot, "memory", "winning-priors.json");
+  try {
+    const parsed = WinningPriorsSchema.parse(JSON.parse(await fs.readFile(priorsPath, "utf8")));
+    const nowMs = Date.now();
+    const activeBlocked =
+      parsed.blockedAngleEntries.length > 0
+        ? parsed.blockedAngleEntries
+            .filter((b) => new Date(b.expiresAt).getTime() > nowMs)
+            .map((b) => b.label)
+        : parsed.blockedAngles;
+    const recentRules = parsed.rules.slice(-maxRules).map((r) => r.ruleSummary);
+    return JSON.stringify({
+      exploitRatio: parsed.exploitRatio,
+      exploreRatio: parsed.exploreRatio,
+      blockedAngles: activeBlocked.slice(-10),
+      recentVerifiedRules: recentRules
+    });
+  } catch {
+    return "Chưa có lịch sử thắng/thua đã kiểm chứng.";
+  }
 }
 
 const PREFIX_BY_CATEGORY: Record<VocCategory, string> = {

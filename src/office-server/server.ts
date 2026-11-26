@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -18,8 +19,25 @@ import { diagnoseBrandMetaAdsFromCsv } from "../bridges/meta-ads-connector.js";
 import {
   enqueueOwnerEscalation,
   enqueueRemoteOwnerCommand,
-  resolveOwnerEscalation
+  resolveOwnerEscalation,
+  snoozeOwnerEscalation
 } from "../autopilot/owner-inbox.js";
+import { reviewDraftInQueue } from "../autopilot/draft-queue-and-trust.js";
+import { addGoldVoiceSample } from "../brain/voice-profile.js";
+import {
+  AGENT_REGISTRY_SPECS,
+  proposeAgentPlaybookUpdate,
+  readAgentWorkspaceSnapshot,
+  resolveAgentPlaybookProposal,
+  saveAgentIntakeAnswers,
+  updateAgentSchedule,
+  type SpecialistAgentId
+} from "../agents/agent-workspace.js";
+import {
+  runDueAgentSchedules,
+  runSpecialistAgentOnce
+} from "../agents/specialist-runners.js";
+import { runHandoverSelfTestSuite } from "../onboarding/selftest.js";
 import { createGoalPlan } from "../cao/task-router.js";
 import { runAutopilotCycleOnce } from "../autopilot/daemon-runner.js";
 import { generateBrandMotionPromoHtml } from "../engines/motion-html-promo.js";
@@ -83,8 +101,90 @@ export interface RunningOfficeServer {
   port: number;
   host: string;
   baseUrl: string;
+  sessionToken: string;
   eventBus: OfficeEventBus;
   close: () => Promise<void>;
+}
+
+const LOOPBACK_HOST_REGEX = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
+
+function normalizeHttpEndpoint(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  const parsed = new URL(trimmed);
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("Only http:// and https:// endpoints are allowed.");
+  }
+  if (parsed.hostname === "169.254.169.254" || parsed.hostname === "metadata.google.internal") {
+    throw new Error("Cloud metadata endpoints are blocked.");
+  }
+  return trimmed;
+}
+
+function verifyLocalApiSecurity(
+  req: http.IncomingMessage,
+  actualPort: number,
+  sessionToken: string
+): { allowed: true } | { allowed: false; statusCode: number; reason: string } {
+  const hostHeader = String(req.headers.host ?? "").trim();
+  if (!hostHeader || !LOOPBACK_HOST_REGEX.test(hostHeader)) {
+    return {
+      allowed: false,
+      statusCode: 403,
+      reason: "Blocked non-loopback Host header (DNS rebinding protection)."
+    };
+  }
+
+  const secFetchSite = String(req.headers["sec-fetch-site"] ?? "").trim().toLowerCase();
+  if (secFetchSite && secFetchSite !== "same-origin" && secFetchSite !== "none") {
+    return {
+      allowed: false,
+      statusCode: 403,
+      reason: `Blocked cross-site browser request (Sec-Fetch-Site=${secFetchSite}).`
+    };
+  }
+
+  const originHeader = req.headers.origin ? String(req.headers.origin).trim() : "";
+  if (originHeader) {
+    const allowedOrigins = new Set([
+      `http://127.0.0.1:${actualPort}`,
+      `http://localhost:${actualPort}`,
+      `http://[::1]:${actualPort}`
+    ]);
+    if (!allowedOrigins.has(originHeader)) {
+      return {
+        allowed: false,
+        statusCode: 403,
+        reason: `Blocked untrusted Origin header: ${originHeader}`
+      };
+    }
+  }
+
+  const method = (req.method ?? "GET").toUpperCase();
+  if (method === "POST" || method === "PUT" || method === "DELETE" || method === "PATCH") {
+    const ct = String(req.headers["content-type"] ?? "").toLowerCase();
+    if (!ct.startsWith("application/json")) {
+      return {
+        allowed: false,
+        statusCode: 415,
+        reason: "Mutating API requests must use Content-Type: application/json."
+      };
+    }
+
+    const incomingToken = req.headers["x-vp-session-token"]
+      ? String(req.headers["x-vp-session-token"]).trim()
+      : "";
+    // Real browsers always attach Origin on mutating requests; Node undici sets sec-fetch-mode without Origin
+    const isBrowserContext = Boolean(originHeader);
+    if ((isBrowserContext || incomingToken) && incomingToken !== sessionToken) {
+      return {
+        allowed: false,
+        statusCode: 403,
+        reason: "Missing or invalid X-VP-Session-Token."
+      };
+    }
+  }
+
+  return { allowed: true };
 }
 
 async function readJsonBody(
@@ -173,7 +273,10 @@ export async function startOfficeServer(
   await fs.mkdir(path.resolve(rootDir, "workspace", "brands"), { recursive: true });
 
   let daemonTimer: NodeJS.Timeout | null = null;
+  let daemonCycleInFlight = false;
   let daemonIntervalMinutes = 60;
+  let boundPort = requestedPort;
+  const sessionToken = crypto.randomBytes(24).toString("hex");
   const activeSseResponses = new Set<http.ServerResponse>();
 
   const server = http.createServer(async (req, res) => {
@@ -181,6 +284,14 @@ export async function startOfficeServer(
       const reqUrl = new URL(req.url ?? "/", `http://${host}`);
       const pathname = reqUrl.pathname;
       const method = req.method ?? "GET";
+
+      if (pathname.startsWith("/api/")) {
+        const sec = verifyLocalApiSecurity(req, boundPort, sessionToken);
+        if (!sec.allowed) {
+          sendJson(res, sec.statusCode, { error: sec.reason });
+          return;
+        }
+      }
 
       // 1. Live Server-Sent Events Stream
       if (method === "GET" && pathname === "/api/events") {
@@ -711,12 +822,26 @@ export async function startOfficeServer(
       if (method === "POST" && pathname === "/api/connections/probe-9router") {
         const body = await readJsonBody(req);
         const stored = await readGlobalConnections(rootDir);
-        const rawKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
-        const apiKey = !rawKey || rawKey.includes("••••") ? stored.nineRouter.apiKey : rawKey;
-        const baseUrl =
+        const storedBaseUrl = stored.nineRouter.baseUrl.trim().replace(/\/+$/, "");
+        const incomingUrlRaw =
           typeof body.baseUrl === "string" && body.baseUrl.trim()
             ? body.baseUrl.trim()
-            : stored.nineRouter.baseUrl;
+            : storedBaseUrl;
+        let baseUrl: string;
+        try {
+          baseUrl = normalizeHttpEndpoint(incomingUrlRaw);
+        } catch (e) {
+          sendJson(res, 400, { error: e instanceof Error ? e.message : "Invalid baseUrl" });
+          return;
+        }
+        const rawKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
+        const isPlainNewKey = Boolean(rawKey && !rawKey.includes("••••"));
+        // P0-2 SSRF Key Leak Guard: NEVER attach stored secret key if target URL differs from saved URL!
+        const apiKey = isPlainNewKey
+          ? rawKey
+          : baseUrl === storedBaseUrl
+            ? stored.nineRouter.apiKey
+            : "";
         const result = await probeNineRouterModels({ baseUrl, apiKey });
         sendJson(res, 200, result);
         return;
@@ -725,12 +850,25 @@ export async function startOfficeServer(
       if (method === "POST" && pathname === "/api/connections/probe-browser") {
         const body = await readJsonBody(req);
         const stored = await readGlobalConnections(rootDir);
-        const rawKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
-        const apiKey = !rawKey || rawKey.includes("••••") ? stored.all1Browser.apiKey : rawKey;
-        const endpointUrl =
+        const storedEndpoint = stored.all1Browser.endpointUrl.trim().replace(/\/+$/, "");
+        const incomingEndpointRaw =
           typeof body.endpointUrl === "string" && body.endpointUrl.trim()
             ? body.endpointUrl.trim()
-            : stored.all1Browser.endpointUrl;
+            : storedEndpoint;
+        let endpointUrl: string;
+        try {
+          endpointUrl = normalizeHttpEndpoint(incomingEndpointRaw);
+        } catch (e) {
+          sendJson(res, 400, { error: e instanceof Error ? e.message : "Invalid endpointUrl" });
+          return;
+        }
+        const rawKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
+        const isPlainNewKey = Boolean(rawKey && !rawKey.includes("••••"));
+        const apiKey = isPlainNewKey
+          ? rawKey
+          : endpointUrl === storedEndpoint
+            ? stored.all1Browser.apiKey
+            : "";
         const result = await probeAll1BrowserProfiles({ endpointUrl, apiKey });
         sendJson(res, 200, result);
         return;
@@ -767,6 +905,9 @@ export async function startOfficeServer(
           ? (body.mediaFiles as StagedMediaUpload[])
           : [];
         const result = await publishWebDraftViaBrowser(rootDir, activeBrand, {
+          draftId: typeof body.draftId === "string" ? body.draftId : undefined,
+          expectedContentHash:
+            typeof body.expectedContentHash === "string" ? body.expectedContentHash : undefined,
           captionOverride: typeof body.captionOverride === "string" ? body.captionOverride : undefined,
           firstCommentOverride:
             typeof body.firstCommentOverride === "string" ? body.firstCommentOverride : undefined,
@@ -804,6 +945,170 @@ export async function startOfficeServer(
         return;
       }
 
+      // 10I. Per-Agent Isolated Workspace, Playbook Diff, Schedule, Draft Queue Review, Voice & Self-Test
+      if (method === "GET" && pathname === "/api/agents/workspace") {
+        const activeBrand = await getActiveBrand(rootDir);
+        const { brandRoot } = getBrandPaths(rootDir, activeBrand);
+        const rawAgentId = (reqUrl.searchParams.get("agentId") ?? "agent_03_content_matrix").trim() as SpecialistAgentId;
+        if (!AGENT_REGISTRY_SPECS[rawAgentId]) {
+          sendJson(res, 400, { error: `Unknown agentId: ${rawAgentId}` });
+          return;
+        }
+        const workspace = await readAgentWorkspaceSnapshot(brandRoot, rawAgentId);
+        sendJson(res, 200, { activeBrand, workspace });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/agents/run") {
+        const body = await readJsonBody(req);
+        const activeBrand = await getActiveBrand(rootDir);
+        const agentId = String(body.agentId ?? "agent_03_content_matrix").trim() as SpecialistAgentId;
+        if (!AGENT_REGISTRY_SPECS[agentId]) {
+          sendJson(res, 400, { error: `Unknown agentId: ${agentId}` });
+          return;
+        }
+        const result = await runSpecialistAgentOnce(rootDir, activeBrand, agentId, {
+          promptOrUrl: typeof body.promptOrUrl === "string" ? body.promptOrUrl : undefined,
+          sampleMessages: Array.isArray(body.sampleMessages)
+            ? (body.sampleMessages as Array<{ id?: string; sender: string; text: string }>)
+            : undefined,
+          targetSites: Array.isArray(body.targetSites)
+            ? body.targetSites.map((s) => String(s))
+            : undefined,
+          trigger: "MANUAL"
+        });
+        eventBus.emitEvent("command_routed", activeBrand, {
+          agentId,
+          commandText: `[${agentId}] ${result.runEntry.summary}`
+        });
+        const snapshot = await readBrandFullSnapshot(rootDir, activeBrand);
+        sendJson(res, 200, { ...result, snapshot });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/agents/intake") {
+        const body = await readJsonBody(req);
+        const activeBrand = await getActiveBrand(rootDir);
+        const { brandRoot } = getBrandPaths(rootDir, activeBrand);
+        const agentId = String(body.agentId ?? "").trim() as SpecialistAgentId;
+        const answers = (body.answers ?? {}) as Record<string, string>;
+        const workspace = await saveAgentIntakeAnswers(brandRoot, agentId, answers);
+        sendJson(res, 200, { workspace });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/agents/playbook/propose") {
+        const body = await readJsonBody(req);
+        const activeBrand = await getActiveBrand(rootDir);
+        const { brandRoot } = getBrandPaths(rootDir, activeBrand);
+        const agentId = String(body.agentId ?? "").trim() as SpecialistAgentId;
+        const feedbackText = String(body.feedbackText ?? "");
+        const proposal = await proposeAgentPlaybookUpdate(brandRoot, agentId, feedbackText);
+        const workspace = await readAgentWorkspaceSnapshot(brandRoot, agentId);
+        sendJson(res, 200, { proposal, workspace });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/agents/playbook/resolve") {
+        const body = await readJsonBody(req);
+        const activeBrand = await getActiveBrand(rootDir);
+        const { brandRoot } = getBrandPaths(rootDir, activeBrand);
+        const agentId = String(body.agentId ?? "").trim() as SpecialistAgentId;
+        const proposalId = String(body.proposalId ?? "");
+        const decision = body.decision === "REJECT" ? "REJECT" : "ACCEPT";
+        const workspace = await resolveAgentPlaybookProposal(
+          brandRoot,
+          agentId,
+          proposalId,
+          decision
+        );
+        sendJson(res, 200, { workspace });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/agents/schedule") {
+        const body = await readJsonBody(req);
+        const activeBrand = await getActiveBrand(rootDir);
+        const { brandRoot } = getBrandPaths(rootDir, activeBrand);
+        const agentId = String(body.agentId ?? "").trim() as SpecialistAgentId;
+        const schedule = await updateAgentSchedule(brandRoot, agentId, {
+          enabled: body.enabled !== undefined ? Boolean(body.enabled) : undefined,
+          mode:
+            body.mode === "DAILY_CLOCK" ||
+            body.mode === "INTERVAL_MINUTES" ||
+            body.mode === "MANUAL_ONLY"
+              ? body.mode
+              : undefined,
+          dailyTimeHHMM: typeof body.dailyTimeHHMM === "string" ? body.dailyTimeHHMM : undefined,
+          intervalMinutes:
+            body.intervalMinutes !== undefined ? Number(body.intervalMinutes) : undefined,
+          catchUpOnBoot: body.catchUpOnBoot !== undefined ? Boolean(body.catchUpOnBoot) : undefined
+        });
+        const workspace = await readAgentWorkspaceSnapshot(brandRoot, agentId);
+        sendJson(res, 200, { schedule, workspace });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/drafts/review") {
+        const body = await readJsonBody(req);
+        const activeBrand = await getActiveBrand(rootDir);
+        const { brandRoot } = getBrandPaths(rootDir, activeBrand);
+        const draftId = String(body.draftId ?? "").trim();
+        const decision =
+          body.decision === "EDIT_AND_APPROVE" || body.decision === "REJECT"
+            ? body.decision
+            : "APPROVE";
+        const reviewed = await reviewDraftInQueue(brandRoot, {
+          draftId,
+          decision,
+          editedCaption: typeof body.editedCaption === "string" ? body.editedCaption : undefined,
+          editedFirstComment:
+            typeof body.editedFirstComment === "string" ? body.editedFirstComment : undefined,
+          rejectionReason:
+            typeof body.rejectionReason === "string" ? body.rejectionReason : undefined
+        });
+        const snapshot = await readBrandFullSnapshot(rootDir, activeBrand);
+        sendJson(res, 200, { ...reviewed, snapshot });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/inbox/snooze") {
+        const body = await readJsonBody(req);
+        const activeBrand = await getActiveBrand(rootDir);
+        const { brandRoot } = getBrandPaths(rootDir, activeBrand);
+        const escalationId = String(body.escalationId ?? "");
+        const snoozeHours = Number(body.snoozeHours ?? 24);
+        const snoozed = await snoozeOwnerEscalation(brandRoot, escalationId, snoozeHours);
+        const snapshot = await readBrandFullSnapshot(rootDir, activeBrand);
+        sendJson(res, 200, { snoozed, snapshot });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/voice/samples") {
+        const body = await readJsonBody(req);
+        const activeBrand = await getActiveBrand(rootDir);
+        const { brandRoot } = getBrandPaths(rootDir, activeBrand);
+        const content = String(body.content ?? "").trim();
+        if (!content) {
+          sendJson(res, 400, { error: "Vui lòng nhập mẫu bài viết hoặc tin nhắn thật của chủ doanh nghiệp." });
+          return;
+        }
+        const voiceProfile = await addGoldVoiceSample(brandRoot, {
+          title: String(body.title ?? "mau-giong-that"),
+          content,
+          channel: typeof body.channel === "string" ? body.channel : "FANPAGE"
+        });
+        const snapshot = await readBrandFullSnapshot(rootDir, activeBrand);
+        sendJson(res, 200, { voiceProfile, snapshot });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/system/selftest") {
+        const report = await runHandoverSelfTestSuite();
+        sendJson(res, 200, report);
+        return;
+      }
+
       // 11. Trigger Live 9Router Autopilot Cycle or Toggle Daemon
       if (method === "POST" && pathname === "/api/autopilot/run-once") {
         const activeBrand = await getActiveBrand(rootDir);
@@ -835,6 +1140,8 @@ export async function startOfficeServer(
         }
         if (enable) {
           daemonTimer = setInterval(() => {
+            if (daemonCycleInFlight) return;
+            daemonCycleInFlight = true;
             runAutopilotCycleOnce(rootDir)
               .then((summary) => {
                 eventBus.emitEvent("autopilot_cycle", summary.activeBrand, {
@@ -842,7 +1149,15 @@ export async function startOfficeServer(
                   summary
                 });
               })
-              .catch(() => undefined);
+              .catch((err) => {
+                eventBus.emitEvent("autopilot_cycle", activeBrand, {
+                  phase: "ERROR",
+                  error: err instanceof Error ? err.message : String(err)
+                });
+              })
+              .finally(() => {
+                daemonCycleInFlight = false;
+              });
           }, daemonIntervalMinutes * 60_000);
         }
 
@@ -930,9 +1245,23 @@ export async function startOfficeServer(
         return;
       }
 
-      // 14. Static 3D Office UI Assets
+      // 14. Static 3D Office UI Assets (Injects per-boot CSRF Session Token into index.html)
       if (method === "GET") {
         const uiSubPath = pathname === "/" ? "index.html" : pathname.slice(1);
+        if (uiSubPath === "index.html") {
+          const indexHtmlPath = path.join(uiDir, "index.html");
+          const rawHtml = await fs.readFile(indexHtmlPath, "utf8");
+          const injectedHtml = rawHtml.replace(
+            "</head>",
+            `  <meta name="vp-session-token" content="${sessionToken}" />\n</head>`
+          );
+          res.writeHead(200, {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "no-store"
+          });
+          res.end(injectedHtml);
+          return;
+        }
         await serveSafeStaticFile(res, uiDir, uiSubPath);
         return;
       }
@@ -955,14 +1284,29 @@ export async function startOfficeServer(
 
   const addr = server.address() as AddressInfo;
   const actualPort = addr.port;
+  boundPort = actualPort;
   const baseUrl = `http://${host}:${actualPort}`;
+
+  // Boot-time catch-up & 60s per-agent independent scheduler tick (P1-6 & P1-8)
+  resolveActiveBrandOrNull(rootDir)
+    .then((b) => (b ? runDueAgentSchedules(rootDir, b, "CATCH_UP_ON_BOOT") : null))
+    .catch(() => undefined);
+
+  const agentSchedulerTimer = setInterval(() => {
+    resolveActiveBrandOrNull(rootDir)
+      .then((b) => (b ? runDueAgentSchedules(rootDir, b, "SCHEDULER_TICK") : null))
+      .catch(() => undefined);
+  }, 60_000);
+  agentSchedulerTimer.unref?.();
 
   return {
     port: actualPort,
     host,
     baseUrl,
+    sessionToken,
     eventBus,
     close: async () => {
+      clearInterval(agentSchedulerTimer);
       if (daemonTimer) {
         clearInterval(daemonTimer);
         daemonTimer = null;
