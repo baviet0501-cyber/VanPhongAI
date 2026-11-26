@@ -3,6 +3,7 @@ import http from "node:http";
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
+import { parse as parseCsvSync } from "csv-parse/sync";
 import { initBrandVault, setActiveBrand } from "../../src/brain/vault.js";
 import { runBrandAutoRecon } from "../../src/onboarding/auto-recon.js";
 import { compileBrandBrain } from "../../src/onboarding/brand-compiler.js";
@@ -725,5 +726,49 @@ describe("Tier 3 Native All1 Browser MCP Client & Meta Ads Connector", () => {
     expect(safeDraft.campaign.status).toBe("PAUSED");
     expect(safeDraft.adSet.status).toBe("PAUSED");
     expect(safeDraft.ad.status).toBe("PAUSED");
+  });
+
+  it("7. handles Meta CSV BOM, leading/trailing U+00A0, Vietnamese number 1.234.567, and blocks __proto__/constructor prototype replacement", () => {
+    const csvWithBomNbspAndProto = [
+      "\uFEFF__proto__,constructor,\u00A0Tên quảng cáo\u00A0,Số tiền đã chi tiêu (VND),Lượt hiển thị,Số lần nhấp liên kết ra bên ngoài,Kết quả",
+      '"{""polluted"":true}",evil_ctor,\u00A0[MA-H1-B] Hook NBSP Unquoted\u00A0,"\u00A01.234.567\u00A0",\u00A025.000\u00A0,"\u00A0320\u00A0",\u00A012\u00A0',
+      'polluted_str,evil_ctor_2,"\u00A0[MA-H3-D] Hook NBSP Quoted\u00A0",1.234.567,10.500,150,4'
+    ].join("\n");
+
+    const rawRecords = parseCsvSync(csvWithBomNbspAndProto.replace(/^\uFEFF/, ""), {
+      columns: true,
+      skip_empty_lines: true,
+      trim: true
+    }) as Array<Record<string, string>>;
+
+    expect(rawRecords).toHaveLength(2);
+    for (const rec of rawRecords) {
+      expect(Object.getPrototypeOf(rec)).toBe(Object.prototype);
+      expect(Object.prototype.hasOwnProperty.call(rec, "__proto__")).toBe(true);
+      expect(Object.prototype.hasOwnProperty.call(rec, "constructor")).toBe(true);
+    }
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+
+    const rows = parseMetaAdsCsv(csvWithBomNbspAndProto, {
+      dailySetBudget: 500_000,
+      activeAdsInSet: 2
+    });
+    expect(rows).toHaveLength(2);
+    expect(Object.getPrototypeOf(rows[0]!)).toBe(Object.prototype);
+    expect(rows[0]!.constructor).toBe(Object);
+    expect(rows[0]!.adName).toBe("[MA-H1-B] Hook NBSP Unquoted");
+    expect(rows[0]!.cellId).toBe("MA-H1-B");
+    expect(rows[0]!.spend).toBe(1_234_567);
+    expect(rows[0]!.impressions).toBe(25_000);
+    expect(rows[0]!.outboundClicks).toBe(320);
+    expect(rows[0]!.leads).toBe(12);
+
+    expect(rows[1]!.adName).toBe("[MA-H3-D] Hook NBSP Quoted");
+    expect(rows[1]!.cellId).toBe("MA-H3-D");
+    expect(rows[1]!.spend).toBe(1_234_567);
+    expect(rows[1]!.impressions).toBe(10_500);
+    expect(rows[1]!.outboundClicks).toBe(150);
+    expect(rows[1]!.leads).toBe(4);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });
 });
