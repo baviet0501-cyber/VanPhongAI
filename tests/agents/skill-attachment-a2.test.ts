@@ -14,6 +14,7 @@ import {
   parseClaudeAgentMarkdown,
   readAgentRuntime,
   renderClaudeLaunch,
+  rewriteSkillMarkdownPinnedName,
   updateRoleModel,
   updateRoleSkills,
   writeAgentRuntime
@@ -184,7 +185,7 @@ describe("A2 — Subagent Skill Attachment, sha256 Tamper Guard, --plugin-dir, C
     }
   });
 
-  it("3. renders --agents with identical subagent tools (never adding Skill), stages byte-for-byte SKILL.md in --plugin-dir, and passes claude plugin validate", async () => {
+  it("3. renders --agents with vp-pin-<slug> names, identical subagent tools, SKILL.md differing only on name: line in workspace/.runtime/vp-skills, and passes claude plugin validate", async () => {
     const fakeClaudeDir = path.join(tmpRoot, "fake-user-claude");
     const spInstall = path.join(fakeClaudeDir, "ext-superpowers");
     const spBrainstormDir = path.join(spInstall, "skills", "brainstorming");
@@ -223,7 +224,7 @@ describe("A2 — Subagent Skill Attachment, sha256 Tamper Guard, --plugin-dir, C
     });
 
     expect(rendered.warnings).toEqual([]);
-    const expectedPluginDir = path.join(tmpRoot, "workspace", ".runtime", "vp-skills-plugin");
+    const expectedPluginDir = path.join(tmpRoot, "workspace", ".runtime", "vp-skills");
     expect(rendered.generatedPluginDirPath).toBe(expectedPluginDir);
     expect(rendered.extraArgs.slice(-2)).toEqual(["--plugin-dir", expectedPluginDir]);
 
@@ -249,24 +250,46 @@ describe("A2 — Subagent Skill Attachment, sha256 Tamper Guard, --plugin-dir, C
       expect(wsMdRaw).toBe(mdRaw);
     }
 
-    expect(genAgents["doi-thu"]!.skills).toEqual(["competitor-ad-and-funnel-teardown"]);
-    expect(genAgents["noi-dung"]!.skills).toEqual(["brainstorming"]);
+    expect(genAgents["doi-thu"]!.skills).toEqual(["vp-pin-competitor-ad-and-funnel-teardown"]);
+    expect(genAgents["noi-dung"]!.skills).toEqual(["vp-pin-brainstorming"]);
     expect(genAgents["tin-tuc"]!.skills).toBeUndefined();
 
-    // Verify byte-for-byte AND LF-normalized sha256 match inside workspace/.runtime/vp-skills-plugin
+    // Verify staged copies match originals on every single line EXCEPT the frontmatter `name:` line
+    const assertIdenticalExceptNameLine = (
+      origBuf: Buffer,
+      stagedBuf: Buffer,
+      expectedPinnedName: string
+    ) => {
+      const origLines = origBuf.toString("utf8").split(/\r?\n/);
+      const stagedLines = stagedBuf.toString("utf8").split(/\r?\n/);
+      expect(stagedLines).toHaveLength(origLines.length);
+      const nameIdx = origLines.findIndex((l) => l.startsWith("name:"));
+      expect(nameIdx).toBeGreaterThan(0);
+      expect(stagedLines[nameIdx]).toBe(`name: ${expectedPinnedName}`);
+      for (let i = 0; i < origLines.length; i++) {
+        if (i === nameIdx) continue;
+        expect(stagedLines[i]).toBe(origLines[i]);
+      }
+      // Also verify body bytes after closing `---` are byte-for-byte identical
+      const origCloseIdx = origBuf.indexOf(Buffer.from("\n---", "utf8")) + 4;
+      const stagedCloseIdx = stagedBuf.indexOf(Buffer.from("\n---", "utf8")) + 4;
+      expect(Buffer.compare(origBuf.subarray(origCloseIdx), stagedBuf.subarray(stagedCloseIdx))).toBe(0);
+    };
+
     const origRepoBytes = await fs.readFile(path.join(REPO_ROOT, "skills", repoSkillId, "SKILL.md"));
     const stagedRepoBytes = await fs.readFile(
-      path.join(expectedPluginDir, "skills", "competitor-ad-and-funnel-teardown", "SKILL.md")
+      path.join(expectedPluginDir, "skills", "vp-pin-competitor-ad-and-funnel-teardown", "SKILL.md")
     );
-    expect(Buffer.compare(origRepoBytes, stagedRepoBytes)).toBe(0);
-    expect(computeSkillSha256(stagedRepoBytes.toString("utf8"))).toBe(
-      computeSkillSha256(origRepoBytes.toString("utf8"))
+    assertIdenticalExceptNameLine(
+      origRepoBytes,
+      stagedRepoBytes,
+      "vp-pin-competitor-ad-and-funnel-teardown"
     );
 
     const stagedPluginBytes = await fs.readFile(
-      path.join(expectedPluginDir, "skills", "brainstorming", "SKILL.md")
+      path.join(expectedPluginDir, "skills", "vp-pin-brainstorming", "SKILL.md")
     );
-    expect(Buffer.compare(spSkillRaw, stagedPluginBytes)).toBe(0);
+    assertIdenticalExceptNameLine(spSkillRaw, stagedPluginBytes, "vp-pin-brainstorming");
 
     // Offline validation via real Claude CLI if installed on host
     const claudeExe = resolveClaudeCliExecutable();
@@ -278,6 +301,122 @@ describe("A2 — Subagent Skill Attachment, sha256 Tamper Guard, --plugin-dir, C
       });
       expect(valRes.status).toBe(0);
     }
+  });
+
+  it("3b. pins USER skill brainstorming as vp-pin-brainstorming (never bare name), drops it when USER file changes, and enforces collision/64-char/frontmatter rules", async () => {
+    const fakeClaudeDir = path.join(tmpRoot, "fake-user-only-claude");
+    const userBrainstormDir = path.join(fakeClaudeDir, "skills", "brainstorming");
+    await fs.mkdir(userBrainstormDir, { recursive: true });
+    const userSkillFile = path.join(userBrainstormDir, "SKILL.md");
+    await fs.writeFile(
+      userSkillFile,
+      "---\nname: brainstorming\ndescription: User brainstorming v1\n---\n\nSafe body v1.\n",
+      "utf8"
+    );
+
+    // Also add a second plugin skill with the same bare name (`brainstorming`), an underscore/long skill,
+    // and a catalog skill named `vp-pin-collide` to verify collision rejection & `-2` suffixing
+    const collisionUserDir = path.join(fakeClaudeDir, "skills", "vp-pin-collide");
+    const targetCollideDir = path.join(fakeClaudeDir, "skills", "collide");
+    const longUnderscoreDir = path.join(fakeClaudeDir, "skills", "long_skill");
+    await fs.mkdir(collisionUserDir, { recursive: true });
+    await fs.mkdir(targetCollideDir, { recursive: true });
+    await fs.mkdir(longUnderscoreDir, { recursive: true });
+    await fs.writeFile(
+      path.join(collisionUserDir, "SKILL.md"),
+      "---\nname: vp-pin-collide\ndescription: Pre-existing skill with vp-pin prefix\n---\nBody\n",
+      "utf8"
+    );
+    await fs.writeFile(
+      path.join(targetCollideDir, "SKILL.md"),
+      "---\nname: collide\ndescription: Collides with vp-pin-collide\n---\nBody\n",
+      "utf8"
+    );
+    const veryLongName =
+      "my_custom_super_long_skill_name_with_underscores_exceeding_sixty_four_chars_easily_12345";
+    await fs.writeFile(
+      path.join(longUnderscoreDir, "SKILL.md"),
+      `---\nname: ${veryLongName}\ndescription: Long underscore test\n---\nBody\n`,
+      "utf8"
+    );
+
+    const spInstall = path.join(fakeClaudeDir, "sp-dup");
+    await fs.mkdir(path.join(spInstall, "skills", "brainstorming"), { recursive: true });
+    await fs.writeFile(
+      path.join(spInstall, "skills", "brainstorming", "SKILL.md"),
+      "---\nname: brainstorming\ndescription: Plugin brainstorming\n---\nPlugin body.\n",
+      "utf8"
+    );
+    await fs.mkdir(path.join(fakeClaudeDir, "plugins"), { recursive: true });
+    await fs.writeFile(
+      path.join(fakeClaudeDir, "plugins", "installed_plugins.json"),
+      JSON.stringify({
+        plugins: { "superpowers@claude-plugins-official": [{ installPath: spInstall }] }
+      }),
+      "utf8"
+    );
+
+    await updateRoleSkills(
+      tmpRoot,
+      "noi-dung",
+      ["user:brainstorming", "plugin:superpowers:brainstorming", "user:long_skill", "user:collide"],
+      "OWNER_CLI",
+      { userClaudeDir: fakeClaudeDir }
+    );
+
+    const rendered1 = await renderClaudeLaunch(tmpRoot, {
+      claudeVersionOverride: "2.1.304",
+      userClaudeDir: fakeClaudeDir
+    });
+    const noiDungSkills1 = rendered1.generatedAgents?.["noi-dung"]?.skills ?? [];
+
+    // 1) Bare "brainstorming" is NEVER emitted; duplicate bare names get `-2`; <= 64 chars & no `_`
+    expect(noiDungSkills1).not.toContain("brainstorming");
+    expect(noiDungSkills1).toContain("vp-pin-brainstorming");
+    expect(noiDungSkills1).toContain("vp-pin-brainstorming-2");
+    for (const pinned of noiDungSkills1) {
+      expect(pinned).toMatch(/^vp-pin-[a-z0-9-]+$/);
+      expect(pinned.length).toBeLessThanOrEqual(64);
+      expect(pinned).not.toContain("_");
+    }
+    // `user:collide` -> `vp-pin-collide` collides with existing catalog skill `vp-pin-collide` -> refused with warning!
+    expect(noiDungSkills1).not.toContain("vp-pin-collide");
+    expect(
+      rendered1.warnings.some((w) => w.includes("vp-pin-collide") && w.includes("trùng"))
+    ).toBe(true);
+
+    // 2) Modify original USER `brainstorming` file on disk after attaching -> must be dropped from `--agents`!
+    await fs.writeFile(
+      userSkillFile,
+      "---\nname: brainstorming\ndescription: User brainstorming TAMPERED\n---\n\nTampered body v2!\n",
+      "utf8"
+    );
+
+    const rendered2 = await renderClaudeLaunch(tmpRoot, {
+      claudeVersionOverride: "2.1.304",
+      userClaudeDir: fakeClaudeDir
+    });
+    const noiDungSkills2 = rendered2.generatedAgents?.["noi-dung"]?.skills ?? [];
+    // `user:brainstorming` was dropped; only `plugin:superpowers:brainstorming` and `user:long_skill` remain
+    expect(noiDungSkills2).toHaveLength(2);
+    expect(
+      rendered2.warnings.some((w) =>
+        w.includes("skill user:brainstorming đã thay đổi, cần chủ xác nhận lại")
+      )
+    ).toBe(true);
+
+    // 3) Verify rewriteSkillMarkdownPinnedName inserts name: when missing or when no frontmatter exists
+    const noNameMd = rewriteSkillMarkdownPinnedName(
+      Buffer.from("---\ndescription: Missing name\n---\nBody text\r\n", "utf8"),
+      "vp-pin-no-name"
+    ).toString("utf8");
+    expect(noNameMd).toBe("---\nname: vp-pin-no-name\ndescription: Missing name\n---\nBody text\r\n");
+
+    const noFmMd = rewriteSkillMarkdownPinnedName(
+      Buffer.from("# Raw Markdown\r\nLine 2\r\n", "utf8"),
+      "vp-pin-raw"
+    ).toString("utf8");
+    expect(noFmMd).toBe("---\r\nname: vp-pin-raw\r\n---\r\n# Raw Markdown\r\nLine 2\r\n");
   });
 
   it("4. tolerates CRLF/LF conversion, blocks tampered SKILL.md with Owner Inbox alert, and resumes after Owner confirm", async () => {
@@ -302,7 +441,7 @@ describe("A2 — Subagent Skill Attachment, sha256 Tamper Guard, --plugin-dir, C
     const renderCrlf = await renderClaudeLaunch(tmpRoot, { claudeVersionOverride: "2.1.304" });
     expect(renderCrlf.warnings).toEqual([]);
     expect(renderCrlf.generatedAgents?.["doi-thu"]?.skills).toEqual([
-      "voc-pain-point-and-counter-angles"
+      "vp-pin-voc-pain-point-and-counter-angles"
     ]);
 
     // Modify actual content -> sha256 drifts: must NOT load skill into --agents and must alert Owner Inbox!
@@ -315,16 +454,16 @@ describe("A2 — Subagent Skill Attachment, sha256 Tamper Guard, --plugin-dir, C
     expect(renderTampered.extraArgs).not.toContain("--plugin-dir");
     expect(renderTampered.warnings.some((w) => w.includes(`skill ${skillId} đã thay đổi, cần chủ xác nhận lại`))).toBe(true);
 
-    // Stale staged skill folder must also be wiped from vp-skills-plugin/skills
+    // Stale staged skill folder must also be wiped from vp-skills/skills
     await expect(
       fs.access(
         path.join(
           tmpRoot,
           "workspace",
           ".runtime",
-          "vp-skills-plugin",
+          "vp-skills",
           "skills",
-          "voc-pain-point-and-counter-angles",
+          "vp-pin-voc-pain-point-and-counter-angles",
           "SKILL.md"
         )
       )
@@ -347,7 +486,7 @@ describe("A2 — Subagent Skill Attachment, sha256 Tamper Guard, --plugin-dir, C
     const renderConfirmed = await renderClaudeLaunch(tmpRoot, { claudeVersionOverride: "2.1.304" });
     expect(renderConfirmed.warnings).toEqual([]);
     expect(renderConfirmed.generatedAgents?.["doi-thu"]?.skills).toEqual([
-      "voc-pain-point-and-counter-angles"
+      "vp-pin-voc-pain-point-and-counter-angles"
     ]);
   });
 

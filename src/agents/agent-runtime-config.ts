@@ -384,12 +384,15 @@ export function agentRuntimeFilePath(rootDir: string): string {
   return path.resolve(rootDir, "workspace", "agent-runtime.json");
 }
 
+export const PINNED_SKILL_NAME_PREFIX = "vp-pin-";
+export const MAX_PINNED_SKILL_NAME_LENGTH = 64;
+
 export function generatedAgentsFilePath(rootDir: string): string {
   return path.resolve(rootDir, "workspace", ".runs", "agents.generated.json");
 }
 
 export function vpSkillsPluginDirPath(rootDir: string): string {
-  return path.resolve(rootDir, "workspace", ".runtime", "vp-skills-plugin");
+  return path.resolve(rootDir, "workspace", ".runtime", "vp-skills");
 }
 
 function resolveEffectiveCatalogRoot(rootDir: string, catalogRootOverride?: string): string {
@@ -1241,35 +1244,102 @@ export async function checkClaudeAuthStatus(opts?: {
   });
 }
 
-function sanitizePluginSkillSlug(raw: string): string {
+export function sanitizePinnedSlugBody(raw: string): string {
   const cleaned = raw
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/-+/g, "-")
     .replace(/^-+|-+$/g, "");
   return cleaned || "skill";
 }
 
-function assignPluginSlugForSkill(
+export function assignPinnedSkillName(
   entry: Pick<SkillCatalogEntry, "id" | "ten">,
-  slugBySkillId: Map<string, string>,
-  usedSlugs: Set<string>
+  pinnedBySkillId: Map<string, string>,
+  usedPinnedNames: Set<string>
 ): string {
-  const existing = slugBySkillId.get(entry.id);
+  const existing = pinnedBySkillId.get(entry.id);
   if (existing) return existing;
 
-  let candidate = sanitizePluginSkillSlug(entry.ten || path.basename(entry.id));
-  if (usedSlugs.has(candidate)) {
-    candidate = sanitizePluginSkillSlug(entry.id);
+  const rawBody = sanitizePinnedSlugBody(entry.ten || path.basename(entry.id));
+  const maxBaseBodyLen = MAX_PINNED_SKILL_NAME_LENGTH - PINNED_SKILL_NAME_PREFIX.length;
+  const baseBody = rawBody.slice(0, maxBaseBodyLen).replace(/-+$/, "") || "skill";
+  let candidate = `${PINNED_SKILL_NAME_PREFIX}${baseBody}`;
+
+  let suffixNum = 2;
+  while (usedPinnedNames.has(candidate)) {
+    const suffix = `-${suffixNum}`;
+    const maxBodyWithSuffix = Math.max(
+      1,
+      MAX_PINNED_SKILL_NAME_LENGTH - PINNED_SKILL_NAME_PREFIX.length - suffix.length
+    );
+    const trimmedBody = rawBody.slice(0, maxBodyWithSuffix).replace(/-+$/, "") || "s";
+    candidate = `${PINNED_SKILL_NAME_PREFIX}${trimmedBody}${suffix}`;
+    suffixNum++;
   }
-  let suffix = 2;
-  while (usedSlugs.has(candidate)) {
-    candidate = `${sanitizePluginSkillSlug(entry.id)}-${suffix}`;
-    suffix++;
-  }
-  slugBySkillId.set(entry.id, candidate);
-  usedSlugs.add(candidate);
+
+  pinnedBySkillId.set(entry.id, candidate);
+  usedPinnedNames.add(candidate);
   return candidate;
+}
+
+/**
+ * Rewrites ONLY the frontmatter `name:` line to `pinnedName` (`vp-pin-<slug>`) on a verified copy,
+ * inserting frontmatter or `name:` if absent, while preserving every other byte (including body CRLF/LF).
+ */
+export function rewriteSkillMarkdownPinnedName(
+  rawSkillBytes: Buffer,
+  pinnedName: string
+): Buffer {
+  const rawText = rawSkillBytes.toString("utf8");
+  const hasUtf8Bom = rawText.startsWith("\uFEFF");
+  const bomPrefix = hasUtf8Bom ? "\uFEFF" : "";
+  const textNoBom = hasUtf8Bom ? rawText.slice(1) : rawText;
+
+  const fmMatch = /^(---(\r?\n))(?:([\s\S]*?)(\r?\n))?(---(?:\r?\n|$))/.exec(textNoBom);
+  if (!fmMatch) {
+    const nl = textNoBom.includes("\r\n") ? "\r\n" : "\n";
+    const injectedHeader = `${bomPrefix}---${nl}name: ${pinnedName}${nl}---${nl}`;
+    const bodyBytes = hasUtf8Bom ? rawSkillBytes.subarray(3) : rawSkillBytes;
+    return Buffer.concat([Buffer.from(injectedHeader, "utf8"), bodyBytes]);
+  }
+
+  const openFence = fmMatch[1]!;
+  const fenceNl = fmMatch[2]!;
+  const fmBody = fmMatch[3];
+  const preCloseNl = fmMatch[4] ?? "";
+  const closeFence = fmMatch[5]!;
+  const headerByteLen = Buffer.byteLength(bomPrefix + fmMatch[0], "utf8");
+  const restBytes = rawSkillBytes.subarray(headerByteLen);
+
+  if (fmBody === undefined) {
+    const rewrittenEmpty = Buffer.from(
+      `${bomPrefix}${openFence}name: ${pinnedName}${fenceNl}${closeFence}`,
+      "utf8"
+    );
+    return Buffer.concat([rewrittenEmpty, restBytes]);
+  }
+
+  const nameLineMatch = /^name:[ \t]*[^\r\n]*/m.exec(fmBody);
+  let nextFmBody: string;
+  if (nameLineMatch && nameLineMatch.index !== undefined) {
+    nextFmBody =
+      fmBody.slice(0, nameLineMatch.index) +
+      `name: ${pinnedName}` +
+      fmBody.slice(nameLineMatch.index + nameLineMatch[0].length);
+  } else {
+    nextFmBody =
+      fmBody.length > 0
+        ? `name: ${pinnedName}${fenceNl}${fmBody}`
+        : `name: ${pinnedName}`;
+  }
+
+  const rewrittenHeader = Buffer.from(
+    `${bomPrefix}${openFence}${nextFmBody}${preCloseNl}${closeFence}`,
+    "utf8"
+  );
+  return Buffer.concat([rewrittenHeader, restBytes]);
 }
 
 async function notifyOwnerOnSkillDrift(
@@ -1383,6 +1453,7 @@ export async function renderClaudeLaunch(
   );
   const effectiveCatalogRoot = resolveEffectiveCatalogRoot(rootDir, opts?.catalogRootDir);
   const catalogById = new Map<string, SkillCatalogEntry>();
+  const existingCatalogSkillNames = new Set<string>();
 
   if (anyAttachedSkills) {
     const catalog = await readSkillCatalog({
@@ -1393,6 +1464,12 @@ export async function renderClaudeLaunch(
     });
     for (const sk of catalog.skills) {
       catalogById.set(sk.id, sk);
+      const lowerTen = sk.ten.trim().toLowerCase();
+      const lowerId = sk.id.trim().toLowerCase();
+      const lowerDir = path.basename(path.dirname(sk.sourcePath)).trim().toLowerCase();
+      if (lowerTen) existingCatalogSkillNames.add(lowerTen);
+      if (lowerId) existingCatalogSkillNames.add(lowerId);
+      if (lowerDir) existingCatalogSkillNames.add(lowerDir);
     }
   }
 
@@ -1473,9 +1550,16 @@ export async function renderClaudeLaunch(
           continue;
         }
 
-        const slug = assignPluginSlugForSkill(catEntry, slugBySkillId, usedSlugs);
-        stagedPluginSkillBytes.set(slug, rawSkillBytes);
-        verifiedSlugsForRole.push(slug);
+        const pinnedName = assignPinnedSkillName(catEntry, slugBySkillId, usedSlugs);
+        if (existingCatalogSkillNames.has(pinnedName)) {
+          const collisionMsg = `Không nạp skill ${skillId} cho vai '${roleId}': tên ghim '${pinnedName}' trùng với một skill có sẵn trong danh mục.`;
+          warnings.push(collisionMsg);
+          continue;
+        }
+
+        const stagedBytes = rewriteSkillMarkdownPinnedName(rawSkillBytes, pinnedName);
+        stagedPluginSkillBytes.set(pinnedName, stagedBytes);
+        verifiedSlugsForRole.push(pinnedName);
       }
 
       if (verifiedSlugsForRole.length > 0) {

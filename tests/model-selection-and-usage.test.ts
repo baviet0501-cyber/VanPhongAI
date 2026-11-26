@@ -241,7 +241,7 @@ describe("Model Selection, Codex Reviewer & 7-Day Usage Accounting (Branch B)", 
       "--fallback-model",
       "sonnet,haiku",
       "--plugin-dir",
-      path.join(root, "workspace", ".runtime", "vp-skills-plugin")
+      path.join(root, "workspace", ".runtime", "vp-skills")
     ]);
 
     const genJson = JSON.parse(
@@ -259,7 +259,7 @@ describe("Model Selection, Codex Reviewer & 7-Day Usage Accounting (Branch B)", 
     }
 
     expect(genJson["doi-thu"]!.model).toBe("sonnet");
-    expect(genJson["doi-thu"]!.skills).toEqual(["competitor-ad-and-funnel-teardown"]);
+    expect(genJson["doi-thu"]!.skills).toEqual(["vp-pin-competitor-ad-and-funnel-teardown"]);
     expect(genJson["tin-tuc"]!.model).toBe("haiku");
     expect(genJson["dang-bai"]!.model).toBe("haiku");
     expect(genJson["quang-cao"]!.model).toBe("haiku");
