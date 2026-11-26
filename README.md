@@ -187,3 +187,32 @@ Chủ doanh nghiệp có thể chọn AI và model cho từng trong **7 vai ch�
   - Không sửa `.claude/agents/*.md`; khi chạy `/vp-chay`, `scripts/run-tang1.ps1` gọi `agents render` để sinh `workspace/.runs/agents.generated.json` (yêu cầu Claude CLI `>= 2.1.281` hỗ trợ `--agents <file>`).
   - Đợt này `CODEX` chỉ dùng cho vai `reviewer` độc lập (`--sandbox read-only`, thư mục tạm rỗng, biến môi trường đã lọc token của repo); mọi vai chạy chuỗi khác từ chối `CODEX`.
   - Agent bị chặn đọc/ghi `workspace/agent-runtime.json` trong `.claude/settings.json`; không có tool MCP hay lệnh `/vp-*` nào đổi model.
+
+---
+
+## Gắn / gỡ Skill & Cài đặt Plugin `superpowers` (Chỉ dành cho Chủ)
+
+Chủ doanh nghiệp có thể gắn thêm kỹ năng từ kho nội bộ (`skills/`), thư mục cá nhân (`~/.claude/skills/`) hoặc plugin đã cài (ví dụ `superpowers`) cho **5 subagent chạy trong chuỗi `/vp-chay`** (`doi-thu`, `tin-tuc`, `noi-dung`, `dang-bai`, `quang-cao`):
+
+- **Nguyên tắc an toàn cốt lõi:**
+  - **Gắn skill không cấp thêm quyền cho agent:** Trường `tools` của từng subagent trong file `--agents` sinh ra luôn giữ nguyên giống hệt `.claude/agents/<tên>.md` (không tự thêm `Skill` hay bất kỳ công cụ nào khác).
+  - **Giới hạn & đối tượng:** Tối đa **8 skill / vai**; không gắn cho `orchestrator` hay `reviewer`; từ chối các skill đặt `disable-model-invocation: true`.
+  - **Chống thay đổi ngầm bằng `sha256`:** Lúc gắn, hệ thống lưu mã băm `sha256` (chuẩn hóa dòng `LF`) của `SKILL.md` kèm lịch sử gắn/gỡ vào `workspace/agent-runtime.json`. Trước mỗi lượt chạy (`renderClaudeLaunch`), nếu `SKILL.md` bị xóa hoặc đổi nội dung làm lệch `sha256` (ví dụ plugin tự cập nhật), hệ thống **tự ngắt không nạp skill đó** và gửi cảnh báo lên **Owner Inbox / Telegram** chờ Chủ kiểm tra rồi xác nhận lại mã băm mới.
+  - **Đóng gói cục bộ qua `--plugin-dir`:** Các `SKILL.md` hợp lệ được sao chép khớp từng byte sang `workspace/.runtime/vp-skills-plugin/` và truyền qua `--plugin-dir` cho phiên chạy đó (nằm trong `workspace/` nên không bao giờ lên git).
+- **Thao tác trên Giao diện Văn phòng 3D:** Bấm vào Robot của 1 trong 5 subagent → mục **Kỹ năng của nhân sự này** → bấm **`+ Gắn skill`** hoặc **`✕ Gỡ`** (bắt buộc có `X-VP-Session-Token`). Khi gắn skill bên thứ ba (`USER` / `PLUGIN:*`), giao diện luôn hiện cảnh báo ***"Chỉ gắn skill bạn tin"*** trước khi lưu.
+- **Thao tác bằng CLI:**
+  ```powershell
+  npm run vp -- agents skills list
+  npm run vp -- agents skills add doi-thu tier1-competitor-spy/competitor-ad-and-funnel-teardown
+  npm run vp -- agents skills confirm doi-thu tier1-competitor-spy/competitor-ad-and-funnel-teardown
+  npm run vp -- agents skills remove doi-thu tier1-competitor-spy/competitor-ad-and-funnel-teardown
+  npm run vp -- doctor --skip-claude
+  ```
+- **Cách Chủ tự cài plugin `superpowers` (tuyệt đối không có agent nào tự cài thay):**
+  - Kho mã nguồn & tài liệu chính thức của `superpowers`: <https://github.com/obra/superpowers>
+  - Tài liệu quản lý Plugin chính thức của Claude Code: <https://code.claude.com/docs/en/plugins>
+  - Nếu bạn tin tưởng và muốn dùng bộ skill `superpowers`, tự chạy lệnh chính thức trên máy (yêu cầu `Claude Code >= 2.1.275`):
+    ```powershell
+    claude plugin install superpowers@claude-plugins-official
+    ```
+    *(Hoặc mở phiên `claude` tương tác và gõ `/plugin install superpowers@claude-plugins-official`). Sau khi cài xong, mở lại **📚 Danh mục skill** trên Văn phòng 3D để thấy các skill thuộc nguồn `Plugin: superpowers`.*
