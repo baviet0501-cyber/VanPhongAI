@@ -393,7 +393,19 @@ export async function startOfficeServer(
         }
       }
 
-      if (await handleSkillsAndRosterGetRoute({ method, pathname, reqUrl, rootDir, res })) return;
+      if (
+        await handleSkillsAndRosterGetRoute({
+          method,
+          pathname,
+          reqUrl,
+          rootDir,
+          req,
+          res,
+          readJsonBody
+        })
+      ) {
+        return;
+      }
 
       // 1. Live Server-Sent Events Stream
       if (method === "GET" && pathname === "/api/events") {

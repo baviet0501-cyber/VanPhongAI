@@ -38,9 +38,11 @@ import { runVpDoctor } from "../onboarding/vp-doctor.js";
 import { notifyVpChayFailureIfTelegramConfigured } from "../autopilot/vp-chay-run-tracker.js";
 import {
   applyAgentRuntimePreset,
+  inspectAttachedRoleSkills,
   readAgentRuntime,
   renderClaudeLaunch,
   updateRoleModel,
+  updateRoleSkills,
   type AgentProviderKind
 } from "../agents/agent-runtime-config.js";
 import {
@@ -527,7 +529,64 @@ export async function runCli(argv: string[], rootDir = process.cwd()): Promise<v
         console.log(JSON.stringify(rendered, null, 2));
         return;
       }
-      throw new Error("Usage: npm run vp -- agents render [--root <dir>] [--claude-cli-path <exe>]");
+      if (sub === "skills") {
+        const targetRoot = getFlag(rest, "--root") ? path.resolve(getFlag(rest, "--root")!) : rootDir;
+        const skillSub = (rest[1] ?? "list").trim().toLowerCase();
+        if (skillSub === "list") {
+          const inspection = await inspectAttachedRoleSkills(targetRoot);
+          console.log(
+            JSON.stringify(
+              {
+                ...inspection,
+                permissionNote: "Gắn skill không cấp thêm quyền cho agent"
+              },
+              null,
+              2
+            )
+          );
+          return;
+        }
+        if (skillSub === "add" || skillSub === "remove" || skillSub === "confirm") {
+          const roleId = rest[2]?.trim();
+          const skillId = rest[3]?.trim();
+          if (!roleId || !skillId) {
+            throw new Error(
+              `Usage: npm run vp -- agents skills ${skillSub} <mã vai> <id skill>`
+            );
+          }
+          const actionUpper = skillSub.toUpperCase() as "ADD" | "REMOVE" | "CONFIRM";
+          const updated = await updateRoleSkills(targetRoot, roleId, [skillId], "OWNER_CLI", {
+            action: actionUpper,
+            targetSkillId: skillId
+          });
+          const isThirdParty = skillId.startsWith("user:") || skillId.startsWith("plugin:");
+          console.log(
+            JSON.stringify(
+              {
+                status: "OK",
+                action: actionUpper,
+                updatedBy: "OWNER_CLI",
+                roleId,
+                skillId,
+                permissionNote: "Gắn skill không cấp thêm quyền cho agent",
+                ...(actionUpper === "ADD" && isThirdParty
+                  ? { thirdPartyWarning: "Chỉ gắn skill bạn tin (nguồn ngoài kho nội bộ)." }
+                  : {}),
+                config: updated
+              },
+              null,
+              2
+            )
+          );
+          return;
+        }
+        throw new Error(
+          "Usage: npm run vp -- agents skills [list | add <mã vai> <id skill> | remove <mã vai> <id skill> | confirm <mã vai> <id skill>]"
+        );
+      }
+      throw new Error(
+        "Usage: npm run vp -- agents [render [--root <dir>] [--claude-cli-path <exe>] | skills <list|add|remove|confirm>]"
+      );
     }
 
     case "usage": {
@@ -573,7 +632,8 @@ export async function runCli(argv: string[], rootDir = process.cwd()): Promise<v
           "  npm run vp -- autopilot [--daemon --interval-min 60] [--page-url https://...]",
           "  npm run vp -- inbox [list | approve <id> | reject <id> | command \"<text>\"]",
           "  npm run vp -- models [show | set <role> <provider>:<model> | preset <tiet-kiem|can-bang|chat-luong> | compare --role reviewer --mau <n>]",
-          "  npm run vp -- agents render [--root <dir>]"
+          "  npm run vp -- agents render [--root <dir>]",
+          "  npm run vp -- agents skills [list | add <vai> <id> | remove <vai> <id> | confirm <vai> <id>]"
         ].join("\n")
       );
   }
