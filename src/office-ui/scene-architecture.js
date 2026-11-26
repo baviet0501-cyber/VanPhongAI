@@ -870,8 +870,8 @@ export function buildDaylightGlassOffice(scene, renderer) {
   holoCenterpiece.add(holoCoreGem);
   meetingGroup.add(holoCenterpiece);
 
-  for (let i = 0; i < 9; i++) {
-    const angle = (i / 9) * Math.PI * 2;
+  for (let i = 0; i < 11; i++) {
+    const angle = (i / 11) * Math.PI * 2;
     const chair = new THREE.Group();
     const isCaoSeat = i === 0;
     const cMat = new THREE.MeshPhysicalMaterial({

@@ -592,8 +592,340 @@ document.getElementById('btn-exclude-competitor')?.addEventListener('click', asy
 });
 
 let currentAgentWorkspace = null;
+let agentRosterData = null;
+let skillCatalogData = null;
+
+function formatSkillSourceLabel(nguon) {
+  if (nguon === 'REPO') return 'Kho nội bộ dự án';
+  if (nguon === 'USER') return 'Skill cá nhân (~/.claude/skills)';
+  if (typeof nguon === 'string' && nguon.startsWith('PLUGIN:')) {
+    return `Plugin: ${nguon.slice('PLUGIN:'.length)}`;
+  }
+  return String(nguon || 'Không rõ');
+}
+
+function getRosterEntryForRobot(robotId) {
+  const list = agentRosterData?.roster || [];
+  return list.find((r) => r.robotId === robotId) || null;
+}
+
+function formatOwnerVietnamese(skill) {
+  if (skill.chuSoHuuRoleId || skill.chuSoHuu) {
+    const match = (agentRosterData?.roster || []).find(
+      (r) =>
+        (skill.chuSoHuuRoleId && r.roleId === skill.chuSoHuuRoleId) ||
+        r.robotId === skill.chuSoHuu ||
+        r.legacyAgentId === skill.chuSoHuu
+    );
+    if (match) return match.tenHienThi;
+  }
+  return 'Chưa gắn vào nhân sự nào';
+}
+
+/**
+ * Pure DOM skill card builder: uses strictly textContent (NEVER innerHTML)
+ * because SKILL.md / description content is untrusted input.
+ */
+function createSkillCardElement(skill) {
+  const card = document.createElement('div');
+  card.className = `skill-card ${skill.dangNapVaoAgentThat ? 'is-loaded' : 'is-doc-only'}`;
+
+  const head = document.createElement('div');
+  head.className = 'skill-card-head';
+
+  const titleEl = document.createElement('strong');
+  titleEl.className = 'skill-card-title';
+  titleEl.textContent = skill.ten || skill.id || 'Kỹ năng chưa đặt tên';
+  head.appendChild(titleEl);
+
+  const badgeRow = document.createElement('div');
+  badgeRow.className = 'skill-badge-row';
+
+  const statusBadge = document.createElement('span');
+  statusBadge.className = skill.dangNapVaoAgentThat ? 'skill-badge-loaded' : 'skill-badge-doc';
+  statusBadge.textContent = skill.dangNapVaoAgentThat
+    ? 'Đang dùng thật'
+    : 'Chỉ là tài liệu — agent chưa nạp';
+  badgeRow.appendChild(statusBadge);
+
+  if (skill.moTaCoTheDaCu) {
+    const staleBadge = document.createElement('span');
+    staleBadge.className = 'skill-badge-stale';
+    staleBadge.textContent = 'Mô tả có thể đã cũ';
+    badgeRow.appendChild(staleBadge);
+  }
+
+  const sourceBadge = document.createElement('span');
+  sourceBadge.className = 'skill-badge-source';
+  sourceBadge.textContent = formatSkillSourceLabel(skill.nguon);
+  badgeRow.appendChild(sourceBadge);
+
+  head.appendChild(badgeRow);
+  card.appendChild(head);
+
+  const addTextRow = (labelText, valueText) => {
+    const line = document.createElement('div');
+    line.className = 'skill-field-line';
+    const lbl = document.createElement('span');
+    lbl.className = 'skill-field-label';
+    lbl.textContent = `${labelText}: `;
+    const val = document.createElement('span');
+    val.textContent = valueText;
+    line.appendChild(lbl);
+    line.appendChild(val);
+    card.appendChild(line);
+  };
+
+  addTextRow('Làm được gì', skill.lamDuocGi || skill.moTaGoc || '(Chưa có mô tả)');
+  addTextRow('Khi nào dùng', skill.khiNaoDung || 'Theo quy trình công việc tương ứng.');
+  addTextRow('Nhân sự phụ trách', formatOwnerVietnamese(skill));
+  addTextRow('Nguồn', formatSkillSourceLabel(skill.nguon));
+
+  const toolsLine = document.createElement('div');
+  toolsLine.className = 'skill-field-line';
+  const toolsLbl = document.createElement('span');
+  toolsLbl.className = 'skill-field-label';
+  toolsLbl.textContent = 'Công cụ được phép: ';
+  toolsLine.appendChild(toolsLbl);
+
+  const toolsArr = Array.isArray(skill.toolDung) ? skill.toolDung : [];
+  if (toolsArr.length === 0) {
+    const noneSpan = document.createElement('span');
+    noneSpan.textContent = 'Không khai báo công cụ riêng';
+    toolsLine.appendChild(noneSpan);
+  } else {
+    const chips = document.createElement('div');
+    chips.className = 'skill-chips-row';
+    for (const toolName of toolsArr) {
+      const pill = document.createElement('span');
+      pill.className = 'skill-tool-pill';
+      pill.textContent = String(toolName);
+      chips.appendChild(pill);
+    }
+    toolsLine.appendChild(chips);
+  }
+  card.appendChild(toolsLine);
+
+  const locksLine = document.createElement('div');
+  locksLine.className = 'skill-field-line';
+  const locksLbl = document.createElement('span');
+  locksLbl.className = 'skill-field-label';
+  locksLbl.textContent = 'Khóa đỏ an toàn: ';
+  locksLine.appendChild(locksLbl);
+
+  const locksArr = Array.isArray(skill.khoaDo) ? skill.khoaDo : [];
+  if (locksArr.length === 0) {
+    const noneSpan = document.createElement('span');
+    noneSpan.textContent = 'Không có khóa đỏ riêng';
+    locksLine.appendChild(noneSpan);
+  } else {
+    const chips = document.createElement('div');
+    chips.className = 'skill-chips-row';
+    for (const lockName of locksArr) {
+      const pill = document.createElement('span');
+      pill.className = 'skill-lock-pill';
+      pill.textContent = String(lockName);
+      chips.appendChild(pill);
+    }
+    locksLine.appendChild(chips);
+  }
+  card.appendChild(locksLine);
+
+  return card;
+}
+
+function getSkillsForRobot(robotId) {
+  const allSkills = skillCatalogData?.skills || [];
+  const rosterEntry = getRosterEntryForRobot(robotId);
+  return allSkills.filter((s) => {
+    if (rosterEntry) {
+      if (rosterEntry.roleId && s.chuSoHuuRoleId === rosterEntry.roleId) return true;
+      if (rosterEntry.legacyAgentId && s.chuSoHuu === rosterEntry.legacyAgentId) return true;
+      if (s.chuSoHuu === rosterEntry.robotId) return true;
+    }
+    return s.chuSoHuu === robotId;
+  });
+}
+
+function renderRobotSkillsSection(robotId) {
+  const bannerEl = document.getElementById('robot-skills-load-banner');
+  const listEl = document.getElementById('robot-skills-list');
+  if (!bannerEl || !listEl) return;
+
+  if (!skillCatalogData) {
+    bannerEl.textContent = 'Đang tải danh sách kỹ năng...';
+    listEl.replaceChildren();
+    return;
+  }
+
+  const matched = getSkillsForRobot(robotId);
+  const rosterEntry = getRosterEntryForRobot(robotId);
+
+  if (matched.length === 0) {
+    bannerEl.textContent =
+      rosterEntry?.roleId === 'reviewer'
+        ? 'Lượt chấm độc lập chạy trực tiếp trong code, không dùng công cụ ngoài và chưa nạp skill nào.'
+        : 'Nhân sự này chưa có skill riêng trong kho nội bộ (hoặc chưa nạp skill nào).';
+    const emptyBox = document.createElement('div');
+    emptyBox.className = 'subtle-box';
+    emptyBox.textContent = 'Chưa có skill gắn với nhân sự này.';
+    listEl.replaceChildren(emptyBox);
+    return;
+  }
+
+  const loadedCount = matched.filter((s) => s.dangNapVaoAgentThat).length;
+  bannerEl.textContent =
+    loadedCount > 0
+      ? `${loadedCount}/${matched.length} skill đang được nạp thật vào agent.`
+      : `Tìm thấy ${matched.length} skill trong tài liệu thiết kế — hiện tại agent thật chưa nạp skill nào.`;
+
+  const frag = document.createDocumentFragment();
+  for (const sk of matched) {
+    frag.appendChild(createSkillCardElement(sk));
+  }
+  listEl.replaceChildren(frag);
+}
+
+function populateSkillCatalogFilters() {
+  const sourceSel = document.getElementById('skill-filter-source');
+  const agentSel = document.getElementById('skill-filter-agent');
+  if (!sourceSel || !agentSel || !skillCatalogData) return;
+
+  const prevSource = sourceSel.value;
+  const uniqueSources = Array.from(new Set((skillCatalogData.skills || []).map((s) => s.nguon)));
+  const sourceOpts = [new Option('Tất cả nguồn', '')];
+  for (const src of uniqueSources) {
+    sourceOpts.push(new Option(formatSkillSourceLabel(src), src));
+  }
+  sourceSel.replaceChildren(...sourceOpts);
+  if (uniqueSources.includes(prevSource)) sourceSel.value = prevSource;
+
+  const prevAgent = agentSel.value;
+  const agentOpts = [new Option('Tất cả nhân sự', '')];
+  for (const r of agentRosterData?.roster || []) {
+    agentOpts.push(new Option(r.tenHienThi, r.robotId));
+  }
+  agentSel.replaceChildren(...agentOpts);
+  if ((agentRosterData?.roster || []).some((r) => r.robotId === prevAgent)) {
+    agentSel.value = prevAgent;
+  }
+}
+
+function renderSkillCatalogModal() {
+  const summaryEl = document.getElementById('skill-catalog-summary');
+  const countEl = document.getElementById('skill-catalog-count');
+  const listEl = document.getElementById('skill-catalog-list');
+  if (!summaryEl || !countEl || !listEl) return;
+
+  if (!skillCatalogData) {
+    summaryEl.textContent = 'Đang tải danh mục kỹ năng...';
+    countEl.textContent = '';
+    listEl.replaceChildren();
+    return;
+  }
+
+  const disc = skillCatalogData.pluginDiscovery || {};
+  const pluginNote = disc.note || 'Chưa thấy plugin nào đã cài trên máy.';
+  summaryEl.textContent =
+    `Kho nội bộ: ${skillCatalogData.repoCount} skill · Skill cá nhân: ${skillCatalogData.userCount} skill · ` +
+    `Plugin: ${skillCatalogData.pluginCount} skill (${pluginNote}) · ` +
+    `Đang nạp thật vào agent: ${skillCatalogData.loadedIntoRealAgentCount}/${skillCatalogData.totalCount}.`;
+
+  const sourceVal = document.getElementById('skill-filter-source')?.value || '';
+  const agentVal = document.getElementById('skill-filter-agent')?.value || '';
+  const loadedVal = document.getElementById('skill-filter-loaded')?.value || '';
+  const searchVal = (document.getElementById('skill-filter-search')?.value || '').trim().toLowerCase();
+
+  const rosterEntry = agentVal ? getRosterEntryForRobot(agentVal) : null;
+
+  const filtered = (skillCatalogData.skills || []).filter((s) => {
+    if (sourceVal && s.nguon !== sourceVal) return false;
+    if (agentVal) {
+      const matchesRole = rosterEntry?.roleId && s.chuSoHuuRoleId === rosterEntry.roleId;
+      const matchesLegacy = rosterEntry?.legacyAgentId && s.chuSoHuu === rosterEntry.legacyAgentId;
+      const matchesId = s.chuSoHuu === agentVal;
+      if (!matchesRole && !matchesLegacy && !matchesId) return false;
+    }
+    if (loadedVal === 'true' && !s.dangNapVaoAgentThat) return false;
+    if (loadedVal === 'false' && s.dangNapVaoAgentThat) return false;
+    if (searchVal) {
+      const haystack = `${s.ten} ${s.lamDuocGi} ${s.moTaGoc} ${s.khiNaoDung}`.toLowerCase();
+      if (!haystack.includes(searchVal)) return false;
+    }
+    return true;
+  });
+
+  countEl.textContent = `Đang hiển thị ${filtered.length}/${skillCatalogData.totalCount} skill.`;
+
+  if (filtered.length === 0) {
+    const emptyBox = document.createElement('div');
+    emptyBox.className = 'subtle-box';
+    emptyBox.textContent = 'Không có skill nào khớp bộ lọc hiện tại.';
+    listEl.replaceChildren(emptyBox);
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  for (const sk of filtered) {
+    frag.appendChild(createSkillCardElement(sk));
+  }
+  listEl.replaceChildren(frag);
+}
+
+async function openSkillCatalogModal(preselectRobotId = '') {
+  const modalEl = document.getElementById('skill-catalog-modal');
+  if (!modalEl) return;
+  modalEl.classList.remove('hidden');
+  if (!agentRosterData || !skillCatalogData) {
+    await refreshRosterAndSkills();
+  }
+  populateSkillCatalogFilters();
+  const agentSel = document.getElementById('skill-filter-agent');
+  if (agentSel) {
+    agentSel.value = preselectRobotId || '';
+  }
+  renderSkillCatalogModal();
+}
+
+async function refreshRosterAndSkills() {
+  const [rosterRes, catalogRes] = await Promise.all([
+    apiFetch('/api/agents/roster'),
+    apiFetch('/api/skills/catalog')
+  ]);
+  agentRosterData = rosterRes;
+  skillCatalogData = catalogRes;
+  populateSkillCatalogFilters();
+  renderRobotSkillsSection(selectedRobotId);
+  if (!document.getElementById('skill-catalog-modal')?.classList.contains('hidden')) {
+    renderSkillCatalogModal();
+  }
+}
 
 async function loadSelectedAgentWorkspace() {
+  const rosterEntry = getRosterEntryForRobot(selectedRobotId);
+  const noteEl = document.getElementById('robot-legacy-workspace-note');
+  const hasLegacy = rosterEntry
+    ? rosterEntry.hasLegacyWorkspace
+    : selectedRobotId !== 'agent_tin_tuc' && selectedRobotId !== 'reviewer';
+
+  if (!hasLegacy) {
+    currentAgentWorkspace = null;
+    if (noteEl) {
+      noteEl.textContent =
+        'Nhân sự này chạy trực tiếp trong chuỗi /vp-chay qua Claude Code, không dùng bảng giao việc 9Router cũ.';
+      noteEl.classList.remove('hidden');
+    }
+    const runsList = document.getElementById('agent-runs-list');
+    if (runsList) {
+      const box = document.createElement('div');
+      box.className = 'helper-note';
+      box.textContent = 'Nhân sự này chạy theo phiên /vp-chay.';
+      runsList.replaceChildren(box);
+    }
+    return;
+  }
+
+  if (noteEl) noteEl.classList.add('hidden');
   if (!appState?.activeBrand) return;
   try {
     const res = await apiFetch(
@@ -751,25 +1083,48 @@ document.getElementById('agent-sched-mode')?.addEventListener('change', syncAgen
 function renderRobotInspector() {
   const picker = document.getElementById('robot-picker');
   if (!picker.options.length) {
-    picker.innerHTML = OFFICE_ROSTER.map(
-      (r) => `<option value="${r.id}">${escapeHtml(r.fullName)}</option>`
-    ).join('');
+    const opts = OFFICE_ROSTER.map((r) => {
+      const rosterEntry = getRosterEntryForRobot(r.id);
+      return new Option(rosterEntry?.tenHienThi || r.shortName || r.fullName, r.id);
+    });
+    picker.replaceChildren(...opts);
   }
   picker.value = selectedRobotId;
 
   const bot = robotsCtrl.robots.get(selectedRobotId);
   const card = document.getElementById('robot-detail-card');
-  if (!bot) return;
+  if (!bot || !card) return;
 
-  card.innerHTML = `
-    <div class="section-head" style="margin-bottom:4px">
-      <strong style="font-size:13px">${escapeHtml(bot.spec.fullName)}</strong>
-      <span class="tag-pill">${escapeHtml(bot.spec.rankBadge || bot.spec.rank)}</span>
-    </div>
-    <div class="helper-note" style="margin-bottom:4px">${escapeHtml(bot.spec.tierLabel)} · Trạng thái: <strong>${escapeHtml(bot.statusBubble)}</strong></div>
-    <div>${escapeHtml(bot.spec.roleDesc)}</div>
-  `;
+  const rosterEntry = getRosterEntryForRobot(selectedRobotId);
+  const displayName = rosterEntry?.tenHienThi || bot.spec.shortName || bot.spec.fullName;
+  const statusLabel = rosterEntry?.trangThaiLabel || bot.spec.tierLabel;
+  const jobDesc = rosterEntry?.moTaViec || bot.spec.roleDesc;
 
+  const head = document.createElement('div');
+  head.className = 'section-head';
+  head.style.marginBottom = '4px';
+
+  const titleStrong = document.createElement('strong');
+  titleStrong.style.fontSize = '13px';
+  titleStrong.textContent = displayName;
+  head.appendChild(titleStrong);
+
+  const badgeSpan = document.createElement('span');
+  badgeSpan.className = 'tag-pill';
+  badgeSpan.textContent = statusLabel;
+  head.appendChild(badgeSpan);
+
+  const metaLine = document.createElement('div');
+  metaLine.className = 'helper-note';
+  metaLine.style.marginBottom = '4px';
+  metaLine.textContent = `${bot.spec.tierLabel} · Trạng thái hiện tại: ${bot.statusBubble}`;
+
+  const descDiv = document.createElement('div');
+  descDiv.textContent = jobDesc;
+
+  card.replaceChildren(head, metaLine, descDiv);
+
+  renderRobotSkillsSection(selectedRobotId);
   loadSelectedAgentWorkspace();
 }
 
@@ -980,9 +1335,27 @@ window.addEventListener('keydown', (e) => {
     document.getElementById('onboard-modal').classList.add('hidden');
     document.getElementById('connections-modal').classList.add('hidden');
     document.getElementById('approval-desk-modal').classList.add('hidden');
+    document.getElementById('skill-catalog-modal')?.classList.add('hidden');
     setDrawerOpen(false);
   }
 });
+
+// A1: Read-Only Skill Catalog Modal listeners
+document.getElementById('btn-open-skill-catalog')?.addEventListener('click', () => {
+  openSkillCatalogModal('').catch((err) => setBanner(`Lỗi tải danh mục skill: ${err.message}`));
+});
+document.getElementById('btn-open-skill-catalog-from-robot')?.addEventListener('click', () => {
+  openSkillCatalogModal(selectedRobotId).catch((err) =>
+    setBanner(`Lỗi tải danh mục skill: ${err.message}`)
+  );
+});
+document.getElementById('btn-close-skill-catalog')?.addEventListener('click', () => {
+  document.getElementById('skill-catalog-modal')?.classList.add('hidden');
+});
+['skill-filter-source', 'skill-filter-agent', 'skill-filter-loaded'].forEach((id) => {
+  document.getElementById(id)?.addEventListener('change', renderSkillCatalogModal);
+});
+document.getElementById('skill-filter-search')?.addEventListener('input', renderSkillCatalogModal);
 
 // 4-Panel Per-Agent Subtabs & Controls
 document.querySelectorAll('.agent-sub-btn').forEach((btn) => {
@@ -2233,6 +2606,12 @@ window.addEventListener('resize', () => {
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
+
+refreshRosterAndSkills()
+  .then(() => {
+    renderRobotInspector();
+  })
+  .catch(() => undefined);
 
 refreshFullState()
   .then(() => {
