@@ -27,6 +27,16 @@ import {
   readOwnerInbox,
   resolveOwnerEscalation
 } from "../autopilot/owner-inbox.js";
+import {
+  curateMemory,
+  listMemoryReviewQueue,
+  proposeMemoryUpdates,
+  recallMemory,
+  resolveMemoryQueueItem,
+  undoLastLearn,
+  type MemoryProposalInput
+} from "../brain/memory/index.js";
+import type { SpecialistAgentId } from "../agents/agent-workspace.js";
 
 export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
   const server = new Server(
@@ -134,6 +144,61 @@ export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
             text: { type: "string" }
           },
           required: ["action"]
+        }
+      },
+      {
+        name: "memory_recall",
+        description: "Read MEMORY.md index and up to 12 scoped lessons for the active brand (strictly isolated via active.json).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            agentId: { type: "string" }
+          }
+        }
+      },
+      {
+        name: "memory_propose",
+        description: "Submit memory update proposals into proposals/ (and optionally run curateMemory gatekeeper).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            proposals: { type: "array", items: { type: "object" } },
+            runCurator: { type: "boolean" }
+          },
+          required: ["proposals"]
+        }
+      },
+      {
+        name: "memory_queue_list",
+        description: "List pending memory proposals, open questions, conflicts, and recent .brain-git learn commits.",
+        inputSchema: {
+          type: "object",
+          properties: {}
+        }
+      },
+      {
+        name: "memory_resolve",
+        description: "Approve or reject a pending memory proposal / open question / conflict (requires humanApproved: true).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            id: { type: "string" },
+            action: { type: "string", enum: ["approve", "reject"] },
+            resolutionNote: { type: "string" },
+            humanApproved: { type: "boolean" }
+          },
+          required: ["id", "action", "humanApproved"]
+        }
+      },
+      {
+        name: "memory_undo",
+        description: "Revert the latest learn: commit in .brain-git and rebuild MEMORY.md (requires humanApproved: true).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            humanApproved: { type: "boolean" }
+          },
+          required: ["humanApproved"]
         }
       }
     ]
@@ -252,6 +317,71 @@ export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
       }
       const inbox = await readOwnerInbox(brandRoot);
       return { content: [{ type: "text", text: JSON.stringify(inbox, null, 2) }] };
+    }
+
+    if (name === "memory_recall") {
+      const active = await getActiveBrand(rootDir);
+      const agentId =
+        typeof args.agentId === "string" && args.agentId.trim()
+          ? (args.agentId.trim() as SpecialistAgentId)
+          : undefined;
+      const recalled = await recallMemory({ rootDir, brandSlug: active }, agentId);
+      return { content: [{ type: "text", text: JSON.stringify(recalled, null, 2) }] };
+    }
+
+    if (name === "memory_propose") {
+      const active = await getActiveBrand(rootDir);
+      const proposals = Array.isArray(args.proposals)
+        ? (args.proposals as MemoryProposalInput[])
+        : [];
+      const created = await proposeMemoryUpdates({ rootDir, brandSlug: active }, proposals);
+      const curated = args.runCurator
+        ? await curateMemory({ rootDir, brandSlug: active })
+        : null;
+      return {
+        content: [{ type: "text", text: JSON.stringify({ created, curated }, null, 2) }]
+      };
+    }
+
+    if (name === "memory_queue_list") {
+      const active = await getActiveBrand(rootDir);
+      const queue = await listMemoryReviewQueue({ rootDir, brandSlug: active });
+      return { content: [{ type: "text", text: JSON.stringify(queue, null, 2) }] };
+    }
+
+    if (name === "memory_resolve") {
+      if (args.humanApproved !== true) {
+        throw new Error(
+          "WAITING_HUMAN_APPROVAL: memory_resolve bắt buộc phải có humanApproved: true từ Chủ doanh nghiệp."
+        );
+      }
+      const active = await getActiveBrand(rootDir);
+      const id = String(args.id ?? "").trim();
+      const rawAction = String(args.action ?? "").toLowerCase();
+      if (rawAction !== "approve" && rawAction !== "reject") {
+        throw new Error('memory_resolve action must be "approve" or "reject".');
+      }
+      const res = await resolveMemoryQueueItem(
+        { rootDir, brandSlug: active },
+        {
+          id,
+          action: rawAction === "approve" ? "APPROVE" : "REJECT",
+          resolutionNote:
+            typeof args.resolutionNote === "string" ? args.resolutionNote : undefined
+        }
+      );
+      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+    }
+
+    if (name === "memory_undo") {
+      if (args.humanApproved !== true) {
+        throw new Error(
+          "WAITING_HUMAN_APPROVAL: memory_undo bắt buộc phải có humanApproved: true từ Chủ doanh nghiệp."
+        );
+      }
+      const active = await getActiveBrand(rootDir);
+      const undone = await undoLastLearn({ rootDir, brandSlug: active });
+      return { content: [{ type: "text", text: JSON.stringify(undone, null, 2) }] };
     }
 
     throw new Error(`Unknown MCP tool: ${name}`);

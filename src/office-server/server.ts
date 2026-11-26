@@ -25,6 +25,11 @@ import {
   snoozeOwnerEscalation
 } from "../autopilot/owner-inbox.js";
 import { reviewDraftInQueue } from "../autopilot/draft-queue-and-trust.js";
+import {
+  listMemoryReviewQueue,
+  resolveMemoryQueueItem,
+  undoLastLearn
+} from "../brain/memory/index.js";
 import { addGoldVoiceSample } from "../brain/voice-profile.js";
 import {
   AGENT_REGISTRY_SPECS,
@@ -1184,6 +1189,60 @@ export async function startOfficeServer(
       if (method === "POST" && pathname === "/api/system/selftest") {
         const report = await runHandoverSelfTestSuite();
         sendJson(res, 200, report);
+        return;
+      }
+
+      // 10J. Shared Memory Review Queue, Conflict Resolution & One-Click Undo (Step 4)
+      if (method === "GET" && pathname === "/api/memory/queue") {
+        const activeBrand = await getActiveBrand(rootDir);
+        const queue = await listMemoryReviewQueue({ rootDir, brandSlug: activeBrand });
+        sendJson(res, 200, { activeBrand, queue });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/memory/approve") {
+        const body = await readJsonBody(req);
+        const activeBrand = await getActiveBrand(rootDir);
+        const id = String(body.id ?? "").trim();
+        const resolutionNote =
+          typeof body.resolutionNote === "string" ? body.resolutionNote : undefined;
+        const resolved = await resolveMemoryQueueItem(
+          { rootDir, brandSlug: activeBrand },
+          { id, action: "APPROVE", resolutionNote }
+        );
+        const [queue, snapshot] = await Promise.all([
+          listMemoryReviewQueue({ rootDir, brandSlug: activeBrand }),
+          readBrandFullSnapshot(rootDir, activeBrand)
+        ]);
+        sendJson(res, 200, { ...resolved, queue, snapshot });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/memory/reject") {
+        const body = await readJsonBody(req);
+        const activeBrand = await getActiveBrand(rootDir);
+        const id = String(body.id ?? "").trim();
+        const reason = typeof body.reason === "string" ? body.reason : undefined;
+        const resolved = await resolveMemoryQueueItem(
+          { rootDir, brandSlug: activeBrand },
+          { id, action: "REJECT", resolutionNote: reason }
+        );
+        const [queue, snapshot] = await Promise.all([
+          listMemoryReviewQueue({ rootDir, brandSlug: activeBrand }),
+          readBrandFullSnapshot(rootDir, activeBrand)
+        ]);
+        sendJson(res, 200, { ...resolved, queue, snapshot });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/memory/undo") {
+        const activeBrand = await getActiveBrand(rootDir);
+        const undone = await undoLastLearn({ rootDir, brandSlug: activeBrand });
+        const [queue, snapshot] = await Promise.all([
+          listMemoryReviewQueue({ rootDir, brandSlug: activeBrand }),
+          readBrandFullSnapshot(rootDir, activeBrand)
+        ]);
+        sendJson(res, 200, { undone, queue, snapshot });
         return;
       }
 

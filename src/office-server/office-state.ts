@@ -41,6 +41,10 @@ import {
   readTrustLadder,
   type TrustLadderState
 } from "../autopilot/draft-queue-and-trust.js";
+import {
+  listMemoryReviewQueue,
+  type MemoryQueueSnapshot
+} from "../brain/memory/index.js";
 import type { TriagedInboxItem, WeeklyValueReport } from "../agents/specialist-runners.js";
 
 export interface OfficeLiveEvent {
@@ -133,6 +137,7 @@ export interface BrandOfficeSnapshot {
   trustLadder: TrustLadderState;
   triagedInboxItems: TriagedInboxItem[];
   weeklyValueReport: WeeklyValueReport | null;
+  memoryQueue: MemoryQueueSnapshot;
   connectionsSummary: MaskedConnectionsView;
 }
 
@@ -526,10 +531,11 @@ export async function readBrandFullSnapshot(
     weeklyValueReport = null;
   }
 
-  const [latestWebDraft, draftQueue, trustLadder, connectionsSummary] = await Promise.all([
+  const [latestWebDraft, draftQueue, trustLadder, memoryQueue, connectionsSummary] = await Promise.all([
     readLatestWebDraft(paths.brandRoot),
     readBrandDraftQueue(paths.brandRoot),
     readTrustLadder(paths.brandRoot),
+    listMemoryReviewQueue({ rootDir, brandSlug }),
     getMaskedConnectionsView(rootDir, brandSlug)
   ]);
 
@@ -552,6 +558,7 @@ export async function readBrandFullSnapshot(
     trustLadder,
     triagedInboxItems,
     weeklyValueReport,
+    memoryQueue,
     connectionsSummary
   };
 }

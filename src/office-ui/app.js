@@ -709,6 +709,53 @@ function renderApprovalDeskFromState() {
       )
       .join('');
   }
+
+  // 3. Shared Memory Review Queue (Proposals, Open Questions & Conflicts)
+  const memListEl = document.getElementById('memory-review-queue-list');
+  if (memListEl) {
+    const mq = snap.memoryQueue || {
+      pendingProposals: [],
+      openQuestions: [],
+      conflicts: [],
+      recentLearnCommits: []
+    };
+    const items = [
+      ...(mq.conflicts || []).map((x) => ({ ...x, _badge: 'MÂU THUẪN · CHỜ PHIẾU CHỐT' })),
+      ...(mq.openQuestions || []).map((x) => ({ ...x, _badge: 'CÂU HỎI MỞ (INFERRED)' })),
+      ...(mq.pendingProposals || []).map((x) => ({ ...x, _badge: 'ĐỀ XUẤT MỚI' }))
+    ];
+    if (items.length === 0) {
+      const lastCommit = mq.recentLearnCommits?.[0];
+      memListEl.innerHTML = `<div class="subtle-box">Bộ nhớ chờ duyệt đang sạch.${
+        lastCommit
+          ? ` Lần học gần nhất: <code>${escapeHtml(lastCommit.subject)}</code> (${escapeHtml(lastCommit.hash.slice(0, 7))}).`
+          : ''
+      }</div>`;
+    } else {
+      memListEl.innerHTML = items
+        .slice(0, 15)
+        .map((item) => {
+          const itemId = item.conflictId || item.questionId || item.proposalId;
+          const conflictDetail = item.conflictingFact
+            ? `<div class="helper-note"><strong>Bản đang có (${escapeHtml(item.conflictingFact.source)}):</strong> ${escapeHtml(item.conflictingFact.body)}<br/><strong>Bản đề xuất (${escapeHtml(item.source)}${item.effectiveFrom ? `, hiệu lực ${escapeHtml(item.effectiveFrom)}` : ''}):</strong> ${escapeHtml(item.body)}</div>`
+            : `<div>${escapeHtml(item.body)}</div>`;
+          return `
+            <div class="item-card pending">
+              <div class="section-head">
+                <strong>${escapeHtml(item.title)}</strong>
+                <span class="tag-pill">${escapeHtml(item._badge)}</span>
+              </div>
+              ${conflictDetail}
+              <div class="inline-row" style="margin-top:4px">
+                <button type="button" class="btn btn-approve btn-xs" data-mem-action="approve" data-mem-id="${escapeHtml(itemId)}">✓ Duyệt</button>
+                <button type="button" class="btn btn-reject btn-xs" data-mem-action="reject" data-mem-id="${escapeHtml(itemId)}">✕ Bác (Chặn học lại)</button>
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+    }
+  }
 }
 
 function appendEventLog(evt) {
@@ -961,6 +1008,51 @@ document.getElementById('draft-queue-list').addEventListener('click', async (e) 
 document.getElementById('robot-picker').addEventListener('change', (e) => {
   selectedRobotId = e.target.value;
   renderRobotInspector();
+});
+
+document.getElementById('btn-memory-undo')?.addEventListener('click', async () => {
+  try {
+    const res = await apiFetch('/api/memory/undo', { method: 'POST', body: '{}' });
+    appState.snapshot = res.snapshot;
+    renderAllFromState();
+    setBanner(`↶ Đã hoàn tác lượt học "${res.undone.undoneSubject}" thành công!`);
+  } catch (err) {
+    setBanner(`Không thể hoàn tác: ${err.message}`, 6000);
+  }
+});
+
+document.getElementById('memory-review-queue-list')?.addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-mem-action]');
+  if (!btn) return;
+  const id = btn.dataset.memId;
+  const action = btn.dataset.memAction;
+  try {
+    if (action === 'approve') {
+      const res = await apiFetch('/api/memory/approve', {
+        method: 'POST',
+        body: JSON.stringify({ id })
+      });
+      appState.snapshot = res.snapshot;
+      renderAllFromState();
+      setBanner(
+        res.resolutionFilePath
+          ? `✓ Đã duyệt mâu thuẫn & tạo Phiếu chốt tại ${res.resolutionFilePath}!`
+          : `✓ Đã duyệt mục bộ nhớ ${id}!`
+      );
+    } else {
+      const reason =
+        window.prompt('Lý do bác bỏ (sẽ đặt revoked: true để chặn AI học lại):', 'Thông tin không áp dụng') || '';
+      const res = await apiFetch('/api/memory/reject', {
+        method: 'POST',
+        body: JSON.stringify({ id, reason })
+      });
+      appState.snapshot = res.snapshot;
+      renderAllFromState();
+      setBanner(`✕ Đã bác bỏ ${id} và khóa chống học lại (revoked: true).`);
+    }
+  } catch (err) {
+    setBanner(`Lỗi xử lý bộ nhớ: ${err.message}`, 6000);
+  }
 });
 
 document.getElementById('ssot-file-select').addEventListener('change', (e) => {

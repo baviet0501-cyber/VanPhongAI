@@ -30,6 +30,7 @@ import { commitBrainLearnPass } from "./brain-git.js";
 export * from "./fact-schema.js";
 export * from "./security-guards.js";
 export * from "./brain-git.js";
+export * from "./review-queue.js";
 
 export const MEMORY_INDEX_MAX_CHARS = 20_000;
 export const MAX_AGENT_LESSONS_IN_PROMPT = 12;
