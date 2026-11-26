@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
-import type { z } from "zod";
+import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import { getActiveBrand, getBrandPaths } from "../brain/vault.js";
 import { enqueueOwnerEscalation } from "../autopilot/owner-inbox.js";
@@ -9,6 +11,8 @@ import { enqueueOwnerEscalation } from "../autopilot/owner-inbox.js";
 export type LlmProviderKind = "CLAUDE_CODE" | "NINEROUTER";
 
 export type ClaudeCliErrorCode =
+  | "CLAUDE_CLI_NOT_FOUND"
+  | "CLAUDE_CLI_NOT_LOGGED_IN"
   | "CLAUDE_DAILY_LIMIT_EXCEEDED"
   | "CLAUDE_MAX_QUOTA_EXCEEDED"
   | "CLAUDE_CLI_TIMEOUT"
@@ -64,6 +68,31 @@ export interface ClaudeDailyUsageRecord {
   }>;
 }
 
+export type ClaudeExecutableSource =
+  | "CONFIG"
+  | "ENV"
+  | "WIN32_PATH_EXE"
+  | "WIN32_USER_LOCAL_BIN"
+  | "WIN32_CMD_SHIM"
+  | "POSIX_PATH"
+  | "NOT_FOUND";
+
+export interface ClaudeExecutableResolution {
+  executablePath: string;
+  source: ClaudeExecutableSource;
+  found: boolean;
+}
+
+export interface ClaudeCliSelfTestResult {
+  ok: boolean;
+  executablePath: string;
+  resolutionSource: ClaudeExecutableSource;
+  loggedIn: boolean;
+  durationMs: number;
+  errorCode: ClaudeCliErrorCode | null;
+  message: string;
+}
+
 export const DEFAULT_MAX_CLAUDE_CALLS_PER_DAY = 60;
 export const DEFAULT_CLAUDE_TIMEOUT_MS = 120_000;
 
@@ -71,6 +100,167 @@ let defaultRunnerOverrideForTests: ClaudeCliRunner | null = null;
 
 export function setDefaultClaudeCliRunnerForTests(runner: ClaudeCliRunner | null): void {
   defaultRunnerOverrideForTests = runner;
+}
+
+/**
+ * Parses an npm-generated `claude.cmd` shim on Windows to extract the underlying real
+ * `...\@anthropic-ai\claude-code\bin\claude.exe` path so `spawn(..., { shell: false })` works natively.
+ */
+export function parseClaudeCmdShimToExePath(
+  cmdShimFilePath: string,
+  cmdShimContent: string
+): string | null {
+  const shimDir = path.win32.dirname(cmdShimFilePath).replace(/[\\/]+$/, "");
+  const quotedMatch = /"([^"\r\n]*?claude\.exe)"/i.exec(cmdShimContent);
+  const unquotedMatch = !quotedMatch ? /([^\s"\r\n]*?claude\.exe)/i.exec(cmdShimContent) : null;
+  const rawTarget = (quotedMatch?.[1] ?? unquotedMatch?.[1] ?? "").trim();
+  if (!rawTarget) {
+    return null;
+  }
+
+  const expanded = rawTarget
+    .replace(/%~dp0/gi, `${shimDir}\\`)
+    .replace(/%dp0%/gi, `${shimDir}\\`)
+    .replace(/\$dp0/gi, `${shimDir}\\`)
+    .replace(/\$basedir/gi, `${shimDir}\\`)
+    .replace(/\//g, "\\");
+
+  if (/^[A-Za-z]:\\/.test(expanded) || expanded.startsWith("\\\\")) {
+    return path.win32.normalize(expanded);
+  }
+  return path.win32.resolve(shimDir, expanded);
+}
+
+/**
+ * Resolves the real Claude CLI executable path WITHOUT ever enabling `shell: true`:
+ * 1. `claudeCliPath` from config (highest priority — overrides `CLAUDE_CLI_PATH`).
+ * 2. `CLAUDE_CLI_PATH` environment variable.
+ * 3. On `win32`, searches in strict order:
+ *    a) `claude.exe` in `PATH`;
+ *    b) `%USERPROFILE%\.local\bin\claude.exe` (native installer);
+ *    c) `claude.cmd` in `PATH` -> parses shim to `...\@anthropic-ai\claude-code\bin\claude.exe`.
+ */
+export function resolveClaudeCliExecutable(opts?: {
+  claudeCliPath?: string;
+  legacyCommand?: string;
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  pathExistsFn?: (filePath: string) => boolean;
+  readFileSyncFn?: (filePath: string) => string;
+}): ClaudeExecutableResolution {
+  const env = opts?.env ?? process.env;
+  const platform = opts?.platform ?? process.platform;
+  const existsFn = opts?.pathExistsFn ?? ((p: string) => fsSync.existsSync(p));
+  const readFn = opts?.readFileSyncFn ?? ((p: string) => fsSync.readFileSync(p, "utf8"));
+
+  const maybeUnwrapCmdShimOnWin32 = (candidatePath: string): string => {
+    if (platform === "win32" && /\.cmd$/i.test(candidatePath) && existsFn(candidatePath)) {
+      try {
+        const parsedExe = parseClaudeCmdShimToExePath(candidatePath, readFn(candidatePath));
+        if (parsedExe && existsFn(parsedExe)) {
+          return parsedExe;
+        }
+      } catch {
+        // Keep original path if unreadable
+      }
+    }
+    return candidatePath;
+  };
+
+  const explicitConfigPath = (opts?.claudeCliPath ?? "").trim();
+  if (explicitConfigPath) {
+    const resolved = maybeUnwrapCmdShimOnWin32(explicitConfigPath);
+    return {
+      executablePath: resolved,
+      source: "CONFIG",
+      found: existsFn(resolved)
+    };
+  }
+
+  const legacyCmd = (opts?.legacyCommand ?? "").trim();
+  if (legacyCmd && legacyCmd.toLowerCase() !== "claude") {
+    const resolved = maybeUnwrapCmdShimOnWin32(legacyCmd);
+    return {
+      executablePath: resolved,
+      source: "CONFIG",
+      found: existsFn(resolved)
+    };
+  }
+
+  const envPath = (env.CLAUDE_CLI_PATH ?? "").trim();
+  if (envPath) {
+    const resolved = maybeUnwrapCmdShimOnWin32(envPath);
+    return {
+      executablePath: resolved,
+      source: "ENV",
+      found: existsFn(resolved)
+    };
+  }
+
+  if (platform !== "win32") {
+    return {
+      executablePath: "claude",
+      source: "POSIX_PATH",
+      found: true
+    };
+  }
+
+  const rawPathVar = env.PATH ?? env.Path ?? env.path ?? "";
+  const pathDirs = rawPathVar
+    .split(";")
+    .map((entry) => entry.trim().replace(/^"+|"+$/g, ""))
+    .filter(Boolean);
+
+  // (a) `claude.exe` directly in PATH
+  for (const dir of pathDirs) {
+    const candidateExe = path.win32.join(dir, "claude.exe");
+    if (existsFn(candidateExe)) {
+      return {
+        executablePath: candidateExe,
+        source: "WIN32_PATH_EXE",
+        found: true
+      };
+    }
+  }
+
+  // (b) `%USERPROFILE%\.local\bin\claude.exe` (native Claude Code installer)
+  const userProfile = (env.USERPROFILE ?? os.homedir() ?? "").trim();
+  if (userProfile) {
+    const nativeExe = path.win32.join(userProfile, ".local", "bin", "claude.exe");
+    if (existsFn(nativeExe)) {
+      return {
+        executablePath: nativeExe,
+        source: "WIN32_USER_LOCAL_BIN",
+        found: true
+      };
+    }
+  }
+
+  // (c) `claude.cmd` in PATH -> parse shim to `...\@anthropic-ai\claude-code\bin\claude.exe`
+  for (const dir of pathDirs) {
+    const candidateShim = path.win32.join(dir, "claude.cmd");
+    if (existsFn(candidateShim)) {
+      try {
+        const shimContent = readFn(candidateShim);
+        const inferredExe = parseClaudeCmdShimToExePath(candidateShim, shimContent);
+        if (inferredExe && existsFn(inferredExe)) {
+          return {
+            executablePath: inferredExe,
+            source: "WIN32_CMD_SHIM",
+            found: true
+          };
+        }
+      } catch {
+        // Continue scanning remaining PATH entries
+      }
+    }
+  }
+
+  return {
+    executablePath: "claude.exe",
+    source: "NOT_FOUND",
+    found: false
+  };
 }
 
 /**
@@ -180,8 +370,23 @@ async function resolveEscalationBrandRoot(
   }
 }
 
+const NOT_LOGGED_IN_REGEX =
+  /(not\s+logged\s+in|please\s+run\s+\/login|login\s+required|authentication[_\s-]?failed|unauthorized|chưa\s+đăng\s+nhập)/i;
+
 const QUOTA_EXHAUSTED_REGEX =
   /(rate[_\s-]?limit|usage\s+limit|max\s+plan|quota|limit\s+reached|hit\s+your\s+limit|out\s+of\s+credits|429)/i;
+
+const NOT_FOUND_DIAGNOSTIC_REGEX =
+  /(\bENOENT\b|is\s+not\s+recognized\s+as\s+an\s+internal\s+or\s+external\s+command|command\s+not\s+found)/i;
+
+function buildNotFoundVietnameseMessage(commandTried: string, detail?: string): string {
+  const suffix = detail ? ` (${detail})` : "";
+  return `Không tìm thấy file thực thi Claude CLI '${commandTried}'${suffix}. Vui lòng cài đặt Claude Code, mở terminal chạy lệnh 'claude' rồi gõ '/login' để đăng nhập (hoặc cấu hình đường dẫn claude.exe vào khóa claudeCliPath).`;
+}
+
+function buildNotLoggedInVietnameseMessage(detail: string): string {
+  return `Claude CLI chưa được đăng nhập (${detail}). Vui lòng mở terminal, chạy lệnh 'claude' rồi gõ '/login' để đăng nhập tài khoản Claude trước khi vận hành.`;
+}
 
 function extractJsonFromText(raw: string): unknown {
   const trimmed = raw.trim();
@@ -238,10 +443,12 @@ function unwrapClaudeCliJsonOutput(rawStdout: string): {
 export interface ClaudeCliProviderOptions {
   rootDir?: string;
   brandRoot?: string;
+  claudeCliPath?: string;
   command?: string;
   model?: string;
   timeoutMs?: number;
   maxClaudeCallsPerDay?: number;
+  skipQuotaTracking?: boolean;
   nowDateFn?: () => Date;
   runner?: ClaudeCliRunner;
 }
@@ -250,28 +457,39 @@ export class ClaudeCliProvider implements StructuredLlmProvider {
   public readonly providerKind: LlmProviderKind = "CLAUDE_CODE";
   private readonly rootDir: string;
   private readonly brandRoot?: string;
-  private readonly command: string;
+  private readonly resolution: ClaudeExecutableResolution;
   private readonly model: string;
   private readonly timeoutMs: number;
   private readonly maxClaudeCallsPerDay: number;
+  private readonly skipQuotaTracking: boolean;
   private readonly nowDateFn: () => Date;
   private readonly runner?: ClaudeCliRunner;
 
   constructor(opts?: ClaudeCliProviderOptions) {
     this.rootDir = path.resolve(opts?.rootDir ?? process.cwd());
     this.brandRoot = opts?.brandRoot;
-    this.command = (opts?.command ?? process.env.CLAUDE_CLI_PATH ?? "claude").trim() || "claude";
+    this.resolution = resolveClaudeCliExecutable({
+      claudeCliPath: opts?.claudeCliPath,
+      legacyCommand: opts?.command
+    });
     this.model = (opts?.model ?? process.env.CLAUDE_MODEL ?? "").trim();
     this.timeoutMs = Math.max(50, opts?.timeoutMs ?? DEFAULT_CLAUDE_TIMEOUT_MS);
     this.maxClaudeCallsPerDay = Math.max(
       1,
       Math.floor(opts?.maxClaudeCallsPerDay ?? DEFAULT_MAX_CLAUDE_CALLS_PER_DAY)
     );
+    this.skipQuotaTracking = Boolean(opts?.skipQuotaTracking);
     this.nowDateFn = opts?.nowDateFn ?? (() => new Date());
     this.runner = opts?.runner;
   }
 
+  public getExecutableResolution(): ClaudeExecutableResolution {
+    return this.resolution;
+  }
+
   private async checkAndConsumeDailyBudget(purpose: string): Promise<void> {
+    if (this.skipQuotaTracking) return;
+
     const now = this.nowDateFn();
     const ymd = now.toISOString().slice(0, 10);
     const filePath = usageFilePathForDate(this.rootDir, ymd);
@@ -350,32 +568,72 @@ export class ClaudeCliProvider implements StructuredLlmProvider {
     ].join("\n");
 
     const activeRunner = this.runner ?? defaultRunnerOverrideForTests ?? spawnClaudeCliRunner;
+    const executable = this.resolution.executablePath;
+
     let execRes: ClaudeCliRunResult;
     try {
       execRes = await activeRunner({
-        command: this.command,
+        command: executable,
         args,
         stdinPrompt,
         timeoutMs: this.timeoutMs,
         cwd: this.rootDir
       });
     } catch (err) {
+      const errCode = (err as NodeJS.ErrnoException | undefined)?.code;
       const msg = err instanceof Error ? err.message : String(err);
+      if (errCode === "ENOENT" || NOT_FOUND_DIAGNOSTIC_REGEX.test(msg)) {
+        throw new ClaudeCliProviderError(
+          "CLAUDE_CLI_NOT_FOUND",
+          buildNotFoundVietnameseMessage(executable, msg)
+        );
+      }
       throw new ClaudeCliProviderError(
         "CLAUDE_CLI_EXEC_ERROR",
-        `Không thể khởi chạy tiến trình '${this.command}': ${msg}`
+        `Không thể khởi chạy tiến trình '${executable}': ${msg}`
       );
     }
 
     if (execRes.timedOut) {
       throw new ClaudeCliProviderError(
         "CLAUDE_CLI_TIMEOUT",
-        `Lệnh '${this.command}' quá hạn chờ ${this.timeoutMs}ms.`
+        `Lệnh '${executable}' quá hạn chờ ${this.timeoutMs}ms.`
       );
     }
 
-    const combinedDiagnostics = `${execRes.stderr}\n${execRes.stdout}`.trim();
+    // Inspect JSON envelope early if stdout contains one (even when exitCode !== 0, e.g. "Not logged in")
+    let earlyEnvelopeError: string | undefined;
+    if (execRes.stdout.trim()) {
+      try {
+        const probe = unwrapClaudeCliJsonOutput(execRes.stdout);
+        if (probe.isErrorEnvelope && probe.envelopeErrorMessage) {
+          earlyEnvelopeError = probe.envelopeErrorMessage;
+        }
+      } catch {
+        // Handled below if exitCode === 0
+      }
+    }
+
+    const combinedDiagnostics = [earlyEnvelopeError, execRes.stderr, execRes.stdout]
+      .filter(Boolean)
+      .join("\n")
+      .trim();
+
     if (execRes.exitCode !== 0) {
+      if (execRes.exitCode === 127 || NOT_FOUND_DIAGNOSTIC_REGEX.test(combinedDiagnostics)) {
+        throw new ClaudeCliProviderError(
+          "CLAUDE_CLI_NOT_FOUND",
+          buildNotFoundVietnameseMessage(executable, combinedDiagnostics.slice(0, 200))
+        );
+      }
+      if (NOT_LOGGED_IN_REGEX.test(combinedDiagnostics)) {
+        throw new ClaudeCliProviderError(
+          "CLAUDE_CLI_NOT_LOGGED_IN",
+          buildNotLoggedInVietnameseMessage(
+            (earlyEnvelopeError ?? combinedDiagnostics).slice(0, 240)
+          )
+        );
+      }
       if (QUOTA_EXHAUSTED_REGEX.test(combinedDiagnostics)) {
         throw new ClaudeCliProviderError(
           "CLAUDE_MAX_QUOTA_EXCEEDED",
@@ -384,7 +642,7 @@ export class ClaudeCliProvider implements StructuredLlmProvider {
       }
       throw new ClaudeCliProviderError(
         "CLAUDE_CLI_EXEC_ERROR",
-        `Tiến trình '${this.command}' kết thúc với mã lỗi ${execRes.exitCode}: ${(execRes.stderr || execRes.stdout || "unknown error").trim().slice(0, 300)}`
+        `Tiến trình '${executable}' kết thúc với mã lỗi ${execRes.exitCode}: ${(earlyEnvelopeError || execRes.stderr || execRes.stdout || "unknown error").trim().slice(0, 300)}`
       );
     }
 
@@ -399,6 +657,12 @@ export class ClaudeCliProvider implements StructuredLlmProvider {
     try {
       unwrapped = unwrapClaudeCliJsonOutput(execRes.stdout);
     } catch (err) {
+      if (NOT_LOGGED_IN_REGEX.test(combinedDiagnostics)) {
+        throw new ClaudeCliProviderError(
+          "CLAUDE_CLI_NOT_LOGGED_IN",
+          buildNotLoggedInVietnameseMessage(combinedDiagnostics.slice(0, 240))
+        );
+      }
       if (QUOTA_EXHAUSTED_REGEX.test(combinedDiagnostics)) {
         throw new ClaudeCliProviderError(
           "CLAUDE_MAX_QUOTA_EXCEEDED",
@@ -413,6 +677,12 @@ export class ClaudeCliProvider implements StructuredLlmProvider {
 
     if (unwrapped.isErrorEnvelope) {
       const errMsg = unwrapped.envelopeErrorMessage ?? "Claude CLI returned is_error=true";
+      if (NOT_LOGGED_IN_REGEX.test(errMsg)) {
+        throw new ClaudeCliProviderError(
+          "CLAUDE_CLI_NOT_LOGGED_IN",
+          buildNotLoggedInVietnameseMessage(errMsg)
+        );
+      }
       if (QUOTA_EXHAUSTED_REGEX.test(errMsg)) {
         throw new ClaudeCliProviderError("CLAUDE_MAX_QUOTA_EXCEEDED", errMsg);
       }
@@ -431,5 +701,105 @@ export class ClaudeCliProvider implements StructuredLlmProvider {
     }
 
     return parsed.data;
+  }
+}
+
+const ClaudeSelfTestSchema = z.object({
+  ok: z.boolean()
+});
+
+/**
+ * Runs a lightweight 1-turn Claude CLI diagnostic (`{ ok: boolean }`),
+ * reporting the resolved executable path, login status, duration, and structured error code.
+ */
+export async function runClaudeCliSelfTest(opts?: {
+  rootDir?: string;
+  claudeCliPath?: string;
+  model?: string;
+  timeoutMs?: number;
+  runner?: ClaudeCliRunner;
+}): Promise<ClaudeCliSelfTestResult> {
+  const rootDir = path.resolve(opts?.rootDir ?? process.cwd());
+  let cfgCliPath = opts?.claudeCliPath;
+  let cfgLegacyCmd: string | undefined;
+  let cfgModel = opts?.model;
+
+  if (!cfgCliPath) {
+    try {
+      const rawCfg = JSON.parse(
+        await fs.readFile(path.join(rootDir, "workspace", "autopilot.config.json"), "utf8")
+      ) as {
+        claudeCliPath?: string;
+        claudeCli?: { command?: string; model?: string };
+      };
+      if (typeof rawCfg.claudeCliPath === "string" && rawCfg.claudeCliPath.trim()) {
+        cfgCliPath = rawCfg.claudeCliPath.trim();
+      }
+      if (typeof rawCfg.claudeCli?.command === "string" && rawCfg.claudeCli.command.trim()) {
+        cfgLegacyCmd = rawCfg.claudeCli.command.trim();
+      }
+      if (cfgModel === undefined && typeof rawCfg.claudeCli?.model === "string") {
+        cfgModel = rawCfg.claudeCli.model.trim();
+      }
+    } catch {
+      // No workspace config file yet
+    }
+  }
+
+  const provider = new ClaudeCliProvider({
+    rootDir,
+    claudeCliPath: cfgCliPath,
+    command: cfgLegacyCmd,
+    model: cfgModel,
+    timeoutMs: opts?.timeoutMs ?? 30_000,
+    skipQuotaTracking: true,
+    runner: opts?.runner
+  });
+
+  const resolution = provider.getExecutableResolution();
+  const startedAt = Date.now();
+
+  try {
+    const out = await provider.completeStructured({
+      systemInstruction: "Bạn là bộ kiểm tra kết nối tự động của VanPhongAI.",
+      userPrompt: "Trả về JSON {\"ok\": true}.",
+      outputSchema: ClaudeSelfTestSchema,
+      purpose: "claude-selftest"
+    });
+    const durationMs = Date.now() - startedAt;
+    return {
+      ok: Boolean(out.ok),
+      executablePath: resolution.executablePath,
+      resolutionSource: resolution.source,
+      loggedIn: true,
+      durationMs,
+      errorCode: null,
+      message: `Claude CLI hoạt động tốt và đã đăng nhập (${resolution.executablePath}).`
+    };
+  } catch (err) {
+    const durationMs = Date.now() - startedAt;
+    if (err instanceof ClaudeCliProviderError) {
+      const isLoggedIn =
+        err.code !== "CLAUDE_CLI_NOT_LOGGED_IN" && err.code !== "CLAUDE_CLI_NOT_FOUND";
+      return {
+        ok: false,
+        executablePath: resolution.executablePath,
+        resolutionSource: resolution.source,
+        loggedIn: isLoggedIn,
+        durationMs,
+        errorCode: err.code,
+        message: err.message
+      };
+    }
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      executablePath: resolution.executablePath,
+      resolutionSource: resolution.source,
+      loggedIn: false,
+      durationMs,
+      errorCode: "CLAUDE_CLI_EXEC_ERROR",
+      message: rawMsg
+    };
   }
 }

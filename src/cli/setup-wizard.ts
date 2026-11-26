@@ -4,12 +4,16 @@ import type { TelegramConfig } from "../autopilot/telegram-adapter.js";
 import { DEFAULT_NINE_ROUTER_MODEL } from "../autopilot/llm-9router-client.js";
 import {
   DEFAULT_MAX_CLAUDE_CALLS_PER_DAY,
+  resolveClaudeCliExecutable,
+  runClaudeCliSelfTest,
+  type ClaudeCliSelfTestResult,
   type LlmProviderKind
 } from "../llm/claude-cli-provider.js";
 
 export interface AutopilotWorkspaceConfig {
   llmProvider: LlmProviderKind;
   maxClaudeCallsPerDay: number;
+  claudeCliPath?: string;
   claudeCli?: {
     command: string;
     model: string;
@@ -31,8 +35,10 @@ export interface AutopilotWorkspaceConfig {
 
 export interface SetupWizardOptions {
   llmProvider?: LlmProviderKind;
+  claudeCliPath?: string;
   claudeModel?: string;
   maxClaudeCallsPerDay?: number;
+  runClaudeSelfTest?: boolean;
   enableTelegram?: boolean;
   telegramBotToken?: string;
   telegramOwnerChatId?: string;
@@ -56,17 +62,27 @@ export async function readAutopilotConfig(rootDir: string): Promise<AutopilotWor
         : raw.nineRouter?.baseUrl
           ? "NINEROUTER"
           : "CLAUDE_CODE";
+    const resolvedExe = resolveClaudeCliExecutable({
+      claudeCliPath: raw.claudeCliPath,
+      legacyCommand: raw.claudeCli?.command
+    });
     return {
       ...raw,
       llmProvider,
+      claudeCliPath: raw.claudeCliPath?.trim() || undefined,
+      claudeCli: {
+        command: raw.claudeCli?.command ?? resolvedExe.executablePath,
+        model: raw.claudeCli?.model ?? ""
+      },
       maxClaudeCallsPerDay: raw.maxClaudeCallsPerDay ?? DEFAULT_MAX_CLAUDE_CALLS_PER_DAY
     };
   } catch {
+    const resolvedExe = resolveClaudeCliExecutable();
     return {
       llmProvider: "CLAUDE_CODE",
       maxClaudeCallsPerDay: DEFAULT_MAX_CLAUDE_CALLS_PER_DAY,
       claudeCli: {
-        command: "claude",
+        command: resolvedExe.executablePath,
         model: ""
       },
       metaMarketingApiVersion: "v25.0",
@@ -94,6 +110,7 @@ export async function runOnSiteSetupWizard(
   autopilotConfigPath: string;
   llmProvider: LlmProviderKind;
   telegramEnabled: boolean;
+  claudeSelfTest?: ClaudeCliSelfTestResult;
 }> {
   const mcpConfigPath = path.join(rootDir, ".mcp.json");
   const mcpConfig = {
@@ -111,6 +128,12 @@ export async function runOnSiteSetupWizard(
     opts?.llmProvider ?? (opts?.nineRouterBaseUrl ? "NINEROUTER" : "CLAUDE_CODE");
 
   const existingCfg = await readAutopilotConfig(rootDir).catch(() => null);
+  const configuredCliPath = opts?.claudeCliPath?.trim() || existingCfg?.claudeCliPath?.trim() || undefined;
+  const resolvedExe = resolveClaudeCliExecutable({
+    claudeCliPath: configuredCliPath,
+    legacyCommand: existingCfg?.claudeCli?.command
+  });
+
   const telegramEnabled = Boolean(opts?.enableTelegram);
   const workspaceCfg: AutopilotWorkspaceConfig = {
     llmProvider,
@@ -118,8 +141,9 @@ export async function runOnSiteSetupWizard(
       1,
       Math.floor(opts?.maxClaudeCallsPerDay ?? existingCfg?.maxClaudeCallsPerDay ?? DEFAULT_MAX_CLAUDE_CALLS_PER_DAY)
     ),
+    ...(configuredCliPath ? { claudeCliPath: configuredCliPath } : {}),
     claudeCli: {
-      command: existingCfg?.claudeCli?.command ?? "claude",
+      command: configuredCliPath ?? resolvedExe.executablePath,
       model: opts?.claudeModel ?? existingCfg?.claudeCli?.model ?? ""
     },
     metaMarketingApiVersion: existingCfg?.metaMarketingApiVersion ?? "v25.0",
@@ -146,10 +170,21 @@ export async function runOnSiteSetupWizard(
     fs.writeFile(cfgPath, JSON.stringify(workspaceCfg, null, 2) + "\n", "utf8")
   ]);
 
+  let claudeSelfTest: ClaudeCliSelfTestResult | undefined;
+  if (llmProvider === "CLAUDE_CODE" && opts?.runClaudeSelfTest !== false) {
+    claudeSelfTest = await runClaudeCliSelfTest({
+      rootDir,
+      claudeCliPath: configuredCliPath,
+      model: workspaceCfg.claudeCli?.model,
+      timeoutMs: 15_000
+    });
+  }
+
   return {
     mcpConfigPath,
     autopilotConfigPath: cfgPath,
     llmProvider,
-    telegramEnabled
+    telegramEnabled,
+    ...(claudeSelfTest ? { claudeSelfTest } : {})
   };
 }

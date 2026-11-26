@@ -28,7 +28,10 @@ import {
   startAutopilotDaemon
 } from "../autopilot/daemon-runner.js";
 import { startOfficeServer } from "../office-server/server.js";
-import { runHandoverSelfTestSuite } from "../onboarding/selftest.js";
+import {
+  runClaudeCliSelfTest,
+  runHandoverSelfTestSuite
+} from "../onboarding/selftest.js";
 
 function openUrlInDefaultBrowser(url: string): void {
   if (process.platform === "win32") {
@@ -151,9 +154,20 @@ export async function runCli(argv: string[], rootDir = process.cwd()): Promise<v
     }
 
     case "selftest": {
-      const report = await runHandoverSelfTestSuite();
+      const report = await runHandoverSelfTestSuite({ rootDir });
       console.log(JSON.stringify(report, null, 2));
       if (!report.allPassed) process.exitCode = 1;
+      return;
+    }
+
+    case "claude-selftest": {
+      const cliPathOverride = getFlag(rest, "--claude-cli-path");
+      const report = await runClaudeCliSelfTest({
+        rootDir,
+        ...(cliPathOverride ? { claudeCliPath: cliPathOverride } : {})
+      });
+      console.log(JSON.stringify(report, null, 2));
+      if (!report.ok) process.exitCode = 1;
       return;
     }
 
@@ -287,8 +301,10 @@ export async function runCli(argv: string[], rootDir = process.cwd()): Promise<v
         }
       }
 
+      const claudeCliPath = getFlag(rest, "--claude-cli-path");
       const out = await runOnSiteSetupWizard(rootDir, {
         llmProvider,
+        claudeCliPath,
         claudeModel,
         maxClaudeCallsPerDay,
         enableTelegram,
@@ -384,7 +400,8 @@ export async function runCli(argv: string[], rootDir = process.cwd()): Promise<v
           "  npm run vp -- lint-copy \"<text>\"",
           "  npm run vp -- diagnose-ads --csv <meta-ads.csv> [--tcpl 100000]",
           "  npm run vp -- gatekeeper",
-          "  npm run vp -- setup [--telegram true|false] [--9router-url http://localhost:20128/v1]",
+          "  npm run vp -- claude-selftest [--claude-cli-path <path-to-claude.exe>]",
+          "  npm run vp -- setup [--telegram true|false] [--claude-cli-path <path>] [--9router-url http://localhost:20128/v1]",
           "  npm run vp -- autopilot [--daemon --interval-min 60] [--page-url https://...]",
           "  npm run vp -- inbox [list | approve <id> | reject <id> | command \"<text>\"]"
         ].join("\n")

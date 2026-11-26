@@ -28,7 +28,11 @@ import { evaluateAutopilotPublishGate } from "../src/autopilot/autopilot-gate.js
 import { runAutopilotCycleOnce } from "../src/autopilot/daemon-runner.js";
 import {
   ClaudeCliProvider,
+  ClaudeCliProviderError,
+  parseClaudeCmdShimToExePath,
   readClaudeDailyUsage,
+  resolveClaudeCliExecutable,
+  runClaudeCliSelfTest,
   setDefaultClaudeCliRunnerForTests,
   type ClaudeCliRunRequest
 } from "../src/llm/claude-cli-provider.js";
@@ -1633,5 +1637,138 @@ describe("Claude Code 100% Brain — Floor 1 -> Text Post -> Meta Ads (Mandatory
     expect(runChainCmd).toContain("dang-bai");
     expect(runChainCmd).toContain("quang-cao");
     expect(runChainCmd).toContain("sha256");
+  });
+
+  // ==========================================================================
+  // REVIEW FIX 1: Windows claude.exe resolver, ENOENT -> CLAUDE_CLI_NOT_FOUND,
+  // "Not logged in" -> CLAUDE_CLI_NOT_LOGGED_IN, and claude-selftest
+  // ==========================================================================
+  it("28. [Review Fix 1] resolves Windows claude.cmd shim to claude.exe (prioritizing claudeCliPath > CLAUDE_CLI_PATH > PATH > .local/bin > .cmd), maps ENOENT to CLAUDE_CLI_NOT_FOUND, and maps 'Not logged in' to CLAUDE_CLI_NOT_LOGGED_IN", async () => {
+    const sampleCmdShim = [
+      "@ECHO off",
+      "GOTO start",
+      ":find_dp0",
+      "SET dp0=%~dp0",
+      "EXIT /b",
+      ":start",
+      "SETLOCAL",
+      "CALL :find_dp0",
+      '"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe"   %*'
+    ].join("\r\n");
+
+    const parsedExe = parseClaudeCmdShimToExePath(
+      "C:\\Users\\Demo\\AppData\\Roaming\\npm\\claude.cmd",
+      sampleCmdShim
+    );
+    expect(parsedExe).toBe(
+      "C:\\Users\\Demo\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe"
+    );
+
+    // Priority order check on win32:
+    // 1) claudeCliPath beats CLAUDE_CLI_PATH
+    const fromConfig = resolveClaudeCliExecutable({
+      claudeCliPath: "D:\\Custom\\claude.exe",
+      env: { CLAUDE_CLI_PATH: "D:\\Env\\claude.exe" },
+      platform: "win32",
+      pathExistsFn: (p) => p === "D:\\Custom\\claude.exe"
+    });
+    expect(fromConfig.source).toBe("CONFIG");
+    expect(fromConfig.executablePath).toBe("D:\\Custom\\claude.exe");
+
+    // 2) .cmd shim fallback when neither PATH claude.exe nor %USERPROFILE%\.local\bin\claude.exe exists
+    const virtualFiles = new Set([
+      "C:\\Users\\Demo\\AppData\\Roaming\\npm\\claude.cmd",
+      "C:\\Users\\Demo\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe"
+    ]);
+    const fromShim = resolveClaudeCliExecutable({
+      env: {
+        PATH: "C:\\Windows\\System32;C:\\Users\\Demo\\AppData\\Roaming\\npm",
+        USERPROFILE: "C:\\Users\\Demo"
+      },
+      platform: "win32",
+      pathExistsFn: (p) => virtualFiles.has(p),
+      readFileSyncFn: () => sampleCmdShim
+    });
+    expect(fromShim.source).toBe("WIN32_CMD_SHIM");
+    expect(fromShim.executablePath).toBe(
+      "C:\\Users\\Demo\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe"
+    );
+
+    // 3) %USERPROFILE%\.local\bin\claude.exe beats .cmd shim, and PATH claude.exe beats .local\bin
+    const withLocalBin = new Set([
+      ...virtualFiles,
+      "C:\\Users\\Demo\\.local\\bin\\claude.exe"
+    ]);
+    const fromLocalBin = resolveClaudeCliExecutable({
+      env: {
+        PATH: "C:\\Users\\Demo\\AppData\\Roaming\\npm",
+        USERPROFILE: "C:\\Users\\Demo"
+      },
+      platform: "win32",
+      pathExistsFn: (p) => withLocalBin.has(p),
+      readFileSyncFn: () => sampleCmdShim
+    });
+    expect(fromLocalBin.source).toBe("WIN32_USER_LOCAL_BIN");
+    expect(fromLocalBin.executablePath).toBe("C:\\Users\\Demo\\.local\\bin\\claude.exe");
+
+    // 4) Simulated ENOENT -> CLAUDE_CLI_NOT_FOUND with Vietnamese /login instructions
+    const { z } = await import("zod");
+    const enoentProvider = new ClaudeCliProvider({
+      rootDir: tmpRoot,
+      claudeCliPath: "C:\\Missing\\claude.exe",
+      runner: async () => {
+        const e = Object.assign(new Error("spawn C:\\Missing\\claude.exe ENOENT"), {
+          code: "ENOENT"
+        });
+        throw e;
+      }
+    });
+    await expect(
+      enoentProvider.completeStructured({
+        systemInstruction: "Test",
+        userPrompt: "Test",
+        outputSchema: z.object({ ok: z.boolean() })
+      })
+    ).rejects.toMatchObject({
+      name: "ClaudeCliProviderError",
+      code: "CLAUDE_CLI_NOT_FOUND"
+    });
+
+    // 5) Envelope "Not logged in · Please run /login" -> CLAUDE_CLI_NOT_LOGGED_IN
+    const unauthSelfTest = await runClaudeCliSelfTest({
+      rootDir: tmpRoot,
+      claudeCliPath: "C:\\Tools\\claude.exe",
+      runner: async () => ({
+        exitCode: 1,
+        stdout: JSON.stringify({
+          type: "result",
+          is_error: true,
+          result: "Not logged in · Please run /login"
+        }),
+        stderr: ""
+      })
+    });
+    expect(unauthSelfTest.ok).toBe(false);
+    expect(unauthSelfTest.loggedIn).toBe(false);
+    expect(unauthSelfTest.errorCode).toBe("CLAUDE_CLI_NOT_LOGGED_IN");
+    expect(unauthSelfTest.message).toContain("/login");
+
+    // 6) Successful claude-selftest turn
+    const okSelfTest = await runClaudeCliSelfTest({
+      rootDir: tmpRoot,
+      claudeCliPath: "C:\\Tools\\claude.exe",
+      runner: async () => ({
+        exitCode: 0,
+        stdout: JSON.stringify({
+          type: "result",
+          is_error: false,
+          structured_output: { ok: true }
+        }),
+        stderr: ""
+      })
+    });
+    expect(okSelfTest.ok).toBe(true);
+    expect(okSelfTest.loggedIn).toBe(true);
+    expect(okSelfTest.executablePath).toBe("C:\\Tools\\claude.exe");
   });
 });

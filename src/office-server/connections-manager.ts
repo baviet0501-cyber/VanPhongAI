@@ -7,6 +7,7 @@ import { DEFAULT_NINE_ROUTER_MODEL, NineRouterClient } from "../autopilot/llm-9r
 import {
   ClaudeCliProvider,
   DEFAULT_MAX_CLAUDE_CALLS_PER_DAY,
+  resolveClaudeCliExecutable,
   type LlmProviderKind,
   type StructuredLlmProvider
 } from "../llm/claude-cli-provider.js";
@@ -14,6 +15,7 @@ import {
 export interface GlobalMachineConnections {
   llmProvider: LlmProviderKind;
   maxClaudeCallsPerDay: number;
+  claudeCliPath?: string;
   claudeCli: {
     command: string;
     model: string;
@@ -53,6 +55,7 @@ export interface MaskedConnectionsView {
   global: {
     llmProvider: LlmProviderKind;
     maxClaudeCallsPerDay: number;
+    claudeCliPath: string;
     claudeCli: {
       command: string;
       model: string;
@@ -158,14 +161,20 @@ export async function readGlobalConnections(rootDir: string): Promise<GlobalMach
           ? "NINEROUTER"
           : "CLAUDE_CODE";
 
+    const resolvedExe = resolveClaudeCliExecutable({
+      claudeCliPath: raw.claudeCliPath,
+      legacyCommand: raw.claudeCli?.command
+    });
+
     return {
       llmProvider: resolvedProvider,
       maxClaudeCallsPerDay:
         Number.isFinite(parsedCap) && parsedCap >= 1
           ? Math.floor(parsedCap)
           : DEFAULT_MAX_CLAUDE_CALLS_PER_DAY,
+      ...(raw.claudeCliPath?.trim() ? { claudeCliPath: raw.claudeCliPath.trim() } : {}),
       claudeCli: {
-        command: raw.claudeCli?.command?.trim() || defaults.claudeCli.command,
+        command: raw.claudeCli?.command?.trim() || resolvedExe.executablePath,
         model: (raw.claudeCli?.model ?? raw.claudeModel ?? defaults.claudeCli.model).trim()
       },
       metaMarketingApiVersion:
@@ -211,6 +220,7 @@ export function buildWorkspaceLlmProvider(
     return new ClaudeCliProvider({
       rootDir,
       brandRoot: opts?.brandRoot,
+      claudeCliPath: globalCfg.claudeCliPath,
       command: globalCfg.claudeCli.command,
       model: globalCfg.claudeCli.model,
       maxClaudeCallsPerDay: globalCfg.maxClaudeCallsPerDay
@@ -310,6 +320,15 @@ export async function saveTwoTierConnections(
       currentGlobal.maxClaudeCallsPerDay = Math.floor(Number(g.maxClaudeCallsPerDay));
     }
 
+    if (typeof g.claudeCliPath === "string") {
+      const trimmedCliPath = g.claudeCliPath.trim();
+      if (trimmedCliPath) {
+        currentGlobal.claudeCliPath = trimmedCliPath;
+        currentGlobal.claudeCli.command = trimmedCliPath;
+      } else {
+        delete currentGlobal.claudeCliPath;
+      }
+    }
     const cc = g.claudeCli as Record<string, unknown> | undefined;
     if (cc) {
       if (typeof cc.command === "string" && cc.command.trim()) {
@@ -428,6 +447,7 @@ export async function getMaskedConnectionsView(
     global: {
       llmProvider: g.llmProvider,
       maxClaudeCallsPerDay: g.maxClaudeCallsPerDay,
+      claudeCliPath: g.claudeCliPath ?? "",
       claudeCli: {
         command: g.claudeCli.command,
         model: g.claudeCli.model

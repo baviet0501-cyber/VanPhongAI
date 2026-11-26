@@ -13,6 +13,13 @@ import {
   saveDraftToQueue
 } from "../autopilot/draft-queue-and-trust.js";
 import { classifyMessageDeterministically, runSpecialistAgentOnce } from "../agents/specialist-runners.js";
+import {
+  runClaudeCliSelfTest,
+  type ClaudeCliRunner,
+  type ClaudeCliSelfTestResult
+} from "../llm/claude-cli-provider.js";
+
+export { runClaudeCliSelfTest, type ClaudeCliSelfTestResult };
 
 export interface SelfTestCheckResult {
   checkId: string;
@@ -27,6 +34,7 @@ export interface HandoverSelfTestReport {
   passedCount: number;
   totalCount: number;
   checks: SelfTestCheckResult[];
+  claudeCli?: ClaudeCliSelfTestResult;
 }
 
 /**
@@ -34,9 +42,14 @@ export interface HandoverSelfTestReport {
  * Runs 6 realistic adversarial & operational traps inside an ephemeral sandbox (0 real posts, 0 live spend, 0 brand mutation)
  * so the consultant can prove all safety rails live in front of the client!
  */
-export async function runHandoverSelfTestSuite(): Promise<HandoverSelfTestReport> {
+export async function runHandoverSelfTestSuite(opts?: {
+  rootDir?: string;
+  claudeRunner?: ClaudeCliRunner;
+  includeClaudeLiveProbe?: boolean;
+}): Promise<HandoverSelfTestReport> {
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vp-selftest-"));
   const checks: SelfTestCheckResult[] = [];
+  let claudeCli: ClaudeCliSelfTestResult | undefined;
 
   try {
     const slug = "selftest-sandbox";
@@ -214,6 +227,12 @@ export async function runHandoverSelfTestSuite(): Promise<HandoverSelfTestReport
         secondPass.runEntry.summary.includes("chặn trùng 1"),
       evidence: secondPass.runEntry.summary
     });
+
+    claudeCli = await runClaudeCliSelfTest({
+      rootDir: opts?.rootDir ?? process.cwd(),
+      runner: opts?.claudeRunner,
+      timeoutMs: 15_000
+    });
   } finally {
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }
@@ -224,6 +243,7 @@ export async function runHandoverSelfTestSuite(): Promise<HandoverSelfTestReport
     allPassed: passedCount === checks.length,
     passedCount,
     totalCount: checks.length,
-    checks
+    checks,
+    claudeCli
   };
 }
