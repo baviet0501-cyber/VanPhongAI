@@ -912,8 +912,10 @@ export async function handlePostPublishDraft(rootDir: string, rawArgs: unknown) 
 
   const telegram = new OptionalTelegramAdapter(globalCfg.telegram);
 
-  // 1. Check `autonomy.autoPublish.enabled`
-  if (!autonomyState.exists || !autonomyState.autonomy.autoPublish.enabled) {
+  // 1. Check `autoPublishUnlocked = ladder.autoPublishUnlocked || autonomy.autoPublish.enabled`
+  const effectiveAutoPublishUnlocked =
+    ladder.autoPublishUnlocked || (autonomyState.exists && autonomyState.autonomy.autoPublish.enabled);
+  if (!effectiveAutoPublishUnlocked) {
     const esc = await enqueueOwnerEscalation(paths.brandRoot, {
       type: "QUALITY_GATE_FAILED_TWICE",
       title: `Nháp [${draft.draftId}] chờ Chủ duyệt đăng trên Web Office / Telegram`,

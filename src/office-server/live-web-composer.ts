@@ -6,6 +6,7 @@ import { BrandContextSchema } from "../schemas/brand-context.schema.js";
 import { HookVariantSchema, type HookVariant } from "../schemas/workflow-and-chat.schema.js";
 import { NineRouterClient } from "../autopilot/llm-9router-client.js";
 import { evaluateAutopilotPublishGate } from "../autopilot/autopilot-gate.js";
+import { readBrandAutonomy } from "../autopilot/brand-autonomy.js";
 import { OptionalTelegramAdapter } from "../autopilot/telegram-adapter.js";
 import { enqueueOwnerEscalation } from "../autopilot/owner-inbox.js";
 import { exportWorkflowBatch } from "../bridges/workflow-bridge.js";
@@ -85,10 +86,11 @@ export async function composeBrandDraftVia9Router(
     JSON.parse(await fs.readFile(path.join(paths.distDir, "brand_context.json"), "utf8"))
   );
 
-  const [priorsText, voiceProfileMd, trustLadder] = await Promise.all([
+  const [priorsText, voiceProfileMd, trustLadder, autonomyState] = await Promise.all([
     formatCompactPriorsForPrompt(paths.brandRoot),
     loadVoiceProfilePromptBlock(paths.brandRoot),
-    readTrustLadder(paths.brandRoot)
+    readTrustLadder(paths.brandRoot),
+    readBrandAutonomy(paths.brandRoot)
   ]);
 
   const router = buildWorkspaceLlmProvider(rootDir, globalCfg, {
@@ -264,11 +266,13 @@ export async function composeBrandDraftVia9Router(
 
   await saveDraftToQueue(paths.brandRoot, draft);
 
-  // P0-4 Draft-First + Trust Ladder:
-  // Only auto-publish without human click if explicitly requested OR (AUTOPILOT_24X7 AND Trust Ladder >= threshold)!
+  // P0-4 & Part 3.5 Draft-First + Autonomy / Trust Ladder:
+  // autoPublishUnlocked = ladder.autoPublishUnlocked || autonomy.autoPublish.enabled
+  const effectiveAutoPublishUnlocked =
+    trustLadder.autoPublishUnlocked || autonomyState.autonomy.autoPublish.enabled;
   const canAutoPublishWithoutHumanClick =
     Boolean(input.autoPublishIfPassed) ||
-    (globalCfg.executionMode === "AUTOPILOT_24X7" && trustLadder.autoPublishUnlocked);
+    (globalCfg.executionMode === "AUTOPILOT_24X7" && effectiveAutoPublishUnlocked);
 
   if (
     canAutoPublishWithoutHumanClick &&

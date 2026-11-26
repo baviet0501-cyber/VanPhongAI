@@ -299,7 +299,22 @@ function renderAllFromState() {
     dqBadge.classList.toggle('has-pending', pendingDraftsCount > 0);
   }
 
-  // Owner Inbox Escalations
+  // Owner Inbox Escalations & Autonomy Status
+  const aut = snapshot.autonomy;
+  const autPill = document.getElementById('autonomy-status-pill');
+  const autBox = document.getElementById('autonomy-summary-box');
+  if (aut && autPill && autBox) {
+    const bothOff = !aut.autoPublish?.enabled && !aut.autoAds?.enabled;
+    autPill.textContent = bothOff ? 'Khóa tay an toàn' : 'Tự động có trần';
+    autBox.innerHTML =
+      `• Tự đăng Fanpage: <strong>${aut.autoPublish?.enabled ? `BẬT (tối đa ${aut.autoPublish.maxPostsPerDay} bài/ngày)` : 'TẮT (chờ Chủ bấm duyệt)'}</strong><br/>` +
+      `• Tự chạy Ads: <strong>${
+        aut.autoAds?.enabled
+          ? `ACTIVE — Trần ngày ${Number(aut.autoAds.dailyCapVnd || 0).toLocaleString('vi-VN')}đ / Trần tổng ${Number(aut.autoAds.totalCapVnd || 0).toLocaleString('vi-VN')}đ (tới ${escapeHtml(aut.autoAds.endDate || '')})`
+          : 'PAUSED (0đ tự chi)'
+      }</strong>`;
+  }
+
   const escalations = snapshot.ownerInbox?.escalations || [];
   const pendingCount = escalations.filter((e) => e.status === 'PENDING').length;
   const badgeEl = document.getElementById('inbox-badge');
@@ -1651,6 +1666,29 @@ document.getElementById('chk-daemon').addEventListener('change', async (e) => {
   setBanner(enabled ? 'Đã bật chế độ Trực Ngầm 24/7 (60 phút/chu kỳ).' : 'Đã tạm dừng chế độ Trực Ngầm 24/7.');
 });
 
+document.getElementById('btn-emergency-stop')?.addEventListener('click', async () => {
+  if (!window.confirm('Xác nhận DỪNG KHẨN CẤP (/dung): Tắt toàn bộ quảng cáo hệ thống và tắt cả 2 quyền tự động?')) {
+    return;
+  }
+  try {
+    const res = await apiFetch('/api/autonomy/emergency-stop', { method: 'POST', body: '{}' });
+    appState.snapshot = res.snapshot;
+    renderAllFromState();
+    setBanner(`🛑 Đã dừng khẩn cấp: tắt ${res.pausedCount} chiến dịch Ads và khóa toàn bộ quyền tự động!`);
+  } catch (err) {
+    setBanner(`Lỗi dừng khẩn cấp: ${err.message}`, 7000);
+  }
+});
+
+document.getElementById('ob-auto-ads')?.addEventListener('change', (e) => {
+  const on = e.target.value === 'true';
+  document.getElementById('ob-auto-ads-caps-wrap')?.classList.toggle('hidden', !on);
+  const startInput = document.getElementById('ob-ads-start-date');
+  if (on && startInput && !startInput.value) {
+    startInput.value = new Date().toISOString().slice(0, 10);
+  }
+});
+
 // 4-Step Guided On-Site Client Setup & Brand Onboarding Wizard
 const modal = document.getElementById('onboard-modal');
 const wizardSteps = [
@@ -1941,7 +1979,25 @@ document.getElementById('btn-ob-compile').addEventListener('click', async () => 
         bannedWords,
         browserProfileId: browserProfileId || undefined,
         browserProfileName: browserProfileName || undefined,
-        targetPageUrl: targetPageUrl || undefined
+        targetPageUrl: targetPageUrl || undefined,
+        autonomySetup: {
+          autoPublish: {
+            enabled: document.getElementById('ob-auto-publish')?.value === 'true',
+            maxPostsPerDay: 3
+          },
+          autoAds:
+            document.getElementById('ob-auto-ads')?.value === 'true'
+              ? {
+                  enabled: true,
+                  dailyCapVnd: Number(document.getElementById('ob-ads-daily-cap')?.value || 0),
+                  totalCapVnd: Number(document.getElementById('ob-ads-total-cap')?.value || 0),
+                  startDate:
+                    document.getElementById('ob-ads-start-date')?.value ||
+                    new Date().toISOString().slice(0, 10),
+                  endDate: document.getElementById('ob-ads-end-date')?.value || ''
+                }
+              : { enabled: false }
+        }
       })
     });
     modal.classList.add('hidden');

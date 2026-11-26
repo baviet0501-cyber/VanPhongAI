@@ -5,6 +5,10 @@ import {
   saveOwnerInbox,
   type OwnerEscalationItem
 } from "./owner-inbox.js";
+import {
+  executeEmergencyStopForBrand,
+  updateAutonomyByOwner
+} from "./brand-autonomy.js";
 
 export interface TelegramConfig {
   enabled: boolean;
@@ -147,7 +151,84 @@ export class OptionalTelegramAdapter {
           unauthorizedIgnoredCount++;
           continue;
         }
-        await enqueueRemoteOwnerCommand(brandRoot, upd.message.text, "TELEGRAM");
+        const trimmedText = upd.message.text.trim();
+
+        // Owner Autonomy & Emergency Slash Commands (/dung, /batdang, /batads)
+        if (/^\/dung(?:\s|$)/i.test(trimmedText)) {
+          const stopped = await executeEmergencyStopForBrand(brandRoot, "TELEGRAM_OWNER");
+          await this.sendPlainDigestIfEnabled(
+            `🛑 Đã thực thi DỪNG KHẨN CẤP (/dung): Đã tắt ${stopped.pausedCount} chiến dịch quảng cáo hệ thống và khóa cả 2 quyền tự động (autoPublish=false, autoAds=false).`
+          ).catch(() => undefined);
+          commandsAdded++;
+          continue;
+        }
+
+        if (/^\/batdang(?:\s|$)/i.test(trimmedText)) {
+          const parts = trimmedText.split(/\s+/);
+          const requestedMax = parts[1] ? Number(parts[1]) : 3;
+          const maxPostsPerDay =
+            Number.isFinite(requestedMax) && requestedMax >= 1 && requestedMax <= 10
+              ? Math.floor(requestedMax)
+              : 3;
+          await updateAutonomyByOwner(
+            brandRoot,
+            "TELEGRAM_OWNER",
+            {
+              autoPublish: { enabled: true, maxPostsPerDay }
+            },
+            `Bật autoPublish qua lệnh Telegram /batdang (maxPostsPerDay=${maxPostsPerDay})`
+          );
+          await this.sendPlainDigestIfEnabled(
+            `✅ Đã bật quyền Tự đăng bài (autoPublish=true, tối đa ${maxPostsPerDay} bài/ngày).`
+          ).catch(() => undefined);
+          commandsAdded++;
+          continue;
+        }
+
+        if (/^\/batads(?:\s|$)/i.test(trimmedText)) {
+          const parts = trimmedText.split(/\s+/);
+          const dailyCapVnd = Number((parts[1] ?? "").replace(/[.,_]/g, ""));
+          const totalCapVnd = Number((parts[2] ?? "").replace(/[.,_]/g, ""));
+          const endDate = (parts[3] ?? "").trim();
+          const maxActive = parts[4] ? Math.max(1, Math.floor(Number(parts[4]))) : 3;
+          const todayYmd = new Date().toISOString().slice(0, 10);
+
+          if (
+            !Number.isFinite(dailyCapVnd) ||
+            dailyCapVnd <= 0 ||
+            !Number.isFinite(totalCapVnd) ||
+            totalCapVnd <= 0 ||
+            !/^\d{4}-\d{2}-\d{2}$/.test(endDate)
+          ) {
+            await this.sendPlainDigestIfEnabled(
+              "⚠️ Sai cú pháp /batads. Cú pháp đúng: /batads <trần_ngày_VND> <trần_tổng_VND> <YYYY-MM-DD>"
+            ).catch(() => undefined);
+            continue;
+          }
+
+          await updateAutonomyByOwner(
+            brandRoot,
+            "TELEGRAM_OWNER",
+            {
+              autoAds: {
+                enabled: true,
+                dailyCapVnd,
+                totalCapVnd,
+                startDate: todayYmd,
+                endDate,
+                maxActiveCampaigns: maxActive
+              }
+            },
+            `Bật autoAds qua lệnh Telegram /batads (dailyCap=${dailyCapVnd}, totalCap=${totalCapVnd}, end=${endDate})`
+          );
+          await this.sendPlainDigestIfEnabled(
+            `✅ Đã bật quyền Tự chạy Ads (trần ngày ${dailyCapVnd.toLocaleString("vi-VN")}đ, trần tổng ${totalCapVnd.toLocaleString("vi-VN")}đ, tới ngày ${endDate}).`
+          ).catch(() => undefined);
+          commandsAdded++;
+          continue;
+        }
+
+        await enqueueRemoteOwnerCommand(brandRoot, trimmedText, "TELEGRAM");
         commandsAdded++;
       }
 

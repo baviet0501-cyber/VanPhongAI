@@ -13,6 +13,7 @@ import {
 import { OptionalTelegramAdapter } from "./telegram-adapter.js";
 import { NineRouterClient } from "./llm-9router-client.js";
 import { evaluateAutopilotPublishGate } from "./autopilot-gate.js";
+import { readBrandAutonomy } from "./brand-autonomy.js";
 import {
   computeDraftContentHash,
   evaluateIndependentReviewerScore,
@@ -116,10 +117,11 @@ export async function runAutopilotCycleOnce(
   const brandContext = BrandContextSchema.parse(
     JSON.parse(await fs.readFile(path.join(brandRoot, "dist", "brand_context.json"), "utf8"))
   );
-  const [priorsText, voiceProfileMd, trustLadder] = await Promise.all([
+  const [priorsText, voiceProfileMd, trustLadder, autonomyState] = await Promise.all([
     formatCompactPriorsForPrompt(brandRoot),
     loadVoiceProfilePromptBlock(brandRoot),
-    readTrustLadder(brandRoot)
+    readTrustLadder(brandRoot),
+    readBrandAutonomy(brandRoot)
   ]);
 
   // 3. Call configured LLM provider (ClaudeCliProvider when CLAUDE_CODE, NineRouterClient when NINEROUTER)
@@ -242,12 +244,15 @@ export async function runAutopilotCycleOnce(
 
     // 7B. Auto-publish ONLY when ALL 4 conditions hold:
     //   (1) executionMode === "AUTOPILOT_24X7"
-    //   (2) trustLadder.autoPublishUnlocked === true
+    //   (2) autoPublishUnlocked = trustLadder.autoPublishUnlocked || autonomy.autoPublish.enabled
     //   (3) indRev.factCheckFlags.length === 0
     //   (4) Verified Chrome profile explicitly bound to THIS brand (never profiles[0]!)
+    const effectiveAutoPublishUnlocked =
+      trustLadder.autoPublishUnlocked === true ||
+      autonomyState.autonomy.autoPublish.enabled === true;
     const canAttemptAutoPublish =
       globalCfg.executionMode === "AUTOPILOT_24X7" &&
-      trustLadder.autoPublishUnlocked === true &&
+      effectiveAutoPublishUnlocked &&
       indRev.factCheckFlags.length === 0;
 
     if (canAttemptAutoPublish) {

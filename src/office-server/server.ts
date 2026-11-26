@@ -26,6 +26,11 @@ import {
 } from "../autopilot/owner-inbox.js";
 import { reviewDraftInQueue } from "../autopilot/draft-queue-and-trust.js";
 import {
+  executeEmergencyStopForBrand,
+  readBrandAutonomy,
+  updateAutonomyByOwner
+} from "../autopilot/brand-autonomy.js";
+import {
   listMemoryReviewQueue,
   resolveMemoryQueueItem,
   undoLastLearn
@@ -680,6 +685,15 @@ export async function startOfficeServer(
         await createDefaultStarterBatchForBrand(paths.brandRoot, compiled.brandContext);
         await setActiveBrand(rootDir, slug);
 
+        if (body.autonomySetup && typeof body.autonomySetup === "object") {
+          await updateAutonomyByOwner(
+            paths.brandRoot,
+            "SETUP",
+            body.autonomySetup,
+            "Thiết lập quyền tự động lần đầu từ Trình Định Hình Web 4 Bước"
+          );
+        }
+
         if (body.browserProfileId || body.targetPageUrl) {
           await saveTwoTierConnections(rootDir, slug, {
             brand: {
@@ -1239,6 +1253,38 @@ export async function startOfficeServer(
         });
         const snapshot = await readBrandFullSnapshot(rootDir, activeBrand);
         sendJson(res, 200, { voiceProfile, snapshot });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/autonomy") {
+        const activeBrand = await getActiveBrand(rootDir);
+        const { brandRoot } = getBrandPaths(rootDir, activeBrand);
+        const state = await readBrandAutonomy(brandRoot);
+        sendJson(res, 200, { activeBrand, ...state });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/autonomy/update") {
+        const body = await readJsonBody(req);
+        const activeBrand = await getActiveBrand(rootDir);
+        const { brandRoot } = getBrandPaths(rootDir, activeBrand);
+        const autonomy = await updateAutonomyByOwner(
+          brandRoot,
+          "OWNER_UI",
+          body,
+          typeof body.changeNote === "string" ? body.changeNote : undefined
+        );
+        const snapshot = await readBrandFullSnapshot(rootDir, activeBrand);
+        sendJson(res, 200, { activeBrand, autonomy, snapshot });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/autonomy/emergency-stop") {
+        const activeBrand = await getActiveBrand(rootDir);
+        const { brandRoot } = getBrandPaths(rootDir, activeBrand);
+        const stopped = await executeEmergencyStopForBrand(brandRoot, "OWNER_UI");
+        const snapshot = await readBrandFullSnapshot(rootDir, activeBrand);
+        sendJson(res, 200, { activeBrand, ...stopped, snapshot });
         return;
       }
 

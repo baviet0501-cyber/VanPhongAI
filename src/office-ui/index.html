@@ -97,10 +97,21 @@
         <button id="btn-autopilot-once" class="btn btn-outline btn-xs" title="Chạy 1 chu kỳ thật qua 9Router">
           ⚡ Chạy 9Router
         </button>
-        <label class="daemon-toggle" title="Tự động chạy định kỳ mỗi 60 phút">
+        <label class="daemon-toggle">
           <input type="checkbox" id="chk-daemon" />
           <span>24/7</span>
         </label>
+        <button id="btn-emergency-stop" type="button" class="btn btn-reject btn-xs" title="Dừng khẩn cấp (/dung): tắt mọi quảng cáo hệ thống &amp; tắt cả 2 quyền tự động">
+          🛑 Dừng Khẩn
+        </button>
+      </div>
+
+      <div class="pane-block">
+        <div class="section-head">
+          <h3>Quyền Tự Động Của Brand (`autonomy.json`)</h3>
+          <span id="autonomy-status-pill" class="tag-pill">PAUSED</span>
+        </div>
+        <div id="autonomy-summary-box" class="helper-note">Đang tải cấu hình quyền tự động...</div>
       </div>
 
       <div class="pane-block">
@@ -493,6 +504,42 @@
             </div>
           </div>
           <div id="ob-step4-status" class="helper-note" style="margin-top: 6px"></div>
+        </div>
+
+        <div class="subtle-box" style="margin-top: 8px">
+          <strong>Quyền Tự Động Trong Buổi Setup (Có thể bật/tắt sau hoặc bấm 🛑 Dừng Khẩn bất cứ lúc nào)</strong>
+          <div style="margin-top: 6px">
+            <label class="field-label">1. Quyền Tự đăng bài chữ lên Fanpage</label>
+            <select id="ob-auto-publish" class="full-input">
+              <option value="false">(Khuyến nghị) Không tự đăng — Bài chờ trong hàng nháp, Chủ bấm duyệt 1 lần mới đăng</option>
+              <option value="true">Đồng ý tự đăng — Bài qua đủ cổng máy (lint, giá SSOT, reviewer &gt;= 8/10) đăng ngay không cần chờ 10 bài</option>
+            </select>
+          </div>
+          <div style="margin-top: 6px">
+            <label class="field-label">2. Quyền Tự chạy Quảng cáo Meta Ads</label>
+            <select id="ob-auto-ads" class="full-input">
+              <option value="false">(Khuyến nghị) Không tự chạy Ads — Chiến dịch tạo ở trạng thái PAUSED, Chủ tự bật tay</option>
+              <option value="true">Đồng ý tự chạy Ads — LƯU Ý: agent sẽ tiêu tiền thật tới mức trần bạn nhập bên dưới</option>
+            </select>
+          </div>
+          <div id="ob-auto-ads-caps-wrap" class="form-grid hidden" style="margin-top: 6px">
+            <div>
+              <label class="field-label">Trần chi mỗi ngày (VND) <span class="req-badge">Bắt buộc</span></label>
+              <input id="ob-ads-daily-cap" type="number" min="1000" step="10000" class="full-input" placeholder="VD: 300000" />
+            </div>
+            <div>
+              <label class="field-label">Trần chi cả đợt (VND) <span class="req-badge">Bắt buộc</span></label>
+              <input id="ob-ads-total-cap" type="number" min="1000" step="50000" class="full-input" placeholder="VD: 2100000" />
+            </div>
+            <div>
+              <label class="field-label">Ngày bắt đầu (`YYYY-MM-DD`)</label>
+              <input id="ob-ads-start-date" type="date" class="full-input" />
+            </div>
+            <div>
+              <label class="field-label">Ngày kết thúc (`YYYY-MM-DD`) <span class="req-badge">Bắt buộc</span></label>
+              <input id="ob-ads-end-date" type="date" class="full-input" />
+            </div>
+          </div>
         </div>
         <div class="modal-actions">
           <button id="btn-ob-back-3" class="btn btn-ghost">← Quay lại Bước 3</button>

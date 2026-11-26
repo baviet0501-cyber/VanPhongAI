@@ -42,6 +42,10 @@ import {
   type TrustLadderState
 } from "../autopilot/draft-queue-and-trust.js";
 import {
+  readBrandAutonomy,
+  type BrandAutonomy
+} from "../autopilot/brand-autonomy.js";
+import {
   listMemoryReviewQueue,
   type MemoryQueueSnapshot
 } from "../brain/memory/index.js";
@@ -135,6 +139,8 @@ export interface BrandOfficeSnapshot {
   latestWebDraft: WebCampaignDraft | null;
   draftQueue: WebCampaignDraft[];
   trustLadder: TrustLadderState;
+  autonomy: BrandAutonomy;
+  autonomyConfigured: boolean;
   triagedInboxItems: TriagedInboxItem[];
   weeklyValueReport: WeeklyValueReport | null;
   memoryQueue: MemoryQueueSnapshot;
@@ -531,13 +537,15 @@ export async function readBrandFullSnapshot(
     weeklyValueReport = null;
   }
 
-  const [latestWebDraft, draftQueue, trustLadder, memoryQueue, connectionsSummary] = await Promise.all([
-    readLatestWebDraft(paths.brandRoot),
-    readBrandDraftQueue(paths.brandRoot),
-    readTrustLadder(paths.brandRoot),
-    listMemoryReviewQueue({ rootDir, brandSlug }),
-    getMaskedConnectionsView(rootDir, brandSlug)
-  ]);
+  const [latestWebDraft, draftQueue, trustLadder, autonomyState, memoryQueue, connectionsSummary] =
+    await Promise.all([
+      readLatestWebDraft(paths.brandRoot),
+      readBrandDraftQueue(paths.brandRoot),
+      readTrustLadder(paths.brandRoot),
+      readBrandAutonomy(paths.brandRoot),
+      listMemoryReviewQueue({ rootDir, brandSlug }),
+      getMaskedConnectionsView(rootDir, brandSlug)
+    ]);
 
   return {
     brandContext,
@@ -556,6 +564,8 @@ export async function readBrandFullSnapshot(
     latestWebDraft,
     draftQueue,
     trustLadder,
+    autonomy: autonomyState.autonomy,
+    autonomyConfigured: autonomyState.exists,
     triagedInboxItems,
     weeklyValueReport,
     memoryQueue,

@@ -28,6 +28,8 @@ import {
 import { composeBrandDraftVia9Router } from "../src/office-server/live-web-composer.js";
 import { createVanPhongMcpServer } from "../src/mcp/server.js";
 import { setMcpPageReaderOptionsForTests } from "../src/mcp/claude-brain-tools.js";
+import { OptionalTelegramAdapter } from "../src/autopilot/telegram-adapter.js";
+import { readBrandAutonomy } from "../src/autopilot/brand-autonomy.js";
 
 const CLEAN_5_HOOKS = [
   {
@@ -890,6 +892,117 @@ describe("Claude Code 100% Brain — Floor 1 -> Text Post -> Meta Ads (Mandatory
       await client.close();
       await mcpServer.close();
       await new Promise<void>((resolve) => trapExternal.close(() => resolve()));
+    }
+  });
+
+  it("14. [Phần 3] executes Telegram /batdang, /batads, and /dung emergency stop — pausing all system ads and disabling both autoPublish and autoAds", async () => {
+    const { paths } = await setupCompiledTestBrand(tmpRoot, "derma-telegram-dung");
+
+    // Seed 2 ACTIVE system campaigns in campaigns/ads-ledger.json
+    await fs.writeFile(
+      path.join(paths.campaignsDir, "ads-ledger.json"),
+      JSON.stringify(
+        {
+          brandSlug: "derma-telegram-dung",
+          updatedAt: new Date().toISOString(),
+          entries: [
+            {
+              draftId: "d-01",
+              campaignId: "camp-sys-01",
+              adSetId: "adset-sys-01",
+              adId: "ad-sys-01",
+              dailyBudgetVnd: 200_000,
+              status: "ACTIVE"
+            },
+            {
+              draftId: "d-02",
+              campaignId: "camp-sys-02",
+              adSetId: "adset-sys-02",
+              adId: "ad-sys-02",
+              dailyBudgetVnd: 150_000,
+              status: "ACTIVE"
+            }
+          ]
+        },
+        null,
+        2
+      ) + "\n",
+      "utf8"
+    );
+
+    const pendingUpdates = [
+      {
+        update_id: 101,
+        message: {
+          chat: { id: "998877" },
+          from: { id: "998877" },
+          text: "/batdang 4"
+        }
+      },
+      {
+        update_id: 102,
+        message: {
+          chat: { id: "998877" },
+          from: { id: "998877" },
+          text: "/batads 350000 2450000 2026-12-10"
+        }
+      }
+    ];
+
+    const mockTgServer = http.createServer(async (req, res) => {
+      for await (const _ of req) {
+        // drain
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      if (req.url?.includes("/getUpdates")) {
+        const batch = pendingUpdates.splice(0, pendingUpdates.length);
+        res.end(JSON.stringify({ ok: true, result: batch }));
+        return;
+      }
+      res.end(JSON.stringify({ ok: true, result: { message_id: 1 } }));
+    });
+    await new Promise<void>((resolve) => mockTgServer.listen(0, "127.0.0.1", () => resolve()));
+    const tgPort = (mockTgServer.address() as AddressInfo).port;
+
+    const tg = new OptionalTelegramAdapter(
+      { enabled: true, botToken: "bot-test-token", ownerChatId: "998877" },
+      { apiBaseUrl: `http://127.0.0.1:${tgPort}` }
+    );
+
+    try {
+      // 1. Owner enables autoPublish (/batdang 4) & autoAds (/batads 350000 2450000 2026-12-10)
+      await tg.pollTelegramUpdatesOnce(paths.brandRoot);
+      const enabledState = await readBrandAutonomy(paths.brandRoot);
+      expect(enabledState.autonomy.autoPublish.enabled).toBe(true);
+      expect(enabledState.autonomy.autoPublish.maxPostsPerDay).toBe(4);
+      expect(enabledState.autonomy.autoAds.enabled).toBe(true);
+      expect(enabledState.autonomy.autoAds.dailyCapVnd).toBe(350_000);
+      expect(enabledState.autonomy.autoAds.totalCapVnd).toBe(2_450_000);
+
+      // 2. Owner sends `/dung` -> pauses ALL system ads + turns OFF both autoPublish & autoAds!
+      pendingUpdates.push({
+        update_id: 103,
+        message: {
+          chat: { id: "998877" },
+          from: { id: "998877" },
+          text: "/dung"
+        }
+      });
+      await tg.pollTelegramUpdatesOnce(paths.brandRoot);
+
+      const stoppedState = await readBrandAutonomy(paths.brandRoot);
+      expect(stoppedState.autonomy.autoPublish.enabled).toBe(false);
+      expect(stoppedState.autonomy.autoAds.enabled).toBe(false);
+      expect(
+        stoppedState.autonomy.history.some((h) => h.change.includes("DỪNG KHẨN CẤP"))
+      ).toBe(true);
+
+      const ledgerAfter = JSON.parse(
+        await fs.readFile(path.join(paths.campaignsDir, "ads-ledger.json"), "utf8")
+      ) as { entries: Array<{ status: string }> };
+      expect(ledgerAfter.entries.every((e) => e.status === "PAUSED")).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => mockTgServer.close(() => resolve()));
     }
   });
 });

@@ -17,6 +17,7 @@ import { diagnoseBrandMetaAdsFromCsv } from "../bridges/meta-ads-connector.js";
 import { lintMarketingCopy } from "../engines/compliance-gates.js";
 import { runGatekeeper3Tests } from "../cao/gatekeeper-tests.js";
 import { runOnSiteSetupWizard } from "./setup-wizard.js";
+import { updateAutonomyByOwner } from "../autopilot/brand-autonomy.js";
 import {
   enqueueRemoteOwnerCommand,
   readOwnerInbox,
@@ -204,6 +205,82 @@ export async function runCli(argv: string[], rootDir = process.cwd()): Promise<v
           if (enableTelegram) {
             telegramBotToken = (await rl.question("Nhập TELEGRAM_BOT_TOKEN: ")).trim();
             telegramOwnerChatId = (await rl.question("Nhập TELEGRAM_OWNER_CHAT_ID: ")).trim();
+          }
+
+          // Ask per-brand Autonomy permissions if an active brand already exists
+          let activeSlugForSetup: string | null = null;
+          try {
+            activeSlugForSetup = await getActiveBrand(rootDir);
+          } catch {
+            activeSlugForSetup = null;
+          }
+
+          if (activeSlugForSetup) {
+            const { brandRoot } = getBrandPaths(rootDir, activeSlugForSetup);
+            console.log(`\n--- Thiết lập Quyền Tự Động cho thương hiệu "${activeSlugForSetup}" ---`);
+            const pubChoice = (
+              await rl.question(
+                "Câu 1 — Quyền Tự đăng bài Fanpage:\n" +
+                  "  [1] (Khuyến nghị) Không tự đăng — Bài nằm trong hàng nháp, bạn bấm duyệt 1 chạm mới đăng\n" +
+                  "  [2] Cho phép tự đăng — Bài qua đủ cổng máy (lint, giá khớp SSOT, reviewer >= 8/10, 0 cờ) sẽ tự đăng ngay không cần chờ 10 bài\n" +
+                  "Chọn (1/2 - mặc định 1): "
+              )
+            ).trim();
+            const autoPublishEnabled = pubChoice === "2";
+            let maxPostsPerDay = 3;
+            if (autoPublishEnabled) {
+              const mp = Number(
+                (await rl.question("Số bài tối đa tự đăng mỗi ngày (1–10, mặc định 3): ")).trim() || "3"
+              );
+              maxPostsPerDay = Math.min(10, Math.max(1, Math.floor(mp || 3)));
+            }
+
+            const adsChoice = (
+              await rl.question(
+                "Câu 2 — Quyền Tự chạy Quảng cáo Meta Ads:\n" +
+                  "  [1] (Khuyến nghị) Không tự chạy Ads — Chiến dịch tạo ở trạng thái PAUSED (0đ), bạn tự bật tay\n" +
+                  "  [2] Cho phép tự chạy Ads — LƯU Ý THẲNG: agent sẽ bật chiến dịch ACTIVE và tiêu tiền thật tới mức trần bạn nhập bên dưới\n" +
+                  "Chọn (1/2 - mặc định 1): "
+              )
+            ).trim();
+            const autoAdsEnabled = adsChoice === "2";
+            let dailyCapVnd: number | undefined;
+            let totalCapVnd: number | undefined;
+            let startDate: string | undefined;
+            let endDate: string | undefined;
+
+            if (autoAdsEnabled) {
+              dailyCapVnd = Number(
+                (await rl.question("BẮT BUỘC — Trần chi tiêu mỗi ngày (VND, VD 300000): "))
+                  .replace(/[.,_]/g, "")
+                  .trim()
+              );
+              totalCapVnd = Number(
+                (await rl.question("BẮT BUỘC — Trần chi tiêu cả đợt (VND, VD 2100000): "))
+                  .replace(/[.,_]/g, "")
+                  .trim()
+              );
+              const todayYmd = new Date().toISOString().slice(0, 10);
+              startDate =
+                (await rl.question(`Ngày bắt đầu (YYYY-MM-DD, mặc định ${todayYmd}): `)).trim() ||
+                todayYmd;
+              endDate = (
+                await rl.question("BẮT BUỘC — Ngày kết thúc đợt chạy (YYYY-MM-DD): ")
+              ).trim();
+            }
+
+            await updateAutonomyByOwner(
+              brandRoot,
+              "SETUP",
+              {
+                autoPublish: { enabled: autoPublishEnabled, maxPostsPerDay },
+                autoAds: {
+                  enabled: autoAdsEnabled,
+                  ...(autoAdsEnabled ? { dailyCapVnd, totalCapVnd, startDate, endDate } : {})
+                }
+              },
+              "Thiết lập quyền tự động từ CLI Setup Wizard"
+            );
           }
         } finally {
           rl.close();
