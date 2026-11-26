@@ -83,6 +83,22 @@ npm run vp -- inbox
 npm run vp -- inbox command "Tập trung thêm 3 video Reels cho tệp dân văn phòng"
 ```
 
+#### Bộ lệnh Claude (`/vp-*`)
+
+Gõ `/vp` trong Claude Code để thấy trọn bộ 5 lệnh điều hành theo tiền tố chung:
+
+| Lệnh | Khi nào dùng | Ai dùng | Có tốn lượt Claude không? | Có đăng bài / tiêu tiền không? |
+|---|---|---|---|---|
+| `/vp-setup` | Thiết lập lần đầu cho thương hiệu: phỏng vấn trắc nghiệm từng câu để lập `ssot/` và `autonomy.json` | Chủ dự án / Quản lý | Có (1 phiên hỏi–đáp ngắn, không gọi subagent phụ) | **Không** (chỉ ghi cấu hình khởi tạo) |
+| `/vp-chay` | Chạy trọn chuỗi Tầng 1 → Đăng bài chữ → Meta Ads (`doi-thu` → `noi-dung` → `dang-bai` → `quang-cao`, tự dừng sớm nếu không có dữ liệu mới) | Lịch tự động trên VPS (`scripts/run-tang1.ps1`) hoặc Chủ gọi tay | Có (tối ưu dừng sớm khi `sha256` đối thủ và dữ liệu Ads không đổi; +1 lượt Reviewer độc lập khi chấm bài) | **Có** khi Chủ đã bật `autoPublish` / `autoAds` trong `autonomy.json` (nếu tắt thì chỉ lưu nháp chờ duyệt / tạo campaign `PAUSED`) |
+| `/vp-baocao` | Xem nhanh việc chờ Chủ, bài đã đăng hôm nay / 7 ngày, chi tiêu Ads so với trần, lượt gọi Claude và câu hỏi mở bộ nhớ | Chủ dự án / Sếp | Tối thiểu (1 lượt trình bày kết quả tool chỉ đọc `report_summary`, **không** gọi Claude phụ) | **Không** (chỉ đọc 100%, 0 ghi file) |
+| `/vp-doithu <url...>` | Chỉ soi các trang công khai đối thủ được truyền vào và xuất báo cáo trích dẫn nguyên văn | Chủ dự án / Marketer | Nhẹ (chỉ chạy duy nhất subagent `doi-thu` trên URL được giao) | **Không** (không viết bài, không đăng, không chạy Ads) |
+| `/vp-dung` | Dừng khẩn cấp ngay lập tức khi cần phanh toàn bộ hệ thống | Chủ dự án / Sếp | Rất nhẹ (1 lượt gọi thẳng `emergency_stop`) | **Không** — chiều ngược lại: **tắt hết Ads hệ thống**, khóa cả `autoPublish` + `autoAds` và reset thang tin cậy |
+
+> **Lưu ý vận hành & phân quyền quan trọng:**
+> - **Lịch tự động trên VPS** gọi `scripts/run-tang1.ps1`, tức là gọi lệnh **`/vp-chay`** ở chế độ cô lập (`--strict-mcp-config`, `--tools "Agent,Skill"`, không có quyền đọc/ghi file hay chạy Bash).
+> - **Duyệt bài thủ công và bật quyền tự động / nâng trần ngân sách** **chỉ** thực hiện trên **Giao diện Web Văn Phòng** (`http://127.0.0.1:4173`, có khóa phiên `X-VP-Session-Token`) hoặc **Telegram chính chủ** (`/batdang`, `/batads`) — không có bất kỳ lệnh `/vp-*` hay tool MCP nào cho phép Claude tự duyệt bài hoặc tự bật quyền.
+
 #### Ghi chú kiểm chứng cờ CLI `Claude Code 2.1.304` (cho `scripts/run-tang1.ps1`)
 Đã kiểm chứng trực tiếp bằng `claude.exe --help`, chạy thử nghiệm trên `Claude Code 2.1.304` Windows và đối chiếu tài liệu chính thức `code.claude.com`:
 - **Tên built-in tool gọi subagent:** `Agent` (khởi chạy các subagent trong `.claude/agents/*.md`, thay cho tên `Task` đời cũ).

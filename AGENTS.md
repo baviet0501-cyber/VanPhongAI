@@ -15,3 +15,6 @@ Tài liệu định hướng nhanh cho Google Antigravity, OpenAI Codex, Claude 
 - **Bộ lệnh Claude Code (`/vp-*` trong `.claude/commands/`):**
   - Thiết lập Brand Bible & Quyền tự động lần đầu: `/vp-setup`
   - Chạy trọn chuỗi Tầng 1 → Đăng bài chữ → Meta Ads (hoặc qua `.\scripts\run-tang1.ps1`): `/vp-chay`
+  - Báo cáo tổng hợp chỉ đọc (ưu tiên mục Việc chờ Chủ): `/vp-baocao`
+  - Chỉ soi các URL trang đối thủ được truyền vào: `/vp-doithu <url...>`
+  - Dừng khẩn cấp (tắt hết Ads hệ thống + tắt quyền tự động + reset thang tin cậy): `/vp-dung`
