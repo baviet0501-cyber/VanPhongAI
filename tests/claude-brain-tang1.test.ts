@@ -2398,7 +2398,7 @@ describe("Claude Code 100% Brain — Floor 1 -> Text Post -> Meta Ads (Mandatory
     const ps1 = await fs.readFile(path.join(repoRoot, "scripts", "run-tang1.ps1"), "utf8");
     expect(ps1).toContain('"/vp-chay"');
     expect(ps1).toContain("--strict-mcp-config");
-    expect(ps1).toContain('"--tools", "Agent,Skill"');
+    expect(ps1).toContain('"--tools", "Agent,Skill,WebSearch"');
 
     // 3. Seed rich brand state + synthetic secrets to verify Mandatory Tests 3, 4, and 5
     const { paths } = await setupCompiledTestBrand(tmpRoot, "derma-vp-suite");
@@ -3454,5 +3454,158 @@ describe("Claude Code 100% Brain — Floor 1 -> Text Post -> Meta Ads (Mandatory
       expect(toolsList).not.toContain(denied);
       expect(ps1).not.toContain(`"${denied}"`);
     }
+  });
+
+  // ==========================================================================
+  // ĐẶT LỊCH VPS (Mục 4 — Mandatory Tests 10..11): Log Redaction, 30-File Retention & Single-Instance Lock
+  // ==========================================================================
+  it("39. [VPS Mục 4] redacts EAA+20, sk-+20, and access_token=abc in logs, retains <= 30 log files, exits code 3 on fresh vp-chay.lock, and removes stale >2h lock to continue", async () => {
+    const repoRoot = process.cwd();
+    const { spawnSync } = await import("node:child_process");
+    const { pruneVpChayLogs, redactVpChayLogSecrets } = await import(
+      "../src/autopilot/vp-chay-run-tracker.js"
+    );
+    await setupCompiledTestBrand(tmpRoot, "derma-runner-lock");
+
+    // 1. Unit check on TS redactor + 30-file log retention
+    const fakeEaa = "EAA" + "B1234567890ABCDEFGHJ"; // EAA + 20 chars
+    const fakeSk = "sk-" + "proj1234567890ABCDEF"; // sk- + 20 chars
+    const fakeTg = "123456789:AAH_SecretTelegramToken12345";
+    const sampleDirty = `Error calling API with ${fakeEaa}, key=${fakeSk}, bot=${fakeTg}, url=https://graph.facebook.com/me?access_token=abc&fields=id`;
+    const scrubbed = redactVpChayLogSecrets(sampleDirty);
+    expect(scrubbed).not.toContain(fakeEaa);
+    expect(scrubbed).not.toContain(fakeSk);
+    expect(scrubbed).not.toContain(fakeTg);
+    expect(scrubbed).not.toContain("access_token=abc");
+    expect(scrubbed).toContain("EAA[REDACTED]");
+    expect(scrubbed).toContain("sk-[REDACTED]");
+    expect(scrubbed).toContain("access_token=[REDACTED]");
+
+    const wsDir = path.join(tmpRoot, "workspace");
+    const logsDir = path.join(wsDir, "logs");
+    const runsDir = path.join(wsDir, ".runs");
+    await fs.mkdir(logsDir, { recursive: true });
+    await fs.mkdir(runsDir, { recursive: true });
+
+    // Seed 34 older log files -> pruning or running script must keep only 30!
+    for (let i = 1; i <= 34; i++) {
+      const idx = String(i).padStart(2, "0");
+      await fs.writeFile(
+        path.join(logsDir, `vp-chay-20261101-0800${idx}.log`),
+        `old log ${idx}\n`,
+        "utf8"
+      );
+    }
+    const pruned = await pruneVpChayLogs(logsDir, 30);
+    expect(pruned.keptCount).toBe(30);
+    expect(pruned.deletedCount).toBe(4);
+
+    // 2. End-to-end execution of REAL `scripts/run-tang1.ps1` on Windows PowerShell:
+    //    Create a mock `.cmd` executable that prints dirty secrets to stdout/stderr and exits 0!
+    const mockClaudeCmd = path.join(tmpRoot, "mock-claude.cmd");
+    await fs.writeFile(
+      mockClaudeCmd,
+      [
+        "@echo off",
+        `echo Running mock claude with token ${fakeEaa} and ${fakeSk}`,
+        "echo Calling endpoint?access_token=abc&v=1 1>&2",
+        "exit /b 0"
+      ].join("\r\n"),
+      "utf8"
+    );
+
+    const scriptPath = path.join(repoRoot, "scripts", "run-tang1.ps1");
+
+    // Mandatory Test 11 (part A): Fresh lock (< 2h) -> exits with code 3 immediately!
+    const lockPath = path.join(runsDir, "vp-chay.lock");
+    await fs.writeFile(
+      lockPath,
+      JSON.stringify({ pid: 99999, startedAt: new Date().toISOString() }),
+      "utf8"
+    );
+
+    const blockedRun = spawnSync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        scriptPath,
+        "-DryRun",
+        "-ClaudeCliPath",
+        mockClaudeCmd,
+        "-WorkspaceDir",
+        wsDir
+      ],
+      { encoding: "utf8" }
+    );
+    expect(blockedRun.status).toBe(3);
+
+    // Mandatory Test 11 (part B) & Mandatory Test 10:
+    // Backdate lock mtime to 2 hours 15 minutes ago -> stale lock is removed, run succeeds (code 0),
+    // writes redacted log, keeps <= 30 logs total, writes `last-vp-chay.json`, and cleans up lock!
+    const staleDate = new Date(Date.now() - 135 * 60_000);
+    await fs.utimes(lockPath, staleDate, staleDate);
+
+    // Add 2 more old logs (32 before run -> after adding 1 new log = 33 -> pruned back to 30!)
+    await fs.writeFile(path.join(logsDir, "vp-chay-20261102-090001.log"), "extra 1\n", "utf8");
+    await fs.writeFile(path.join(logsDir, "vp-chay-20261102-090002.log"), "extra 2\n", "utf8");
+
+    const okRun = spawnSync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        scriptPath,
+        "-DryRun",
+        "-ClaudeCliPath",
+        mockClaudeCmd,
+        "-WorkspaceDir",
+        wsDir
+      ],
+      { encoding: "utf8" }
+    );
+    expect(okRun.status).toBe(0);
+
+    // Lock must be cleaned up after completion
+    await expect(fs.access(lockPath)).rejects.toThrow();
+
+    // Verify 30-file cap in `workspace/logs/`
+    const remainingLogs = (await fs.readdir(logsDir))
+      .filter((f) => f.startsWith("vp-chay-") && f.endsWith(".log"))
+      .sort();
+    expect(remainingLogs).toHaveLength(30);
+
+    // Read newest log & verify secrets were redacted BEFORE hitting disk!
+    const latestLogName = remainingLogs.at(-1)!;
+    const latestLogContent = await fs.readFile(path.join(logsDir, latestLogName), "utf8");
+    expect(latestLogContent).not.toContain(fakeEaa);
+    expect(latestLogContent).not.toContain(fakeSk);
+    expect(latestLogContent).not.toContain("access_token=abc");
+    expect(latestLogContent).toContain("EAA[REDACTED]");
+    expect(latestLogContent).toContain("sk-[REDACTED]");
+    expect(latestLogContent).toContain("access_token=[REDACTED]");
+
+    // Verify `workspace/.runs/last-vp-chay.json` & `report_summary` integration
+    const lastRunJson = JSON.parse(
+      await fs.readFile(path.join(runsDir, "last-vp-chay.json"), "utf8")
+    ) as {
+      startedAt: string;
+      finishedAt: string;
+      exitCode: number;
+      dryRun: boolean;
+      logPath: string;
+    };
+    expect(lastRunJson.exitCode).toBe(0);
+    expect(lastRunJson.dryRun).toBe(true);
+    expect(lastRunJson.logPath).toBe(`workspace/logs/${latestLogName}`);
+
+    const { handleReportSummary } = await import("../src/mcp/claude-brain-tools.js");
+    const rep = await handleReportSummary(tmpRoot);
+    expect(rep.runtime.lastVpChayRunAt).toBe(lastRunJson.finishedAt);
+    expect(rep.runtime.lastVpChayRun?.exitCode).toBe(0);
   });
 });

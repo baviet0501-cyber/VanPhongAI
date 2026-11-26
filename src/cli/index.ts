@@ -34,6 +34,7 @@ import {
   runClaudeCliSelfTest,
   runHandoverSelfTestSuite
 } from "../onboarding/selftest.js";
+import { notifyVpChayFailureIfTelegramConfigured } from "../autopilot/vp-chay-run-tracker.js";
 
 function openUrlInDefaultBrowser(url: string): void {
   if (process.platform === "win32") {
@@ -357,6 +358,18 @@ export async function runCli(argv: string[], rootDir = process.cwd()): Promise<v
         )
       );
       await startLightweightGuardDaemon(rootDir, intervalSec * 1000);
+      return;
+    }
+
+    case "notify-vp-chay-error": {
+      const targetRoot = getFlag(rest, "--root") ? path.resolve(getFlag(rest, "--root")!) : rootDir;
+      const exitCode = Number(getFlag(rest, "--exit-code") ?? "1");
+      const logPath = getFlag(rest, "--log-path") ?? "workspace/logs/";
+      const res = await notifyVpChayFailureIfTelegramConfigured(targetRoot, {
+        exitCode,
+        logPath
+      });
+      console.log(JSON.stringify(res));
       return;
     }
 

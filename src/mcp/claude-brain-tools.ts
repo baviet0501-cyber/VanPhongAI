@@ -1128,6 +1128,7 @@ export async function handleReportSummary(rootDir: string, rawArgs?: unknown) {
     adsLedger,
     inboxRaw,
     runtimeRaw,
+    lastVpChayRunRaw,
     proposalFileNames,
     sessionTokenRaw
   ] = await Promise.all([
@@ -1141,6 +1142,7 @@ export async function handleReportSummary(rootDir: string, rawArgs?: unknown) {
     readAdsLedger(paths.brandRoot),
     fs.readFile(path.join(paths.brandRoot, "campaigns", "owner-inbox.json"), "utf8").catch(() => null),
     fs.readFile(path.join(paths.brandRoot, "campaigns", "runtime-status.json"), "utf8").catch(() => null),
+    fs.readFile(path.join(rootDir, "workspace", ".runs", "last-vp-chay.json"), "utf8").catch(() => null),
     fs.readdir(path.join(paths.brandRoot, "proposals")).catch(() => [] as string[]),
     fs.readFile(path.join(rootDir, "workspace", ".office-session.token"), "utf8").catch(() => null)
   ]);
@@ -1233,9 +1235,16 @@ export async function handleReportSummary(rootDir: string, rawArgs?: unknown) {
     }
   }
 
-  // 3. Runtime timestamps (Guard & `/vp-chay`)
+  // 3. Runtime timestamps (Guard & `/vp-chay` including `workspace/.runs/last-vp-chay.json`)
   let lastGuardRunAt: string | null = null;
   let lastVpChayRunAt: string | null = inboxVpChayLastAt;
+  let lastVpChayRun: {
+    startedAt: string;
+    finishedAt: string;
+    exitCode: number;
+    dryRun: boolean;
+    logPath: string;
+  } | null = null;
   if (runtimeRaw) {
     try {
       const parsedRt = JSON.parse(runtimeRaw) as {
@@ -1250,6 +1259,29 @@ export async function handleReportSummary(rootDir: string, rawArgs?: unknown) {
       }
     } catch {
       // Ignore malformed runtime status
+    }
+  }
+  if (lastVpChayRunRaw) {
+    try {
+      const parsedLast = JSON.parse(lastVpChayRunRaw) as {
+        startedAt?: string;
+        finishedAt?: string;
+        exitCode?: number;
+        dryRun?: boolean;
+        logPath?: string;
+      };
+      if (typeof parsedLast.finishedAt === "string" && typeof parsedLast.exitCode === "number") {
+        lastVpChayRunAt = parsedLast.finishedAt;
+        lastVpChayRun = {
+          startedAt: parsedLast.startedAt ?? parsedLast.finishedAt,
+          finishedAt: parsedLast.finishedAt,
+          exitCode: parsedLast.exitCode,
+          dryRun: Boolean(parsedLast.dryRun),
+          logPath: parsedLast.logPath ?? ""
+        };
+      }
+    } catch {
+      // Ignore malformed last-vp-chay.json
     }
   }
 
@@ -1388,7 +1420,8 @@ export async function handleReportSummary(rootDir: string, rawArgs?: unknown) {
     runtime: {
       llmProvider: globalCfg.llmProvider,
       lastGuardRunAt,
-      lastVpChayRunAt
+      lastVpChayRunAt,
+      lastVpChayRun
     }
   };
 
