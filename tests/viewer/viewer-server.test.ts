@@ -986,4 +986,39 @@ describe("Remote Read-Only Viewer Server, Auth, Snapshot & Tunnel Guards", () =>
       timingSpy.mockRestore();
     }
   });
+
+  it("15. returns strictly { error: 'INTERNAL_ERROR' } on 500 without leaking err.message, logging details via console.error", async () => {
+    await addViewerUser(tmpRoot, "err-viewer", "SafePass123!");
+    const srv = await startViewerServer({ rootDir: tmpRoot, host: "127.0.0.1", port: 4186 });
+    openServers.push(srv);
+
+    const loginRes = await fetch(`${srv.baseUrl}/viewer/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "err-viewer", password: "SafePass123!" })
+    });
+    const cookiePair = extractSessionCookie(loginRes.headers.get("set-cookie"));
+
+    // Corrupt workspace/viewer.json after startup so buildViewerSnapshot throws inside request handler
+    await fs.writeFile(
+      path.join(tmpRoot, "workspace", "viewer.json"),
+      "{ broken json INTERNAL_SERVER_DETAIL_9911",
+      "utf8"
+    );
+
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const snapRes = await fetch(`${srv.baseUrl}/viewer/api/snapshot`, {
+        headers: { Cookie: cookiePair }
+      });
+      expect(snapRes.status).toBe(500);
+      const rawBody = await snapRes.text();
+      expect(rawBody).not.toContain("INTERNAL_SERVER_DETAIL_9911");
+      expect(rawBody).not.toContain("SyntaxError");
+      expect(JSON.parse(rawBody)).toEqual({ error: "INTERNAL_ERROR" });
+      expect(errSpy).toHaveBeenCalled();
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
 });

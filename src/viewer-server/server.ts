@@ -392,12 +392,11 @@ export async function startViewerServer(
       // 5. All other routes MUST return 404
       sendJson(res, 404, { error: "NOT_FOUND" }, securityHeaders);
     } catch (err) {
-      sendJson(
-        res,
-        500,
-        { error: "INTERNAL_ERROR", message: err instanceof Error ? err.message : "Unknown error" },
-        securityHeaders
+      const safeDetail = redactVpChayLogSecrets(
+        err instanceof Error ? err.stack || err.message : String(err)
       );
+      console.error(`[viewer-server] INTERNAL_ERROR: ${safeDetail}`);
+      sendJson(res, 500, { error: "INTERNAL_ERROR" }, securityHeaders);
     }
   });
 
