@@ -1209,7 +1209,7 @@ describe("Claude Code 100% Brain — Floor 1 -> Text Post -> Meta Ads (Mandatory
       expect(metaRequests).toHaveLength(0);
 
       // Test 21: Valid ACTIVE launch (dailyBudget=200_000, durationDays=3 <= totalCap=1_000_000)
-      // Verify `spend_cap` = remaining total cap (1_000_000 for VND), `special_ad_categories: []`, `end_time` = `2026-12-02T23:59:59+07:00`!
+      // Verify `spend_cap` = min(200_000 * 3, 1_000_000) = 600_000, `special_ad_categories: []`, `end_time` = min(endDate, today+2d) = `2026-11-28T23:59:59+07:00`!
       accountCurrency = "VND";
       const activeLaunch = await client.callTool({
         name: "ads_launch_for_post",
@@ -1217,21 +1217,22 @@ describe("Claude Code 100% Brain — Floor 1 -> Text Post -> Meta Ads (Mandatory
       });
       const activeJson = JSON.parse(
         ((activeLaunch.content as Array<{ text: string }>)[0]?.text ?? "{}")
-      ) as { status: string; spendCapSubunits: number; endTime: string };
+      ) as { status: string; allocatedCapVnd: number; spendCapSubunits: number; endTime: string };
       expect(activeJson.status).toBe("ACTIVE");
-      expect(activeJson.spendCapSubunits).toBe(1_000_000);
-      expect(activeJson.endTime).toBe("2026-12-02T23:59:59+07:00");
+      expect(activeJson.allocatedCapVnd).toBe(600_000);
+      expect(activeJson.spendCapSubunits).toBe(600_000);
+      expect(activeJson.endTime).toBe("2026-11-28T23:59:59+07:00");
 
       const activeCampReq = metaRequests.find((r) => r.url.endsWith("/campaigns"));
       const activeAdSetReq = metaRequests.find((r) => r.url.endsWith("/adsets"));
       expect(activeCampReq?.body).toMatchObject({
         special_ad_categories: [],
-        spend_cap: 1_000_000,
+        spend_cap: 600_000,
         status: "ACTIVE"
       });
       expect(activeAdSetReq?.body).toMatchObject({
         daily_budget: 200_000,
-        end_time: "2026-12-02T23:59:59+07:00",
+        end_time: "2026-11-28T23:59:59+07:00",
         status: "ACTIVE"
       });
 
@@ -1770,5 +1771,168 @@ describe("Claude Code 100% Brain — Floor 1 -> Text Post -> Meta Ads (Mandatory
     expect(okSelfTest.ok).toBe(true);
     expect(okSelfTest.loggedIn).toBe(true);
     expect(okSelfTest.executablePath).toBe("C:\\Tools\\claude.exe");
+  });
+
+  // ==========================================================================
+  // REVIEW FIX 2: Multi-campaign allocatedCapVnd & spend_cap <= totalCapVnd
+  // ==========================================================================
+  it("29. [Review Fix 2] prevents multi-campaign spend_cap sum from exceeding totalCapVnd (3 campaigns x 1M/day x 3d against 3M totalCap, plus shrinking remaining spend_cap)", async () => {
+    const { paths } = await setupCompiledTestBrand(tmpRoot, "derma-multi-cap");
+    const fixedNow = new Date("2026-11-26T08:00:00.000Z");
+    const createdCampPayloads: Array<Record<string, unknown>> = [];
+
+    setDefaultMetaAdsWriterOptionsForTests({
+      graphBaseUrl: "https://mock-graph.example",
+      nowDateFn: () => fixedNow,
+      fetchFn: (async (inputUrl: string | URL | Request, init?: RequestInit) => {
+        const urlStr = String(inputUrl);
+        const method = init?.method ?? "GET";
+        const bodyObj =
+          typeof init?.body === "string"
+            ? (JSON.parse(init.body) as Record<string, unknown>)
+            : null;
+
+        if (method === "GET" && urlStr.includes("?fields=currency")) {
+          return new Response(JSON.stringify({ id: "act_999111", currency: "VND" }), { status: 200 });
+        }
+        if (method === "POST" && urlStr.endsWith("/campaigns")) {
+          if (bodyObj) createdCampPayloads.push(bodyObj);
+          return new Response(
+            JSON.stringify({ id: `camp-${createdCampPayloads.length}` }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({ id: `obj-${Math.random().toString(36).slice(2, 8)}` }),
+          { status: 200 }
+        );
+      }) as unknown as typeof fetch
+    });
+
+    await saveTwoTierConnections(tmpRoot, "derma-multi-cap", {
+      global: { llmProvider: "CLAUDE_CODE", metaMarketingApiVersion: "v25.0" },
+      brand: {
+        pageId: "888777666",
+        targetPageUrl: "https://www.facebook.com/dermacalm",
+        metaAdsReadOnly: {
+          adAccountId: "act_999111",
+          accessToken: "EAAB_MULTI_CAP_TEST_TOKEN_123456"
+        }
+      }
+    });
+
+    // Exact reviewer scenario: totalCap = 3,000,000đ, dailyCap = 3,000,000đ, maxActiveCampaigns = 5
+    await updateAutonomyByOwner(paths.brandRoot, "OWNER_UI", {
+      autoPublish: { enabled: true, maxPostsPerDay: 5 },
+      autoAds: {
+        enabled: true,
+        dailyCapVnd: 3_000_000,
+        totalCapVnd: 3_000_000,
+        startDate: "2026-11-26",
+        endDate: "2026-12-05",
+        maxActiveCampaigns: 5
+      }
+    });
+
+    const seedPost = async (draftId: string, postId: string) => {
+      const cap = `Bài đăng ${draftId} giới thiệu Serum Phục Hồi B5 30ml giá 420.000 đồng.`;
+      const faq = "Đổi trả 7 ngày.";
+      const hash = computeDraftContentHash(cap, faq);
+      await saveDraftToQueue(paths.brandRoot, {
+        draftId,
+        brandSlug: "derma-multi-cap",
+        agentId: "agent_03_content_matrix",
+        dataMode: "REAL",
+        directive: "Seed",
+        createdAt: fixedNow.toISOString(),
+        updatedAt: fixedNow.toISOString(),
+        publishMethod: "ALL1_BROWSER_NATIVE_UI_ONLY",
+        status: "PUBLISHED_ON_BROWSER",
+        cellId: "MA-H1-A",
+        originalCaption: cap,
+        postCaption: cap,
+        firstCommentFaq: faq,
+        factCheckFlags: [],
+        contentHash: hash,
+        approvedContentHash: hash,
+        crossReviewScore: 9.0,
+        reviewerCritique: "OK",
+        gatePassed: true,
+        gateFailureReasons: [],
+        workflowBatchId: null,
+        hookVariants: [],
+        postUrl: `https://www.facebook.com/dermacalm/posts/${postId}`,
+        rejectionReason: null,
+        boundBrowserProfileName: "Chrome",
+        boundTargetPageUrl: "https://www.facebook.com/dermacalm"
+      });
+    };
+
+    await seedPost("draft-m1", "90001");
+    await seedPost("draft-m2", "90002");
+    await seedPost("draft-m3", "90003");
+
+    const { launchMetaAdsForPublishedPost } = await import("../src/bridges/meta-ads-writer.js");
+
+    // Launch 1: 1,000,000đ/day x 3 days -> allocatedCapVnd = 3,000,000đ
+    const res1 = await launchMetaAdsForPublishedPost(tmpRoot, "derma-multi-cap", {
+      draftId: "draft-m1",
+      dailyBudgetVnd: 1_000_000,
+      durationDays: 3
+    });
+    expect(res1.allocatedCapVnd).toBe(3_000_000);
+    expect(res1.spendCapSubunits).toBe(3_000_000);
+
+    // Launch 2 & Launch 3: 1,000,000đ/day x 3 days -> MUST BE REJECTED (unallocated pool = 0), ZERO extra campaigns created!
+    await expect(
+      launchMetaAdsForPublishedPost(tmpRoot, "derma-multi-cap", {
+        draftId: "draft-m2",
+        dailyBudgetVnd: 1_000_000,
+        durationDays: 3
+      })
+    ).rejects.toThrow(/ADS_TOTAL_CAP_EXCEEDED/);
+
+    await expect(
+      launchMetaAdsForPublishedPost(tmpRoot, "derma-multi-cap", {
+        draftId: "draft-m3",
+        dailyBudgetVnd: 1_000_000,
+        durationDays: 3
+      })
+    ).rejects.toThrow(/ADS_TOTAL_CAP_EXCEEDED/);
+
+    expect(createdCampPayloads).toHaveLength(1);
+    const ledgerAfterScenario1 = await readAdsLedger(paths.brandRoot);
+    const sumActiveSpendCap = ledgerAfterScenario1.entries
+      .filter((e) => e.status === "ACTIVE")
+      .reduce((s, e) => s + e.spendCapSubunits, 0);
+    expect(sumActiveSpendCap).toBeLessThanOrEqual(3_000_000);
+    expect(sumActiveSpendCap).toBe(3_000_000);
+
+    // Partial shrinking check: raise totalCapVnd to 4,200,000đ -> remaining unallocated = 1,200,000đ.
+    // Launch 2 requests 600,000đ/day x 3 days (1,800,000đ) -> shrinks `spend_cap` to 1,200,000đ so total ACTIVE spend_cap = 4,200,000đ!
+    await updateAutonomyByOwner(paths.brandRoot, "OWNER_UI", {
+      autoAds: {
+        enabled: true,
+        dailyCapVnd: 3_000_000,
+        totalCapVnd: 4_200_000,
+        startDate: "2026-11-26",
+        endDate: "2026-12-05",
+        maxActiveCampaigns: 5
+      }
+    });
+
+    const res2 = await launchMetaAdsForPublishedPost(tmpRoot, "derma-multi-cap", {
+      draftId: "draft-m2",
+      dailyBudgetVnd: 600_000,
+      durationDays: 3
+    });
+    expect(res2.allocatedCapVnd).toBe(1_200_000);
+    expect(res2.spendCapSubunits).toBe(1_200_000);
+
+    const ledgerAfterScenario2 = await readAdsLedger(paths.brandRoot);
+    const sumActiveSpendCap2 = ledgerAfterScenario2.entries
+      .filter((e) => e.status === "ACTIVE")
+      .reduce((s, e) => s + e.spendCapSubunits, 0);
+    expect(sumActiveSpendCap2).toBe(4_200_000);
   });
 });

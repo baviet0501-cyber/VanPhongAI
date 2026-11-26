@@ -22,6 +22,7 @@ export interface GlobalMachineConnections {
   };
   metaMarketingApiVersion: string;
   metaGraphApiVersion: string;
+  minCampaignSpendCapVnd?: number;
   executionMode: "MANUAL_REVIEW" | "AUTOPILOT_24X7";
   daemon: {
     enabled: boolean;
@@ -180,6 +181,9 @@ export async function readGlobalConnections(rootDir: string): Promise<GlobalMach
       metaMarketingApiVersion:
         raw.metaMarketingApiVersion?.trim() || defaults.metaMarketingApiVersion,
       metaGraphApiVersion: raw.metaGraphApiVersion?.trim() || defaults.metaGraphApiVersion,
+      ...(typeof raw.minCampaignSpendCapVnd === "number" && raw.minCampaignSpendCapVnd > 0
+        ? { minCampaignSpendCapVnd: raw.minCampaignSpendCapVnd }
+        : {}),
       executionMode:
         raw.executionMode === "AUTOPILOT_24X7"
           ? "AUTOPILOT_24X7"

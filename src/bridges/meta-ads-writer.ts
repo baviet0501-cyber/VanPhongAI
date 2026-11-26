@@ -103,6 +103,7 @@ export interface AdsLedgerEntry {
   currency: string;
   dailyBudgetVnd: number;
   durationDays: number;
+  allocatedCapVnd: number;
   spendCapSubunits: number;
   endTimeIso: string;
   status: "ACTIVE" | "PAUSED";
@@ -125,6 +126,7 @@ export interface MetaAdsWriterOptions {
   graphBaseUrl?: string;
   nowDateFn?: () => Date;
   telegramApiBaseUrl?: string;
+  minCampaignSpendCapVnd?: number;
 }
 
 let defaultMetaWriterOptionsForTests: MetaAdsWriterOptions | undefined;
@@ -375,12 +377,47 @@ export async function launchMetaAdsForPublishedPost(
   const targetStatus: "ACTIVE" | "PAUSED" =
     autonomyState.exists && autoAds.enabled ? "ACTIVE" : "PAUSED";
 
-  // Pre-flight 3 Hard Cap Checks BEFORE making ANY HTTP request to Meta!
+  // Align `end_time = min(autoAds.endDate, today + durationDays - 1)` BEFORE computing projected spend & spend_cap!
+  const todayUtcMs = Date.parse(`${todayYmd}T00:00:00.000Z`);
+  const durationEndYmd = new Date(todayUtcMs + (input.durationDays - 1) * 86_400_000)
+    .toISOString()
+    .slice(0, 10);
+  const configuredEndDate = autoAds.endDate?.trim() || "";
+  if (configuredEndDate && configuredEndDate < todayYmd) {
+    throw new Error(
+      `ADS_END_DATE_EXPIRED: Ngày kết thúc "${configuredEndDate}" đã qua so với hôm nay (${todayYmd}).`
+    );
+  }
+  const effectiveEndDateYmd =
+    configuredEndDate && configuredEndDate < durationEndYmd ? configuredEndDate : durationEndYmd;
+  const daysUntilEndTime = Math.max(
+    1,
+    Math.floor((Date.parse(`${effectiveEndDateYmd}T00:00:00.000Z`) - todayUtcMs) / 86_400_000) + 1
+  );
+  const endTimeIso = `${effectiveEndDateYmd}T23:59:59+07:00`;
+
+  // Pre-flight Hard Cap & Multi-Campaign Allocation Checks BEFORE making ANY HTTP request to Meta!
   const activeEntries = ledger.entries.filter((e) => e.status === "ACTIVE");
-  const totalActualSpendSoFarVnd = ledger.entries.reduce(
+  const stoppedEntries = ledger.entries.filter((e) => e.status !== "ACTIVE");
+
+  const stoppedActualSpendVnd = stoppedEntries.reduce(
     (sum, e) => sum + Math.max(0, Number(e.actualSpendVnd || 0)),
     0
   );
+  // Each ACTIVE campaign has already spent `actualSpendVnd` and can spend up to `remainingAllocated` = `max(0, allocatedCapVnd - actualSpendVnd)` more;
+  // total committed by ACTIVE campaigns (spent + remaining allocated) = sum(max(allocatedCapVnd, actualSpendVnd)).
+  const activeActualSpendVnd = activeEntries.reduce(
+    (sum, e) => sum + Math.max(0, Number(e.actualSpendVnd || 0)),
+    0
+  );
+  const activeRemainingAllocatedVnd = activeEntries.reduce((sum, e) => {
+    const entryAlloc = Math.max(
+      0,
+      Number(e.allocatedCapVnd ?? e.dailyBudgetVnd * Math.max(1, e.durationDays))
+    );
+    const entrySpent = Math.max(0, Number(e.actualSpendVnd || 0));
+    return sum + Math.max(0, entryAlloc - entrySpent);
+  }, 0);
 
   if (autoAds.dailyCapVnd !== undefined && autoAds.dailyCapVnd > 0) {
     const currentActiveDailySum = activeEntries.reduce((s, e) => s + e.dailyBudgetVnd, 0);
@@ -391,11 +428,33 @@ export async function launchMetaAdsForPublishedPost(
     }
   }
 
+  const requestedCampaignCapVnd = input.dailyBudgetVnd * daysUntilEndTime;
+  const minConfiguredCapVnd = Math.max(
+    1,
+    effectiveOpts.minCampaignSpendCapVnd ??
+      globalCfg.minCampaignSpendCapVnd ??
+      input.dailyBudgetVnd
+  );
+
+  let allocatedCapVnd = requestedCampaignCapVnd;
   if (autoAds.totalCapVnd !== undefined && autoAds.totalCapVnd > 0) {
-    const projectedNewSpend = input.dailyBudgetVnd * input.durationDays;
-    if (totalActualSpendSoFarVnd + projectedNewSpend > autoAds.totalCapVnd) {
+    if (requestedCampaignCapVnd > autoAds.totalCapVnd) {
       throw new Error(
-        `ADS_TOTAL_CAP_EXCEEDED: Chi thực tế (${totalActualSpendSoFarVnd.toLocaleString("vi-VN")}đ) + dự kiến mới (${projectedNewSpend.toLocaleString("vi-VN")}đ) vượt trần tổng cả đợt (${autoAds.totalCapVnd.toLocaleString("vi-VN")}đ).`
+        `ADS_TOTAL_CAP_EXCEEDED: Ngân sách dự kiến của chiến dịch mới (${requestedCampaignCapVnd.toLocaleString("vi-VN")}đ trong ${daysUntilEndTime} ngày) vượt trần tổng cả đợt (${autoAds.totalCapVnd.toLocaleString("vi-VN")}đ).`
+      );
+    }
+
+    const availableUnallocatedVnd =
+      autoAds.totalCapVnd -
+      stoppedActualSpendVnd -
+      activeActualSpendVnd -
+      activeRemainingAllocatedVnd;
+
+    allocatedCapVnd = Math.min(requestedCampaignCapVnd, availableUnallocatedVnd);
+
+    if (allocatedCapVnd <= 0 || allocatedCapVnd < minConfiguredCapVnd) {
+      throw new Error(
+        `ADS_TOTAL_CAP_EXCEEDED: Phần trần tổng còn chưa phân bổ (${availableUnallocatedVnd.toLocaleString("vi-VN")}đ) không đủ mức tối thiểu (${minConfiguredCapVnd.toLocaleString("vi-VN")}đ) trên tổng trần ${autoAds.totalCapVnd.toLocaleString("vi-VN")}đ.`
       );
     }
   }
@@ -441,25 +500,9 @@ export async function launchMetaAdsForPublishedPost(
     fetchFn
   });
 
-  // 3. Calculate hard `spend_cap` (remaining total cap) & `end_time` (`autonomy.autoAds.endDate` when configured)
-  const remainingCapVnd =
-    autoAds.totalCapVnd !== undefined && autoAds.totalCapVnd > 0
-      ? Math.max(1, autoAds.totalCapVnd - totalActualSpendSoFarVnd)
-      : input.dailyBudgetVnd * input.durationDays;
-
-  const spendCapSubunits = convertCurrencyToMetaSubunits(remainingCapVnd, currency);
+  // 3. Convert allocated `spend_cap` and `daily_budget` according to account currency subunit offset
+  const spendCapSubunits = convertCurrencyToMetaSubunits(allocatedCapVnd, currency);
   const dailyBudgetSubunits = convertCurrencyToMetaSubunits(input.dailyBudgetVnd, currency);
-
-  const fallbackEndDate = new Date(now.getTime() + input.durationDays * 86_400_000)
-    .toISOString()
-    .slice(0, 10);
-  const effectiveEndDateYmd = autoAds.endDate?.trim() || fallbackEndDate;
-  if (effectiveEndDateYmd < todayYmd) {
-    throw new Error(
-      `ADS_END_DATE_EXPIRED: Ngày kết thúc "${effectiveEndDateYmd}" đã qua so với hôm nay (${todayYmd}).`
-    );
-  }
-  const endTimeIso = `${effectiveEndDateYmd}T23:59:59+07:00`;
 
   const campaignPayload = {
     name: `[VP-${brandSlug}] [${draft.cellId}] ${draft.draftId}`,
@@ -547,7 +590,8 @@ export async function launchMetaAdsForPublishedPost(
     adId: createdAd.id,
     currency,
     dailyBudgetVnd: input.dailyBudgetVnd,
-    durationDays: input.durationDays,
+    durationDays: daysUntilEndTime,
+    allocatedCapVnd,
     spendCapSubunits,
     endTimeIso,
     status: targetStatus,
@@ -572,6 +616,7 @@ export async function launchMetaAdsForPublishedPost(
     adSetId: createdAdSet.id,
     adCreativeId: createdCreative.id,
     adId: createdAd.id,
+    allocatedCapVnd,
     spendCapSubunits,
     dailyBudgetSubunits,
     endTime: endTimeIso
