@@ -297,9 +297,18 @@ export async function runVpDoctor(opts?: RunVpDoctorOptions): Promise<VpDoctorRe
   const rows: DoctorCheckRow[] = [];
 
   // --------------------------------------------------------------------------
-  // 1. Node >= 22 & `.mcp.json` exists with ONLY `vanphongai-mcp`
+  // 1. Node >= 22.12.0 & `.mcp.json` exists with ONLY `vanphongai-mcp`
   // --------------------------------------------------------------------------
-  const nodeMajor = Number(nodeVer.replace(/^v/i, "").split(".")[0] ?? "0");
+  const [nodeMajorRaw = "0", nodeMinorRaw = "0"] = nodeVer
+    .replace(/^v/i, "")
+    .split("-")[0]!
+    .split(".");
+  const nodeMajor = Number(nodeMajorRaw);
+  const nodeMinor = Number(nodeMinorRaw);
+  const nodeVersionOk =
+    Number.isFinite(nodeMajor) &&
+    Number.isFinite(nodeMinor) &&
+    (nodeMajor > 22 || (nodeMajor === 22 && nodeMinor >= 12));
   let mcpCheckOk = false;
   let mcpDetail = "";
   const mcpPath = path.join(rootDir, ".mcp.json");
@@ -317,18 +326,18 @@ export async function runVpDoctor(opts?: RunVpDoctorOptions): Promise<VpDoctorRe
     mcpDetail = "Thiếu hoặc hỏng file .mcp.json ở thư mục gốc repo";
   }
 
-  if (nodeMajor >= 22 && mcpCheckOk) {
+  if (nodeVersionOk && mcpCheckOk) {
     rows.push({
       id: "1_NODE_AND_MCP",
       label: "1. Node.js & .mcp.json",
       status: "ĐẠT",
-      detail: `Node ${nodeVer} (>= 22); ${mcpDetail}.`,
+      detail: `Node ${nodeVer} (>= 22.12.0); ${mcpDetail}.`,
       fix: ""
     });
   } else {
     const fixes: string[] = [];
-    if (nodeMajor < 22) {
-      fixes.push("Cài Node.js LTS >= 22 (winget install -e --id OpenJS.NodeJS.LTS)");
+    if (!nodeVersionOk) {
+      fixes.push("Cài Node.js LTS >= 22.12.0 (winget install -e --id OpenJS.NodeJS.LTS)");
     }
     if (!mcpCheckOk) {
       fixes.push("Chạy: Copy-Item .mcp.json.example .mcp.json (chỉ giữ duy nhất vanphongai-mcp)");
