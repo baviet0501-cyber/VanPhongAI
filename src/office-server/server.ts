@@ -1060,6 +1060,10 @@ export async function startOfficeServer(
         const result = await runSpecialistAgentOnce(rootDir, activeBrand, agentId, {
           dataMode: body.dataMode,
           promptOrUrl: typeof body.promptOrUrl === "string" ? body.promptOrUrl : undefined,
+          manualCompetitorRawText:
+            typeof body.manualCompetitorRawText === "string"
+              ? body.manualCompetitorRawText
+              : undefined,
           sampleMessages: Array.isArray(body.sampleMessages)
             ? (body.sampleMessages as Array<{ id?: string; channel?: string; sender: string; text: string }>)
             : undefined,

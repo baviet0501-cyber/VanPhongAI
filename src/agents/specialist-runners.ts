@@ -1,7 +1,8 @@
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { getBrandPaths } from "../brain/vault.js";
+import { getBrandPaths, resolveBrandPath } from "../brain/vault.js";
 import { BrandContextSchema, type BrandContext } from "../schemas/brand-context.schema.js";
 import { HookVariantSchema } from "../schemas/workflow-and-chat.schema.js";
 import { runBrainLint } from "../brain/brain-lint.js";
@@ -11,11 +12,16 @@ import {
   curateMemory,
   proposeMemoryUpdates,
   recallMemory,
-  saveRawSourceDocument,
+  sanitizeSource,
   type CurateMemorySummary,
   type MemoryProposalInput,
   type RecallMemoryResult
 } from "../brain/memory/index.js";
+import {
+  readPublicPage,
+  type PublicPageReadErrorCode,
+  type PublicPageReaderOptions
+} from "../bridges/public-page-reader.js";
 import { sanitizeUntrustedAdExportText } from "../engines/ads-audit-evidence.js";
 import {
   generateBrandMotionPromoHtml,
@@ -91,13 +97,171 @@ export interface WeeklyValueReport {
   markdown: string;
 }
 
+export interface VerifiedCompetitorFinding {
+  target: string;
+  sourcePath: string;
+  insight: string;
+  quote: string;
+  counterDraft: string;
+}
+
+export interface CompetitorPageErrorEntry {
+  target: string;
+  status: PublicPageReadErrorCode;
+  reason: string;
+}
+
+export interface CompetitorSpyRunReport {
+  savedSourceFiles: string[];
+  verifiedFindings: VerifiedCompetitorFinding[];
+  rejectedUnverified: number;
+  skippedUnchangedCount: number;
+  fetchedNotAnalyzedCount: number;
+  pageErrors: CompetitorPageErrorEntry[];
+}
+
 export interface RunSpecialistInput {
   dataMode: AgentDataMode;
   promptOrUrl?: string;
   sampleMessages?: Array<{ id?: string; channel?: string; sender: string; text: string }>;
   targetSites?: string[];
+  manualCompetitorRawText?: string;
+  pageReaderOptions?: PublicPageReaderOptions;
   memoryProposals?: MemoryProposalInput[];
   trigger?: "MANUAL" | "SCHEDULED" | "CATCH_UP_ON_BOOT";
+}
+
+const CompetitorFindingItemSchema = z.object({
+  insight: z.string().min(5),
+  quote: z.string().min(3),
+  counterDraft: z.string().min(5)
+});
+
+const CompetitorPageAnalysisSchema = z.object({
+  findings: z.array(CompetitorFindingItemSchema)
+});
+
+function normalizeWhitespaceForQuote(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+export function isQuoteVerbatimInPage(pageText: string, candidateQuote: string): boolean {
+  const normPage = normalizeWhitespaceForQuote(pageText);
+  const normQuote = normalizeWhitespaceForQuote(candidateQuote);
+  if (!normPage || !normQuote) return false;
+  return normPage.includes(normQuote);
+}
+
+async function saveImmutableCompetitorPageSnapshot(
+  rootDir: string,
+  brandSlug: string,
+  page: {
+    finalUrl: string;
+    domain: string;
+    fetchedAt: string;
+    sha256: string;
+    text: string;
+  }
+): Promise<string> {
+  const dateStr = page.fetchedAt.slice(0, 10);
+  const safeDomain = page.domain.replace(/[^a-z0-9.-]+/gi, "-").toLowerCase() || "external-host";
+  const dirRel = `sources/competitors/${safeDomain}`;
+  await fs.mkdir(resolveBrandPath(rootDir, brandSlug, dirRel), { recursive: true });
+
+  const buildDoc = () =>
+    [
+      "---",
+      `url: ${JSON.stringify(page.finalUrl)}`,
+      `fetchedAt: ${JSON.stringify(page.fetchedAt)}`,
+      `sha256: ${JSON.stringify(page.sha256)}`,
+      "---",
+      "",
+      page.text,
+      ""
+    ].join("\n");
+
+  const primaryRel = `${dirRel}/${dateStr}.md`;
+  const primaryAbs = resolveBrandPath(rootDir, brandSlug, primaryRel);
+  try {
+    await fs.writeFile(primaryAbs, buildDoc(), { encoding: "utf8", flag: "wx" });
+    return primaryRel;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") {
+      throw err;
+    }
+    const existingRaw = await fs.readFile(primaryAbs, "utf8");
+    if (
+      existingRaw.includes(`sha256: ${JSON.stringify(page.sha256)}`) &&
+      existingRaw.includes(`url: ${JSON.stringify(page.finalUrl)}`)
+    ) {
+      return primaryRel;
+    }
+  }
+
+  for (let i = 0; i < 50; i++) {
+    const suffix = i === 0 ? page.sha256.slice(0, 8) : `${page.sha256.slice(0, 8)}-${i + 1}`;
+    const candidateRel = `${dirRel}/${dateStr}-${suffix}.md`;
+    const candidateAbs = resolveBrandPath(rootDir, brandSlug, candidateRel);
+    try {
+      await fs.writeFile(candidateAbs, buildDoc(), { encoding: "utf8", flag: "wx" });
+      return candidateRel;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EEXIST") {
+        const existingRaw = await fs.readFile(candidateAbs, "utf8");
+        if (existingRaw.includes(`sha256: ${JSON.stringify(page.sha256)}`)) {
+          return candidateRel;
+        }
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error("Could not allocate immutable snapshot path in sources/competitors/.");
+}
+
+async function saveImmutableManualCompetitorNote(
+  rootDir: string,
+  brandSlug: string,
+  rawManualText: string
+): Promise<{ relativePath: string; sha256: string; text: string }> {
+  const { sanitized } = sanitizeSource(rawManualText);
+  const cleanText = sanitized.trim();
+  const sha256 = crypto.createHash("sha256").update(cleanText, "utf8").digest("hex");
+  const nowIso = new Date().toISOString();
+  const dateStr = nowIso.slice(0, 10);
+  const dirRel = "sources/competitors/manual";
+  await fs.mkdir(resolveBrandPath(rootDir, brandSlug, dirRel), { recursive: true });
+
+  const doc = [
+    "---",
+    `source: "owner"`,
+    `createdAt: ${JSON.stringify(nowIso)}`,
+    `sha256: ${JSON.stringify(sha256)}`,
+    "---",
+    "",
+    cleanText,
+    ""
+  ].join("\n");
+
+  for (let i = 0; i < 50; i++) {
+    const suffix = i === 0 ? sha256.slice(0, 8) : `${sha256.slice(0, 8)}-${i + 1}`;
+    const relPath = `${dirRel}/${dateStr}-${suffix}.md`;
+    const absPath = resolveBrandPath(rootDir, brandSlug, relPath);
+    try {
+      await fs.writeFile(absPath, doc, { encoding: "utf8", flag: "wx" });
+      return { relativePath: relPath, sha256, text: cleanText };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EEXIST") {
+        const existing = await fs.readFile(absPath, "utf8");
+        if (existing.includes(`sha256: ${JSON.stringify(sha256)}`)) {
+          return { relativePath: relPath, sha256, text: cleanText };
+        }
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error("Could not allocate immutable manual note path in sources/competitors/manual/.");
 }
 
 const RepurposedPackSchema = z.object({
@@ -396,6 +560,7 @@ export async function runSpecialistAgentOnce(
   workspace: AgentWorkspaceSnapshot;
   createdDraft?: DraftQueueItem;
   triagedItems?: TriagedInboxItem[];
+  competitorAudit?: CompetitorSpyRunReport;
   weeklyReport?: WeeklyValueReport;
   promptContext: {
     systemInstruction: string;
@@ -474,6 +639,7 @@ export async function runSpecialistAgentOnce(
     let outputMd = "";
     let createdDraft: DraftQueueItem | undefined;
     let triagedItems: TriagedInboxItem[] | undefined;
+    let competitorAudit: CompetitorSpyRunReport | undefined;
     let weeklyReport: WeeklyValueReport | undefined;
 
     // ------------------------------------------------------------------------
@@ -764,20 +930,43 @@ export async function runSpecialistAgentOnce(
     }
 
     // ------------------------------------------------------------------------
-    // AGENT 02: COMPETITOR & LEAD WATCH (7:00 AM + STEP-0 DEDUPE TRACKER.CSV)
+    // AGENT 02: COMPETITOR & LEAD WATCH (PUBLIC PAGE READER + VERBATIM QUOTES)
     // ------------------------------------------------------------------------
     else if (agentId === "agent_02_competitor_spy") {
-      const explicitTargets =
-        input.targetSites && input.targetSites.length > 0
-          ? input.targetSites.map((s) => s.trim()).filter(Boolean)
-          : input.promptOrUrl?.trim()
-            ? input.promptOrUrl
-                .split(/[\n,;]+/)
-                .map((s) => s.trim())
-                .filter(Boolean)
-            : [];
+      const urlTargets: string[] = [];
+      let manualPasteText = input.manualCompetitorRawText?.trim() ?? "";
 
-      if (!isDemo && explicitTargets.length === 0) {
+      if (input.targetSites && input.targetSites.length > 0) {
+        for (const rawSite of input.targetSites) {
+          const t = rawSite.trim();
+          if (t) urlTargets.push(t);
+        }
+      } else if (input.promptOrUrl?.trim()) {
+        const rawInput = input.promptOrUrl.trim();
+        const looksLikeUrlList = rawInput
+          .split(/[\n,;]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const allLookLikeUrlsOrHosts =
+          looksLikeUrlList.length > 0 &&
+          looksLikeUrlList.every(
+            (token) =>
+              /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(token) ||
+              (!/\s/.test(token) && /^[a-z0-9.-]+\.[a-z]{2,}(\/.*)?$/i.test(token))
+          );
+
+        if (allLookLikeUrlsOrHosts) {
+          for (const token of looksLikeUrlList) {
+            urlTargets.push(
+              /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(token) ? token : `https://${token}`
+            );
+          }
+        } else {
+          manualPasteText = manualPasteText ? `${manualPasteText}\n\n${rawInput}` : rawInput;
+        }
+      }
+
+      if (!isDemo && urlTargets.length === 0 && !manualPasteText) {
         runStatus = "NO_INPUT";
         stepsCompleted.push("Chế độ REAL không có URL đối thủ / nội dung dán tay → dừng an toàn NO_INPUT");
         outputMd = [
@@ -789,7 +978,7 @@ export async function runSpecialistAgentOnce(
         ].join("\n");
         summary = "NO_INPUT: Chưa cung cấp URL hoặc dữ liệu đối thủ thật ở chế độ REAL.";
       } else if (isDemo) {
-        const fixtures = buildDemoCompetitorFixtures(brandContext, explicitTargets);
+        const fixtures = buildDemoCompetitorFixtures(brandContext, urlTargets);
         const newFindings: string[] = [];
         let skippedCount = 0;
 
@@ -815,10 +1004,238 @@ export async function runSpecialistAgentOnce(
         ].join("\n");
         summary = `Mô phỏng DEMO ${newFindings.length} mục tiêu, chặn trùng ${skippedCount} mục tiêu.`;
       } else {
-        // Real mode placeholder until Part B wires readPublicPage + quote verification
-        runStatus = "NO_INPUT";
-        outputMd = "# Đang nâng cấp bộ đọc trang công khai (Phần B)";
-        summary = "NO_INPUT";
+        // REAL MODE: Read real public pages via SSRF-safe reader + verify verbatim quotes via 9Router
+        const ssotEntries = (await fs.readdir(paths.ssotDir).catch(() => [] as string[]))
+          .filter((f) => f.endsWith(".md"))
+          .sort();
+        const ssotMarkdownBundle = (
+          await Promise.all(
+            ssotEntries.map(async (f) => {
+              const content = await fs.readFile(path.join(paths.ssotDir, f), "utf8");
+              return `### ${f}\n${content.trim()}`;
+            })
+          )
+        ).join("\n\n");
+
+        const router = new NineRouterClient({
+          baseUrl: globalCfg.nineRouter.baseUrl,
+          apiKey: globalCfg.nineRouter.apiKey || "9router-local",
+          model: globalCfg.nineRouter.model,
+          maxRetries: 1
+        });
+
+        systemInstructionUsed = [
+          "Bạn là Chuyên viên Nghiên cứu Đối thủ công khai (1 Agent = 1 Việc). Chỉ đưa ra nhận định có bằng chứng nguyên văn từ văn bản trang đích. Mỗi nhận định BẮT BUỘC kèm trường `quote` trích NGUYÊN VĂN từng chữ từ văn bản trang.",
+          staticPlaybookWithoutLessons,
+          voiceProfileMd
+        ].join("\n\n");
+
+        const savedSourceFiles: string[] = [];
+        const verifiedFindings: VerifiedCompetitorFinding[] = [];
+        const pageErrors: CompetitorPageErrorEntry[] = [];
+        let rejectedUnverified = 0;
+        let skippedUnchangedCount = 0;
+        let fetchedNotAnalyzedCount = 0;
+
+        interface AnalyzableDoc {
+          targetLabel: string;
+          dedupeKey: string;
+          sourceRelPath: string;
+          factSourceValue: string;
+          evidenceKind: "VERIFIED" | "OWNER_STATED";
+          pageText: string;
+        }
+        const docsToAnalyze: AnalyzableDoc[] = [];
+
+        // 1. Optional manual paste from owner (`sources/competitors/manual/` with `source: "owner"`)
+        if (manualPasteText) {
+          const savedManual = await saveImmutableManualCompetitorNote(
+            rootDir,
+            brandSlug,
+            manualPasteText
+          );
+          savedSourceFiles.push(savedManual.relativePath);
+          const manualKey = `manual#${savedManual.sha256}`;
+          if (await hasAgentProcessedKey(paths.brandRoot, agentId, manualKey)) {
+            skippedUnchangedCount++;
+          } else {
+            docsToAnalyze.push({
+              targetLabel: `Nội dung dán tay (${path.basename(savedManual.relativePath)})`,
+              dedupeKey: manualKey,
+              sourceRelPath: savedManual.relativePath,
+              factSourceValue: "owner",
+              evidenceKind: "OWNER_STATED",
+              pageText: savedManual.text
+            });
+          }
+        }
+
+        // 2. Public HTTP/HTTPS pages (max 5 per batch)
+        for (const rawTarget of urlTargets.slice(0, 5)) {
+          const readRes = await readPublicPage(rawTarget, input.pageReaderOptions);
+          if (!readRes.ok) {
+            // B.5: Never save to sources/ and NEVER record in tracker.csv so next run can retry
+            pageErrors.push({
+              target: rawTarget,
+              status: readRes.status,
+              reason: readRes.reason
+            });
+            continue;
+          }
+
+          // B.6: Deduplicate by `url + sha256` BEFORE re-analyzing unchanged pages
+          const dedupeKey = `${readRes.finalUrl}#${readRes.sha256}`;
+          const requestedDedupeKey = `${rawTarget}#${readRes.sha256}`;
+          if (
+            (await hasAgentProcessedKey(paths.brandRoot, agentId, dedupeKey)) ||
+            (await hasAgentProcessedKey(paths.brandRoot, agentId, requestedDedupeKey))
+          ) {
+            skippedUnchangedCount++;
+            continue;
+          }
+
+          const savedRel = await saveImmutableCompetitorPageSnapshot(rootDir, brandSlug, readRes);
+          savedSourceFiles.push(savedRel);
+          docsToAnalyze.push({
+            targetLabel: readRes.finalUrl,
+            dedupeKey,
+            sourceRelPath: savedRel,
+            factSourceValue: savedRel,
+            evidenceKind: "VERIFIED",
+            pageText: readRes.text
+          });
+        }
+
+        // 3. Analyze each new/changed document via 9Router + enforce verbatim quote verification
+        for (const doc of docsToAnalyze) {
+          userPromptUsed = JSON.stringify({
+            sharedBrandMemory: recalledMemory.memoryMarkdown,
+            agentScopedLessons: recalledMemory.lessons,
+            brandName: brandContext.brandName,
+            brandUsp: brandContext.uspStatement,
+            brandProducts: brandContext.products,
+            brandSsotMarkdown: ssotMarkdownBundle,
+            targetUrlOrSource: doc.targetLabel,
+            pageText: doc.pageText
+          });
+
+          try {
+            const llmRes = await router.completeStructured({
+              systemInstruction: systemInstructionUsed,
+              userPrompt: userPromptUsed,
+              outputSchema: CompetitorPageAnalysisSchema
+            });
+
+            const docVerified: VerifiedCompetitorFinding[] = [];
+            for (const item of llmRes.findings) {
+              if (isQuoteVerbatimInPage(doc.pageText, item.quote)) {
+                const verified: VerifiedCompetitorFinding = {
+                  target: doc.targetLabel,
+                  sourcePath: doc.sourceRelPath,
+                  insight: item.insight.trim(),
+                  quote: item.quote.trim(),
+                  counterDraft: item.counterDraft.trim()
+                };
+                docVerified.push(verified);
+                verifiedFindings.push(verified);
+              } else {
+                rejectedUnverified++;
+              }
+            }
+
+            // Record `url + sha256` in tracker.csv now that analysis succeeded
+            await recordAgentProcessedRow(paths.brandRoot, agentId, {
+              key: doc.dedupeKey,
+              category: "COMPETITOR_PAGE",
+              findingSummary:
+                docVerified.length > 0
+                  ? `${docVerified.length} nhận định có trích dẫn nguyên văn (${doc.sourceRelPath})`
+                  : `Đã quét (${rejectedUnverified} nhận định bị loại do không khớp trích dẫn nguyên văn)`,
+              draftStatus: docVerified.length > 0 ? "DRAFT_SAVED" : "NO_VERIFIED_QUOTE"
+            });
+
+            for (const vf of docVerified) {
+              postRunProposals.push({
+                kind: "fact",
+                type: "business",
+                title: `Đối thủ (${doc.targetLabel.slice(0, 48)}): ${vf.insight.slice(0, 40)}`,
+                description: vf.insight.slice(0, 100),
+                body: `Nhận định: ${vf.insight}\nTrích nguyên văn: "${vf.quote}"\nGóc phản biện nháp: ${vf.counterDraft}`,
+                source: doc.factSourceValue,
+                evidence: doc.evidenceKind,
+                agentId
+              });
+            }
+          } catch {
+            // B.4: 9Router off or error -> ONLY save page to sources/, status FETCHED_NOT_ANALYZED, 0 findings!
+            fetchedNotAnalyzedCount++;
+          }
+        }
+
+        if (fetchedNotAnalyzedCount > 0 && verifiedFindings.length === 0) {
+          runStatus = "FETCHED_NOT_ANALYZED";
+        }
+
+        competitorAudit = {
+          savedSourceFiles,
+          verifiedFindings,
+          rejectedUnverified,
+          skippedUnchangedCount,
+          fetchedNotAnalyzedCount,
+          pageErrors
+        };
+
+        stepsCompleted.push(
+          `Đọc trang công khai: lưu ${savedSourceFiles.length} bản gốc, bỏ qua không đổi ${skippedUnchangedCount}, lỗi đọc ${pageErrors.length}`
+        );
+        if (fetchedNotAnalyzedCount > 0) {
+          stepsCompleted.push(
+            `9Router tắt/lỗi trên ${fetchedNotAnalyzedCount} nguồn → lưu nguyên văn vào sources/, trạng thái FETCHED_NOT_ANALYZED (0 nhận định bịa)`
+          );
+        } else if (docsToAnalyze.length > 0) {
+          stepsCompleted.push(
+            `Kiểm chứng trích dẫn nguyên văn (quote): giữ ${verifiedFindings.length} nhận định, loại ${rejectedUnverified} nhận định thiếu trích dẫn khớp`
+          );
+        }
+
+        outputMd = [
+          `# Báo Cáo Đọc Trang Công Khai & Phân Tích Đối Thủ (\`${runStatus}\`)`,
+          `- **Tài liệu gốc đã lưu vào \`sources/competitors/\`:** **${savedSourceFiles.length}** file`,
+          `- **Nhận định đạt kiểm chứng trích dẫn nguyên văn (\`quote\`):** **${verifiedFindings.length}**`,
+          `- **Nhận định bị loại do \`quote\` không khớp trang gốc (\`rejectedUnverified\`):** **${rejectedUnverified}**`,
+          `- **Trang không đổi nội dung (\`url + sha256\`) đã bỏ qua:** **${skippedUnchangedCount}**`,
+          ...(fetchedNotAnalyzedCount > 0
+            ? [
+                `- **Trạng thái 9Router:** \`FETCHED_NOT_ANALYZED\` (${fetchedNotAnalyzedCount} trang đã lưu nguyên văn vào \`sources/\`, sinh **0** nhận định vì 9Router đang tắt/lỗi).`
+              ]
+            : []),
+          "",
+          ...(savedSourceFiles.length > 0
+            ? ["## 1. File nguồn bất biến đã lưu", ...savedSourceFiles.map((f) => `- \`${f}\``), ""]
+            : []),
+          ...(verifiedFindings.length > 0
+            ? [
+                "## 2. Nhận định đã xác minh trích dẫn nguyên văn",
+                ...verifiedFindings.map(
+                  (vf) =>
+                    `### ${vf.target}\n- **Nhận định:** ${vf.insight}\n- **Trích nguyên văn (\`quote\`):** "${vf.quote}"\n- **Góc phản biện nháp:** ${vf.counterDraft}\n- **Nguồn lưu trữ:** \`${vf.sourcePath}\``
+                ),
+                ""
+              ]
+            : []),
+          ...(pageErrors.length > 0
+            ? [
+                "## 3. Trang từ chối / lỗi đọc (Không ghi `tracker.csv` để lần sau thử lại)",
+                ...pageErrors.map((pe) => `- **${pe.target}** (\`${pe.status}\`): ${pe.reason}`)
+              ]
+            : [])
+        ].join("\n");
+
+        if (runStatus === "FETCHED_NOT_ANALYZED") {
+          summary = `FETCHED_NOT_ANALYZED: Đã lưu ${savedSourceFiles.length} trang vào sources/, 0 nhận định (9Router tắt/lỗi).`;
+        } else {
+          summary = `Phân tích ${verifiedFindings.length} nhận định thật (loại ${rejectedUnverified} không khớp quote), bỏ qua ${skippedUnchangedCount} trang không đổi, lỗi ${pageErrors.length} trang.`;
+        }
       }
     }
 
@@ -991,6 +1408,7 @@ export async function runSpecialistAgentOnce(
       workspace,
       createdDraft,
       triagedItems,
+      competitorAudit,
       weeklyReport,
       promptContext: {
         systemInstruction: systemInstructionUsed,
