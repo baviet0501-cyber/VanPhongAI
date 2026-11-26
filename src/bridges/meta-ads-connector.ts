@@ -188,14 +188,18 @@ export async function fetchMetaAdsInsightsReadOnly(cfg: {
   adAccountId: string;
   accessToken: string;
   datePreset?: string;
+  apiVersion?: string;
 }): Promise<unknown> {
   const cleanAccount = cfg.adAccountId.startsWith("act_")
     ? cfg.adAccountId
     : `act_${cfg.adAccountId}`;
   const preset = cfg.datePreset ?? "last_14d";
+  const apiVersion = (cfg.apiVersion ?? process.env.META_MARKETING_API_VERSION ?? "v25.0").trim();
   const fields =
     "ad_id,ad_name,spend,impressions,outbound_clicks,video_p25_watched_actions,actions,frequency";
-  const url = `https://graph.facebook.com/v21.0/${encodeURIComponent(
+  const url = `https://graph.facebook.com/${encodeURIComponent(
+    apiVersion
+  )}/${encodeURIComponent(
     cleanAccount
   )}/insights?level=ad&date_preset=${encodeURIComponent(preset)}&fields=${encodeURIComponent(
     fields
@@ -206,7 +210,8 @@ export async function fetchMetaAdsInsightsReadOnly(cfg: {
     headers: { Authorization: `Bearer ${cfg.accessToken}` }
   });
   if (!res.ok) {
-    throw new Error(`Meta Graph API Read-Only query failed (${res.status}): ${await res.text()}`);
+    const rawErr = (await res.text()).split(cfg.accessToken).join("[REDACTED_META_TOKEN]");
+    throw new Error(`Meta Marketing API Read-Only query failed (${res.status}): ${rawErr}`);
   }
   return res.json();
 }

@@ -25,6 +25,7 @@ import {
 import { exportWorkflowBatch } from "../bridges/workflow-bridge.js";
 import { All1BrowserClient } from "../bridges/all1-browser-client.js";
 import { diagnoseBrandMetaAdsFromCsv } from "../bridges/meta-ads-connector.js";
+import { checkAndEnforceMetaAdsStatus } from "../bridges/meta-ads-writer.js";
 import { formatCompactPriorsForPrompt } from "../brain/evolution.js";
 import { loadVoiceProfilePromptBlock } from "../brain/voice-profile.js";
 import {
@@ -330,6 +331,23 @@ export async function runAutopilotCycleOnce(
     }
   } catch {
     // No Meta Ads CSV dropped yet in campaigns/imports/
+  }
+
+  // 8B. If live Meta Ads credentials are configured on this brand, enforce totalCapVnd / endDate / COST_KILL automatically
+  if (brandCfg.metaAdsReadOnly.adAccountId && brandCfg.metaAdsReadOnly.accessToken) {
+    try {
+      const liveAdsRes = await checkAndEnforceMetaAdsStatus(
+        rootDir,
+        activeBrand,
+        { tcplOverride: opts?.tcplOverrideVnd },
+        { telegramApiBaseUrl: opts?.telegramApiBaseUrl }
+      );
+      if (liveAdsRes.capOrExpiryTriggered) {
+        adsEscalationsTriggered++;
+      }
+    } catch {
+      // Fault-isolated if Meta API is unreachable during offline/CSV-only runs
+    }
   }
 
   // 9. Commit pending Owner commands as processed ONLY AFTER cycle completed without throwing (P1-6)

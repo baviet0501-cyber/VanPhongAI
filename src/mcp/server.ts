@@ -56,6 +56,11 @@ import {
   handlePostSubmitDraft,
   isDryRunEnabled
 } from "./claude-brain-tools.js";
+import {
+  checkAndEnforceMetaAdsStatus,
+  launchMetaAdsForPublishedPost,
+  pauseSystemMetaAds
+} from "../bridges/meta-ads-writer.js";
 
 export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
   const server = new Server(
@@ -679,7 +684,8 @@ export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
           ]
         };
       }
-      throw new Error("ADS_WRITER_NOT_CONFIGURED: Tài khoản Meta Ads chưa sẵn sàng hoặc chờ cấu hình.");
+      const launched = await launchMetaAdsForPublishedPost(rootDir, active, parsed);
+      return { content: [{ type: "text", text: JSON.stringify(launched, null, 2) }] };
     }
 
     if (name === "ads_status") {
@@ -704,7 +710,8 @@ export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
           ]
         };
       }
-      throw new Error("ADS_WRITER_NOT_CONFIGURED: Chưa cấu hình tài khoản Meta Ads.");
+      const statusRes = await checkAndEnforceMetaAdsStatus(rootDir, active, parsed);
+      return { content: [{ type: "text", text: JSON.stringify(statusRes, null, 2) }] };
     }
 
     if (name === "ads_pause") {
@@ -729,7 +736,8 @@ export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
           ]
         };
       }
-      throw new Error("ADS_WRITER_NOT_CONFIGURED: Chưa cấu hình tài khoản Meta Ads.");
+      const paused = await pauseSystemMetaAds(rootDir, active, parsed);
+      return { content: [{ type: "text", text: JSON.stringify(paused, null, 2) }] };
     }
 
     throw new Error(`Unknown MCP tool: ${name}`);

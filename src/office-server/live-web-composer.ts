@@ -546,7 +546,10 @@ export async function pullAndDiagnoseMetaAdsReadOnly(
   escalationsTriggered: number;
 }> {
   const paths = getBrandPaths(rootDir, brandSlug);
-  const brandCfg = await readBrandConnections(rootDir, brandSlug);
+  const [globalCfg, brandCfg] = await Promise.all([
+    readGlobalConnections(rootDir),
+    readBrandConnections(rootDir, brandSlug)
+  ]);
   if (!brandCfg.metaAdsReadOnly.adAccountId || !brandCfg.metaAdsReadOnly.accessToken) {
     throw new Error(
       `Thương hiệu "${brandSlug}" chưa điền Mã tài khoản Meta Ads (act_...) và Read-Only Token trong mục 🔌 Kết Nối.`
@@ -563,7 +566,8 @@ export async function pullAndDiagnoseMetaAdsReadOnly(
   const rawInsights = (await fetchMetaAdsInsightsReadOnly({
     adAccountId: brandCfg.metaAdsReadOnly.adAccountId,
     accessToken: brandCfg.metaAdsReadOnly.accessToken,
-    datePreset: opts?.datePreset ?? "last_14d"
+    datePreset: opts?.datePreset ?? "last_14d",
+    apiVersion: globalCfg.metaMarketingApiVersion
   })) as { data?: Array<Record<string, unknown>> };
 
   const dataRows = Array.isArray(rawInsights.data) ? rawInsights.data : [];

@@ -12,7 +12,18 @@ import { compileBrandBrain } from "../src/onboarding/brand-compiler.js";
 import { recordPerformancePriors, ingestAll1ChatFeedback, recordOwnerTasteSample } from "../src/brain/evolution.js";
 import { recallMemory } from "../src/brain/memory/index.js";
 import { readOwnerInbox } from "../src/autopilot/owner-inbox.js";
-import { evaluateIndependentReviewerScore } from "../src/autopilot/draft-queue-and-trust.js";
+import { OptionalTelegramAdapter } from "../src/autopilot/telegram-adapter.js";
+import { readBrandAutonomy, updateAutonomyByOwner } from "../src/autopilot/brand-autonomy.js";
+import {
+  computeDraftContentHash,
+  evaluateIndependentReviewerScore,
+  saveDraftToQueue
+} from "../src/autopilot/draft-queue-and-trust.js";
+import {
+  readAdsLedger,
+  setDefaultMetaAdsWriterOptionsForTests,
+  verifyMetaGraphApiVersionLive
+} from "../src/bridges/meta-ads-writer.js";
 import { evaluateAutopilotPublishGate } from "../src/autopilot/autopilot-gate.js";
 import { runAutopilotCycleOnce } from "../src/autopilot/daemon-runner.js";
 import {
@@ -28,8 +39,6 @@ import {
 import { composeBrandDraftVia9Router } from "../src/office-server/live-web-composer.js";
 import { createVanPhongMcpServer } from "../src/mcp/server.js";
 import { setMcpPageReaderOptionsForTests } from "../src/mcp/claude-brain-tools.js";
-import { OptionalTelegramAdapter } from "../src/autopilot/telegram-adapter.js";
-import { readBrandAutonomy } from "../src/autopilot/brand-autonomy.js";
 
 const CLEAN_5_HOOKS = [
   {
@@ -104,6 +113,7 @@ describe("Claude Code 100% Brain — Floor 1 -> Text Post -> Meta Ads (Mandatory
     delete process.env.VP_DRY_RUN;
     setDefaultClaudeCliRunnerForTests(null);
     setMcpPageReaderOptionsForTests(undefined);
+    setDefaultMetaAdsWriterOptionsForTests(undefined);
     await fs.rm(tmpRoot, { recursive: true, force: true });
   });
 
@@ -1005,4 +1015,525 @@ describe("Claude Code 100% Brain — Floor 1 -> Text Post -> Meta Ads (Mandatory
       await new Promise<void>((resolve) => mockTgServer.close(() => resolve()));
     }
   });
+
+  // =========================================================================
+  // PHẦN 4 — META ADS WRITER, HARD CAPS, CURRENCY OFFSETS & SECRET REDACTION (TESTS 19..26)
+  // =========================================================================
+
+  it("19, 20, 21, 22, 26. [Phần 4] creates PAUSED ads when autoAds=false, blocks all 3 cap breaches with 0 Meta calls, sets spend_cap + end_time + special_ad_categories:[], blocks duplicate draftId launch, and reads metaGraphApiVersion from config", async () => {
+    const { paths } = await setupCompiledTestBrand(tmpRoot, "derma-meta-writer");
+    const fixedNow = new Date("2026-11-26T10:00:00.000Z");
+
+    const metaRequests: Array<{ method: string; url: string; body: Record<string, unknown> | null }> = [];
+    let accountCurrency = "VND";
+
+    setDefaultMetaAdsWriterOptionsForTests({
+      graphBaseUrl: "https://mock-graph.example",
+      nowDateFn: () => fixedNow,
+      fetchFn: (async (inputUrl: string | URL | Request, init?: RequestInit) => {
+        const urlStr = String(inputUrl);
+        const method = init?.method ?? "GET";
+        const bodyObj =
+          typeof init?.body === "string"
+            ? (JSON.parse(init.body) as Record<string, unknown>)
+            : null;
+        metaRequests.push({ method, url: urlStr, body: bodyObj });
+
+        if (method === "GET" && urlStr.includes("?fields=currency")) {
+          return new Response(JSON.stringify({ id: "act_555666", currency: accountCurrency }), {
+            status: 200
+          });
+        }
+        if (method === "GET" && urlStr.includes("/dermacalm?fields=id")) {
+          return new Response(JSON.stringify({ id: "1122334455" }), { status: 200 });
+        }
+        if (method === "POST" && urlStr.endsWith("/campaigns")) {
+          return new Response(JSON.stringify({ id: `camp-${metaRequests.length}` }), { status: 200 });
+        }
+        if (method === "POST" && urlStr.endsWith("/adsets")) {
+          return new Response(JSON.stringify({ id: `adset-${metaRequests.length}` }), { status: 200 });
+        }
+        if (method === "POST" && urlStr.endsWith("/adcreatives")) {
+          return new Response(JSON.stringify({ id: `creative-${metaRequests.length}` }), {
+            status: 200
+          });
+        }
+        if (method === "POST" && urlStr.endsWith("/ads")) {
+          return new Response(JSON.stringify({ id: `ad-${metaRequests.length}` }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ success: true }), { status: 200 });
+      }) as unknown as typeof fetch
+    });
+
+    // Configure custom metaGraphApiVersion ("v26.0") + metaMarketingApiVersion ("v25.0") to verify Test 26!
+    await saveTwoTierConnections(tmpRoot, "derma-meta-writer", {
+      global: {
+        llmProvider: "CLAUDE_CODE",
+        metaMarketingApiVersion: "v25.0",
+        metaGraphApiVersion: "v26.0"
+      },
+      brand: {
+        targetPageUrl: "https://www.facebook.com/dermacalm",
+        metaAdsReadOnly: {
+          adAccountId: "555666",
+          accessToken: "EAAB_SECRET_WRITER_TOKEN_112233"
+        }
+      }
+    });
+
+    const seedPublishedDraft = async (draftId: string, postIdNum: string) => {
+      const cap = `Bài đăng thật ${draftId} giới thiệu Serum Phục Hồi B5 30ml giá 420.000 đồng.`;
+      const faq = "Đổi trả minh bạch trong 7 ngày.";
+      const hash = computeDraftContentHash(cap, faq);
+      await saveDraftToQueue(paths.brandRoot, {
+        draftId,
+        brandSlug: "derma-meta-writer",
+        agentId: "agent_03_content_matrix",
+        dataMode: "REAL",
+        directive: "Seed published post",
+        createdAt: fixedNow.toISOString(),
+        updatedAt: fixedNow.toISOString(),
+        publishMethod: "ALL1_BROWSER_NATIVE_UI_ONLY",
+        status: "PUBLISHED_ON_BROWSER",
+        cellId: "MA-H1-A",
+        originalCaption: cap,
+        postCaption: cap,
+        firstCommentFaq: faq,
+        factCheckFlags: [],
+        contentHash: hash,
+        approvedContentHash: hash,
+        crossReviewScore: 9.2,
+        reviewerCritique: "OK",
+        gatePassed: true,
+        gateFailureReasons: [],
+        workflowBatchId: null,
+        hookVariants: [],
+        postUrl: `https://www.facebook.com/dermacalm/posts/${postIdNum}`,
+        rejectionReason: null,
+        boundBrowserProfileName: "DermaCalm Chrome",
+        boundTargetPageUrl: "https://www.facebook.com/dermacalm"
+      });
+    };
+
+    await seedPublishedDraft("draft-pub-paused", "70001");
+    await seedPublishedDraft("draft-pub-active", "70002");
+    await seedPublishedDraft("draft-pub-cap-test", "70003");
+
+    const mcpServer = createVanPhongMcpServer(tmpRoot);
+    const client = new Client({ name: "mcp-ads-writer", version: "1.0.0" });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([mcpServer.connect(st), client.connect(ct)]);
+
+    try {
+      // Test 19 & Test 26: `autoAds` is OFF -> creates campaign + adset + ad with `status: "PAUSED"`,
+      // uses `metaGraphApiVersion` ("v26.0") for page lookup and `metaMarketingApiVersion` ("v25.0") for Ads!
+      const pausedLaunch = await client.callTool({
+        name: "ads_launch_for_post",
+        arguments: {
+          draftId: "draft-pub-paused",
+          dailyBudgetVnd: 150_000,
+          durationDays: 3
+        }
+      });
+      const pausedJson = JSON.parse(
+        ((pausedLaunch.content as Array<{ text: string }>)[0]?.text ?? "{}")
+      ) as { status: string; objectStoryId: string; graphApiVersion: string; marketingApiVersion: string };
+      expect(pausedJson.status).toBe("PAUSED");
+      expect(pausedJson.objectStoryId).toBe("1122334455_70001");
+      expect(pausedJson.graphApiVersion).toBe("v26.0");
+      expect(pausedJson.marketingApiVersion).toBe("v25.0");
+
+      expect(metaRequests.some((r) => r.url.includes("/v26.0/dermacalm?fields=id"))).toBe(true);
+      const firstCampPost = metaRequests.find((r) => r.url.endsWith("/v25.0/act_555666/campaigns"));
+      expect(firstCampPost?.body?.status).toBe("PAUSED");
+
+      // Test 22: Launching a 2nd time for the same `draft-pub-paused` -> REJECTED with 0 extra Meta requests!
+      const callsBeforeDup = metaRequests.length;
+      let dupErr = "";
+      try {
+        const dupRes = await client.callTool({
+          name: "ads_launch_for_post",
+          arguments: { draftId: "draft-pub-paused", dailyBudgetVnd: 150_000, durationDays: 3 }
+        });
+        if (dupRes.isError) dupErr = (dupRes.content as Array<{ text?: string }>)[0]?.text ?? "";
+      } catch (err) {
+        dupErr = err instanceof Error ? err.message : String(err);
+      }
+      expect(dupErr).toContain("DUPLICATE_ADS_LAUNCH_FOR_DRAFT");
+      expect(metaRequests.length).toBe(callsBeforeDup);
+
+      // Now enable `autoAds` with dailyCap=300_000, totalCap=1_000_000, maxActiveCampaigns=1, endDate="2026-12-02"
+      await updateAutonomyByOwner(paths.brandRoot, "OWNER_UI", {
+        autoPublish: { enabled: true, maxPostsPerDay: 3 },
+        autoAds: {
+          enabled: true,
+          dailyCapVnd: 300_000,
+          totalCapVnd: 1_000_000,
+          startDate: "2026-11-26",
+          endDate: "2026-12-02",
+          maxActiveCampaigns: 1
+        }
+      });
+
+      // Test 20A: Exceeding `dailyCapVnd` (350_000 > 300_000) -> rejected with ZERO Meta requests!
+      metaRequests.length = 0;
+      let dailyCapErr = "";
+      try {
+        const res = await client.callTool({
+          name: "ads_launch_for_post",
+          arguments: { draftId: "draft-pub-cap-test", dailyBudgetVnd: 350_000, durationDays: 2 }
+        });
+        if (res.isError) dailyCapErr = (res.content as Array<{ text?: string }>)[0]?.text ?? "";
+      } catch (err) {
+        dailyCapErr = err instanceof Error ? err.message : String(err);
+      }
+      expect(dailyCapErr).toContain("ADS_DAILY_CAP_EXCEEDED");
+      expect(metaRequests).toHaveLength(0);
+
+      // Test 20B: Exceeding projected `totalCapVnd` (250_000 * 5 = 1_250_000 > 1_000_000) -> rejected with ZERO Meta requests!
+      let totalCapErr = "";
+      try {
+        const res = await client.callTool({
+          name: "ads_launch_for_post",
+          arguments: { draftId: "draft-pub-cap-test", dailyBudgetVnd: 250_000, durationDays: 5 }
+        });
+        if (res.isError) totalCapErr = (res.content as Array<{ text?: string }>)[0]?.text ?? "";
+      } catch (err) {
+        totalCapErr = err instanceof Error ? err.message : String(err);
+      }
+      expect(totalCapErr).toContain("ADS_TOTAL_CAP_EXCEEDED");
+      expect(metaRequests).toHaveLength(0);
+
+      // Test 21: Valid ACTIVE launch (dailyBudget=200_000, durationDays=3 <= totalCap=1_000_000)
+      // Verify `spend_cap` = remaining total cap (1_000_000 for VND), `special_ad_categories: []`, `end_time` = `2026-12-02T23:59:59+07:00`!
+      accountCurrency = "VND";
+      const activeLaunch = await client.callTool({
+        name: "ads_launch_for_post",
+        arguments: { draftId: "draft-pub-active", dailyBudgetVnd: 200_000, durationDays: 3 }
+      });
+      const activeJson = JSON.parse(
+        ((activeLaunch.content as Array<{ text: string }>)[0]?.text ?? "{}")
+      ) as { status: string; spendCapSubunits: number; endTime: string };
+      expect(activeJson.status).toBe("ACTIVE");
+      expect(activeJson.spendCapSubunits).toBe(1_000_000);
+      expect(activeJson.endTime).toBe("2026-12-02T23:59:59+07:00");
+
+      const activeCampReq = metaRequests.find((r) => r.url.endsWith("/campaigns"));
+      const activeAdSetReq = metaRequests.find((r) => r.url.endsWith("/adsets"));
+      expect(activeCampReq?.body).toMatchObject({
+        special_ad_categories: [],
+        spend_cap: 1_000_000,
+        status: "ACTIVE"
+      });
+      expect(activeAdSetReq?.body).toMatchObject({
+        daily_budget: 200_000,
+        end_time: "2026-12-02T23:59:59+07:00",
+        status: "ACTIVE"
+      });
+
+      // Test 20C: Now 1 ACTIVE campaign exists (`maxActiveCampaigns = 1`) -> launching another ACTIVE campaign is rejected with ZERO Meta requests!
+      metaRequests.length = 0;
+      let maxCampErr = "";
+      try {
+        const res = await client.callTool({
+          name: "ads_launch_for_post",
+          arguments: { draftId: "draft-pub-cap-test", dailyBudgetVnd: 50_000, durationDays: 2 }
+        });
+        if (res.isError) maxCampErr = (res.content as Array<{ text?: string }>)[0]?.text ?? "";
+      } catch (err) {
+        maxCampErr = err instanceof Error ? err.message : String(err);
+      }
+      expect(maxCampErr).toContain("ADS_MAX_ACTIVE_CAMPAIGNS_EXCEEDED");
+      expect(metaRequests).toHaveLength(0);
+    } finally {
+      await client.close();
+      await mcpServer.close();
+    }
+  });
+
+  it("23, 24, 25. [Phần 4] auto-pauses ads hitting COST_KILL, pauses all ads when actual spend >= totalCapVnd, and NEVER leaks Meta accessToken in MCP outputs, errors, or workspace files", async () => {
+    const { paths } = await setupCompiledTestBrand(tmpRoot, "derma-ads-guard-secret");
+    const secretToken = "EAAB_ULTRA_SECRET_NEVER_LEAK_9988776655";
+
+    await saveTwoTierConnections(tmpRoot, "derma-ads-guard-secret", {
+      global: {
+        llmProvider: "CLAUDE_CODE",
+        metaMarketingApiVersion: "v25.0"
+      },
+      brand: {
+        pageId: "123456789",
+        targetPageUrl: "https://www.facebook.com/dermacalm",
+        metaAdsReadOnly: {
+          adAccountId: "act_777888",
+          accessToken: secretToken
+        }
+      }
+    });
+
+    await updateAutonomyByOwner(paths.brandRoot, "OWNER_UI", {
+      autoPublish: { enabled: false, maxPostsPerDay: 2 },
+      autoAds: {
+        enabled: true,
+        dailyCapVnd: 500_000,
+        totalCapVnd: 1_000_000,
+        startDate: "2026-11-20",
+        endDate: "2026-12-10",
+        maxActiveCampaigns: 3
+      }
+    });
+
+    // Seed 2 ACTIVE system campaigns in ads-ledger.json
+    await fs.writeFile(
+      path.join(paths.campaignsDir, "ads-ledger.json"),
+      JSON.stringify(
+        {
+          brandSlug: "derma-ads-guard-secret",
+          updatedAt: "2026-11-20T00:00:00.000Z",
+          entries: [
+            {
+              draftId: "d-kill-1",
+              cellId: "MA-H2-C",
+              postUrl: "https://www.facebook.com/dermacalm/posts/801",
+              objectStoryId: "123456789_801",
+              campaignId: "camp-kill-1",
+              adSetId: "adset-kill-1",
+              adCreativeId: "cr-kill-1",
+              adId: "ad-kill-1",
+              currency: "VND",
+              dailyBudgetVnd: 200_000,
+              durationDays: 10,
+              spendCapSubunits: 1_000_000,
+              endTimeIso: "2026-12-10T23:59:59+07:00",
+              status: "ACTIVE",
+              adSetStatus: "ACTIVE",
+              adStatus: "ACTIVE",
+              actualSpendVnd: 0,
+              createdAt: "2026-11-16T00:00:00.000Z"
+            },
+            {
+              draftId: "d-win-2",
+              cellId: "MA-H1-A",
+              postUrl: "https://www.facebook.com/dermacalm/posts/802",
+              objectStoryId: "123456789_802",
+              campaignId: "camp-win-2",
+              adSetId: "adset-win-2",
+              adCreativeId: "cr-win-2",
+              adId: "ad-win-2",
+              currency: "VND",
+              dailyBudgetVnd: 200_000,
+              durationDays: 10,
+              spendCapSubunits: 1_000_000,
+              endTimeIso: "2026-12-10T23:59:59+07:00",
+              status: "ACTIVE",
+              adSetStatus: "ACTIVE",
+              adStatus: "ACTIVE",
+              actualSpendVnd: 0,
+              createdAt: "2026-11-16T00:00:00.000Z"
+            }
+          ]
+        },
+        null,
+        2
+      ) + "\n",
+      "utf8"
+    );
+
+    const pausedObjectsOnMeta: string[] = [];
+    let insightsScenario: "cost_kill_only" | "over_total_cap" | "echo_token_error" = "cost_kill_only";
+
+    setDefaultMetaAdsWriterOptionsForTests({
+      graphBaseUrl: "https://mock-graph.example",
+      nowDateFn: () => new Date("2026-11-26T12:00:00.000Z"),
+      fetchFn: (async (inputUrl: string | URL | Request, init?: RequestInit) => {
+        const urlStr = String(inputUrl);
+        const method = init?.method ?? "GET";
+
+        if (method === "GET" && urlStr.includes("/insights")) {
+          if (insightsScenario === "echo_token_error") {
+            return new Response(
+              JSON.stringify({
+                error: { message: `Invalid OAuth access token: ${secretToken}` }
+              }),
+              { status: 400 }
+            );
+          }
+          if (insightsScenario === "cost_kill_only") {
+            // Ad 1: good CTR (400/20000 = 2%), high CPL (450k / 2 = 225k > 1.5x TCPL=100k) -> COST_KILL_NEW_CREATIVE!
+            // Total spend = 450k + 200k = 650k < 1_000_000 totalCap
+            return new Response(
+              JSON.stringify({
+                data: [
+                  {
+                    ad_id: "ad-kill-1",
+                    ad_name: "[MA-H2-C] Hook Chi Phí Cao",
+                    campaign_id: "camp-kill-1",
+                    spend: "450000",
+                    impressions: "20000",
+                    outbound_clicks: "400",
+                    video_p25_watched_actions: [{ value: "6500" }],
+                    actions: [{ action_type: "lead", value: "2" }],
+                    frequency: "1.4"
+                  },
+                  {
+                    ad_id: "ad-win-2",
+                    ad_name: "[MA-H1-A] Hook Hiệu Quả",
+                    campaign_id: "camp-win-2",
+                    spend: "200000",
+                    impressions: "15000",
+                    outbound_clicks: "350",
+                    video_p25_watched_actions: [{ value: "5200" }],
+                    actions: [{ action_type: "lead", value: "5" }],
+                    frequency: "1.2"
+                  }
+                ]
+              }),
+              { status: 200 }
+            );
+          }
+          // `over_total_cap`: total spend = 550k + 500k = 1,050,000 >= totalCapVnd (1,000,000) -> pause ALL!
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  ad_id: "ad-kill-1",
+                  ad_name: "[MA-H2-C] Hook A",
+                  campaign_id: "camp-kill-1",
+                  spend: "550000",
+                  impressions: "25000",
+                  outbound_clicks: "500",
+                  video_p25_watched_actions: [{ value: "7000" }],
+                  actions: [{ action_type: "lead", value: "8" }],
+                  frequency: "1.4"
+                },
+                {
+                  ad_id: "ad-win-2",
+                  ad_name: "[MA-H1-A] Hook B",
+                  campaign_id: "camp-win-2",
+                  spend: "500000",
+                  impressions: "25000",
+                  outbound_clicks: "520",
+                  video_p25_watched_actions: [{ value: "7200" }],
+                  actions: [{ action_type: "lead", value: "9" }],
+                  frequency: "1.3"
+                }
+              ]
+            }),
+            { status: 200 }
+          );
+        }
+
+        if (method === "POST") {
+          const idSeg = urlStr.split("/").pop() ?? "";
+          pausedObjectsOnMeta.push(idSeg);
+          return new Response(JSON.stringify({ success: true }), { status: 200 });
+        }
+
+        return new Response(JSON.stringify({}), { status: 200 });
+      }) as unknown as typeof fetch
+    });
+
+    const mcpServer = createVanPhongMcpServer(tmpRoot);
+    const client = new Client({ name: "mcp-ads-guard", version: "1.0.0" });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([mcpServer.connect(st), client.connect(ct)]);
+
+    try {
+      // Test 24: `ad-kill-1` hits COST_KILL_NEW_CREATIVE -> automatically paused on Meta while `camp-win-2` stays ACTIVE!
+      const status1Res = await client.callTool({
+        name: "ads_status",
+        arguments: { tcplOverride: 100_000 }
+      });
+      const status1Text = (status1Res.content as Array<{ text: string }>)[0]?.text ?? "{}";
+      const status1 = JSON.parse(status1Text) as {
+        dataOrigin: string;
+        capOrExpiryTriggered: boolean;
+        autoPausedIds: string[];
+      };
+      expect(status1.dataOrigin).toBe("REAL_API");
+      expect(status1.capOrExpiryTriggered).toBe(false);
+      expect(status1.autoPausedIds).toContain("ad-kill-1");
+      expect(pausedObjectsOnMeta).toContain("ad-kill-1");
+
+      const ledgerMid = await readAdsLedger(paths.brandRoot);
+      expect(ledgerMid.entries.find((e) => e.adId === "ad-kill-1")?.adStatus).toBe("PAUSED");
+      expect(ledgerMid.entries.find((e) => e.campaignId === "camp-win-2")?.status).toBe("ACTIVE");
+
+      // Test 23: Insights show total spend (1,050,000) >= totalCapVnd (1,000,000) -> pauses ALL system campaigns!
+      insightsScenario = "over_total_cap";
+      const status2Res = await client.callTool({
+        name: "ads_status",
+        arguments: { tcplOverride: 100_000 }
+      });
+      const status2Text = (status2Res.content as Array<{ text: string }>)[0]?.text ?? "{}";
+      const status2 = JSON.parse(status2Text) as {
+        capOrExpiryTriggered: boolean;
+        autoPausedIds: string[];
+      };
+      expect(status2.capOrExpiryTriggered).toBe(true);
+      expect(pausedObjectsOnMeta).toContain("camp-win-2");
+
+      const ledgerAfterCap = await readAdsLedger(paths.brandRoot);
+      expect(ledgerAfterCap.entries.every((e) => e.status === "PAUSED")).toBe(true);
+
+      // Test 25: Even when Meta API echoes the raw access token in an HTTP 400 error, it is REDACTED!
+      insightsScenario = "echo_token_error";
+      let errOutput = "";
+      try {
+        const errRes = await client.callTool({ name: "ads_status", arguments: {} });
+        errOutput = JSON.stringify(errRes);
+      } catch (err) {
+        errOutput = err instanceof Error ? err.message : String(err);
+      }
+      expect(errOutput).not.toContain(secretToken);
+
+      const setupStatusRes = await client.callTool({ name: "brand_setup_status", arguments: {} });
+      const setupStatusText = JSON.stringify(setupStatusRes);
+      expect(setupStatusText).not.toContain(secretToken);
+      expect(status1Text).not.toContain(secretToken);
+      expect(status2Text).not.toContain(secretToken);
+
+      // Walk every file inside `workspace/` EXCEPT `integrations.local.json` -> secretToken MUST NOT appear anywhere!
+      const walkFiles = async (dir: string): Promise<string[]> => {
+        const entries = await fs.readdir(dir, { withFileTypes: true });
+        const acc: string[] = [];
+        for (const e of entries) {
+          const full = path.join(dir, e.name);
+          if (e.isDirectory()) {
+            if (e.name === ".brain-git") continue;
+            acc.push(...(await walkFiles(full)));
+          } else {
+            acc.push(full);
+          }
+        }
+        return acc;
+      };
+
+      const allWorkspaceFiles = await walkFiles(path.join(tmpRoot, "workspace"));
+      for (const filePath of allWorkspaceFiles) {
+        if (path.basename(filePath) === "integrations.local.json") continue;
+        const content = await fs.readFile(filePath, "utf8");
+        expect(content).not.toContain(secretToken);
+      }
+    } finally {
+      await client.close();
+      await mcpServer.close();
+    }
+  });
+
+  it.runIf(process.env.META_LIVE_CHECK === "1")(
+    "Optional Live Meta API Version Check (META_LIVE_CHECK=1): calls GET /<version>/me?fields=id with real token",
+    async () => {
+      const liveToken = (process.env.META_LIVE_TOKEN ?? "").trim();
+      if (!liveToken) {
+        throw new Error("META_LIVE_CHECK=1 requires META_LIVE_TOKEN environment variable.");
+      }
+      const version = process.env.META_MARKETING_API_VERSION ?? "v25.0";
+      const res = await verifyMetaGraphApiVersionLive({
+        accessToken: liveToken,
+        apiVersion: version
+      });
+      expect(res.id).toBeTruthy();
+      expect(res.apiVersion).toBe(version);
+    }
+  );
 });
