@@ -1,9 +1,31 @@
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { enqueueOwnerEscalation } from "../autopilot/owner-inbox.js";
+import { OptionalTelegramAdapter } from "../autopilot/telegram-adapter.js";
+import { getActiveBrand, getBrandPaths } from "../brain/vault.js";
 import { resolveClaudeCliExecutable } from "../llm/claude-cli-provider.js";
+import { readGlobalConnections } from "../office-server/connections-manager.js";
+import {
+  computeSkillSha256,
+  parseSkillFrontmatter,
+  readSkillCatalog,
+  resolveSkillAbsolutePath,
+  type SkillCatalogEntry
+} from "./skill-catalog.js";
+
+const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT_FALLBACK = path.resolve(MODULE_DIR, "..", "..");
+
+export const MAX_SKILLS_PER_ROLE = 8;
+export const SKILL_ACTOR_KINDS = ["OWNER_UI", "OWNER_CLI"] as const;
+export type SkillActorKind = (typeof SKILL_ACTOR_KINDS)[number];
+export const SKILL_HISTORY_ACTIONS = ["ADD", "REMOVE", "CONFIRM"] as const;
+export type SkillHistoryAction = (typeof SKILL_HISTORY_ACTIONS)[number];
 
 export const SUBAGENT_ROLE_IDS = [
   "doi-thu",
@@ -159,12 +181,42 @@ export function validateFallbackModelsForPrimary(
   return { valid: true, models: parts };
 }
 
+export const SkillPinEntrySchema = z
+  .object({
+    sha256: z.string().regex(/^[a-f0-9]{64}$/),
+    attachedAt: z.string().min(1),
+    attachedBy: z.enum(SKILL_ACTOR_KINDS),
+    confirmedAt: z.string().min(1).optional(),
+    nguon: z.string().min(1).optional(),
+    sourcePath: z.string().min(1).optional()
+  })
+  .strict();
+
+export type SkillPinEntry = z.infer<typeof SkillPinEntrySchema>;
+
+export const SkillHistoryEntrySchema = z
+  .object({
+    at: z.string().min(1),
+    by: z.enum(SKILL_ACTOR_KINDS),
+    action: z.enum(SKILL_HISTORY_ACTIONS),
+    roleId: z.enum(SUBAGENT_ROLE_IDS),
+    skillId: z.string().min(1),
+    sha256: z.string().regex(/^[a-f0-9]{64}$/)
+  })
+  .strict();
+
+export type SkillHistoryEntry = z.infer<typeof SkillHistoryEntrySchema>;
+
 export const RoleRuntimeEntrySchema = z
   .object({
     provider: z.enum(AGENT_PROVIDER_KINDS),
     model: z.string().min(1),
     fallbackModel: z.string().min(1).optional(),
-    skills: z.array(z.string().min(1)).optional()
+    skills: z
+      .array(z.string().min(1))
+      .max(MAX_SKILLS_PER_ROLE, `Mỗi vai chỉ gắn tối đa ${MAX_SKILLS_PER_ROLE} skill.`)
+      .optional(),
+    skillPins: z.record(z.string().min(1), SkillPinEntrySchema).optional()
   })
   .strict();
 
@@ -204,6 +256,13 @@ function validateRoleEntry(
         code: z.ZodIssueCode.custom,
         path: [...pathPrefix, "skills"],
         message: "skills chỉ dùng cho subagent Claude."
+      });
+    }
+    if (entry.skillPins && Object.keys(entry.skillPins).length > 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [...pathPrefix, "skillPins"],
+        message: "skillPins chỉ dùng cho subagent Claude."
       });
     }
     return;
@@ -249,6 +308,14 @@ function validateRoleEntry(
       message: `Trường skills chỉ áp dụng cho 5 subagent Claude, không dùng cho '${roleId}'.`
     });
   }
+
+  if (entry.skillPins && !isSubagentRole(roleId)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: [...pathPrefix, "skillPins"],
+      message: `Trường skillPins chỉ áp dụng cho 5 subagent Claude, không dùng cho '${roleId}'.`
+    });
+  }
 }
 
 export const AgentRuntimeRolesSchema = z
@@ -273,7 +340,8 @@ export const AgentRuntimeConfigSchema = z
     version: z.literal(1),
     updatedAt: z.string().min(1),
     updatedBy: z.enum(AGENT_RUNTIME_UPDATED_BY),
-    roles: AgentRuntimeRolesSchema
+    roles: AgentRuntimeRolesSchema,
+    skillHistory: z.array(SkillHistoryEntrySchema).optional()
   })
   .strict();
 
@@ -318,6 +386,20 @@ export function agentRuntimeFilePath(rootDir: string): string {
 
 export function generatedAgentsFilePath(rootDir: string): string {
   return path.resolve(rootDir, "workspace", ".runs", "agents.generated.json");
+}
+
+export function vpSkillsPluginDirPath(rootDir: string): string {
+  return path.resolve(rootDir, "workspace", ".runtime", "vp-skills-plugin");
+}
+
+function resolveEffectiveCatalogRoot(rootDir: string, catalogRootOverride?: string): string {
+  if (catalogRootOverride) {
+    return path.resolve(catalogRootOverride);
+  }
+  const resolvedRoot = path.resolve(rootDir);
+  return fsSync.existsSync(path.join(resolvedRoot, "skills"))
+    ? resolvedRoot
+    : REPO_ROOT_FALLBACK;
 }
 
 export function buildDefaultAgentRuntime(): AgentRuntimeConfig {
@@ -448,22 +530,38 @@ export async function writeAgentRuntime(
           merged[roleId] = rawEntry;
           continue;
         }
-        const { skills: _ignoredClientSkills, ...rest } = rawEntry as Record<string, unknown>;
-        const existingSkills = (AGENT_ROLE_IDS as readonly string[]).includes(roleId)
-          ? current.config.roles[roleId as AgentRoleId].skills
+        const {
+          skills: _ignoredClientSkills,
+          skillPins: _ignoredClientPins,
+          ...rest
+        } = rawEntry as Record<string, unknown>;
+        const existingRole = (AGENT_ROLE_IDS as readonly string[]).includes(roleId)
+          ? current.config.roles[roleId as AgentRoleId]
           : undefined;
+        const existingSkills = existingRole?.skills;
+        const existingPins = existingRole?.skillPins;
         merged[roleId] =
           existingSkills && existingSkills.length > 0 && rest.provider === "CLAUDE_CODE"
-            ? { ...rest, skills: [...existingSkills] }
+            ? {
+                ...rest,
+                skills: [...existingSkills],
+                ...(existingPins && Object.keys(existingPins).length > 0
+                  ? { skillPins: { ...existingPins } }
+                  : {})
+              }
             : rest;
       }
       rolesForParse = merged;
     }
+    const existingHistory = current.config.skillHistory;
     const normalized = AgentRuntimeConfigSchema.parse({
       version: 1,
       updatedAt: new Date().toISOString(),
       updatedBy,
-      roles: rolesForParse
+      roles: rolesForParse,
+      ...(existingHistory && existingHistory.length > 0
+        ? { skillHistory: [...existingHistory] }
+        : {})
     });
     await atomicWriteJsonFile(agentRuntimeFilePath(rootDir), normalized);
     return normalized;
@@ -501,10 +599,16 @@ export async function updateRoleModel(
             ? { fallbackModel: prevEntry.fallbackModel }
             : {}),
       ...(prevEntry.skills && prevEntry.skills.length > 0 && patch.provider === "CLAUDE_CODE"
-        ? { skills: [...prevEntry.skills] }
+        ? {
+            skills: [...prevEntry.skills],
+            ...(prevEntry.skillPins && Object.keys(prevEntry.skillPins).length > 0
+              ? { skillPins: { ...prevEntry.skillPins } }
+              : {})
+          }
         : {})
     };
 
+    const existingHistory = current.config.skillHistory;
     const nextConfig = AgentRuntimeConfigSchema.parse({
       version: 1,
       updatedAt: new Date().toISOString(),
@@ -512,7 +616,10 @@ export async function updateRoleModel(
       roles: {
         ...current.config.roles,
         [roleId]: nextEntry
-      }
+      },
+      ...(existingHistory && existingHistory.length > 0
+        ? { skillHistory: [...existingHistory] }
+        : {})
     });
     await atomicWriteJsonFile(agentRuntimeFilePath(rootDir), nextConfig);
     return nextConfig;
@@ -536,60 +643,275 @@ export async function applyAgentRuntimePreset(
     const current = await readAgentRuntime(rootDir);
     const nextRoles = { ...current.config.roles };
     for (const roleId of AGENT_ROLE_IDS) {
-      const existingSkills = current.config.roles[roleId].skills;
+      const existingRole = current.config.roles[roleId];
+      const existingSkills = existingRole.skills;
+      const existingPins = existingRole.skillPins;
       nextRoles[roleId] = {
         provider: preset[roleId].provider,
         model: preset[roleId].model,
         ...(existingSkills && existingSkills.length > 0 && isSubagentRole(roleId)
-          ? { skills: [...existingSkills] }
+          ? {
+              skills: [...existingSkills],
+              ...(existingPins && Object.keys(existingPins).length > 0
+                ? { skillPins: { ...existingPins } }
+                : {})
+            }
           : {})
       };
     }
 
+    const existingHistory = current.config.skillHistory;
     const nextConfig = AgentRuntimeConfigSchema.parse({
       version: 1,
       updatedAt: new Date().toISOString(),
       updatedBy,
-      roles: nextRoles
+      roles: nextRoles,
+      ...(existingHistory && existingHistory.length > 0
+        ? { skillHistory: [...existingHistory] }
+        : {})
     });
     await atomicWriteJsonFile(agentRuntimeFilePath(rootDir), nextConfig);
     return nextConfig;
   });
 }
 
+export interface UpdateRoleSkillsOptions {
+  action?: "SET" | "ADD" | "REMOVE" | "CONFIRM";
+  targetSkillId?: string;
+  catalogRootDir?: string;
+  userClaudeDir?: string;
+}
+
 /**
- * Contract for Session A2: updates `skills` on a Claude subagent role without touching models/providers.
+ * Contract for Session A2: ONLY entry point allowed to write `skills` (plus `skillPins` & `skillHistory`)
+ * on a Claude subagent role without touching models/providers.
  */
 export async function updateRoleSkills(
   rootDir: string,
   roleIdRaw: string,
   skills: string[],
-  updatedBy: AgentRuntimeUpdatedBy = "OWNER_UI"
+  updatedBy: AgentRuntimeUpdatedBy = "OWNER_UI",
+  opts?: UpdateRoleSkillsOptions
 ): Promise<AgentRuntimeConfig> {
   if (!isSubagentRole(roleIdRaw)) {
     throw new Error(
-      `INVALID_SKILL_ROLE: Chỉ 5 subagent Claude (${SUBAGENT_ROLE_IDS.join(", ")}) mới gắn được skills.`
+      `INVALID_SKILL_ROLE: Chỉ 5 subagent Claude (${SUBAGENT_ROLE_IDS.join(", ")}) mới gắn được skills (từ chối '${roleIdRaw}').`
     );
   }
-  const cleanSkills = Array.from(new Set(skills.map((s) => s.trim()).filter(Boolean)));
+  const roleId: SubagentRoleId = roleIdRaw;
+  const actor: SkillActorKind = updatedBy === "OWNER_CLI" ? "OWNER_CLI" : "OWNER_UI";
+  const action = opts?.action ?? "SET";
+  const effectiveCatalogRoot = resolveEffectiveCatalogRoot(rootDir, opts?.catalogRootDir);
 
   return withAgentRuntimeLock(rootDir, async () => {
-    const current = await readAgentRuntime(rootDir);
-    const prevEntry = current.config.roles[roleIdRaw];
+    const [current, catalog] = await Promise.all([
+      readAgentRuntime(rootDir),
+      readSkillCatalog({
+        rootDir: effectiveCatalogRoot,
+        userClaudeDir: opts?.userClaudeDir,
+        skipRuntimeLookup: true
+      })
+    ]);
+
+    const catalogById = new Map<string, SkillCatalogEntry>(
+      catalog.skills.map((item) => [item.id, item])
+    );
+
+    const verifySkillEligibleForAttach = async (skillId: string): Promise<{
+      entry: SkillCatalogEntry;
+      sha256: string;
+    }> => {
+      const catEntry = catalogById.get(skillId);
+      if (!catEntry) {
+        throw new Error(
+          `SKILL_NOT_IN_CATALOG: Skill '${skillId}' không có trong danh mục skill hợp lệ.`
+        );
+      }
+      const absPath = resolveSkillAbsolutePath(effectiveCatalogRoot, catEntry);
+      let rawText: string;
+      try {
+        rawText = await fs.readFile(absPath, "utf8");
+      } catch {
+        throw new Error(
+          `SKILL_NOT_FOUND_ON_DISK: Không đọc được file SKILL.md của '${skillId}' tại '${absPath}'.`
+        );
+      }
+      const fm = parseSkillFrontmatter(rawText);
+      if (catEntry.disableModelInvocation || fm.disableModelInvocation) {
+        throw new Error(
+          `SKILL_MODEL_INVOCATION_DISABLED: Skill '${skillId}' đặt disable-model-invocation: true nên không thể nạp sẵn cho subagent.`
+        );
+      }
+      const sha256 = computeSkillSha256(rawText);
+      return { entry: catEntry, sha256 };
+    };
+
+    const nowIso = new Date().toISOString();
+    const prevEntry = current.config.roles[roleId];
+    const prevSkills = [...(prevEntry.skills ?? [])];
+    const nextPins: Record<string, SkillPinEntry> = { ...(prevEntry.skillPins ?? {}) };
+    const nextHistory: SkillHistoryEntry[] = [...(current.config.skillHistory ?? [])];
+    let nextSkills: string[];
+
+    if (action === "ADD") {
+      const targetId = (opts?.targetSkillId ?? skills[0] ?? "").trim();
+      if (!targetId) {
+        throw new Error("EMPTY_SKILL_ID: Thiếu mã skill cần gắn.");
+      }
+      const { entry: catEntry, sha256 } = await verifySkillEligibleForAttach(targetId);
+      nextSkills = prevSkills.includes(targetId) ? [...prevSkills] : [...prevSkills, targetId];
+      if (nextSkills.length > MAX_SKILLS_PER_ROLE) {
+        throw new Error(
+          `MAX_SKILLS_EXCEEDED: Mỗi vai chỉ được gắn tối đa ${MAX_SKILLS_PER_ROLE} skill (vai '${roleId}' đã đủ ${MAX_SKILLS_PER_ROLE} skill).`
+        );
+      }
+      nextPins[targetId] = {
+        sha256,
+        attachedAt: nowIso,
+        attachedBy: actor,
+        nguon: catEntry.nguon,
+        sourcePath: catEntry.sourcePath
+      };
+      nextHistory.push({
+        at: nowIso,
+        by: actor,
+        action: "ADD",
+        roleId,
+        skillId: targetId,
+        sha256
+      });
+    } else if (action === "REMOVE") {
+      const targetId = (opts?.targetSkillId ?? skills[0] ?? "").trim();
+      if (!targetId) {
+        throw new Error("EMPTY_SKILL_ID: Thiếu mã skill cần gỡ.");
+      }
+      if (!prevSkills.includes(targetId)) {
+        throw new Error(
+          `SKILL_NOT_ATTACHED: Skill '${targetId}' hiện không gắn trên vai '${roleId}'.`
+        );
+      }
+      const removedSha =
+        nextPins[targetId]?.sha256 ?? catalogById.get(targetId)?.sha256 ?? "0".repeat(64);
+      nextSkills = prevSkills.filter((id) => id !== targetId);
+      delete nextPins[targetId];
+      nextHistory.push({
+        at: nowIso,
+        by: actor,
+        action: "REMOVE",
+        roleId,
+        skillId: targetId,
+        sha256: removedSha
+      });
+    } else if (action === "CONFIRM") {
+      const targetId = (opts?.targetSkillId ?? skills[0] ?? "").trim();
+      if (!targetId) {
+        throw new Error("EMPTY_SKILL_ID: Thiếu mã skill cần xác nhận lại.");
+      }
+      if (!prevSkills.includes(targetId)) {
+        throw new Error(
+          `SKILL_NOT_ATTACHED: Skill '${targetId}' hiện không gắn trên vai '${roleId}' nên không thể xác nhận lại.`
+        );
+      }
+      const { entry: catEntry, sha256 } = await verifySkillEligibleForAttach(targetId);
+      nextSkills = [...prevSkills];
+      const existingPin = nextPins[targetId];
+      nextPins[targetId] = {
+        sha256,
+        attachedAt: existingPin?.attachedAt ?? nowIso,
+        attachedBy: existingPin?.attachedBy ?? actor,
+        confirmedAt: nowIso,
+        nguon: catEntry.nguon,
+        sourcePath: catEntry.sourcePath
+      };
+      nextHistory.push({
+        at: nowIso,
+        by: actor,
+        action: "CONFIRM",
+        roleId,
+        skillId: targetId,
+        sha256
+      });
+    } else {
+      const cleanSkills = Array.from(new Set(skills.map((s) => s.trim()).filter(Boolean)));
+      if (cleanSkills.length > MAX_SKILLS_PER_ROLE) {
+        throw new Error(
+          `MAX_SKILLS_EXCEEDED: Mỗi vai chỉ được gắn tối đa ${MAX_SKILLS_PER_ROLE} skill (yêu cầu ${cleanSkills.length} skill).`
+        );
+      }
+      const verifiedMap = new Map<string, { entry: SkillCatalogEntry; sha256: string }>();
+      for (const skillId of cleanSkills) {
+        verifiedMap.set(skillId, await verifySkillEligibleForAttach(skillId));
+      }
+
+      const rebuiltPins: Record<string, SkillPinEntry> = {};
+      for (const skillId of cleanSkills) {
+        const verified = verifiedMap.get(skillId)!;
+        const wasAttached = prevSkills.includes(skillId);
+        const oldPin = nextPins[skillId];
+        if (wasAttached && oldPin) {
+          rebuiltPins[skillId] = oldPin;
+        } else {
+          rebuiltPins[skillId] = {
+            sha256: verified.sha256,
+            attachedAt: nowIso,
+            attachedBy: actor,
+            nguon: verified.entry.nguon,
+            sourcePath: verified.entry.sourcePath
+          };
+          nextHistory.push({
+            at: nowIso,
+            by: actor,
+            action: "ADD",
+            roleId,
+            skillId,
+            sha256: verified.sha256
+          });
+        }
+      }
+
+      for (const removedId of prevSkills) {
+        if (!cleanSkills.includes(removedId)) {
+          const removedSha =
+            nextPins[removedId]?.sha256 ?? catalogById.get(removedId)?.sha256 ?? "0".repeat(64);
+          nextHistory.push({
+            at: nowIso,
+            by: actor,
+            action: "REMOVE",
+            roleId,
+            skillId: removedId,
+            sha256: removedSha
+          });
+        }
+      }
+
+      nextSkills = cleanSkills;
+      for (const k of Object.keys(nextPins)) {
+        delete nextPins[k];
+      }
+      Object.assign(nextPins, rebuiltPins);
+    }
+
+    const trimmedHistory = nextHistory.slice(-200);
     const nextEntry: RoleRuntimeEntry = {
       provider: prevEntry.provider,
       model: prevEntry.model,
       ...(prevEntry.fallbackModel ? { fallbackModel: prevEntry.fallbackModel } : {}),
-      ...(cleanSkills.length > 0 ? { skills: cleanSkills } : {})
+      ...(nextSkills.length > 0
+        ? {
+            skills: nextSkills,
+            skillPins: nextPins
+          }
+        : {})
     };
     const nextConfig = AgentRuntimeConfigSchema.parse({
       version: 1,
-      updatedAt: new Date().toISOString(),
+      updatedAt: nowIso,
       updatedBy,
       roles: {
         ...current.config.roles,
-        [roleIdRaw]: nextEntry
-      }
+        [roleId]: nextEntry
+      },
+      ...(trimmedHistory.length > 0 ? { skillHistory: trimmedHistory } : {})
     });
     await atomicWriteJsonFile(agentRuntimeFilePath(rootDir), nextConfig);
     return nextConfig;
@@ -739,6 +1061,254 @@ export function parseClaudeAgentMarkdown(rawContent: string, fallbackName: strin
   return { name, description, tools, prompt };
 }
 
+export type AttachedSkillVerificationState =
+  | "MATCH"
+  | "SHA256_MISMATCH"
+  | "MISSING_ON_DISK"
+  | "UNPINNED"
+  | "DISABLED_INVOCATION";
+
+export interface AttachedRoleSkillStatusItem {
+  skillId: string;
+  ten: string;
+  nguon: string;
+  pinnedSha256: string | null;
+  currentSha256: string | null;
+  attachedAt: string | null;
+  attachedBy: SkillActorKind | null;
+  confirmedAt: string | null;
+  state: AttachedSkillVerificationState;
+  validForLoad: boolean;
+  labelVi: string;
+}
+
+export interface InspectAttachedRoleSkillsResult {
+  exists: boolean;
+  maxSkillsPerRole: number;
+  subagentRoleIds: readonly SubagentRoleId[];
+  roles: Record<SubagentRoleId, AttachedRoleSkillStatusItem[]>;
+  skillHistory: SkillHistoryEntry[];
+}
+
+export async function inspectAttachedRoleSkills(
+  rootDir: string,
+  opts?: {
+    catalogRootDir?: string;
+    userClaudeDir?: string;
+  }
+): Promise<InspectAttachedRoleSkillsResult> {
+  const effectiveCatalogRoot = resolveEffectiveCatalogRoot(rootDir, opts?.catalogRootDir);
+  const [runtimeState, catalog] = await Promise.all([
+    readAgentRuntime(rootDir),
+    readSkillCatalog({
+      rootDir: effectiveCatalogRoot,
+      runtimeRootDir: rootDir,
+      userClaudeDir: opts?.userClaudeDir,
+      skipRuntimeLookup: true
+    })
+  ]);
+
+  const catalogById = new Map<string, SkillCatalogEntry>(
+    catalog.skills.map((item) => [item.id, item])
+  );
+
+  const roles = {} as Record<SubagentRoleId, AttachedRoleSkillStatusItem[]>;
+  for (const roleId of SUBAGENT_ROLE_IDS) {
+    const roleCfg = runtimeState.config.roles[roleId];
+    const items: AttachedRoleSkillStatusItem[] = [];
+
+    for (const skillId of roleCfg.skills ?? []) {
+      const pin = roleCfg.skillPins?.[skillId];
+      const pinnedSha256 = pin?.sha256 ?? null;
+      const catEntry = catalogById.get(skillId);
+
+      if (!catEntry) {
+        items.push({
+          skillId,
+          ten: skillId,
+          nguon: pin?.nguon ?? "UNKNOWN",
+          pinnedSha256,
+          currentSha256: null,
+          attachedAt: pin?.attachedAt ?? null,
+          attachedBy: pin?.attachedBy ?? null,
+          confirmedAt: pin?.confirmedAt ?? null,
+          state: "MISSING_ON_DISK",
+          validForLoad: false,
+          labelVi: "Skill đã thay đổi hoặc mất file — chờ Chủ xác nhận lại"
+        });
+        continue;
+      }
+
+      const absPath = resolveSkillAbsolutePath(effectiveCatalogRoot, catEntry);
+      let currentSha256: string | null = null;
+      let disableInvocation = catEntry.disableModelInvocation;
+      try {
+        const rawMd = await fs.readFile(absPath, "utf8");
+        currentSha256 = computeSkillSha256(rawMd);
+        disableInvocation = disableInvocation || parseSkillFrontmatter(rawMd).disableModelInvocation;
+      } catch {
+        currentSha256 = null;
+      }
+
+      let state: AttachedSkillVerificationState;
+      let labelVi: string;
+      if (currentSha256 === null) {
+        state = "MISSING_ON_DISK";
+        labelVi = "Skill không tìm thấy trên đĩa — chờ Chủ xác nhận lại";
+      } else if (disableInvocation) {
+        state = "DISABLED_INVOCATION";
+        labelVi = "Skill chặn nạp tự động (disable-model-invocation: true)";
+      } else if (!pinnedSha256) {
+        state = "UNPINNED";
+        labelVi = "Skill đã thay đổi — chờ Chủ xác nhận lại";
+      } else if (pinnedSha256 !== currentSha256) {
+        state = "SHA256_MISMATCH";
+        labelVi = "Skill đã thay đổi — chờ Chủ xác nhận lại";
+      } else {
+        state = "MATCH";
+        labelVi = "Đã gắn — chưa xác minh";
+      }
+
+      items.push({
+        skillId,
+        ten: catEntry.ten,
+        nguon: catEntry.nguon,
+        pinnedSha256,
+        currentSha256,
+        attachedAt: pin?.attachedAt ?? null,
+        attachedBy: pin?.attachedBy ?? null,
+        confirmedAt: pin?.confirmedAt ?? null,
+        state,
+        validForLoad: state === "MATCH",
+        labelVi
+      });
+    }
+
+    roles[roleId] = items;
+  }
+
+  const historyDesc = [...(runtimeState.config.skillHistory ?? [])].reverse();
+  return {
+    exists: runtimeState.exists,
+    maxSkillsPerRole: MAX_SKILLS_PER_ROLE,
+    subagentRoleIds: SUBAGENT_ROLE_IDS,
+    roles,
+    skillHistory: historyDesc
+  };
+}
+
+export async function checkClaudeAuthStatus(opts?: {
+  claudeCliPath?: string;
+}): Promise<{
+  installed: boolean;
+  loggedIn: boolean;
+  authMethod: string | null;
+}> {
+  const res = resolveClaudeCliExecutable({ claudeCliPath: opts?.claudeCliPath });
+  if (!res.found) {
+    return { installed: false, loggedIn: false, authMethod: null };
+  }
+  const isWinCmd = process.platform === "win32" && /\.(cmd|bat)$/i.test(res.executablePath);
+  const cmdToRun = isWinCmd ? "cmd.exe" : res.executablePath;
+  const cmdArgs = isWinCmd
+    ? ["/d", "/c", res.executablePath, "auth", "status"]
+    : ["auth", "status"];
+
+  return new Promise((resolve) => {
+    execFile(
+      cmdToRun,
+      cmdArgs,
+      { windowsHide: true, timeout: 4000 },
+      (_err, stdout, stderr) => {
+        const raw = `${stdout ?? ""}\n${stderr ?? ""}`.trim();
+        try {
+          const parsed = JSON.parse(stdout.trim()) as {
+            loggedIn?: boolean;
+            authMethod?: string;
+          };
+          resolve({
+            installed: true,
+            loggedIn: parsed.loggedIn === true,
+            authMethod: typeof parsed.authMethod === "string" ? parsed.authMethod : null
+          });
+        } catch {
+          const loggedIn =
+            raw.length > 0 && !/not logged in|"loggedIn"\s*:\s*false/i.test(raw) && /loggedIn"\s*:\s*true/i.test(raw);
+          resolve({ installed: true, loggedIn, authMethod: null });
+        }
+      }
+    );
+  });
+}
+
+function sanitizePluginSkillSlug(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return cleaned || "skill";
+}
+
+function assignPluginSlugForSkill(
+  entry: Pick<SkillCatalogEntry, "id" | "ten">,
+  slugBySkillId: Map<string, string>,
+  usedSlugs: Set<string>
+): string {
+  const existing = slugBySkillId.get(entry.id);
+  if (existing) return existing;
+
+  let candidate = sanitizePluginSkillSlug(entry.ten || path.basename(entry.id));
+  if (usedSlugs.has(candidate)) {
+    candidate = sanitizePluginSkillSlug(entry.id);
+  }
+  let suffix = 2;
+  while (usedSlugs.has(candidate)) {
+    candidate = `${sanitizePluginSkillSlug(entry.id)}-${suffix}`;
+    suffix++;
+  }
+  slugBySkillId.set(entry.id, candidate);
+  usedSlugs.add(candidate);
+  return candidate;
+}
+
+async function notifyOwnerOnSkillDrift(
+  rootDir: string,
+  alerts: Array<{ roleId: SubagentRoleId; skillId: string; detail: string }>
+): Promise<void> {
+  if (alerts.length === 0) return;
+  let activeBrand: string | null = null;
+  try {
+    activeBrand = await getActiveBrand(rootDir);
+  } catch {
+    activeBrand = null;
+  }
+  if (!activeBrand) return;
+
+  const { brandRoot } = getBrandPaths(rootDir, activeBrand);
+  const globalCfg = await readGlobalConnections(rootDir).catch(() => null);
+  const tgAdapter = globalCfg
+    ? new OptionalTelegramAdapter(globalCfg.telegram)
+    : null;
+
+  for (const item of alerts) {
+    const summary = `skill ${item.skillId} đã thay đổi, cần chủ xác nhận lại (vai: ${item.roleId}; chi tiết: ${item.detail}). Hệ thống đã tạm ngắt không nạp skill này vào --agents cho tới khi Chủ xác nhận lại.`;
+    try {
+      const esc = await enqueueOwnerEscalation(brandRoot, {
+        type: "QUALITY_GATE_FAILED_TWICE",
+        title: `Skill ${item.skillId} đã thay đổi — cần Chủ xác nhận lại`,
+        summary,
+        dedupeKey: `SKILL_DRIFT:${item.roleId}:${item.skillId}:${new Date().toISOString().slice(0, 10)}`
+      });
+      if (tgAdapter && !esc.wasDeduplicated) {
+        await tgAdapter.notifyEscalationIfEnabled(esc).catch(() => undefined);
+      }
+    } catch {
+      // Never block renderClaudeLaunch if Owner Inbox or Telegram write fails
+    }
+  }
+}
+
 export interface GeneratedSubagentDefinition {
   description: string;
   prompt: string;
@@ -753,6 +1323,7 @@ export interface RenderClaudeLaunchResult {
   claudeVersion: string | null;
   extraArgs: string[];
   generatedAgentsFilePath: string | null;
+  generatedPluginDirPath?: string | null;
   generatedAgents: Record<string, GeneratedSubagentDefinition> | null;
   warnings: string[];
 }
@@ -768,6 +1339,8 @@ export async function renderClaudeLaunch(
   opts?: {
     claudeCliPath?: string;
     claudeVersionOverride?: string;
+    catalogRootDir?: string;
+    userClaudeDir?: string;
   }
 ): Promise<RenderClaudeLaunchResult> {
   const runtimeState = await readAgentRuntime(rootDir);
@@ -778,6 +1351,7 @@ export async function renderClaudeLaunch(
       claudeVersion: null,
       extraArgs: [],
       generatedAgentsFilePath: null,
+      generatedPluginDirPath: null,
       generatedAgents: null,
       warnings: []
     };
@@ -798,10 +1372,35 @@ export async function renderClaudeLaunch(
       claudeVersion: versionCheck.version,
       extraArgs: [],
       generatedAgentsFilePath: null,
+      generatedPluginDirPath: null,
       generatedAgents: null,
       warnings: [warn]
     };
   }
+
+  const anyAttachedSkills = SUBAGENT_ROLE_IDS.some(
+    (roleId) => (runtimeState.config.roles[roleId].skills?.length ?? 0) > 0
+  );
+  const effectiveCatalogRoot = resolveEffectiveCatalogRoot(rootDir, opts?.catalogRootDir);
+  const catalogById = new Map<string, SkillCatalogEntry>();
+
+  if (anyAttachedSkills) {
+    const catalog = await readSkillCatalog({
+      rootDir: effectiveCatalogRoot,
+      runtimeRootDir: rootDir,
+      userClaudeDir: opts?.userClaudeDir,
+      skipRuntimeLookup: true
+    });
+    for (const sk of catalog.skills) {
+      catalogById.set(sk.id, sk);
+    }
+  }
+
+  const warnings: string[] = [];
+  const driftAlerts: Array<{ roleId: SubagentRoleId; skillId: string; detail: string }> = [];
+  const slugBySkillId = new Map<string, string>();
+  const usedSlugs = new Set<string>();
+  const stagedPluginSkillBytes = new Map<string, Buffer>();
 
   const generatedAgents: Record<string, GeneratedSubagentDefinition> = {};
   for (const roleId of SUBAGENT_ROLE_IDS) {
@@ -828,10 +1427,96 @@ export async function renderClaudeLaunch(
       tools: parsed.tools,
       model: roleCfg.model
     };
+
     if (roleCfg.skills && roleCfg.skills.length > 0) {
-      def.skills = [...roleCfg.skills];
+      const verifiedSlugsForRole: string[] = [];
+      for (const skillId of roleCfg.skills) {
+        const catEntry = catalogById.get(skillId);
+        const pinnedSha = roleCfg.skillPins?.[skillId]?.sha256 ?? null;
+
+        if (!catEntry) {
+          const msg = `skill ${skillId} đã thay đổi, cần chủ xác nhận lại (không tìm thấy trong danh mục khi nạp cho vai '${roleId}')`;
+          warnings.push(msg);
+          driftAlerts.push({ roleId, skillId, detail: "không tìm thấy trong danh mục" });
+          continue;
+        }
+
+        const absSkillMdPath = resolveSkillAbsolutePath(effectiveCatalogRoot, catEntry);
+        let rawSkillBytes: Buffer;
+        try {
+          rawSkillBytes = await fs.readFile(absSkillMdPath);
+        } catch {
+          const msg = `skill ${skillId} đã thay đổi, cần chủ xác nhận lại (mất file SKILL.md trên đĩa cho vai '${roleId}')`;
+          warnings.push(msg);
+          driftAlerts.push({ roleId, skillId, detail: "mất file SKILL.md trên đĩa" });
+          continue;
+        }
+
+        const rawSkillText = rawSkillBytes.toString("utf8");
+        const fm = parseSkillFrontmatter(rawSkillText);
+        if (catEntry.disableModelInvocation || fm.disableModelInvocation) {
+          const msg = `skill ${skillId} đã thay đổi, cần chủ xác nhận lại (disable-model-invocation: true trên vai '${roleId}')`;
+          warnings.push(msg);
+          driftAlerts.push({ roleId, skillId, detail: "disable-model-invocation: true" });
+          continue;
+        }
+
+        const currentSha = computeSkillSha256(rawSkillText);
+        if (!pinnedSha || currentSha !== pinnedSha) {
+          const msg = `skill ${skillId} đã thay đổi, cần chủ xác nhận lại (sha256 hiện tại ${currentSha.slice(0, 12)}... khác bản đã gắn ${pinnedSha ? `${pinnedSha.slice(0, 12)}...` : "chưa chốt"} trên vai '${roleId}')`;
+          warnings.push(msg);
+          driftAlerts.push({
+            roleId,
+            skillId,
+            detail: `lệch sha256 (${currentSha.slice(0, 12)} != ${pinnedSha ? pinnedSha.slice(0, 12) : "none"})`
+          });
+          continue;
+        }
+
+        const slug = assignPluginSlugForSkill(catEntry, slugBySkillId, usedSlugs);
+        stagedPluginSkillBytes.set(slug, rawSkillBytes);
+        verifiedSlugsForRole.push(slug);
+      }
+
+      if (verifiedSlugsForRole.length > 0) {
+        def.skills = verifiedSlugsForRole;
+      }
     }
+
     generatedAgents[parsed.name || roleId] = def;
+  }
+
+  if (driftAlerts.length > 0) {
+    await notifyOwnerOnSkillDrift(rootDir, driftAlerts);
+  }
+
+  const pluginDir = vpSkillsPluginDirPath(rootDir);
+  const pluginSkillsDir = path.join(pluginDir, "skills");
+  let generatedPluginDirPath: string | null = null;
+
+  if (stagedPluginSkillBytes.size > 0) {
+    await fs.rm(pluginSkillsDir, { recursive: true, force: true }).catch(() => undefined);
+    await fs.mkdir(path.join(pluginDir, ".claude-plugin"), { recursive: true });
+    await fs.mkdir(pluginSkillsDir, { recursive: true });
+
+    await atomicWriteJsonFile(path.join(pluginDir, ".claude-plugin", "plugin.json"), {
+      name: "vp-skills",
+      version: "1.0.0",
+      description: "Local sha256-verified skills bundle generated by VanPhongAI"
+    });
+
+    for (const [slug, rawBytes] of stagedPluginSkillBytes.entries()) {
+      const destDir = path.resolve(pluginSkillsDir, slug);
+      const rel = path.relative(pluginSkillsDir, destDir);
+      if (rel.startsWith("..") || path.isAbsolute(rel)) {
+        throw new Error(`UNSAFE_PLUGIN_SKILL_SLUG: Slug '${slug}' thoát khỏi thư mục plugin.`);
+      }
+      await fs.mkdir(destDir, { recursive: true });
+      await fs.writeFile(path.join(destDir, "SKILL.md"), rawBytes);
+    }
+    generatedPluginDirPath = pluginDir;
+  } else {
+    await fs.rm(pluginSkillsDir, { recursive: true, force: true }).catch(() => undefined);
   }
 
   const outPath = generatedAgentsFilePath(rootDir);
@@ -842,6 +1527,9 @@ export async function renderClaudeLaunch(
   if (orchCfg.fallbackModel && orchCfg.fallbackModel.trim()) {
     extraArgs.push("--fallback-model", orchCfg.fallbackModel.trim());
   }
+  if (generatedPluginDirPath) {
+    extraArgs.push("--plugin-dir", generatedPluginDirPath);
+  }
 
   return {
     hasRuntimeConfig: true,
@@ -849,7 +1537,8 @@ export async function renderClaudeLaunch(
     claudeVersion: versionCheck.version,
     extraArgs,
     generatedAgentsFilePath: outPath,
+    generatedPluginDirPath,
     generatedAgents,
-    warnings: []
+    warnings
   };
 }

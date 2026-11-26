@@ -5,6 +5,13 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { getRosterByLegacyAgentId, type RealRoleId } from "./agent-roster.js";
+import {
+  SUBAGENT_ROLE_IDS,
+  buildDefaultAgentRuntime,
+  readAgentRuntime,
+  type AgentRuntimeConfig,
+  type SubagentRoleId
+} from "./agent-runtime-config.js";
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 
@@ -33,6 +40,9 @@ export interface SkillCatalogEntry {
   sha256CuaSkillLucViet: string | null;
   moTaCoTheDaCu: boolean;
   dangNapVaoAgentThat: boolean;
+  ganVaoCacVai: SubagentRoleId[];
+  vaiDangNapHopLe: SubagentRoleId[];
+  vaiCanXacNhanLai: SubagentRoleId[];
   disableModelInvocation: boolean;
   sourcePath: string;
 }
@@ -60,8 +70,11 @@ export interface SkillCatalogResult {
 
 export interface ReadSkillCatalogOptions {
   rootDir?: string;
+  runtimeRootDir?: string;
   userClaudeDir?: string;
   displayViPath?: string;
+  skipRuntimeLookup?: boolean;
+  runtimeConfigOverride?: AgentRuntimeConfig;
 }
 
 interface ParsedSkillFrontmatter {
@@ -134,95 +147,65 @@ export function parseSkillFrontmatter(markdown: string): ParsedSkillFrontmatter 
  * Hashes skill text with line endings normalized to LF, so the same commit yields the same
  * sha256 whether git checked SKILL.md out with CRLF (Windows autocrlf) or LF (Linux, CI).
  */
-function sha256Utf8(content: string): string {
+export function computeSkillSha256(content: string): string {
   const normalized = content.replace(/\r\n/g, "\n");
   return crypto.createHash("sha256").update(normalized, "utf8").digest("hex");
 }
 
-async function readInstalledSubagentLoadedSkills(
-  rootDir: string
-): Promise<Map<string, Set<string>>> {
-  // Inspect .claude/agents/*.md to determine accurately whether any real subagent
-  // has BOTH `Skill` in `tools:` AND `skills:` declared in frontmatter.
-  const loadedBySkillName = new Map<string, Set<string>>();
-  const agentsDir = path.join(rootDir, ".claude", "agents");
-  let entries: fsSync.Dirent[] = [];
-  try {
-    entries = await fs.readdir(agentsDir, { withFileTypes: true });
-  } catch {
-    return loadedBySkillName;
+export function resolveSkillAbsolutePath(
+  repoRoot: string,
+  entry: Pick<SkillCatalogEntry, "nguon" | "sourcePath">
+): string {
+  if (entry.nguon === "REPO") {
+    return path.resolve(repoRoot, entry.sourcePath);
+  }
+  return path.resolve(entry.sourcePath);
+}
+
+function evaluateRuntimeSkillAttachment(
+  runtimeConfig: AgentRuntimeConfig | null,
+  skillId: string,
+  currentSha256: string,
+  disableModelInvocation: boolean
+): {
+  dangNapVaoAgentThat: boolean;
+  ganVaoCacVai: SubagentRoleId[];
+  vaiDangNapHopLe: SubagentRoleId[];
+  vaiCanXacNhanLai: SubagentRoleId[];
+} {
+  if (!runtimeConfig) {
+    return {
+      dangNapVaoAgentThat: false,
+      ganVaoCacVai: [],
+      vaiDangNapHopLe: [],
+      vaiCanXacNhanLai: []
+    };
   }
 
-  for (const entry of entries) {
-    if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
-    try {
-      const raw = await fs.readFile(path.join(agentsDir, entry.name), "utf8");
-      const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---/.exec(raw);
-      if (!fmMatch?.[1]) continue;
-      const block = fmMatch[1];
+  const ganVaoCacVai: SubagentRoleId[] = [];
+  const vaiDangNapHopLe: SubagentRoleId[] = [];
+  const vaiCanXacNhanLai: SubagentRoleId[] = [];
 
-      const nameLine = /^name:\s*(.+)$/m.exec(block)?.[1]?.trim() ?? entry.name.replace(/\.md$/, "");
-      const toolsLine = /^tools:\s*(.+)$/m.exec(block)?.[1] ?? "";
-      const hasSkillTool = toolsLine
-        .split(",")
-        .map((t) => t.trim())
-        .includes("Skill");
-      if (!hasSkillTool) continue;
+  for (const roleId of SUBAGENT_ROLE_IDS) {
+    const roleCfg = runtimeConfig.roles[roleId];
+    const attached = roleCfg.skills ?? [];
+    if (!attached.includes(skillId)) continue;
+    ganVaoCacVai.push(roleId);
 
-      const skillsLineMatch = /^skills:\s*(.*)$/m.exec(block);
-      if (!skillsLineMatch) continue;
-
-      const declaredSkills: string[] = [];
-      const inlineVal = (skillsLineMatch[1] ?? "").trim();
-      if (inlineVal) {
-        const cleaned = inlineVal.replace(/^\[|\]$/g, "");
-        for (const item of cleaned.split(",")) {
-          const s = unquoteYamlValue(item);
-          if (s) declaredSkills.push(s);
-        }
-      } else {
-        const lines = block.split(/\r?\n/);
-        const startIdx = lines.findIndex((l) => /^skills:\s*$/.test(l.trim()));
-        if (startIdx >= 0) {
-          for (let i = startIdx + 1; i < lines.length; i++) {
-            const line = lines[i] ?? "";
-            const bullet = /^\s*-\s+(.+)$/.exec(line);
-            if (bullet?.[1]) {
-              const s = unquoteYamlValue(bullet[1]);
-              if (s) declaredSkills.push(s);
-            } else if (/^\S/.test(line)) {
-              break;
-            }
-          }
-        }
-      }
-
-      for (const skillRef of declaredSkills) {
-        const set = loadedBySkillName.get(skillRef) ?? new Set<string>();
-        set.add(nameLine);
-        loadedBySkillName.set(skillRef, set);
-      }
-    } catch {
-      // Ignore unreadable subagent definition
+    const pinnedSha = roleCfg.skillPins?.[skillId]?.sha256 ?? null;
+    if (!disableModelInvocation && pinnedSha !== null && pinnedSha === currentSha256) {
+      vaiDangNapHopLe.push(roleId);
+    } else {
+      vaiCanXacNhanLai.push(roleId);
     }
   }
 
-  return loadedBySkillName;
-}
-
-function isSkillLoadedInRealAgent(
-  loadedMap: Map<string, Set<string>>,
-  skillId: string,
-  skillName: string,
-  nguon: SkillSourceKind
-): boolean {
-  if (loadedMap.size === 0) return false;
-  if (loadedMap.has(skillId) || loadedMap.has(skillName)) return true;
-  if (nguon.startsWith("PLUGIN:")) {
-    const pluginName = nguon.slice("PLUGIN:".length);
-    if (loadedMap.has(`${pluginName}:${skillName}`)) return true;
-  }
-  return false;
+  return {
+    dangNapVaoAgentThat: vaiDangNapHopLe.length > 0,
+    ganVaoCacVai,
+    vaiDangNapHopLe,
+    vaiCanXacNhanLai
+  };
 }
 
 async function readDisplayViMap(
@@ -391,14 +374,23 @@ export async function readSkillCatalog(
   opts: ReadSkillCatalogOptions = {}
 ): Promise<SkillCatalogResult> {
   const rootDir = path.resolve(opts.rootDir ?? process.cwd());
+  const runtimeRootDir = path.resolve(opts.runtimeRootDir ?? rootDir);
   const userClaudeDir = path.resolve(opts.userClaudeDir ?? path.join(os.homedir(), ".claude"));
   const displayViPath = path.resolve(
     opts.displayViPath ?? path.join(MODULE_DIR, "skill-display.vi.json")
   );
 
-  const [displayViMap, loadedMap, pluginDisc] = await Promise.all([
+  const runtimeCfgPromise: Promise<AgentRuntimeConfig | null> = opts.skipRuntimeLookup
+    ? Promise.resolve(null)
+    : opts.runtimeConfigOverride
+      ? Promise.resolve(opts.runtimeConfigOverride)
+      : readAgentRuntime(runtimeRootDir)
+          .then((r) => (r.exists ? r.config : null))
+          .catch(() => buildDefaultAgentRuntime());
+
+  const [displayViMap, runtimeCfg, pluginDisc] = await Promise.all([
     readDisplayViMap(displayViPath),
-    readInstalledSubagentLoadedSkills(rootDir),
+    runtimeCfgPromise,
     discoverInstalledPlugins(userClaudeDir)
   ]);
 
@@ -430,7 +422,7 @@ export async function readSkillCatalog(
 
       const id = `${grp.name}/${skDir.name}`;
       const fm = parseSkillFrontmatter(mdContent);
-      const sha256 = sha256Utf8(mdContent);
+      const sha256 = computeSkillSha256(mdContent);
       const displayEntry = displayViMap.get(id);
 
       let toolsJson: {
@@ -450,6 +442,12 @@ export async function readSkillCatalog(
       const shaExpected = displayEntry?.sha256CuaSkillLucViet ?? null;
       const stale = !displayEntry || shaExpected !== sha256;
       const ten = fm.name || skDir.name;
+      const attachment = evaluateRuntimeSkillAttachment(
+        runtimeCfg,
+        id,
+        sha256,
+        fm.disableModelInvocation
+      );
 
       seenIds.add(id);
       skills.push({
@@ -467,7 +465,10 @@ export async function readSkillCatalog(
         sha256,
         sha256CuaSkillLucViet: shaExpected,
         moTaCoTheDaCu: stale,
-        dangNapVaoAgentThat: isSkillLoadedInRealAgent(loadedMap, id, ten, "REPO"),
+        dangNapVaoAgentThat: attachment.dangNapVaoAgentThat,
+        ganVaoCacVai: attachment.ganVaoCacVai,
+        vaiDangNapHopLe: attachment.vaiDangNapHopLe,
+        vaiCanXacNhanLai: attachment.vaiCanXacNhanLai,
         disableModelInvocation: fm.disableModelInvocation,
         sourcePath: `skills/${id}/SKILL.md`
       });
@@ -494,6 +495,14 @@ export async function readSkillCatalog(
       if (seenIds.has(id)) continue;
       seenIds.add(id);
 
+      const sha256 = computeSkillSha256(mdContent);
+      const attachment = evaluateRuntimeSkillAttachment(
+        runtimeCfg,
+        id,
+        sha256,
+        fm.disableModelInvocation
+      );
+
       skills.push({
         id,
         nguon: "USER",
@@ -506,10 +515,13 @@ export async function readSkillCatalog(
         nguoiChamCheo: null,
         toolDung: [],
         khoaDo: [],
-        sha256: sha256Utf8(mdContent),
+        sha256,
         sha256CuaSkillLucViet: null,
         moTaCoTheDaCu: false,
-        dangNapVaoAgentThat: isSkillLoadedInRealAgent(loadedMap, id, ten, "USER"),
+        dangNapVaoAgentThat: attachment.dangNapVaoAgentThat,
+        ganVaoCacVai: attachment.ganVaoCacVai,
+        vaiDangNapHopLe: attachment.vaiDangNapHopLe,
+        vaiCanXacNhanLai: attachment.vaiCanXacNhanLai,
         disableModelInvocation: fm.disableModelInvocation,
         sourcePath: mdPath
       });
@@ -539,6 +551,14 @@ export async function readSkillCatalog(
       if (seenIds.has(id)) continue;
       seenIds.add(id);
 
+      const sha256 = computeSkillSha256(mdContent);
+      const attachment = evaluateRuntimeSkillAttachment(
+        runtimeCfg,
+        id,
+        sha256,
+        fm.disableModelInvocation
+      );
+
       skills.push({
         id,
         nguon,
@@ -551,10 +571,13 @@ export async function readSkillCatalog(
         nguoiChamCheo: null,
         toolDung: [],
         khoaDo: [],
-        sha256: sha256Utf8(mdContent),
+        sha256,
         sha256CuaSkillLucViet: null,
         moTaCoTheDaCu: false,
-        dangNapVaoAgentThat: isSkillLoadedInRealAgent(loadedMap, id, ten, nguon),
+        dangNapVaoAgentThat: attachment.dangNapVaoAgentThat,
+        ganVaoCacVai: attachment.ganVaoCacVai,
+        vaiDangNapHopLe: attachment.vaiDangNapHopLe,
+        vaiCanXacNhanLai: attachment.vaiCanXacNhanLai,
         disableModelInvocation: fm.disableModelInvocation,
         sourcePath: mdPath
       });
