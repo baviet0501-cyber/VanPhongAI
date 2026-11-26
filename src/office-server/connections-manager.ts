@@ -24,6 +24,7 @@ export interface GlobalMachineConnections {
   metaGraphApiVersion: string;
   minCampaignSpendCapVnd?: number;
   executionMode: "MANUAL_REVIEW" | "AUTOPILOT_24X7";
+  daemonContentEnabled: boolean;
   daemon: {
     enabled: boolean;
     intervalMinutes: number;
@@ -64,6 +65,7 @@ export interface MaskedConnectionsView {
     metaMarketingApiVersion: string;
     metaGraphApiVersion: string;
     executionMode: "MANUAL_REVIEW" | "AUTOPILOT_24X7";
+    daemonContentEnabled: boolean;
     nineRouter: {
       baseUrl: string;
       model: string;
@@ -127,6 +129,7 @@ export async function readGlobalConnections(rootDir: string): Promise<GlobalMach
     metaMarketingApiVersion: process.env.META_MARKETING_API_VERSION ?? "v25.0",
     metaGraphApiVersion: process.env.META_GRAPH_API_VERSION ?? "v21.0",
     executionMode: "MANUAL_REVIEW",
+    daemonContentEnabled: false,
     daemon: {
       enabled: false,
       intervalMinutes: 60
@@ -188,6 +191,7 @@ export async function readGlobalConnections(rootDir: string): Promise<GlobalMach
         raw.executionMode === "AUTOPILOT_24X7"
           ? "AUTOPILOT_24X7"
           : (raw.executionMode ?? defaults.executionMode),
+      daemonContentEnabled: Boolean(raw.daemonContentEnabled),
       daemon: {
         enabled: Boolean(raw.daemon?.enabled),
         intervalMinutes: Number.isFinite(parsedInterval) && parsedInterval >= 1 ? parsedInterval : 60
@@ -356,6 +360,9 @@ export async function saveTwoTierConnections(
     if (g.executionMode === "AUTOPILOT_24X7" || g.executionMode === "MANUAL_REVIEW") {
       currentGlobal.executionMode = g.executionMode;
     }
+    if (typeof g.daemonContentEnabled === "boolean") {
+      currentGlobal.daemonContentEnabled = g.daemonContentEnabled;
+    }
     const nr = g.nineRouter as Record<string, unknown> | undefined;
     if (nr) {
       if (typeof nr.baseUrl === "string" && nr.baseUrl.trim()) {
@@ -459,6 +466,7 @@ export async function getMaskedConnectionsView(
       metaMarketingApiVersion: g.metaMarketingApiVersion,
       metaGraphApiVersion: g.metaGraphApiVersion,
       executionMode: g.executionMode,
+      daemonContentEnabled: g.daemonContentEnabled,
       nineRouter: {
         baseUrl: g.nineRouter.baseUrl,
         model: g.nineRouter.model,

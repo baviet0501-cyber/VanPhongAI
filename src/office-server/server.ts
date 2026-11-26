@@ -51,7 +51,11 @@ import {
 } from "../agents/specialist-runners.js";
 import { runHandoverSelfTestSuite } from "../onboarding/selftest.js";
 import { createGoalPlan } from "../cao/task-router.js";
-import { runAutopilotCycleOnce } from "../autopilot/daemon-runner.js";
+import {
+  DEFAULT_LIGHTWEIGHT_GUARD_INTERVAL_MS,
+  runAutopilotCycleOnce,
+  runLightweightGuardOnce
+} from "../autopilot/daemon-runner.js";
 import { generateBrandMotionPromoHtml } from "../engines/motion-html-promo.js";
 import {
   proposeThreeVisualDirectionsAndPick,
@@ -110,6 +114,7 @@ export interface OfficeServerOptions {
   host?: string;
   uiDir?: string;
   threeDir?: string;
+  guardIntervalMs?: number;
 }
 
 export interface RunningOfficeServer {
@@ -1557,6 +1562,15 @@ export async function startOfficeServer(
   }, 60_000);
   agentSchedulerTimer.unref?.();
 
+  // Review Fix 4: Lightweight 2-minute Watchdog (polls Owner Telegram /dung, /batdang, /batads & checks Meta Ads caps with ZERO Claude calls)
+  const guardIntervalMs = Math.max(250, opts.guardIntervalMs ?? DEFAULT_LIGHTWEIGHT_GUARD_INTERVAL_MS);
+  let inFlightGuardWork: Promise<unknown> = Promise.resolve();
+  const lightweightGuardTimer = setInterval(() => {
+    if (serverClosing) return;
+    inFlightGuardWork = runLightweightGuardOnce(rootDir).catch(() => undefined);
+  }, guardIntervalMs);
+  lightweightGuardTimer.unref?.();
+
   return {
     port: actualPort,
     host,
@@ -1567,6 +1581,7 @@ export async function startOfficeServer(
     close: async () => {
       serverClosing = true;
       clearInterval(agentSchedulerTimer);
+      clearInterval(lightweightGuardTimer);
       if (daemonTimer) {
         clearInterval(daemonTimer);
         daemonTimer = null;
@@ -1575,7 +1590,7 @@ export async function startOfficeServer(
         sseRes.end();
       }
       activeSseResponses.clear();
-      await inFlightSchedulerWork;
+      await Promise.all([inFlightSchedulerWork, inFlightGuardWork]);
       await fs.rm(sessionTokenFilePath, { force: true }).catch(() => undefined);
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

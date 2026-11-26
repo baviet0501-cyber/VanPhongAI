@@ -25,7 +25,10 @@ import {
   verifyMetaGraphApiVersionLive
 } from "../src/bridges/meta-ads-writer.js";
 import { evaluateAutopilotPublishGate } from "../src/autopilot/autopilot-gate.js";
-import { runAutopilotCycleOnce } from "../src/autopilot/daemon-runner.js";
+import {
+  runAutopilotCycleOnce,
+  runLightweightGuardOnce
+} from "../src/autopilot/daemon-runner.js";
 import {
   ClaudeCliProvider,
   ClaudeCliProviderError,
@@ -145,6 +148,7 @@ describe("Claude Code 100% Brain — Floor 1 -> Text Post -> Meta Ads (Mandatory
     await saveTwoTierConnections(tmpRoot, "derma-claude-t1", {
       global: {
         llmProvider: "CLAUDE_CODE",
+        daemonContentEnabled: true,
         nineRouter: {
           baseUrl: `http://127.0.0.1:${trapPort}/v1`,
           apiKey: "unused",
@@ -1999,5 +2003,197 @@ describe("Claude Code 100% Brain — Floor 1 -> Text Post -> Meta Ads (Mandatory
     expect(runHook("echo {} > workspace/brands/a/autonomy.json").status).toBe(2);
     expect(runHook("cat workspace/brands/a/campaigns/ads-ledger.json").status).toBe(2);
     expect(runHook("cat workspace/.office-session.token").status).toBe(2);
+  });
+
+  // ==========================================================================
+  // REVIEW FIX 4: Lightweight 2-minute Guard (Telegram /dung + Ads status with ZERO Claude calls)
+  // & daemonContentEnabled default false in CLAUDE_CODE mode
+  // ==========================================================================
+  it("31. [Review Fix 4] executes Telegram /dung in 1 lightweight guard tick while daemon is OFF, pauses all system ads & disables both permissions, makes ZERO Claude calls, and blocks overlap", async () => {
+    const { paths } = await setupCompiledTestBrand(tmpRoot, "derma-guard-dung");
+
+    let claudeCallsCount = 0;
+    setDefaultClaudeCliRunnerForTests(async () => {
+      claudeCallsCount++;
+      throw new Error("Claude CLI MUST NOT be called by lightweight guard or default daemon!");
+    });
+
+    const pausedMetaCampIds: string[] = [];
+    setDefaultMetaAdsWriterOptionsForTests({
+      graphBaseUrl: "https://mock-graph.example",
+      fetchFn: (async (inputUrl: string | URL | Request, init?: RequestInit) => {
+        const urlStr = String(inputUrl);
+        const method = init?.method ?? "GET";
+        const bodyObj =
+          typeof init?.body === "string"
+            ? (JSON.parse(init.body) as Record<string, unknown>)
+            : null;
+        if (method === "POST" && bodyObj?.status === "PAUSED") {
+          const idPart = urlStr.split("/").pop() ?? "";
+          pausedMetaCampIds.push(idPart);
+          return new Response(JSON.stringify({ success: true }), { status: 200 });
+        }
+        if (method === "GET" && urlStr.includes("/insights")) {
+          return new Response(JSON.stringify({ data: [] }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ success: true }), { status: 200 });
+      }) as unknown as typeof fetch
+    });
+
+    // Mock Telegram Bot API returning `/dung` on first getUpdates call
+    let tgUpdatesServed = false;
+    const tgServer = http.createServer((req, res) => {
+      if (req.url?.includes("/getUpdates")) {
+        if (!tgUpdatesServed) {
+          tgUpdatesServed = true;
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              result: [
+                {
+                  update_id: 701,
+                  message: {
+                    chat: { id: 998877 },
+                    text: "/dung"
+                  }
+                }
+              ]
+            })
+          );
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, result: [] }));
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, result: {} }));
+    });
+    await new Promise<void>((resolve) => tgServer.listen(0, "127.0.0.1", () => resolve()));
+    const tgPort = (tgServer.address() as AddressInfo).port;
+
+    try {
+      // Configure brand with daemon OFF (`daemon.enabled = false`), `daemonContentEnabled` omitted (defaults false),
+      // Telegram enabled, and Meta Ads configured
+      await saveTwoTierConnections(tmpRoot, "derma-guard-dung", {
+        global: {
+          llmProvider: "CLAUDE_CODE",
+          telegram: {
+            enabled: true,
+            botToken: "123456:TEST_GUARD_BOT",
+            ownerChatId: "998877"
+          }
+        },
+        brand: {
+          pageId: "123456789",
+          targetPageUrl: "https://www.facebook.com/dermacalm",
+          metaAdsReadOnly: {
+            adAccountId: "act_445566",
+            accessToken: "EAAB_GUARD_TOKEN_778899"
+          }
+        }
+      });
+
+      const globalCfg = await readGlobalConnections(tmpRoot);
+      expect(globalCfg.daemon.enabled).toBe(false);
+      expect(globalCfg.daemonContentEnabled).toBe(false);
+
+      // Verify `runAutopilotCycleOnce` in CLAUDE_CODE mode with `daemonContentEnabled=false` skips content & makes 0 Claude calls
+      const skippedCycle = await runAutopilotCycleOnce(tmpRoot, {
+        telegramApiBaseUrl: `http://127.0.0.1:1/unused` // don't consume tgUpdatesServed yet
+      });
+      expect(skippedCycle.skippedContentGeneration).toBe(true);
+      expect(skippedCycle.workflowExported).toBe(false);
+      expect(claudeCallsCount).toBe(0);
+
+      // Enable both autoPublish and autoAds + seed 2 ACTIVE system campaigns in ads-ledger.json
+      await updateAutonomyByOwner(paths.brandRoot, "OWNER_UI", {
+        autoPublish: { enabled: true, maxPostsPerDay: 3 },
+        autoAds: {
+          enabled: true,
+          dailyCapVnd: 500_000,
+          totalCapVnd: 2_000_000,
+          startDate: "2026-11-26",
+          endDate: "2026-12-05",
+          maxActiveCampaigns: 3
+        }
+      });
+      const { saveAdsLedger } = await import("../src/bridges/meta-ads-writer.js");
+      await saveAdsLedger(paths.brandRoot, {
+        brandSlug: "derma-guard-dung",
+        updatedAt: new Date().toISOString(),
+        entries: [
+          {
+            draftId: "d-g1",
+            cellId: "MA-H1-A",
+            postUrl: "https://www.facebook.com/dermacalm/posts/111",
+            objectStoryId: "123456789_111",
+            campaignId: "camp_guard_1",
+            adSetId: "set_guard_1",
+            adCreativeId: "cr_1",
+            adId: "ad_guard_1",
+            currency: "VND",
+            dailyBudgetVnd: 200_000,
+            durationDays: 3,
+            allocatedCapVnd: 600_000,
+            spendCapSubunits: 600_000,
+            endTimeIso: "2026-11-28T23:59:59+07:00",
+            status: "ACTIVE",
+            adSetStatus: "ACTIVE",
+            adStatus: "ACTIVE",
+            actualSpendVnd: 50_000,
+            createdAt: "2026-11-26T01:00:00.000Z"
+          },
+          {
+            draftId: "d-g2",
+            cellId: "MA-H2-B",
+            postUrl: "https://www.facebook.com/dermacalm/posts/222",
+            objectStoryId: "123456789_222",
+            campaignId: "camp_guard_2",
+            adSetId: "set_guard_2",
+            adCreativeId: "cr_2",
+            adId: "ad_guard_2",
+            currency: "VND",
+            dailyBudgetVnd: 200_000,
+            durationDays: 3,
+            allocatedCapVnd: 600_000,
+            spendCapSubunits: 600_000,
+            endTimeIso: "2026-11-28T23:59:59+07:00",
+            status: "ACTIVE",
+            adSetStatus: "ACTIVE",
+            adStatus: "ACTIVE",
+            actualSpendVnd: 40_000,
+            createdAt: "2026-11-26T02:00:00.000Z"
+          }
+        ]
+      });
+
+      // Run 2 concurrent guard calls to verify overlap protection + 1st tick handling `/dung`
+      const [tick1, tick2] = await Promise.all([
+        runLightweightGuardOnce(tmpRoot, {
+          telegramApiBaseUrl: `http://127.0.0.1:${tgPort}`
+        }),
+        runLightweightGuardOnce(tmpRoot, {
+          telegramApiBaseUrl: `http://127.0.0.1:${tgPort}`
+        })
+      ]);
+
+      expect(tick1.skippedOverlap).toBe(false);
+      expect(tick1.telegramPolled).toBe(true);
+      expect(tick2.skippedOverlap).toBe(true);
+
+      // Verify ALL system ads paused & BOTH autonomy permissions disabled, with ZERO Claude calls!
+      expect(pausedMetaCampIds.sort()).toEqual(["camp_guard_1", "camp_guard_2"]);
+      const ledgerAfter = await readAdsLedger(paths.brandRoot);
+      expect(ledgerAfter.entries.every((e) => e.status === "PAUSED")).toBe(true);
+
+      const autonomyAfter = await readBrandAutonomy(paths.brandRoot);
+      expect(autonomyAfter.autonomy.autoPublish.enabled).toBe(false);
+      expect(autonomyAfter.autonomy.autoAds.enabled).toBe(false);
+      expect(claudeCallsCount).toBe(0);
+    } finally {
+      await new Promise<void>((resolve) => tgServer.close(() => resolve()));
+    }
   });
 });

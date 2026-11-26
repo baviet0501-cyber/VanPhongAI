@@ -55,6 +55,7 @@ export interface AutopilotCycleOptions {
   mediaPaths?: string[];
   tcplOverrideVnd?: number;
   telegramApiBaseUrl?: string;
+  forceContentGeneration?: boolean;
 }
 
 export interface AutopilotCycleSummary {
@@ -65,6 +66,138 @@ export interface AutopilotCycleSummary {
   workflowExported: boolean;
   publishedPostUrl: string | null;
   adsEscalationsTriggered: number;
+  skippedContentGeneration?: boolean;
+}
+
+export interface LightweightGuardOptions {
+  telegramApiBaseUrl?: string;
+  tcplOverrideVnd?: number;
+}
+
+export interface LightweightGuardSummary {
+  skippedOverlap: boolean;
+  activeBrand: string | null;
+  telegramPolled: boolean;
+  adsChecked: boolean;
+  capOrExpiryTriggered: boolean;
+  autoPausedIds: string[];
+}
+
+export const DEFAULT_LIGHTWEIGHT_GUARD_INTERVAL_MS = 120_000;
+
+const inFlightLightweightGuardRoots = new Set<string>();
+
+/**
+ * Lightweight 2-minute Watchdog / Guard (`vp guard` + Office Server background timer):
+ * 1. Polls Owner Telegram commands (`/dung`, `/batdang`, `/batads`, inline approvals).
+ * 2. If the active brand has Meta Ads credentials configured, runs `checkAndEnforceMetaAdsStatus`
+ *    (pausing `COST_KILL` ads, enforcing `totalCapVnd` & `endDate`).
+ * 3. NEVER invokes Claude CLI or 9Router (0 LLM calls), and protects against overlapping ticks per `rootDir`.
+ */
+export async function runLightweightGuardOnce(
+  rootDir: string,
+  opts?: LightweightGuardOptions
+): Promise<LightweightGuardSummary> {
+  const normalizedRoot = path.resolve(rootDir);
+  if (inFlightLightweightGuardRoots.has(normalizedRoot)) {
+    return {
+      skippedOverlap: true,
+      activeBrand: null,
+      telegramPolled: false,
+      adsChecked: false,
+      capOrExpiryTriggered: false,
+      autoPausedIds: []
+    };
+  }
+
+  inFlightLightweightGuardRoots.add(normalizedRoot);
+  try {
+    let activeBrand: string;
+    try {
+      activeBrand = await getActiveBrand(normalizedRoot);
+    } catch {
+      return {
+        skippedOverlap: false,
+        activeBrand: null,
+        telegramPolled: false,
+        adsChecked: false,
+        capOrExpiryTriggered: false,
+        autoPausedIds: []
+      };
+    }
+
+    const { brandRoot } = getBrandPaths(normalizedRoot, activeBrand);
+    const [globalCfg, brandCfg] = await Promise.all([
+      readGlobalConnections(normalizedRoot),
+      readBrandConnections(normalizedRoot, activeBrand)
+    ]);
+
+    let telegramPolled = false;
+    if (globalCfg.telegram.enabled && globalCfg.telegram.botToken && globalCfg.telegram.ownerChatId) {
+      const telegram = new OptionalTelegramAdapter(globalCfg.telegram, {
+        apiBaseUrl: opts?.telegramApiBaseUrl
+      });
+      await telegram.pollTelegramUpdatesOnce(brandRoot).catch(() => undefined);
+      telegramPolled = true;
+    }
+
+    let adsChecked = false;
+    let capOrExpiryTriggered = false;
+    let autoPausedIds: string[] = [];
+
+    if (brandCfg.metaAdsReadOnly.adAccountId && brandCfg.metaAdsReadOnly.accessToken) {
+      try {
+        const liveAdsRes = await checkAndEnforceMetaAdsStatus(
+          normalizedRoot,
+          activeBrand,
+          { tcplOverride: opts?.tcplOverrideVnd },
+          { telegramApiBaseUrl: opts?.telegramApiBaseUrl }
+        );
+        adsChecked = true;
+        capOrExpiryTriggered = liveAdsRes.capOrExpiryTriggered;
+        autoPausedIds = liveAdsRes.autoPausedIds;
+      } catch {
+        // Fault-isolated when Meta API is unreachable or brand_context.json is not compiled yet
+      }
+    }
+
+    return {
+      skippedOverlap: false,
+      activeBrand,
+      telegramPolled,
+      adsChecked,
+      capOrExpiryTriggered,
+      autoPausedIds
+    };
+  } finally {
+    inFlightLightweightGuardRoots.delete(normalizedRoot);
+  }
+}
+
+export async function startLightweightGuardDaemon(
+  rootDir: string,
+  intervalMs = DEFAULT_LIGHTWEIGHT_GUARD_INTERVAL_MS,
+  signal?: AbortSignal
+): Promise<void> {
+  const safeInterval = Math.max(500, intervalMs);
+  while (!signal?.aborted) {
+    try {
+      await runLightweightGuardOnce(rootDir);
+    } catch {
+      // Fault-isolated guard tick
+    }
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, safeInterval);
+      signal?.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(timer);
+          resolve();
+        },
+        { once: true }
+      );
+    });
+  }
 }
 
 async function isProfileClaimedByAnotherBrand(
@@ -103,6 +236,41 @@ export async function runAutopilotCycleOnce(
     apiBaseUrl: opts?.telegramApiBaseUrl
   });
   await telegram.pollTelegramUpdatesOnce(brandRoot).catch(() => undefined);
+
+  // Review Fix 4: When `llmProvider = "CLAUDE_CODE"`, daemon MUST NOT auto-write or auto-publish content
+  // unless `daemonContentEnabled: true` is explicitly configured (default false), avoiding Max quota drain & duplicate posts!
+  if (
+    globalCfg.llmProvider === "CLAUDE_CODE" &&
+    globalCfg.daemonContentEnabled !== true &&
+    opts?.forceContentGeneration !== true
+  ) {
+    let adsEscalationsTriggered = 0;
+    if (brandCfg.metaAdsReadOnly.adAccountId && brandCfg.metaAdsReadOnly.accessToken) {
+      try {
+        const liveAdsRes = await checkAndEnforceMetaAdsStatus(
+          rootDir,
+          activeBrand,
+          { tcplOverride: opts?.tcplOverrideVnd },
+          { telegramApiBaseUrl: opts?.telegramApiBaseUrl }
+        );
+        if (liveAdsRes.capOrExpiryTriggered) {
+          adsEscalationsTriggered++;
+        }
+      } catch {
+        // Fault-isolated
+      }
+    }
+    return {
+      activeBrand,
+      draftId: "",
+      draftStatus: "READY_FOR_BROWSER_PUBLISH",
+      consumedOwnerCommands: 0,
+      workflowExported: false,
+      publishedPostUrl: null,
+      adsEscalationsTriggered,
+      skippedContentGeneration: true
+    };
+  }
 
   // 1. Read pending remote Owner commands (P1-6: DO NOT mark processed until cycle succeeds!)
   const inbox = await readOwnerInbox(brandRoot);

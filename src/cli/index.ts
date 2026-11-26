@@ -25,7 +25,9 @@ import {
 } from "../autopilot/owner-inbox.js";
 import {
   runAutopilotCycleOnce,
-  startAutopilotDaemon
+  runLightweightGuardOnce,
+  startAutopilotDaemon,
+  startLightweightGuardDaemon
 } from "../autopilot/daemon-runner.js";
 import { startOfficeServer } from "../office-server/server.js";
 import {
@@ -335,6 +337,29 @@ export async function runCli(argv: string[], rootDir = process.cwd()): Promise<v
       return;
     }
 
+    case "guard": {
+      const runOnce = rest.includes("--once");
+      const intervalSec = Math.max(10, Number(getFlag(rest, "--interval-sec") ?? "120"));
+      if (runOnce) {
+        const summary = await runLightweightGuardOnce(rootDir);
+        console.log(JSON.stringify(summary, null, 2));
+        return;
+      }
+      console.log(
+        JSON.stringify(
+          {
+            status: "LIGHTWEIGHT_GUARD_STARTED",
+            intervalSeconds: intervalSec,
+            note: "Trực gác Telegram (/dung, /batdang, /batads) & trần Meta Ads mỗi 2 phút — KHÔNG gọi Claude."
+          },
+          null,
+          2
+        )
+      );
+      await startLightweightGuardDaemon(rootDir, intervalSec * 1000);
+      return;
+    }
+
     case "inbox": {
       const active = await getActiveBrand(rootDir);
       const { brandRoot } = getBrandPaths(rootDir, active);
@@ -401,6 +426,7 @@ export async function runCli(argv: string[], rootDir = process.cwd()): Promise<v
           "  npm run vp -- diagnose-ads --csv <meta-ads.csv> [--tcpl 100000]",
           "  npm run vp -- gatekeeper",
           "  npm run vp -- claude-selftest [--claude-cli-path <path-to-claude.exe>]",
+          "  npm run vp -- guard [--once] [--interval-sec 120]",
           "  npm run vp -- setup [--telegram true|false] [--claude-cli-path <path>] [--9router-url http://localhost:20128/v1]",
           "  npm run vp -- autopilot [--daemon --interval-min 60] [--page-url https://...]",
           "  npm run vp -- inbox [list | approve <id> | reject <id> | command \"<text>\"]"

@@ -21,6 +21,7 @@ export interface AutopilotWorkspaceConfig {
   metaMarketingApiVersion?: string;
   metaGraphApiVersion?: string;
   executionMode: "AUTOPILOT_24X7" | "MANUAL_REVIEW";
+  daemonContentEnabled?: boolean;
   daemon?: {
     enabled: boolean;
     intervalMinutes: number;
