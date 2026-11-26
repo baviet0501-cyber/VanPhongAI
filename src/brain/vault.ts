@@ -15,8 +15,13 @@ export interface BrandPaths {
   brandRoot: string;
   inputDir: string;
   ssotDir: string;
+  sourcesDir: string;
+  wikiDir: string;
   memoryDir: string;
+  factsDir: string;
+  dataCacheDir: string;
   goldSamplesDir: string;
+  proposalsDir: string;
   campaignsDir: string;
   pendingApprovalsDir: string;
   historyDir: string;
@@ -48,8 +53,13 @@ export function getBrandPaths(rootDir: string, brandSlug: string): BrandPaths {
     brandRoot,
     inputDir: path.join(brandRoot, "input"),
     ssotDir: path.join(brandRoot, "ssot"),
+    sourcesDir: path.join(brandRoot, "sources"),
+    wikiDir: path.join(brandRoot, "wiki"),
     memoryDir: path.join(brandRoot, "memory"),
+    factsDir: path.join(brandRoot, "memory", "facts"),
+    dataCacheDir: path.join(brandRoot, "memory", "data-cache"),
     goldSamplesDir: path.join(brandRoot, "memory", "gold-samples"),
+    proposalsDir: path.join(brandRoot, "proposals"),
     campaignsDir: path.join(brandRoot, "campaigns"),
     pendingApprovalsDir: path.join(brandRoot, "campaigns", "pending-approvals"),
     historyDir: path.join(brandRoot, ".history"),
@@ -61,11 +71,17 @@ export function getBrandPaths(rootDir: string, brandSlug: string): BrandPaths {
 
 export async function initBrandVault(rootDir: string, brandSlug: string): Promise<BrandPaths> {
   const paths = getBrandPaths(rootDir, brandSlug);
+  // Note: ssot/resolutions/ is intentionally NOT created here — only created after Owner approves a conflict resolution!
   const dirsToCreate = [
     paths.inputDir,
     paths.ssotDir,
+    paths.sourcesDir,
+    paths.wikiDir,
     paths.memoryDir,
+    paths.factsDir,
+    paths.dataCacheDir,
     paths.goldSamplesDir,
+    paths.proposalsDir,
     paths.campaignsDir,
     paths.pendingApprovalsDir,
     paths.historyDir,
