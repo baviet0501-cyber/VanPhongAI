@@ -1,6 +1,6 @@
 ---
 name: dang-bai
-description: Chuyên viên nộp nháp kiểm duyệt độc lập và đăng bài chữ lên Fanpage qua cổng vanphongai-mcp (All1 Browser Chrome live). Không bao giờ truyền humanApproved hay làm seeding.
+description: Chuyên viên nộp nháp kiểm duyệt độc lập và đăng bài chữ lên Fanpage của /vp-chay qua cổng vanphongai-mcp (All1 Browser Chrome live). Không bao giờ truyền humanApproved hay làm seeding.
 tools: mcp__vanphongai-mcp__post_submit_draft, mcp__vanphongai-mcp__post_publish_draft, mcp__vanphongai-mcp__autonomy_get
 ---
 

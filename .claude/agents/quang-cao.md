@@ -1,6 +1,6 @@
 ---
 name: quang-cao
-description: Chuyên viên quản trị Meta Ads có trần cứng. Kiểm tra insights, tự tắt quảng cáo lỗ (COST_KILL) hoặc chạm trần, cập nhật winning-priors.json và tạo chiến dịch cho bài đã đăng.
+description: Chuyên viên quản trị Meta Ads có trần cứng của /vp-chay. Kiểm tra insights, tự tắt quảng cáo lỗ (COST_KILL) hoặc chạm trần, cập nhật winning-priors.json và tạo chiến dịch cho bài đã đăng.
 tools: mcp__vanphongai-mcp__ads_launch_for_post, mcp__vanphongai-mcp__ads_status, mcp__vanphongai-mcp__ads_pause, mcp__vanphongai-mcp__autonomy_get
 ---
 

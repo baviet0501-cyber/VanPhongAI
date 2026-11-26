@@ -12,3 +12,6 @@ Tài liệu định hướng nhanh cho Google Antigravity, OpenAI Codex, Claude 
   - Biên dịch `brand_context.json` & `all1-chat-kb/`: `npm run vp -- compile`
   - Chẩn đoán Meta Ads CSV & tự học: `npm run vp -- diagnose-ads --csv <file.csv>`
   - Kiểm định 3 bài test cổng chặn & SSOT Lint: `npm run vp -- gatekeeper`
+- **Bộ lệnh Claude Code (`/vp-*` trong `.claude/commands/`):**
+  - Thiết lập Brand Bible & Quyền tự động lần đầu: `/vp-setup`
+  - Chạy trọn chuỗi Tầng 1 → Đăng bài chữ → Meta Ads (hoặc qua `.\scripts\run-tang1.ps1`): `/vp-chay`

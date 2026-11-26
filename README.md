@@ -86,7 +86,7 @@ npm run vp -- inbox command "Tập trung thêm 3 video Reels cho tệp dân văn
 #### Ghi chú kiểm chứng cờ CLI `Claude Code 2.1.304` (cho `scripts/run-tang1.ps1`)
 Đã kiểm chứng trực tiếp bằng `claude.exe --help`, chạy thử nghiệm trên `Claude Code 2.1.304` Windows và đối chiếu tài liệu chính thức `code.claude.com`:
 - **Tên built-in tool gọi subagent:** `Agent` (khởi chạy các subagent trong `.claude/agents/*.md`, thay cho tên `Task` đời cũ).
-- **Chạy custom slash command `/tang1-chay-chuoi` ở chế độ `-p` khi khóa `--tools`:** Hoạt động trực tiếp khi truyền `-p "/tang1-chay-chuoi"` kết hợp `--tools "Agent,Skill"` (trong đó `Skill` phục vụ nạp custom command/skill, đồng thời **loại bỏ hoàn toàn** `Read`, `Edit`, `Write`, `Bash`, `PowerShell`, `Glob`, `Grep`, `WebFetch`).
+- **Chạy custom slash command `/vp-chay` ở chế độ `-p` khi khóa `--tools`:** Hoạt động trực tiếp khi truyền `-p "/vp-chay"` kết hợp `--tools "Agent,Skill"` (trong đó `Skill` phục vụ nạp custom command/skill, đồng thời **loại bỏ hoàn toàn** `Read`, `Edit`, `Write`, `Bash`, `PowerShell`, `Glob`, `Grep`, `WebFetch`).
 - **Cờ cấp quyền trước cho MCP không cần hỏi tay:** `--allowedTools "mcp__vanphongai-mcp__*" "Agent" "Skill"` đi kèm `--strict-mcp-config --mcp-config .mcp.json --permission-prompts none --no-session-persistence`.
 
 ### Chạy thử lần đầu (Quy trình an toàn trước khi vận hành thật trên VPS)
@@ -111,7 +111,7 @@ Trước khi bật tự hành trên thương hiệu thật, chạy lần lượt
    Remove-Item Env:\META_LIVE_CHECK, Env:\META_LIVE_TOKEN -ErrorAction SilentlyContinue
    ```
 3. **Launch thật 1 chiến dịch thử nghiệm với trần tổng nhỏ (ví dụ `100.000đ`):**
-   - Đặt `totalCapVnd = 100000` (ví dụ `100.000đ`) trong `autonomy.json` (qua `/setup-brand`, Web UI hoặc Telegram `/batads`), bật bộ trực gác `npm run vp -- guard` (hoặc mở sẵn Web Office `npm start`), rồi chạy thật 1 lượt `.\scripts\run-tang1.ps1`.
+   - Đặt `totalCapVnd = 100000` (ví dụ `100.000đ`) trong `autonomy.json` (qua `/vp-setup`, Web UI hoặc Telegram `/batads`), bật bộ trực gác `npm run vp -- guard` (hoặc mở sẵn Web Office `npm start`), rồi chạy thật 1 lượt `.\scripts\run-tang1.ps1`.
    - Nếu Meta trả lỗi thiếu trường theo cấu hình tài khoản quảng cáo cụ thể (ví dụ `bid_strategy` / chiến lược giá thầu, hoặc cờ chia sẻ ngân sách adset `is_adset_budget_sharing_enabled`), sửa đúng theo thông báo lỗi trả về của Meta và **tài liệu chính thức Marketing API `v25.0`** — tuyệt đối không đoán mò tham số.
 
 ---

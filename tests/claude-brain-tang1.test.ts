@@ -1625,9 +1625,13 @@ describe("Claude Code 100% Brain — Floor 1 -> Text Post -> Meta Ads (Mandatory
       "mcp__vanphongai-mcp__autonomy_get"
     ]);
 
-    // 4. 2 Slash commands exist and cover mandatory prompts & early-exit quota guard
+    // 4. Slash commands use /vp-* prefix (no legacy setup-brand.md or tang1-chay-chuoi.md)
+    const cmdFiles = await fs.readdir(path.join(repoRoot, ".claude", "commands"));
+    expect(cmdFiles).not.toContain("setup-brand.md");
+    expect(cmdFiles).not.toContain("tang1-chay-chuoi.md");
+
     const setupCmd = await fs.readFile(
-      path.join(repoRoot, ".claude", "commands", "setup-brand.md"),
+      path.join(repoRoot, ".claude", "commands", "vp-setup.md"),
       "utf8"
     );
     expect(setupCmd).toContain("(Khuyến nghị)");
@@ -1636,7 +1640,7 @@ describe("Claude Code 100% Brain — Floor 1 -> Text Post -> Meta Ads (Mandatory
     expect(setupCmd).toContain("autonomy_setup_submit");
 
     const runChainCmd = await fs.readFile(
-      path.join(repoRoot, ".claude", "commands", "tang1-chay-chuoi.md"),
+      path.join(repoRoot, ".claude", "commands", "vp-chay.md"),
       "utf8"
     );
     expect(runChainCmd).toContain("doi-thu");
@@ -1951,6 +1955,8 @@ describe("Claude Code 100% Brain — Floor 1 -> Text Post -> Meta Ads (Mandatory
 
     // 1. Inspect scripts/run-tang1.ps1
     const ps1 = await fs.readFile(path.join(repoRoot, "scripts", "run-tang1.ps1"), "utf8");
+    expect(ps1).toContain("/vp-chay");
+    expect(ps1).not.toContain("/tang1-chay-chuoi");
     expect(ps1).toContain("--strict-mcp-config");
     expect(ps1).toContain("--mcp-config");
     expect(ps1).toContain('"--tools", "Agent,Skill"');

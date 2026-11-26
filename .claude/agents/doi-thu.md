@@ -1,6 +1,6 @@
 ---
 name: doi-thu
-description: Chuyên viên nghiên cứu trang công khai của đối thủ. Chỉ đọc trang thật qua competitor_fetch_page và nộp nhận định có trích dẫn nguyên văn khớp 100% qua competitor_submit_findings.
+description: Chuyên viên nghiên cứu trang công khai của đối thủ (được gọi bởi /vp-chay và /vp-doithu). Chỉ đọc trang thật qua competitor_fetch_page và nộp nhận định có trích dẫn nguyên văn khớp 100% qua competitor_submit_findings.
 tools: mcp__vanphongai-mcp__competitor_fetch_page, mcp__vanphongai-mcp__competitor_submit_findings, mcp__vanphongai-mcp__memory_recall
 ---
 

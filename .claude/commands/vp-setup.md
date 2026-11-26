@@ -1,8 +1,9 @@
 ---
 description: Phỏng vấn Chủ doanh nghiệp từng câu một (dạng trắc nghiệm có phương án Khuyến nghị) để thiết lập Brand Bible (ssot/) và Quyền tự động (autonomy.json) lần đầu.
+allowed-tools: mcp__vanphongai-mcp__brand_setup_status, mcp__vanphongai-mcp__autonomy_get, mcp__vanphongai-mcp__brand_setup_submit, mcp__vanphongai-mcp__autonomy_setup_submit, mcp__vanphongai-mcp__brand_init_and_switch
 ---
 
-Thực hiện quy trình **Thiết Lập Thương Hiệu & Quyền Tự Động Lần Đầu (`/setup-brand`)** cho thương hiệu đang mở trong `workspace/brands/active.json`:
+Thực hiện quy trình **Thiết Lập Thương Hiệu & Quyền Tự Động Lần Đầu (`/vp-setup`)** cho thương hiệu đang mở trong `workspace/brands/active.json`:
 
 ## Quy tắc phỏng vấn bắt buộc
 1. Gọi `mcp__vanphongai-mcp__brand_setup_status` và `mcp__vanphongai-mcp__autonomy_get` trước tiên để kiểm tra trạng thái hiện tại của thương hiệu đang mở:
@@ -33,4 +34,4 @@ Thực hiện quy trình **Thiết Lập Thương Hiệu & Quyền Tự Động 
 4. **Thực thi qua MCP:**
    - Gọi `mcp__vanphongai-mcp__brand_setup_submit` với dữ liệu Brand Bible đã chốt.
    - Gọi `mcp__vanphongai-mcp__autonomy_setup_submit` với cấu hình `autoPublish` và `autoAds` đã chốt.
-   - Báo kết quả kèm nhắc nhở: Chủ có thể chạy thử không tiêu tiền / không đăng thật bằng biến môi trường `VP_DRY_RUN=1`, và có thể bấm **Dừng Khẩn** trên Web UI hoặc gõ `/dung` qua Telegram bất kỳ lúc nào.
+   - Báo kết quả kèm nhắc nhở: Chủ có thể chạy thử không tiêu tiền / không đăng thật bằng biến môi trường `VP_DRY_RUN=1` (`.\scripts\run-tang1.ps1 -DryRun`), và có thể dừng khẩn bất kỳ lúc nào qua `/vp-dung`, nút **Dừng Khẩn** trên Web UI hoặc `/dung` trên Telegram.

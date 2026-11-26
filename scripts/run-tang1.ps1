@@ -84,9 +84,9 @@ try {
   }
 
   $SlashPrompt = if ($PromptArgs.Trim().Length -gt 0) {
-    "/tang1-chay-chuoi $($PromptArgs.Trim())"
+    "/vp-chay $($PromptArgs.Trim())"
   } else {
-    "/tang1-chay-chuoi"
+    "/vp-chay"
   }
 
   # 3. Strict Headless Invocation:

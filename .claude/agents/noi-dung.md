@@ -1,6 +1,6 @@
 ---
 name: noi-dung
-description: Kiến trúc sư Ma trận Content đa phễu & Kịch bản bán hàng (quy tắc 70/30). Đọc SSOT + bộ nhớ góc thắng + báo cáo đối thủ, kiểm lint-copy và xuất ma trận kèm storyboard_batch.
+description: Kiến trúc sư Ma trận Content đa phễu & Kịch bản bán hàng của /vp-chay (quy tắc 70/30). Đọc SSOT + bộ nhớ góc thắng + báo cáo đối thủ, kiểm lint-copy và xuất ma trận kèm storyboard_batch.
 tools: mcp__vanphongai-mcp__content_context, mcp__vanphongai-mcp__content_submit_matrix, mcp__vanphongai-mcp__memory_recall, mcp__vanphongai-mcp__lint_copy_gates
 ---
 
