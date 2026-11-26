@@ -14,25 +14,44 @@ $EffectiveWorkspace = if ($WorkspaceDir.Trim().Length -gt 0) {
 $ViewerConfigPath = Join-Path $EffectiveWorkspace "viewer.json"
 $ViewerAuthPath = Join-Path $EffectiveWorkspace "viewer-auth.json"
 
-# 1. Refuse to start Quick Tunnel without completed authentication configuration
+# 1. Read viewer.json, enforce exact viewer port (default 4186), and refuse incomplete authentication
 $AuthMode = "PASSWORD"
 $CfTeamDomain = ""
 $CfAud = ""
+$ConfiguredViewerPort = 4186
+$ViewerCfg = $null
 
 if (Test-Path -LiteralPath $ViewerConfigPath) {
   try {
     $ViewerCfg = Get-Content -LiteralPath $ViewerConfigPath -Raw | ConvertFrom-Json
-    if ($ViewerCfg.authMode) {
-      $AuthMode = ([string]$ViewerCfg.authMode).Trim().ToUpperInvariant()
-    }
-    if ($ViewerCfg.cloudflareAccess) {
-      $CfTeamDomain = [string]$ViewerCfg.cloudflareAccess.teamDomain
-      $CfAud = [string]$ViewerCfg.cloudflareAccess.aud
-    }
   } catch {
     Write-Error "VIEWER_CONFIG_INVALID: Không đọc được $ViewerConfigPath. Kiểm tra lại định dạng JSON."
     exit 1
   }
+  if ($ViewerCfg.authMode) {
+    $AuthMode = ([string]$ViewerCfg.authMode).Trim().ToUpperInvariant()
+  }
+  if ($null -ne $ViewerCfg.port) {
+    $ParsedPort = 0
+    if (-not [int]::TryParse([string]$ViewerCfg.port, [ref]$ParsedPort) -or $ParsedPort -lt 1 -or $ParsedPort -gt 65535) {
+      Write-Error "VIEWER_CONFIG_INVALID: Cổng port trong $ViewerConfigPath không hợp lệ."
+      exit 1
+    }
+    $ConfiguredViewerPort = $ParsedPort
+  }
+  if ($ViewerCfg.cloudflareAccess) {
+    $CfTeamDomain = [string]$ViewerCfg.cloudflareAccess.teamDomain
+    $CfAud = [string]$ViewerCfg.cloudflareAccess.aud
+  }
+}
+
+if ($PSBoundParameters.ContainsKey("Port")) {
+  if ($Port -ne $ConfiguredViewerPort) {
+    Write-Error "VIEWER_PORT_FORBIDDEN: Cổng -Port $Port không khớp cổng trang xem đã cấu hình ($ConfiguredViewerPort). Chỉ chấp nhận đúng cổng trang xem để tránh trỏ nhầm vào máy chủ văn phòng."
+    exit 1
+  }
+} else {
+  $Port = $ConfiguredViewerPort
 }
 
 if ($AuthMode -eq "CLOUDFLARE_ACCESS") {

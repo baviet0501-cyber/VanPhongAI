@@ -898,4 +898,67 @@ describe("Remote Read-Only Viewer Server, Auth, Snapshot & Tunnel Guards", () =>
     );
     expect(snapSource).not.toContain("inferRoleStepFromLog");
   });
+
+  it("13. refuses non-viewer ports (4173, 4176, or mismatched viewer.json port) in start-quick-tunnel.ps1", async () => {
+    const repoRoot = path.resolve(import.meta.dirname, "..", "..");
+    const quickTunnelPath = path.join(repoRoot, "scripts", "start-quick-tunnel.ps1");
+    const scriptText = await fs.readFile(quickTunnelPath, "utf8");
+
+    expect(scriptText).toContain("VIEWER_PORT_FORBIDDEN");
+    expect(scriptText).toContain("ConfiguredViewerPort");
+
+    const wsDir = path.join(tmpRoot, "workspace");
+    await fs.mkdir(wsDir, { recursive: true });
+    await addViewerUser(tmpRoot, "tunnel-user", "TunnelPass123!");
+
+    for (const forbiddenPort of ["4173", "4176"]) {
+      let failed = false;
+      try {
+        await execFileAsync("powershell.exe", [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          quickTunnelPath,
+          "-WorkspaceDir",
+          wsDir,
+          "-Port",
+          forbiddenPort
+        ]);
+      } catch (err) {
+        failed = true;
+        const stderr = String((err as { stderr?: string }).stderr ?? "");
+        expect(stderr).toContain("VIEWER_PORT_FORBIDDEN");
+        expect(stderr).toContain(forbiddenPort);
+      }
+      expect(failed).toBe(true);
+    }
+
+    // Custom viewer.json port (4196) -> passing default 4186 must also be rejected
+    await fs.writeFile(
+      path.join(wsDir, "viewer.json"),
+      JSON.stringify({ version: 1, port: 4196, authMode: "PASSWORD" }),
+      "utf8"
+    );
+    let mismatchFailed = false;
+    try {
+      await execFileAsync("powershell.exe", [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        quickTunnelPath,
+        "-WorkspaceDir",
+        wsDir,
+        "-Port",
+        "4186"
+      ]);
+    } catch (err) {
+      mismatchFailed = true;
+      const stderr = String((err as { stderr?: string }).stderr ?? "");
+      expect(stderr).toContain("VIEWER_PORT_FORBIDDEN");
+      expect(stderr).toContain("4196");
+    }
+    expect(mismatchFailed).toBe(true);
+  });
 });
