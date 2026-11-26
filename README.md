@@ -72,13 +72,22 @@ Sau khi cấu hình xong, hệ thống tự vận hành 24/24 (chỉ đánh th�
 # Cách 1: Chạy Daemon ngầm 24/24 nối thẳng qua 9Router (http://localhost:20128/v1)
 npm run vp -- autopilot --daemon --interval-min 60 --page-url https://www.facebook.com/fanpage-chinh-chu
 
-# Cách 2: Treo trực tiếp trên Claude Code (/loop) hoặc Antigravity (/schedule + /goal)
+# Cách 2: Chạy chuỗi Tầng 1 -> Đăng bài chữ -> Meta Ads 100% bằng Claude Code (gói Max, cô lập không có quyền sửa file/Bash)
+powershell -ExecutionPolicy Bypass -File .\scripts\run-tang1.ps1
+
+# Hoặc treo trực tiếp trên Claude Code (/loop) hoặc Antigravity (/schedule + /goal)
 # -> Gọi Master Skill: skills/cao/cao-24x7-autopilot/SKILL.md
 
 # Xem hộp thư các ca nhạy cảm hoặc nhắn giao thêm lệnh mới bất cứ lúc nào:
 npm run vp -- inbox
 npm run vp -- inbox command "Tập trung thêm 3 video Reels cho tệp dân văn phòng"
 ```
+
+#### Ghi chú kiểm chứng cờ CLI `Claude Code 2.1.304` (cho `scripts/run-tang1.ps1`)
+Đã kiểm chứng trực tiếp bằng `claude.exe --help`, chạy thử nghiệm trên `Claude Code 2.1.304` Windows và đối chiếu tài liệu chính thức `code.claude.com`:
+- **Tên built-in tool gọi subagent:** `Agent` (khởi chạy các subagent trong `.claude/agents/*.md`, thay cho tên `Task` đời cũ).
+- **Chạy custom slash command `/tang1-chay-chuoi` ở chế độ `-p` khi khóa `--tools`:** Hoạt động trực tiếp khi truyền `-p "/tang1-chay-chuoi"` kết hợp `--tools "Agent,Skill"` (trong đó `Skill` phục vụ nạp custom command/skill, đồng thời **loại bỏ hoàn toàn** `Read`, `Edit`, `Write`, `Bash`, `PowerShell`, `Glob`, `Grep`, `WebFetch`).
+- **Cờ cấp quyền trước cho MCP không cần hỏi tay:** `--allowedTools "mcp__vanphongai-mcp__*" "Agent" "Skill"` đi kèm `--strict-mcp-config --mcp-config .mcp.json --permission-prompts none --no-session-persistence`.
 
 ---
 

@@ -1935,4 +1935,69 @@ describe("Claude Code 100% Brain — Floor 1 -> Text Post -> Meta Ads (Mandatory
       .reduce((s, e) => s + e.spendCapSubunits, 0);
     expect(sumActiveSpendCap2).toBe(4_200_000);
   });
+
+  // ==========================================================================
+  // REVIEW FIX 3: Headless run-tang1.ps1 tool isolation & interactive settings.json deny rules
+  // ==========================================================================
+  it("30. [Review Fix 3] isolates scripts/run-tang1.ps1 to MCP + Agent/Skill (no file/Bash tools) and blocks sensitive workspace files & port 4173 in .claude/settings.json", async () => {
+    const repoRoot = process.cwd();
+    const { spawnSync } = await import("node:child_process");
+
+    // 1. Inspect scripts/run-tang1.ps1
+    const ps1 = await fs.readFile(path.join(repoRoot, "scripts", "run-tang1.ps1"), "utf8");
+    expect(ps1).toContain("--strict-mcp-config");
+    expect(ps1).toContain("--mcp-config");
+    expect(ps1).toContain('"--tools", "Agent,Skill"');
+    expect(ps1).toContain("mcp__vanphongai-mcp__*");
+    expect(ps1).toContain("claudeCliPath");
+
+    const toolsFlagMatch = /"--tools",\s*"([^"]+)"/.exec(ps1);
+    expect(toolsFlagMatch).toBeTruthy();
+    const enabledBuiltInTools = toolsFlagMatch![1]!.split(",").map((s) => s.trim());
+    expect(enabledBuiltInTools).toEqual(["Agent", "Skill"]);
+    for (const forbiddenTool of ["Bash", "PowerShell", "Read", "Write", "Edit", "WebFetch", "Glob", "Grep"]) {
+      expect(enabledBuiltInTools).not.toContain(forbiddenTool);
+    }
+
+    // 2. Inspect .claude/settings.json deny list for Read / Edit / Write on all sensitive paths
+    const claudeSettings = JSON.parse(
+      await fs.readFile(path.join(repoRoot, ".claude", "settings.json"), "utf8")
+    ) as {
+      permissions: { deny: string[] };
+      hooks: { PreToolUse: Array<{ matcher: string; hooks: Array<{ command: string }> }> };
+    };
+    const requiredSensitivePaths = [
+      "workspace/**/integrations.local.json",
+      "workspace/**/autonomy.json",
+      "workspace/**/ads-ledger.json",
+      "workspace/**/trust-ladder.json",
+      "workspace/**/drafts/**",
+      "workspace/autopilot.config.json",
+      "workspace/.office-session.token",
+      ".mcp.json"
+    ];
+    for (const p of requiredSensitivePaths) {
+      expect(claudeSettings.permissions.deny).toContain(`Read(${p})`);
+      expect(claudeSettings.permissions.deny).toContain(`Edit(${p})`);
+      expect(claudeSettings.permissions.deny).toContain(`Write(${p})`);
+    }
+
+    // 3. Verify Bash PreToolUse hook blocks 4173, integrations.local, autonomy.json, ads-ledger, office-session
+    const bashHookCmd = claudeSettings.hooks.PreToolUse.find((h) => h.matcher === "Bash")?.hooks[0]
+      ?.command;
+    expect(bashHookCmd).toBeTruthy();
+
+    const runHook = (bashCommand: string) =>
+      spawnSync(bashHookCmd!, {
+        shell: true,
+        input: JSON.stringify({ tool_name: "Bash", tool_input: { command: bashCommand } }),
+        encoding: "utf8"
+      });
+
+    expect(runHook("curl http://127.0.0.1:4173/api/autonomy/update").status).toBe(2);
+    expect(runHook("type workspace\\brands\\a\\campaigns\\integrations.local.json").status).toBe(2);
+    expect(runHook("echo {} > workspace/brands/a/autonomy.json").status).toBe(2);
+    expect(runHook("cat workspace/brands/a/campaigns/ads-ledger.json").status).toBe(2);
+    expect(runHook("cat workspace/.office-session.token").status).toBe(2);
+  });
 });
