@@ -22,6 +22,11 @@ import {
   type ClaudeCliRunResult,
   type ClaudeCliRunner
 } from "../llm/claude-cli-provider.js";
+import {
+  isLoopbackHost,
+  readViewerAuthFile,
+  readViewerConfig
+} from "../viewer-server/viewer-config.js";
 
 export type DoctorCheckSeverity = "ĐẠT" | "LỖI" | "CẢNH BÁO" | "THÔNG TIN" | "BỎ QUA";
 
@@ -53,6 +58,9 @@ export interface RunVpDoctorOptions {
   claudeRunner?: ClaudeCliRunner;
   metaGraphBaseUrl?: string;
   telegramApiBaseUrl?: string;
+  viewerEnabled?: boolean;
+  viewerHost?: string;
+  officeHost?: string;
 }
 
 function scrubSecrets(text: string, knownSecrets: Array<string | undefined | null>): string {
@@ -769,6 +777,9 @@ export async function runVpDoctor(opts?: RunVpDoctorOptions): Promise<VpDoctorRe
     });
   }
 
+  const viewerRows = await checkRemoteViewerDoctor(rootDir, opts);
+  rows.push(...viewerRows);
+
   // Final strict secret scrubbing across every row & rendered table
   const scrubbedRows: DoctorCheckRow[] = rows.map((r) => ({
     ...r,
@@ -792,4 +803,118 @@ export async function runVpDoctor(opts?: RunVpDoctorOptions): Promise<VpDoctorRe
     rows: scrubbedRows,
     formattedTable
   };
+}
+
+/**
+ * Append-only remote viewer security check for `vp doctor`.
+ * Runs ONLY when remote viewer is enabled (`workspace/viewer.json` or `workspace/viewer-auth.json` exists, or `opts.viewerEnabled`).
+ */
+export async function checkRemoteViewerDoctor(
+  rootDir: string,
+  opts?: Pick<RunVpDoctorOptions, "viewerEnabled" | "viewerHost" | "officeHost">
+): Promise<DoctorCheckRow[]> {
+  const [viewerCfgState, viewerAuthState] = await Promise.all([
+    readViewerConfig(rootDir).catch(() => null),
+    readViewerAuthFile(rootDir).catch(() => null)
+  ]);
+
+  const hasViewerFiles = Boolean(viewerCfgState?.exists || viewerAuthState?.exists);
+  const explicitlyEnabled = opts?.viewerEnabled === true;
+  if (!hasViewerFiles && !explicitlyEnabled) {
+    return [];
+  }
+  if (viewerCfgState?.exists && viewerCfgState.config.enabled === false && !explicitlyEnabled) {
+    return [];
+  }
+
+  const cfg = viewerCfgState?.config;
+  const authUsersCount = viewerAuthState?.data.users.length ?? 0;
+  const rows: DoctorCheckRow[] = [];
+
+  // 1. Auth configured check
+  const authMode = cfg?.authMode ?? "PASSWORD";
+  const accessConfigured = Boolean(
+    cfg?.cloudflareAccess?.teamDomain?.trim() && cfg?.cloudflareAccess?.aud?.trim()
+  );
+  const authReady =
+    authMode === "CLOUDFLARE_ACCESS" ? accessConfigured : authUsersCount > 0;
+
+  if (!authReady) {
+    rows.push({
+      id: "10A_VIEWER_AUTH",
+      label: "10a. Xác thực Trang xem từ xa",
+      status: "LỖI",
+      detail:
+        authMode === "CLOUDFLARE_ACCESS"
+          ? "Chế độ CLOUDFLARE_ACCESS chưa cấu hình đủ teamDomain và aud."
+          : "Chế độ PASSWORD chưa có tài khoản nào trong workspace/viewer-auth.json.",
+      fix:
+        authMode === "CLOUDFLARE_ACCESS"
+          ? "Điền cloudflareAccess.teamDomain và cloudflareAccess.aud trong workspace/viewer.json."
+          : "Chạy: npm run vp -- viewer add-user <ten-tai-khoan>"
+    });
+  } else {
+    rows.push({
+      id: "10A_VIEWER_AUTH",
+      label: "10a. Xác thực Trang xem từ xa",
+      status: "ĐẠT",
+      detail:
+        authMode === "CLOUDFLARE_ACCESS"
+          ? "Đã cấu hình Cloudflare Access (JWT verification)."
+          : `Đã có ${authUsersCount} tài khoản chỉ xem (PASSWORD).`,
+      fix: ""
+    });
+  }
+
+  // 2. Viewer loopback + Office loopback check (ERROR if either is non-loopback)
+  const viewerHost = (opts?.viewerHost ?? cfg?.host ?? "127.0.0.1").trim();
+  let configuredOfficeHost = opts?.officeHost ?? process.env.VP_OFFICE_HOST ?? "";
+  if (!configuredOfficeHost) {
+    try {
+      const rawAuto = JSON.parse(
+        await fs.readFile(path.join(rootDir, "workspace", "autopilot.config.json"), "utf8")
+      ) as { officeHost?: string };
+      configuredOfficeHost = typeof rawAuto.officeHost === "string" ? rawAuto.officeHost : "127.0.0.1";
+    } catch {
+      configuredOfficeHost = "127.0.0.1";
+    }
+  }
+  const officeHost = configuredOfficeHost.trim() || "127.0.0.1";
+  const viewerLoopbackOk = isLoopbackHost(viewerHost);
+  const officeLoopbackOk = isLoopbackHost(officeHost);
+
+  if (!viewerLoopbackOk || !officeLoopbackOk) {
+    const problems: string[] = [];
+    if (!viewerLoopbackOk) problems.push(`Trang xem đang cấu hình host="${viewerHost}" (khác loopback)`);
+    if (!officeLoopbackOk) problems.push(`Máy chủ văn phòng đang cấu hình host="${officeHost}" (khác loopback)`);
+    rows.push({
+      id: "10B_VIEWER_LOOPBACK",
+      label: "10b. Cô lập Loopback (Trang xem & Văn phòng)",
+      status: "LỖI",
+      detail: problems.join("; "),
+      fix: "Đặt cả máy chủ Trang xem và máy chủ Văn phòng chỉ nghe trên 127.0.0.1. Tuyệt đối không đưa cổng văn phòng ra Internet."
+    });
+  } else {
+    rows.push({
+      id: "10B_VIEWER_LOOPBACK",
+      label: "10b. Cô lập Loopback (Trang xem & Văn phòng)",
+      status: "ĐẠT",
+      detail: `Trang xem (${viewerHost}) và Văn phòng (${officeHost}) đều chỉ nghe trên loopback.`,
+      fix: ""
+    });
+  }
+
+  // 3. Warn when using Quick Tunnel for production/real run
+  if (cfg?.tunnelMode === "QUICK_TUNNEL") {
+    rows.push({
+      id: "10C_VIEWER_QUICK_TUNNEL",
+      label: "10c. Chế độ Cloudflare Tunnel",
+      status: "CẢNH BÁO",
+      detail:
+        "Đang dùng Quick Tunnel (trycloudflare.com) — không cam kết uptime, URL đổi mỗi lần chạy, chỉ dùng để thử nghiệm (không dùng cho tuần chạy thật).",
+      fix: "Chuyển sang Named Tunnel (cloudflared service install) kèm Cloudflare Access cho tuần chạy thật."
+    });
+  }
+
+  return rows;
 }
