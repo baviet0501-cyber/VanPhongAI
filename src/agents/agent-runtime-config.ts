@@ -771,6 +771,18 @@ export async function renderClaudeLaunch(
     const mdPath = path.resolve(rootDir, ".claude", "agents", `${roleId}.md`);
     const rawMd = await fs.readFile(mdPath, "utf8");
     const parsed = parseClaudeAgentMarkdown(rawMd, roleId);
+    // An agent definition without an explicit tool list inherits every tool of the main session,
+    // so refuse to render instead of silently widening a subagent's permissions.
+    if (parsed.tools.length === 0) {
+      throw new Error(
+        `AGENT_TOOLS_EMPTY: Không đọc được danh sách tools của .claude/agents/${roleId}.md; từ chối sinh --agents để không nới quyền subagent.`
+      );
+    }
+    if (parsed.name !== roleId) {
+      throw new Error(
+        `AGENT_NAME_MISMATCH: .claude/agents/${roleId}.md khai name '${parsed.name}', phải đúng '${roleId}'.`
+      );
+    }
     const roleCfg = runtimeState.config.roles[roleId];
 
     const def: GeneratedSubagentDefinition = {

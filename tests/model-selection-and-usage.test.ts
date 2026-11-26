@@ -255,6 +255,26 @@ describe("Model Selection, Codex Reviewer & 7-Day Usage Accounting (Branch B)", 
     expect(genJson["quang-cao"]!.model).toBe("haiku");
   });
 
+  it("3b. refuses to render --agents when a subagent definition has no tools line or a mismatched name", async () => {
+    const root = await makeTempWorkspace("vp-b-t3b-");
+    await applyAgentRuntimePreset(root, "tiet-kiem", "OWNER_CLI");
+    const mdPath = path.join(root, ".claude", "agents", "dang-bai.md");
+    const original = await fs.readFile(mdPath, "utf8");
+
+    await fs.writeFile(mdPath, original.replace(/^tools:.*\r?\n/m, ""), "utf8");
+    await expect(
+      renderClaudeLaunch(root, { claudeVersionOverride: "2.1.304" })
+    ).rejects.toThrow(/AGENT_TOOLS_EMPTY/);
+    await expect(
+      fs.access(path.join(root, "workspace", ".runs", "agents.generated.json"))
+    ).rejects.toThrow();
+
+    await fs.writeFile(mdPath, original.replace(/^name:.*$/m, "name: dang-bai-2"), "utf8");
+    await expect(
+      renderClaudeLaunch(root, { claudeVersionOverride: "2.1.304" })
+    ).rejects.toThrow(/AGENT_NAME_MISMATCH/);
+  });
+
   it("5. rejects Office API model save routes without X-VP-Session-Token (403) and saves cleanly with valid token on test port 4175", async () => {
     const root = await makeTempWorkspace("vp-b-t5-");
     await setupBrand(root, "derma-port-4175");
