@@ -165,3 +165,25 @@ Trước khi bật tự hành trên thương hiệu thật, chạy lần lượt
   - `meta-ads-connector.ts`: Đọc CSV & Graph API `Read-Only`, khóa cứng `status: "PAUSED"` cho mọi bản nháp chiến dịch.
 - **[`skills/`](./skills/) (`26 Skills × 4 files = 104 files`):** Đóng gói chuẩn kép (`SKILL.md` + `input.schema.json` + `output.schema.json` + `tools.json`), bao gồm cả 3 kỹ năng chưng cất mới: `carousel-and-static-ad-architect`, `brand-motion-html-promo` và `multi-platform-ads-audit-and-tiktok`.
 - **[`research/README.md`](./research/README.md):** Kho lưu trữ toàn bộ **19 chuyên đề nghiên cứu gốc** và bản mẫu 3D Giai đoạn 2 ([`research/prototypes-3d/`](./research/prototypes-3d/)).
+
+---
+
+## Chọn model
+
+Chủ doanh nghiệp có thể chọn AI và model cho từng trong **7 vai chạy thật** (`orchestrator`, `doi-thu`, `tin-tuc`, `noi-dung`, `dang-bai`, `quang-cao`, `reviewer`) lưu tại `workspace/agent-runtime.json` (chỉ máy cục bộ, không lên git):
+
+- **Mặc định không đổi gì:** Khi chưa tạo `workspace/agent-runtime.json`, hệ thống giữ nguyên tham số chạy cũ.
+- **Mở trên Giao diện Văn phòng 3D:** Bấm nút **🧠 Model** trên thanh đỉnh để chọn nhanh 1 trong 3 bộ gợi ý (`Tiết kiệm`, `Cân bằng`, `Chất lượng`), chỉnh từng vai, và xem bảng **Lượt dùng 7 ngày** (lưu ở `workspace/.runs/usage/<yyyy-mm-dd>.jsonl`, số liệu ước tính phía máy, gói Max không tính tiền theo số này). Lưu cấu hình bắt buộc có khóa phiên `X-VP-Session-Token`.
+- **Thao tác bằng CLI:**
+  ```powershell
+  npm run vp -- models show
+  npm run vp -- models preset tiet-kiem
+  npm run vp -- models set noi-dung CLAUDE_CODE:opus --fallback sonnet
+  npm run vp -- models set reviewer CODEX:gpt-5.4
+  npm run vp -- models compare --role reviewer --mau 3
+  ```
+- **Quy tắc an toàn bắt buộc:**
+  - Chặn mọi model chứa `[1m]` và `opusplan` để tránh tốn credit phát sinh ngoài gói Max.
+  - Không sửa `.claude/agents/*.md`; khi chạy `/vp-chay`, `scripts/run-tang1.ps1` gọi `agents render` để sinh `workspace/.runs/agents.generated.json` (yêu cầu Claude CLI `>= 2.1.281` hỗ trợ `--agents <file>`).
+  - Đợt này `CODEX` chỉ dùng cho vai `reviewer` độc lập (`--sandbox read-only`, thư mục tạm rỗng, biến môi trường đã lọc token của repo); mọi vai chạy chuỗi khác từ chối `CODEX`.
+  - Agent bị chặn đọc/ghi `workspace/agent-runtime.json` trong `.claude/settings.json`; không có tool MCP hay lệnh `/vp-*` nào đổi model.
