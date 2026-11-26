@@ -130,13 +130,12 @@ function redactAllStringsDeep<T>(value: T): T {
 function summarizePostTitle(draft: {
   cellId?: string;
   postCaption?: string;
-  directive?: string;
 }): string {
   const firstLine = (draft.postCaption ?? "")
     .split(/\r?\n/)
     .map((l) => l.trim())
     .find(Boolean);
-  const raw = firstLine || draft.directive?.trim() || "Bài viết Fanpage";
+  const raw = firstLine || "Bài viết Fanpage";
   const prefix = draft.cellId ? `[${draft.cellId}] ` : "";
   const combined = `${prefix}${raw}`;
   return combined.length > 120 ? `${combined.slice(0, 117)}...` : combined;
@@ -463,12 +462,12 @@ export async function buildViewerSnapshot(
       activeCampaignsCount
     };
 
-    // Timeline events from owner-inbox commands / escalations (redacted, title + timestamp only)
+    // Timeline events from owner-inbox commands / escalations (NEVER expose ownerCommands[].text!)
     if (Array.isArray(inboxData?.ownerCommands)) {
       for (const cmd of inboxData.ownerCommands) {
-        if (typeof cmd.text === "string" && typeof cmd.receivedAt === "string") {
+        if (typeof cmd.receivedAt === "string" && cmd.receivedAt.trim()) {
           timelineEvents.push({
-            title: cmd.text.trim().slice(0, 160),
+            title: "Chủ gửi lệnh",
             timestamp: cmd.receivedAt
           });
         }

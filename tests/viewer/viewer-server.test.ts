@@ -12,6 +12,7 @@ import {
   saveDraftToQueue,
   saveTrustLadder
 } from "../../src/autopilot/draft-queue-and-trust.js";
+import { enqueueRemoteOwnerCommand } from "../../src/autopilot/owner-inbox.js";
 import { saveBrandCompetitors } from "../../src/brain/competitors-registry.js";
 import { submitDailyNewsBrief } from "../../src/brain/news-briefs.js";
 import { setActiveBrand } from "../../src/brain/vault.js";
@@ -825,5 +826,27 @@ describe("Remote Read-Only Viewer Server, Auth, Snapshot & Tunnel Guards", () =>
       headers: { Cookie: keepCookie }
     });
     expect(afterHashChangeRes.status).toBe(401);
+  });
+
+  it("11. never exposes ownerCommands[].text in timeline or snapshot, showing only 'Chủ gửi lệnh'", async () => {
+    const slug = "private-cmd-brand";
+    const brandRoot = path.join(tmpRoot, "workspace", "brands", slug);
+    await fs.mkdir(path.join(brandRoot, "dist"), { recursive: true });
+    await setActiveBrand(tmpRoot, slug);
+
+    const privateOwnerText =
+      "PRIVATE_OWNER_CMD_SECRET: Giảm chiết khấu đại lý VIP 18% cho anh Minh 0909888777";
+    const createdCmd = await enqueueRemoteOwnerCommand(brandRoot, privateOwnerText, "TELEGRAM");
+
+    const snapshot = await buildViewerSnapshot(tmpRoot);
+    const serialized = JSON.stringify(snapshot);
+
+    expect(serialized).not.toContain("PRIVATE_OWNER_CMD_SECRET");
+    expect(serialized).not.toContain("0909888777");
+    expect(serialized).not.toContain("chiết khấu đại lý VIP");
+    expect(snapshot.timeline).toContainEqual({
+      title: "Chủ gửi lệnh",
+      timestamp: createdCmd.receivedAt
+    });
   });
 });
