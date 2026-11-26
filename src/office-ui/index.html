@@ -300,6 +300,18 @@
             <input type="checkbox" id="agent-sched-enabled" />
             <span>Bật lịch tự động chạy riêng cho Agent này</span>
           </label>
+          <div
+            id="agent-sched-claude-warning"
+            class="subtle-box hidden"
+            style="margin-bottom: 8px; border-left: 3px solid #dc2626; background: #fef2f2; color: #991b1b; font-size: 12px"
+          >
+            <strong>⚠ Cảnh báo chạy song song với <code>/vp-chay</code> (Claude Code):</strong><br />
+            Hệ thống đang dùng <code>CLAUDE_CODE</code>. Bật lịch riêng của agent cũ sẽ chạy song song với chuỗi <code>/vp-chay</code>, làm <strong>tốn thêm lượt gói Claude Max</strong> và <strong>có nguy cơ đăng trùng bài</strong>.<br />
+            <label class="daemon-toggle" style="margin-top: 6px; color: #7f1d1d">
+              <input type="checkbox" id="agent-sched-confirm-parallel" />
+              <span><strong>Xác nhận lần 2:</strong> Tôi hiểu rủi ro tốn lượt gói Max &amp; trùng bài, vẫn bật lịch agent này</span>
+            </label>
+          </div>
           <div class="form-grid">
             <div>
               <label class="field-label">Kiểu lịch</label>

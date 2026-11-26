@@ -2800,4 +2800,83 @@ describe("Claude Code 100% Brain — Floor 1 -> Text Post -> Meta Ads (Mandatory
       await mcpServer.close();
     }
   });
+
+  // ==========================================================================
+  // BỘ LỆNH /vp-* (Mục 4): Parallel Legacy Agent Schedule Warning & 2nd Confirmation Gate
+  // ==========================================================================
+  it("35. [/vp-* Mục 4] warns and requires 2nd confirmation before enabling a legacy agent schedule in CLAUDE_CODE mode, then surfaces active legacy schedules in report_summary", async () => {
+    const repoRoot = process.cwd();
+    await setupCompiledTestBrand(tmpRoot, "derma-parallel-warn");
+    await saveTwoTierConnections(tmpRoot, "derma-parallel-warn", {
+      global: { llmProvider: "CLAUDE_CODE" }
+    });
+
+    // Check UI markup & handler presence
+    const html = await fs.readFile(path.join(repoRoot, "src", "office-ui", "index.html"), "utf8");
+    const appJs = await fs.readFile(path.join(repoRoot, "src", "office-ui", "app.js"), "utf8");
+    expect(html).toContain("agent-sched-claude-warning");
+    expect(html).toContain("agent-sched-confirm-parallel");
+    expect(appJs).toContain("confirmParallelClaudeSchedule");
+
+    const { startOfficeServer } = await import("../src/office-server/server.js");
+    const office = await startOfficeServer({ rootDir: tmpRoot, port: 0 });
+    const mcpServer = createVanPhongMcpServer(tmpRoot);
+    const client = new Client({ name: "mcp-m4", version: "1.0.0" });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([mcpServer.connect(st), client.connect(ct)]);
+
+    try {
+      // 1st attempt WITHOUT 2nd confirmation -> rejected with 409 PARALLEL_CLAUDE_SCHEDULE_CONFIRMATION_REQUIRED
+      const firstAttempt = await fetch(`${office.baseUrl}/api/agents/schedule`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-VP-Session-Token": office.sessionToken
+        },
+        body: JSON.stringify({
+          agentId: "agent_03_content_matrix",
+          enabled: true,
+          mode: "DAILY_CLOCK",
+          dailyTimeHHMM: "09:00"
+        })
+      });
+      expect(firstAttempt.status).toBe(409);
+      const errBody = (await firstAttempt.json()) as {
+        code: string;
+        requiresSecondConfirmation: boolean;
+      };
+      expect(errBody.code).toBe("PARALLEL_CLAUDE_SCHEDULE_CONFIRMATION_REQUIRED");
+      expect(errBody.requiresSecondConfirmation).toBe(true);
+
+      // 2nd attempt WITH explicit `confirmParallelClaudeSchedule: true` -> 200 OK
+      const secondAttempt = await fetch(`${office.baseUrl}/api/agents/schedule`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-VP-Session-Token": office.sessionToken
+        },
+        body: JSON.stringify({
+          agentId: "agent_03_content_matrix",
+          enabled: true,
+          mode: "DAILY_CLOCK",
+          dailyTimeHHMM: "09:00",
+          confirmParallelClaudeSchedule: true
+        })
+      });
+      expect(secondAttempt.status).toBe(200);
+
+      // Verify `report_summary` immediately lists `agent_03_content_matrix` under `legacyScheduledAgents`
+      const repRes = await client.callTool({ name: "report_summary", arguments: {} });
+      const rep = JSON.parse(((repRes.content as Array<{ text: string }>)[0]?.text ?? "{}")) as {
+        awaitingOwner: { legacyScheduledAgents: Array<{ agentId: string }> };
+      };
+      expect(rep.awaitingOwner.legacyScheduledAgents.map((a) => a.agentId)).toEqual([
+        "agent_03_content_matrix"
+      ]);
+    } finally {
+      await client.close();
+      await mcpServer.close();
+      await office.close();
+    }
+  });
 });

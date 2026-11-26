@@ -616,9 +616,23 @@ function renderAgentWorkspacePanels() {
   document.getElementById('agent-sched-time').value = ws.schedule?.dailyTimeHHMM || '08:00';
   document.getElementById('agent-sched-interval').value = String(ws.schedule?.intervalMinutes || 60);
   document.getElementById('agent-sched-catchup').checked = Boolean(ws.schedule?.catchUpOnBoot);
+  const confirmParEl = document.getElementById('agent-sched-confirm-parallel');
+  if (confirmParEl) confirmParEl.checked = false;
+  syncAgentScheduleParallelWarning();
   document.getElementById('agent-sched-meta').textContent =
     `Lần chạy gần nhất: ${ws.schedule?.lastRunAt ? new Date(ws.schedule.lastRunAt).toLocaleString('vi-VN') : 'Chưa chạy'} · Lần tới: ${ws.schedule?.nextRunAt ? new Date(ws.schedule.nextRunAt).toLocaleString('vi-VN') : 'Chạy tay'}`;
 }
+
+function syncAgentScheduleParallelWarning() {
+  const warnBox = document.getElementById('agent-sched-claude-warning');
+  if (!warnBox) return;
+  const isClaudeMode = (appState?.llmProvider || 'CLAUDE_CODE') === 'CLAUDE_CODE';
+  const enabledChecked = Boolean(document.getElementById('agent-sched-enabled')?.checked);
+  const modeVal = document.getElementById('agent-sched-mode')?.value || 'MANUAL_ONLY';
+  warnBox.classList.toggle('hidden', !(isClaudeMode && enabledChecked && modeVal !== 'MANUAL_ONLY'));
+}
+document.getElementById('agent-sched-enabled')?.addEventListener('change', syncAgentScheduleParallelWarning);
+document.getElementById('agent-sched-mode')?.addEventListener('change', syncAgentScheduleParallelWarning);
 
 function renderRobotInspector() {
   const picker = document.getElementById('robot-picker');
@@ -949,15 +963,36 @@ document.getElementById('agent-intake-box').addEventListener('click', async (e) 
 });
 
 document.getElementById('btn-save-agent-schedule').addEventListener('click', async () => {
+  const enabled = document.getElementById('agent-sched-enabled').checked;
+  const mode = document.getElementById('agent-sched-mode').value;
+  const isClaudeMode = (appState?.llmProvider || 'CLAUDE_CODE') === 'CLAUDE_CODE';
+  const wasPreviouslyInactive =
+    !currentAgentWorkspace?.schedule?.enabled ||
+    currentAgentWorkspace?.schedule?.mode === 'MANUAL_ONLY';
+
+  let confirmParallelClaudeSchedule = false;
+  if (isClaudeMode && enabled && mode !== 'MANUAL_ONLY' && wasPreviouslyInactive) {
+    syncAgentScheduleParallelWarning();
+    const confirmCheckbox = document.getElementById('agent-sched-confirm-parallel');
+    if (!confirmCheckbox?.checked) {
+      setBanner(
+        '⚠ Đang dùng Claude Code: Vui lòng tích ô "Xác nhận lần 2" trong khung cảnh báo đỏ trước khi bật lịch agent cũ chạy song song với /vp-chay!'
+      );
+      return;
+    }
+    confirmParallelClaudeSchedule = true;
+  }
+
   const res = await apiFetch('/api/agents/schedule', {
     method: 'POST',
     body: JSON.stringify({
       agentId: selectedRobotId,
-      enabled: document.getElementById('agent-sched-enabled').checked,
-      mode: document.getElementById('agent-sched-mode').value,
+      enabled,
+      mode,
       dailyTimeHHMM: document.getElementById('agent-sched-time').value.trim(),
       intervalMinutes: Number(document.getElementById('agent-sched-interval').value || 60),
-      catchUpOnBoot: document.getElementById('agent-sched-catchup').checked
+      catchUpOnBoot: document.getElementById('agent-sched-catchup').checked,
+      confirmParallelClaudeSchedule
     })
   });
   currentAgentWorkspace = res.workspace;

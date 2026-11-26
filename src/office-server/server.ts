@@ -462,11 +462,15 @@ export async function startOfficeServer(
 
       // 2. Full Office State Snapshot (Supports Clean First-Run Setup Mode!)
       if (method === "GET" && pathname === "/api/state") {
-        const activeBrand = await resolveActiveBrandOrNull(rootDir);
+        const [activeBrand, globalCfg] = await Promise.all([
+          resolveActiveBrandOrNull(rootDir),
+          readGlobalConnections(rootDir)
+        ]);
         if (!activeBrand) {
           sendJson(res, 200, {
             needsFirstTimeSetup: true,
             activeBrand: null,
+            llmProvider: globalCfg.llmProvider,
             autopilotDaemonRunning: daemonTimer !== null,
             autopilotIntervalMinutes: daemonIntervalMinutes,
             brands: [],
@@ -483,6 +487,7 @@ export async function startOfficeServer(
         sendJson(res, 200, {
           needsFirstTimeSetup: false,
           activeBrand,
+          llmProvider: globalCfg.llmProvider,
           autopilotDaemonRunning: daemonTimer !== null,
           autopilotIntervalMinutes: daemonIntervalMinutes,
           brands,
@@ -1189,6 +1194,36 @@ export async function startOfficeServer(
         const activeBrand = await getActiveBrand(rootDir);
         const { brandRoot } = getBrandPaths(rootDir, activeBrand);
         const agentId = String(body.agentId ?? "").trim() as SpecialistAgentId;
+
+        const [globalCfg, prevWorkspace] = await Promise.all([
+          readGlobalConnections(rootDir),
+          readAgentWorkspaceSnapshot(brandRoot, agentId)
+        ]);
+        const nextEnabled =
+          body.enabled !== undefined ? Boolean(body.enabled) : prevWorkspace.schedule.enabled;
+        const nextMode =
+          body.mode === "DAILY_CLOCK" ||
+          body.mode === "INTERVAL_MINUTES" ||
+          body.mode === "MANUAL_ONLY"
+            ? body.mode
+            : prevWorkspace.schedule.mode;
+
+        if (
+          globalCfg.llmProvider === "CLAUDE_CODE" &&
+          nextEnabled &&
+          nextMode !== "MANUAL_ONLY" &&
+          (!prevWorkspace.schedule.enabled || prevWorkspace.schedule.mode === "MANUAL_ONLY") &&
+          body.confirmParallelClaudeSchedule !== true
+        ) {
+          sendJson(res, 409, {
+            code: "PARALLEL_CLAUDE_SCHEDULE_CONFIRMATION_REQUIRED",
+            requiresSecondConfirmation: true,
+            error:
+              "CẢNH BÁO CHẠY SONG SONG: Đang dùng nhà cung cấp CLAUDE_CODE — bật lịch của agent cũ sẽ chạy song song với lệnh /vp-chay, gây tốn lượt gói Claude Max và có thể đăng trùng nội dung. Hãy xác nhận lần 2 để tiếp tục."
+          });
+          return;
+        }
+
         const schedule = await updateAgentSchedule(brandRoot, agentId, {
           enabled: body.enabled !== undefined ? Boolean(body.enabled) : undefined,
           mode:
