@@ -469,9 +469,10 @@ describe("A2 — Subagent Skill Attachment, sha256 Tamper Guard, --plugin-dir, C
       )
     ).rejects.toThrow();
 
-    // Owner Inbox received PENDING escalation
+    // Owner Inbox received PENDING escalation with dedicated SKILL_CHANGED_NEEDS_CONFIRM type
     const inbox = await readOwnerInbox(brandRoot);
     expect(inbox.escalations.length).toBeGreaterThanOrEqual(1);
+    expect(inbox.escalations[0]?.type).toBe("SKILL_CHANGED_NEEDS_CONFIRM");
     expect(inbox.escalations[0]?.status).toBe("PENDING");
     expect(inbox.escalations[0]?.summary).toContain(`skill ${skillId} đã thay đổi, cần chủ xác nhận lại`);
 

@@ -7,7 +7,8 @@ export type OwnerEscalationType =
   | "BROWSER_SECURITY_CHECKPOINT"
   | "BROWSER_PUBLISH_UNCONFIRMED"
   | "CLAUDE_QUOTA_LIMIT_REACHED"
-  | "QUALITY_GATE_FAILED_TWICE";
+  | "QUALITY_GATE_FAILED_TWICE"
+  | "SKILL_CHANGED_NEEDS_CONFIRM";
 
 export interface OwnerEscalationItem {
   id: string;

@@ -1365,7 +1365,7 @@ async function notifyOwnerOnSkillDrift(
     const summary = `skill ${item.skillId} đã thay đổi, cần chủ xác nhận lại (vai: ${item.roleId}; chi tiết: ${item.detail}). Hệ thống đã tạm ngắt không nạp skill này vào --agents cho tới khi Chủ xác nhận lại.`;
     try {
       const esc = await enqueueOwnerEscalation(brandRoot, {
-        type: "QUALITY_GATE_FAILED_TWICE",
+        type: "SKILL_CHANGED_NEEDS_CONFIRM",
         title: `Skill ${item.skillId} đã thay đổi — cần Chủ xác nhận lại`,
         summary,
         dedupeKey: `SKILL_DRIFT:${item.roleId}:${item.skillId}:${new Date().toISOString().slice(0, 10)}`
