@@ -101,7 +101,7 @@ export const BrandSetupStatusInputSchema = z.object({}).strict().optional().defa
 export const BrandSetupSubmitInputSchema = z.object({
   brandName: z.string().min(1),
   uspStatement: z.string().min(5),
-  websiteUrl: z.string().url().optional(),
+  websiteUrl: z.url().optional(),
   primaryHex: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
   products: z
     .array(
@@ -126,7 +126,7 @@ export const BrandSetupSubmitInputSchema = z.object({
 });
 
 export const CompetitorFetchPageInputSchema = z.object({
-  url: z.string().url()
+  url: z.url()
 });
 
 export const CompetitorSubmitFindingsInputSchema = z.object({

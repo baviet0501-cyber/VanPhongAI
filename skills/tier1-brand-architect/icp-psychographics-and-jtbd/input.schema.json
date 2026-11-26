@@ -1,29 +1,24 @@
 {
-  "$ref": "#/definitions/icp-psychographics-and-jtbd_input",
-  "definitions": {
-    "icp-psychographics-and-jtbd_input": {
-      "type": "object",
-      "properties": {
-        "brandSlug": {
-          "type": "string"
-        },
-        "productSummary": {
-          "type": "string"
-        },
-        "observedCustomerQuotes": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "default": []
-        }
-      },
-      "required": [
-        "brandSlug",
-        "productSummary"
-      ],
-      "additionalProperties": false
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "brandSlug": {
+      "type": "string"
+    },
+    "productSummary": {
+      "type": "string"
+    },
+    "observedCustomerQuotes": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     }
   },
-  "$schema": "http://json-schema.org/draft-07/schema#"
+  "required": [
+    "brandSlug",
+    "productSummary"
+  ],
+  "additionalProperties": false
 }

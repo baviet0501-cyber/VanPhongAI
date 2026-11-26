@@ -1,58 +1,53 @@
 {
-  "$ref": "#/definitions/icp-psychographics-and-jtbd_output",
-  "definitions": {
-    "icp-psychographics-and-jtbd_output": {
-      "type": "object",
-      "properties": {
-        "segments": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "segmentName": {
-                "type": "string"
-              },
-              "functionalJob": {
-                "type": "string"
-              },
-              "emotionalJob": {
-                "type": "string"
-              },
-              "triggerEvents": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                },
-                "minItems": 1
-              },
-              "topAnxietyBarriers": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                },
-                "minItems": 1
-              },
-              "whoShouldNotBuy": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "segmentName",
-              "functionalJob",
-              "emotionalJob",
-              "triggerEvents",
-              "topAnxietyBarriers",
-              "whoShouldNotBuy"
-            ],
-            "additionalProperties": false
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "segments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "segmentName": {
+            "type": "string"
+          },
+          "functionalJob": {
+            "type": "string"
+          },
+          "emotionalJob": {
+            "type": "string"
+          },
+          "triggerEvents": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "topAnxietyBarriers": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "whoShouldNotBuy": {
+            "type": "string"
           }
-        }
-      },
-      "required": [
-        "segments"
-      ],
-      "additionalProperties": false
+        },
+        "required": [
+          "segmentName",
+          "functionalJob",
+          "emotionalJob",
+          "triggerEvents",
+          "topAnxietyBarriers",
+          "whoShouldNotBuy"
+        ],
+        "additionalProperties": false
+      }
     }
   },
-  "$schema": "http://json-schema.org/draft-07/schema#"
+  "required": [
+    "segments"
+  ],
+  "additionalProperties": false
 }

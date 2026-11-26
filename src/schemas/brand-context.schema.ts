@@ -92,7 +92,7 @@ export const FaqItemSchema = z.object({
 export const PagePersonaSchema = z.object({
   pageId: z.string().min(1),
   pageName: z.string().min(1),
-  targetUrl: z.string().url(),
+  targetUrl: z.url(),
   personaRole: z.string().min(1),
   pronounOverride: z.string().nullable().default(null)
 });

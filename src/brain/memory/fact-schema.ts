@@ -47,14 +47,14 @@ export const FactDocumentSchema = z
     if (doc.frontmatter.type === "decision") {
       if (!DECISION_WHY_REGEX.test(doc.body)) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["body"],
           message: 'Fact loại "decision" bắt buộc có mục "Vì sao:" trong thân bài.'
         });
       }
       if (!DECISION_APPLY_REGEX.test(doc.body)) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["body"],
           message: 'Fact loại "decision" bắt buộc có mục "Áp dụng:" trong thân bài.'
         });

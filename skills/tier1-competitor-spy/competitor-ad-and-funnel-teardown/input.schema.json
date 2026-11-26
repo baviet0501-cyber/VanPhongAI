@@ -1,27 +1,22 @@
 {
-  "$ref": "#/definitions/competitor-ad-and-funnel-teardown_input",
-  "definitions": {
-    "competitor-ad-and-funnel-teardown_input": {
-      "type": "object",
-      "properties": {
-        "brandSlug": {
-          "type": "string"
-        },
-        "competitorUrlsOrPages": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "minItems": 1,
-          "maxItems": 5
-        }
-      },
-      "required": [
-        "brandSlug",
-        "competitorUrlsOrPages"
-      ],
-      "additionalProperties": false
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "brandSlug": {
+      "type": "string"
+    },
+    "competitorUrlsOrPages": {
+      "minItems": 1,
+      "maxItems": 5,
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     }
   },
-  "$schema": "http://json-schema.org/draft-07/schema#"
+  "required": [
+    "brandSlug",
+    "competitorUrlsOrPages"
+  ],
+  "additionalProperties": false
 }

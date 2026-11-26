@@ -1,6 +1,7 @@
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { zodToJsonSchema } from "zod-to-json-schema";
+import { z } from "zod";
 import {
   TIER0_AND_TIER1_SKILLS,
   type SkillBlueprintItem
@@ -61,12 +62,31 @@ export async function buildAllSkillFolders(rootDir = process.cwd()): Promise<num
     await fs.mkdir(skillDir, { recursive: true });
 
     const validatedTools = SkillToolsJsonSchema.parse(spec.tools);
-    const inputJsonSchema = zodToJsonSchema(spec.inputSchema, `${spec.name}_input`);
-    const outputJsonSchema = zodToJsonSchema(spec.outputSchema, `${spec.name}_output`);
-    const skillMd = renderSkillMarkdown(spec);
+    const inputJsonSchema = z.toJSONSchema(spec.inputSchema, {
+      target: "draft-07",
+      io: "input",
+      reused: "inline",
+      override: ({ jsonSchema }) => {
+        if (
+          jsonSchema.type === "object" &&
+          jsonSchema.properties &&
+          jsonSchema.additionalProperties === undefined
+        ) {
+          jsonSchema.additionalProperties = false;
+        }
+      }
+    });
+    const outputJsonSchema = z.toJSONSchema(spec.outputSchema, {
+      target: "draft-07",
+      io: "output",
+      reused: "inline"
+    });
+    const skillMdPath = path.join(skillDir, "SKILL.md");
+    const toolsJsonPath = path.join(skillDir, "tools.json");
+    const nextToolsJson = JSON.stringify(validatedTools, null, 2) + "\n";
+    const existingToolsJson = await fs.readFile(toolsJsonPath, "utf8").catch(() => null);
 
-    await Promise.all([
-      fs.writeFile(path.join(skillDir, "SKILL.md"), skillMd, "utf8"),
+    const writes: Array<Promise<void>> = [
       fs.writeFile(
         path.join(skillDir, "input.schema.json"),
         JSON.stringify(inputJsonSchema, null, 2) + "\n",
@@ -76,13 +96,16 @@ export async function buildAllSkillFolders(rootDir = process.cwd()): Promise<num
         path.join(skillDir, "output.schema.json"),
         JSON.stringify(outputJsonSchema, null, 2) + "\n",
         "utf8"
-      ),
-      fs.writeFile(
-        path.join(skillDir, "tools.json"),
-        JSON.stringify(validatedTools, null, 2) + "\n",
-        "utf8"
       )
-    ]);
+    ];
+    if (existingToolsJson === null || existingToolsJson.replace(/\r\n/g, "\n") !== nextToolsJson) {
+      writes.push(fs.writeFile(toolsJsonPath, nextToolsJson, "utf8"));
+    }
+    if (!fsSync.existsSync(skillMdPath)) {
+      writes.push(fs.writeFile(skillMdPath, renderSkillMarkdown(spec), "utf8"));
+    }
+
+    await Promise.all(writes);
   }
 
   return allSpecs.length;

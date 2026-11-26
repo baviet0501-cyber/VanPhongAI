@@ -1,46 +1,41 @@
 {
-  "$ref": "#/definitions/author-comment-reply-6-tier_input",
-  "definitions": {
-    "author-comment-reply-6-tier_input": {
-      "type": "object",
-      "properties": {
-        "brandSlug": {
-          "type": "string"
-        },
-        "incomingComments": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "commentId": {
-                "type": "string"
-              },
-              "authorName": {
-                "type": "string"
-              },
-              "text": {
-                "type": "string"
-              },
-              "containsPhoneNumber": {
-                "type": "boolean"
-              }
-            },
-            "required": [
-              "commentId",
-              "authorName",
-              "text",
-              "containsPhoneNumber"
-            ],
-            "additionalProperties": false
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "brandSlug": {
+      "type": "string"
+    },
+    "incomingComments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "commentId": {
+            "type": "string"
+          },
+          "authorName": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "containsPhoneNumber": {
+            "type": "boolean"
           }
-        }
-      },
-      "required": [
-        "brandSlug",
-        "incomingComments"
-      ],
-      "additionalProperties": false
+        },
+        "required": [
+          "commentId",
+          "authorName",
+          "text",
+          "containsPhoneNumber"
+        ],
+        "additionalProperties": false
+      }
     }
   },
-  "$schema": "http://json-schema.org/draft-07/schema#"
+  "required": [
+    "brandSlug",
+    "incomingComments"
+  ],
+  "additionalProperties": false
 }

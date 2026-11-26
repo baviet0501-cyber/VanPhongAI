@@ -1,38 +1,49 @@
 {
-  "$ref": "#/definitions/cao-quiz-and-onboarding_output",
-  "definitions": {
-    "cao-quiz-and-onboarding_output": {
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "brandContext": {
       "type": "object",
       "properties": {
-        "brandContext": {
+        "brandSlug": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+        },
+        "brandName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "updatedAt": {
+          "type": "string"
+        },
+        "uspStatement": {
+          "type": "string",
+          "minLength": 1
+        },
+        "complianceLevel": {
+          "type": "string",
+          "enum": [
+            "R1_STRICT",
+            "R2_STANDARD"
+          ]
+        },
+        "funnelBlueprint": {
           "type": "object",
           "properties": {
-            "brandSlug": {
-              "type": "string",
-              "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
-            },
-            "brandName": {
-              "type": "string",
-              "minLength": 1
-            },
-            "updatedAt": {
-              "type": "string"
-            },
-            "uspStatement": {
-              "type": "string",
-              "minLength": 1
-            },
-            "complianceLevel": {
+            "industryPack": {
               "type": "string",
               "enum": [
-                "R1_STRICT",
-                "R2_STANDARD"
+                "PACK_01_FAST_RETAIL",
+                "PACK_02_HIGH_TICKET_SERVICE",
+                "PACK_03_REPEAT_ECOM",
+                "PACK_04_B2B_WHOLESALE",
+                "PACK_05_SAAS_TECH",
+                "CUSTOM_HYBRID"
               ]
             },
-            "funnelBlueprint": {
-              "type": "object",
-              "properties": {
-                "industryPack": {
+            "secondaryPack": {
+              "anyOf": [
+                {
                   "type": "string",
                   "enum": [
                     "PACK_01_FAST_RETAIL",
@@ -43,383 +54,389 @@
                     "CUSTOM_HYBRID"
                   ]
                 },
-                "secondaryPack": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/definitions/cao-quiz-and-onboarding_output/properties/brandContext/properties/funnelBlueprint/properties/industryPack"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "persuasionFrameworks": {
-                  "type": "array",
-                  "items": {
-                    "type": "string",
-                    "enum": [
-                      "AIDA",
-                      "AISDALSLove",
-                      "DAGMAR",
-                      "ACCA",
-                      "PAS"
-                    ]
-                  },
-                  "minItems": 1
-                },
-                "contentAllocationModel": {
-                  "type": "string",
-                  "enum": [
-                    "TOFU_MOFU_BOFU",
-                    "SEE_THINK_DO_CARE",
-                    "RARRA"
-                  ]
-                },
-                "stageWeights": {
-                  "type": "object",
-                  "additionalProperties": {
-                    "type": "number",
-                    "minimum": 0,
-                    "maximum": 1
-                  }
-                },
-                "lifecycleFramework": {
-                  "type": "string",
-                  "enum": [
-                    "KOTLER_5A",
-                    "KOTLER_5A_AND_FLYWHEEL",
-                    "BOWTIE",
-                    "FLYWHEEL",
-                    "AARRR_HEART"
-                  ]
-                },
-                "replenishmentCycleDays": {
-                  "anyOf": [
-                    {
-                      "type": "integer",
-                      "exclusiveMinimum": 0
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "ahaMomentMilestone": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "northStarKpis": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  },
-                  "minItems": 1
+                {
+                  "type": "null"
                 }
-              },
-              "required": [
-                "industryPack",
-                "secondaryPack",
-                "persuasionFrameworks",
-                "contentAllocationModel",
-                "stageWeights",
-                "lifecycleFramework",
-                "replenishmentCycleDays",
-                "ahaMomentMilestone",
-                "northStarKpis"
-              ],
-              "additionalProperties": false
+              ]
             },
-            "products": {
+            "persuasionFrameworks": {
+              "minItems": 1,
               "type": "array",
               "items": {
-                "type": "object",
-                "properties": {
-                  "sku": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "name": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "sellingPriceVnd": {
-                    "type": "number",
-                    "minimum": 0
-                  },
-                  "cogsVnd": {
-                    "type": "number",
-                    "minimum": 0
-                  },
-                  "expectedGrossMarginVnd": {
-                    "type": "number"
-                  },
-                  "codReturnRate": {
-                    "type": "number",
-                    "minimum": 0,
-                    "maximum": 1,
-                    "default": 0
-                  },
-                  "moqTiers": {
-                    "type": "array",
-                    "items": {
-                      "type": "object",
-                      "properties": {
-                        "minQty": {
-                          "type": "integer",
-                          "exclusiveMinimum": 0
-                        },
-                        "unitPriceVnd": {
-                          "type": "number",
-                          "minimum": 0
-                        }
-                      },
-                      "required": [
-                        "minQty",
-                        "unitPriceVnd"
-                      ],
-                      "additionalProperties": false
-                    }
-                  }
-                },
-                "required": [
-                  "sku",
-                  "name",
-                  "sellingPriceVnd",
-                  "cogsVnd",
-                  "expectedGrossMarginVnd"
-                ],
-                "additionalProperties": false
-              },
-              "minItems": 1
+                "type": "string",
+                "enum": [
+                  "AIDA",
+                  "AISDALSLove",
+                  "DAGMAR",
+                  "ACCA",
+                  "PAS"
+                ]
+              }
             },
-            "icpSegments": {
-              "type": "array",
-              "items": {
-                "type": "object",
-                "properties": {
-                  "name": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "corePains": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    },
-                    "minItems": 1
-                  },
-                  "buyingTriggers": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    },
-                    "default": []
-                  },
-                  "topObjections": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    },
-                    "default": []
-                  }
-                },
-                "required": [
-                  "name",
-                  "corePains"
-                ],
-                "additionalProperties": false
-              },
-              "minItems": 1
+            "contentAllocationModel": {
+              "type": "string",
+              "enum": [
+                "TOFU_MOFU_BOFU",
+                "SEE_THINK_DO_CARE",
+                "RARRA"
+              ]
             },
-            "voiceAndVisuals": {
+            "stageWeights": {
               "type": "object",
-              "properties": {
-                "pronouns": {
-                  "type": "object",
-                  "properties": {
-                    "brand": {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    "customer": {
-                      "type": "string",
-                      "minLength": 1
-                    }
-                  },
-                  "required": [
-                    "brand",
-                    "customer"
-                  ],
-                  "additionalProperties": false
-                },
-                "toneKeywords": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  },
-                  "minItems": 1
-                },
-                "bannedWords": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  },
-                  "default": []
-                },
-                "approvedLegalExceptions": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  },
-                  "default": []
-                },
-                "hexColors": {
-                  "type": "object",
-                  "properties": {
-                    "primary": {
-                      "type": "string",
-                      "pattern": "^#[0-9A-Fa-f]{6}$"
-                    },
-                    "accent": {
-                      "type": "string",
-                      "pattern": "^#[0-9A-Fa-f]{6}$"
-                    },
-                    "background": {
-                      "type": "string",
-                      "pattern": "^#[0-9A-Fa-f]{6}$"
-                    }
-                  },
-                  "required": [
-                    "primary",
-                    "accent",
-                    "background"
-                  ],
-                  "additionalProperties": false
-                },
-                "ttsVoicePreset": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "logoAssetPath": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                }
+              "propertyNames": {
+                "type": "string"
               },
-              "required": [
-                "pronouns",
-                "toneKeywords",
-                "hexColors",
-                "ttsVoicePreset",
-                "logoAssetPath"
-              ],
-              "additionalProperties": false
+              "additionalProperties": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              }
             },
-            "approvedProofSnippets": {
+            "lifecycleFramework": {
+              "type": "string",
+              "enum": [
+                "KOTLER_5A",
+                "KOTLER_5A_AND_FLYWHEEL",
+                "BOWTIE",
+                "FLYWHEEL",
+                "AARRR_HEART"
+              ]
+            },
+            "replenishmentCycleDays": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "ahaMomentMilestone": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "northStarKpis": {
+              "minItems": 1,
               "type": "array",
               "items": {
                 "type": "string"
-              },
-              "default": []
-            },
-            "faqItems": {
-              "type": "array",
-              "items": {
-                "type": "object",
-                "properties": {
-                  "question": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "answer": {
-                    "type": "string",
-                    "minLength": 1
-                  }
-                },
-                "required": [
-                  "question",
-                  "answer"
-                ],
-                "additionalProperties": false
-              },
-              "default": []
-            },
-            "officialPages": {
-              "type": "array",
-              "items": {
-                "type": "object",
-                "properties": {
-                  "pageId": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "pageName": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "targetUrl": {
-                    "type": "string",
-                    "format": "uri"
-                  },
-                  "personaRole": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "pronounOverride": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "default": null
-                  }
-                },
-                "required": [
-                  "pageId",
-                  "pageName",
-                  "targetUrl",
-                  "personaRole"
-                ],
-                "additionalProperties": false
-              },
-              "default": []
+              }
             }
           },
           "required": [
-            "brandSlug",
-            "brandName",
-            "updatedAt",
-            "uspStatement",
-            "complianceLevel",
-            "funnelBlueprint",
-            "products",
-            "icpSegments",
-            "voiceAndVisuals"
+            "industryPack",
+            "secondaryPack",
+            "persuasionFrameworks",
+            "contentAllocationModel",
+            "stageWeights",
+            "lifecycleFramework",
+            "replenishmentCycleDays",
+            "ahaMomentMilestone",
+            "northStarKpis"
           ],
           "additionalProperties": false
         },
-        "activeAgents": {
+        "products": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "sku": {
+                "type": "string",
+                "minLength": 1
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "sellingPriceVnd": {
+                "type": "number",
+                "minimum": 0
+              },
+              "cogsVnd": {
+                "type": "number",
+                "minimum": 0
+              },
+              "expectedGrossMarginVnd": {
+                "type": "number"
+              },
+              "codReturnRate": {
+                "default": 0,
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "moqTiers": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "minQty": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "unitPriceVnd": {
+                      "type": "number",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "minQty",
+                    "unitPriceVnd"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "sku",
+              "name",
+              "sellingPriceVnd",
+              "cogsVnd",
+              "expectedGrossMarginVnd",
+              "codReturnRate"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "icpSegments": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "corePains": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "buyingTriggers": {
+                "default": [],
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "topObjections": {
+                "default": [],
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "name",
+              "corePains",
+              "buyingTriggers",
+              "topObjections"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "voiceAndVisuals": {
+          "type": "object",
+          "properties": {
+            "pronouns": {
+              "type": "object",
+              "properties": {
+                "brand": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "customer": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "brand",
+                "customer"
+              ],
+              "additionalProperties": false
+            },
+            "toneKeywords": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "bannedWords": {
+              "default": [],
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "approvedLegalExceptions": {
+              "default": [],
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "hexColors": {
+              "type": "object",
+              "properties": {
+                "primary": {
+                  "type": "string",
+                  "pattern": "^#[0-9A-Fa-f]{6}$"
+                },
+                "accent": {
+                  "type": "string",
+                  "pattern": "^#[0-9A-Fa-f]{6}$"
+                },
+                "background": {
+                  "type": "string",
+                  "pattern": "^#[0-9A-Fa-f]{6}$"
+                }
+              },
+              "required": [
+                "primary",
+                "accent",
+                "background"
+              ],
+              "additionalProperties": false
+            },
+            "ttsVoicePreset": {
+              "type": "string",
+              "minLength": 1
+            },
+            "logoAssetPath": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "pronouns",
+            "toneKeywords",
+            "bannedWords",
+            "approvedLegalExceptions",
+            "hexColors",
+            "ttsVoicePreset",
+            "logoAssetPath"
+          ],
+          "additionalProperties": false
+        },
+        "approvedProofSnippets": {
+          "default": [],
           "type": "array",
           "items": {
             "type": "string"
           }
         },
-        "detectedConflicts": {
+        "faqItems": {
+          "default": [],
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "object",
+            "properties": {
+              "question": {
+                "type": "string",
+                "minLength": 1
+              },
+              "answer": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "question",
+              "answer"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "officialPages": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "pageId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "pageName": {
+                "type": "string",
+                "minLength": 1
+              },
+              "targetUrl": {
+                "type": "string",
+                "format": "uri"
+              },
+              "personaRole": {
+                "type": "string",
+                "minLength": 1
+              },
+              "pronounOverride": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "pageId",
+              "pageName",
+              "targetUrl",
+              "personaRole",
+              "pronounOverride"
+            ],
+            "additionalProperties": false
           }
         }
       },
       "required": [
-        "brandContext",
-        "activeAgents",
-        "detectedConflicts"
+        "brandSlug",
+        "brandName",
+        "updatedAt",
+        "uspStatement",
+        "complianceLevel",
+        "funnelBlueprint",
+        "products",
+        "icpSegments",
+        "voiceAndVisuals",
+        "approvedProofSnippets",
+        "faqItems",
+        "officialPages"
       ],
       "additionalProperties": false
+    },
+    "activeAgents": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "detectedConflicts": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     }
   },
-  "$schema": "http://json-schema.org/draft-07/schema#"
+  "required": [
+    "brandContext",
+    "activeAgents",
+    "detectedConflicts"
+  ],
+  "additionalProperties": false
 }

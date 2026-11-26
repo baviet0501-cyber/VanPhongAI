@@ -1,43 +1,38 @@
 {
-  "$ref": "#/definitions/cao-audit-lessons-and-roi_output",
-  "definitions": {
-    "cao-audit-lessons-and-roi_output": {
-      "type": "object",
-      "properties": {
-        "completedSummary": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "maxItems": 5
-        },
-        "blockedItems": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "waitingApprovalItems": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "skillFactoryCandidates": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        }
-      },
-      "required": [
-        "completedSummary",
-        "blockedItems",
-        "waitingApprovalItems",
-        "skillFactoryCandidates"
-      ],
-      "additionalProperties": false
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "completedSummary": {
+      "maxItems": 5,
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "blockedItems": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "waitingApprovalItems": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "skillFactoryCandidates": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     }
   },
-  "$schema": "http://json-schema.org/draft-07/schema#"
+  "required": [
+    "completedSummary",
+    "blockedItems",
+    "waitingApprovalItems",
+    "skillFactoryCandidates"
+  ],
+  "additionalProperties": false
 }

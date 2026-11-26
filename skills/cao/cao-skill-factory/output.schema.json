@@ -1,38 +1,33 @@
 {
-  "$ref": "#/definitions/cao-skill-factory_output",
-  "definitions": {
-    "cao-skill-factory_output": {
-      "type": "object",
-      "properties": {
-        "draftSkillDir": {
-          "type": "string"
-        },
-        "redBaselineFailures": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "abBlindWinner": {
-          "type": "string",
-          "enum": [
-            "NEW_DRAFT",
-            "CURRENT_SKILL",
-            "NEW_SKILL_VALIDATED"
-          ]
-        },
-        "readyForHumanApproval": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "draftSkillDir",
-        "redBaselineFailures",
-        "abBlindWinner",
-        "readyForHumanApproval"
-      ],
-      "additionalProperties": false
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "draftSkillDir": {
+      "type": "string"
+    },
+    "redBaselineFailures": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "abBlindWinner": {
+      "type": "string",
+      "enum": [
+        "NEW_DRAFT",
+        "CURRENT_SKILL",
+        "NEW_SKILL_VALIDATED"
+      ]
+    },
+    "readyForHumanApproval": {
+      "type": "boolean"
     }
   },
-  "$schema": "http://json-schema.org/draft-07/schema#"
+  "required": [
+    "draftSkillDir",
+    "redBaselineFailures",
+    "abBlindWinner",
+    "readyForHumanApproval"
+  ],
+  "additionalProperties": false
 }

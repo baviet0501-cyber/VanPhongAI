@@ -1,42 +1,37 @@
 {
-  "$ref": "#/definitions/multi-channel-and-page-persona-adapter_input",
-  "definitions": {
-    "multi-channel-and-page-persona-adapter_input": {
-      "type": "object",
-      "properties": {
-        "brandSlug": {
-          "type": "string"
-        },
-        "masterContentText": {
-          "type": "string"
-        },
-        "targetChannelsOrPages": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "id": {
-                "type": "string"
-              },
-              "rolePersona": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "id",
-              "rolePersona"
-            ],
-            "additionalProperties": false
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "brandSlug": {
+      "type": "string"
+    },
+    "masterContentText": {
+      "type": "string"
+    },
+    "targetChannelsOrPages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "rolePersona": {
+            "type": "string"
           }
-        }
-      },
-      "required": [
-        "brandSlug",
-        "masterContentText",
-        "targetChannelsOrPages"
-      ],
-      "additionalProperties": false
+        },
+        "required": [
+          "id",
+          "rolePersona"
+        ],
+        "additionalProperties": false
+      }
     }
   },
-  "$schema": "http://json-schema.org/draft-07/schema#"
+  "required": [
+    "brandSlug",
+    "masterContentText",
+    "targetChannelsOrPages"
+  ],
+  "additionalProperties": false
 }

@@ -1,16 +1,27 @@
 {
-  "$ref": "#/definitions/brand-positioning-and-unit-economics_output",
-  "definitions": {
-    "brand-positioning-and-unit-economics_output": {
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "uspStatement": {
+      "type": "string"
+    },
+    "funnelBlueprint": {
       "type": "object",
       "properties": {
-        "uspStatement": {
-          "type": "string"
+        "industryPack": {
+          "type": "string",
+          "enum": [
+            "PACK_01_FAST_RETAIL",
+            "PACK_02_HIGH_TICKET_SERVICE",
+            "PACK_03_REPEAT_ECOM",
+            "PACK_04_B2B_WHOLESALE",
+            "PACK_05_SAAS_TECH",
+            "CUSTOM_HYBRID"
+          ]
         },
-        "funnelBlueprint": {
-          "type": "object",
-          "properties": {
-            "industryPack": {
+        "secondaryPack": {
+          "anyOf": [
+            {
               "type": "string",
               "enum": [
                 "PACK_01_FAST_RETAIL",
@@ -21,125 +32,121 @@
                 "CUSTOM_HYBRID"
               ]
             },
-            "secondaryPack": {
-              "anyOf": [
-                {
-                  "$ref": "#/definitions/brand-positioning-and-unit-economics_output/properties/funnelBlueprint/properties/industryPack"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "persuasionFrameworks": {
-              "type": "array",
-              "items": {
-                "type": "string",
-                "enum": [
-                  "AIDA",
-                  "AISDALSLove",
-                  "DAGMAR",
-                  "ACCA",
-                  "PAS"
-                ]
-              },
-              "minItems": 1
-            },
-            "contentAllocationModel": {
-              "type": "string",
-              "enum": [
-                "TOFU_MOFU_BOFU",
-                "SEE_THINK_DO_CARE",
-                "RARRA"
-              ]
-            },
-            "stageWeights": {
-              "type": "object",
-              "additionalProperties": {
-                "type": "number",
-                "minimum": 0,
-                "maximum": 1
-              }
-            },
-            "lifecycleFramework": {
-              "type": "string",
-              "enum": [
-                "KOTLER_5A",
-                "KOTLER_5A_AND_FLYWHEEL",
-                "BOWTIE",
-                "FLYWHEEL",
-                "AARRR_HEART"
-              ]
-            },
-            "replenishmentCycleDays": {
-              "anyOf": [
-                {
-                  "type": "integer",
-                  "exclusiveMinimum": 0
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "ahaMomentMilestone": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "northStarKpis": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "minItems": 1
+            {
+              "type": "null"
             }
-          },
-          "required": [
-            "industryPack",
-            "secondaryPack",
-            "persuasionFrameworks",
-            "contentAllocationModel",
-            "stageWeights",
-            "lifecycleFramework",
-            "replenishmentCycleDays",
-            "ahaMomentMilestone",
-            "northStarKpis"
-          ],
-          "additionalProperties": false
+          ]
         },
-        "skuUnitEconomics": {
+        "persuasionFrameworks": {
+          "minItems": 1,
           "type": "array",
           "items": {
-            "type": "object",
-            "properties": {
-              "sku": {
-                "type": "string"
-              },
-              "expectedGrossMarginPerPlacedOrderVnd": {
-                "type": "number"
-              },
-              "recommendedTcplCeilingVnd": {
-                "type": "number"
-              }
+            "type": "string",
+            "enum": [
+              "AIDA",
+              "AISDALSLove",
+              "DAGMAR",
+              "ACCA",
+              "PAS"
+            ]
+          }
+        },
+        "contentAllocationModel": {
+          "type": "string",
+          "enum": [
+            "TOFU_MOFU_BOFU",
+            "SEE_THINK_DO_CARE",
+            "RARRA"
+          ]
+        },
+        "stageWeights": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        },
+        "lifecycleFramework": {
+          "type": "string",
+          "enum": [
+            "KOTLER_5A",
+            "KOTLER_5A_AND_FLYWHEEL",
+            "BOWTIE",
+            "FLYWHEEL",
+            "AARRR_HEART"
+          ]
+        },
+        "replenishmentCycleDays": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
             },
-            "required": [
-              "sku",
-              "expectedGrossMarginPerPlacedOrderVnd",
-              "recommendedTcplCeilingVnd"
-            ],
-            "additionalProperties": false
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ahaMomentMilestone": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "northStarKpis": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "string"
           }
         }
       },
       "required": [
-        "uspStatement",
-        "funnelBlueprint",
-        "skuUnitEconomics"
+        "industryPack",
+        "secondaryPack",
+        "persuasionFrameworks",
+        "contentAllocationModel",
+        "stageWeights",
+        "lifecycleFramework",
+        "replenishmentCycleDays",
+        "ahaMomentMilestone",
+        "northStarKpis"
       ],
       "additionalProperties": false
+    },
+    "skuUnitEconomics": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "sku": {
+            "type": "string"
+          },
+          "expectedGrossMarginPerPlacedOrderVnd": {
+            "type": "number"
+          },
+          "recommendedTcplCeilingVnd": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "sku",
+          "expectedGrossMarginPerPlacedOrderVnd",
+          "recommendedTcplCeilingVnd"
+        ],
+        "additionalProperties": false
+      }
     }
   },
-  "$schema": "http://json-schema.org/draft-07/schema#"
+  "required": [
+    "uspStatement",
+    "funnelBlueprint",
+    "skuUnitEconomics"
+  ],
+  "additionalProperties": false
 }

@@ -1,40 +1,37 @@
 {
-  "$ref": "#/definitions/cao-24x7-autopilot_output",
-  "definitions": {
-    "cao-24x7-autopilot_output": {
-      "type": "object",
-      "properties": {
-        "consumedOwnerCommands": {
-          "type": "integer",
-          "minimum": 0
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "consumedOwnerCommands": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "workflowExported": {
+      "type": "boolean"
+    },
+    "publishedPostUrl": {
+      "anyOf": [
+        {
+          "type": "string",
+          "format": "uri"
         },
-        "workflowExported": {
-          "type": "boolean"
-        },
-        "publishedPostUrl": {
-          "anyOf": [
-            {
-              "type": "string",
-              "format": "uri"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "adsEscalationsTriggered": {
-          "type": "integer",
-          "minimum": 0
+        {
+          "type": "null"
         }
-      },
-      "required": [
-        "consumedOwnerCommands",
-        "workflowExported",
-        "publishedPostUrl",
-        "adsEscalationsTriggered"
-      ],
-      "additionalProperties": false
+      ]
+    },
+    "adsEscalationsTriggered": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
     }
   },
-  "$schema": "http://json-schema.org/draft-07/schema#"
+  "required": [
+    "consumedOwnerCommands",
+    "workflowExported",
+    "publishedPostUrl",
+    "adsEscalationsTriggered"
+  ],
+  "additionalProperties": false
 }

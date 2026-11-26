@@ -1,34 +1,30 @@
 {
-  "$ref": "#/definitions/cao-goal-and-task-router_output",
-  "definitions": {
-    "cao-goal-and-task-router_output": {
-      "type": "object",
-      "properties": {
-        "status": {
-          "type": "string",
-          "enum": [
-            "NEED_CLARIFICATION",
-            "PLANNED"
-          ]
-        },
-        "preMortemTopRisk": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "tasksCount": {
-          "type": "integer",
-          "minimum": 0
-        }
-      },
-      "required": [
-        "status",
-        "preMortemTopRisk",
-        "tasksCount"
-      ],
-      "additionalProperties": false
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": [
+        "NEED_CLARIFICATION",
+        "PLANNED"
+      ]
+    },
+    "preMortemTopRisk": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "tasksCount": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
     }
   },
-  "$schema": "http://json-schema.org/draft-07/schema#"
+  "required": [
+    "status",
+    "preMortemTopRisk",
+    "tasksCount"
+  ],
+  "additionalProperties": false
 }

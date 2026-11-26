@@ -22,7 +22,7 @@ export const TIER3_AND_TIER4_SKILLS: SkillBlueprintItem[] = [
       brandSlug: z.string(),
       humanApproved: z.boolean(),
       profileId: z.string(),
-      targetUrl: z.string().url(),
+      targetUrl: z.url(),
       cellId: z.string().regex(/^MA-H[1-5]-[A-D]$/),
       content: z.string(),
       imagePaths: z.array(z.string()).max(10),
@@ -31,7 +31,7 @@ export const TIER3_AND_TIER4_SKILLS: SkillBlueprintItem[] = [
     }),
     outputSchema: z.object({
       status: z.enum(["PUBLISHED", "SCHEDULED", "HALTED_SECURITY_CHECKPOINT"]),
-      postUrl: z.string().url().nullable(),
+      postUrl: z.url().nullable(),
       runId: z.string().nullable()
     }),
     step0Context: [
@@ -76,7 +76,7 @@ export const TIER3_AND_TIER4_SKILLS: SkillBlueprintItem[] = [
     inputSchema: z.object({
       brandSlug: z.string(),
       postTopic: z.string(),
-      landingOrCatalogUrl: z.string().url().optional()
+      landingOrCatalogUrl: z.url().optional()
     }),
     outputSchema: z.object({
       officialFirstComment: z.string(),

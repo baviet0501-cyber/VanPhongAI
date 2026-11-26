@@ -4,7 +4,6 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
-import { zodToJsonSchema } from "zod-to-json-schema";
 import { getActiveBrand, getBrandPaths } from "../brain/vault.js";
 import { enqueueOwnerEscalation } from "../autopilot/owner-inbox.js";
 import type { LlmProviderKind, StructuredLlmProvider } from "./claude-cli-provider.js";
@@ -352,6 +351,18 @@ export function enforceMaxStringLengthsInJsonSchema(
   return visit(schema) as Record<string, unknown>;
 }
 
+export function buildCodexOutputJsonSchema(
+  outputSchema: z.ZodType,
+  maxLength = DEFAULT_CODEX_MAX_STRING_LENGTH
+): Record<string, unknown> {
+  const rawSchema = z.toJSONSchema(outputSchema, {
+    target: "draft-07",
+    reused: "inline"
+  }) as Record<string, unknown>;
+  const { $schema: _ignoredSchemaMeta, ...cleanJsonSchema } = rawSchema;
+  return enforceMaxStringLengthsInJsonSchema(cleanJsonSchema, maxLength);
+}
+
 export const spawnCodexCliRunner: CodexCliRunner = async (
   req: CodexCliRunRequest
 ): Promise<CodexCliRunResult> => {
@@ -582,11 +593,7 @@ export class CodexCliProvider implements StructuredLlmProvider {
       );
     }
 
-    const rawSchema = zodToJsonSchema(params.outputSchema, {
-      $refStrategy: "none"
-    }) as Record<string, unknown>;
-    const { $schema: _ignoredSchemaMeta, ...cleanJsonSchema } = rawSchema;
-    const boundedJsonSchema = enforceMaxStringLengthsInJsonSchema(cleanJsonSchema);
+    const boundedJsonSchema = buildCodexOutputJsonSchema(params.outputSchema);
 
     const tempCwd = await fs.mkdtemp(path.join(os.tmpdir(), "vp-codex-cwd-"));
     const tempIoDir = await fs.mkdtemp(path.join(os.tmpdir(), "vp-codex-io-"));

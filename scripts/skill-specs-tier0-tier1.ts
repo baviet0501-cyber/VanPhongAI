@@ -17,8 +17,8 @@ export interface SkillBlueprintItem {
   name: string;
   description: string;
   tools: SkillToolsJson;
-  inputSchema: z.ZodTypeAny;
-  outputSchema: z.ZodTypeAny;
+  inputSchema: z.ZodType;
+  outputSchema: z.ZodType;
   step0Context: string[];
   executionSteps: string[];
   quantitativeAndDomainRules: string[];
@@ -44,7 +44,7 @@ export const TIER0_AND_TIER1_SKILLS: SkillBlueprintItem[] = [
     },
     inputSchema: z.object({
       brandSlug: z.string(),
-      websiteUrl: z.string().url().optional(),
+      websiteUrl: z.url().optional(),
       teamReviewerMode: z.enum(["SOLO_FOUNDER", "SMALL_TEAM", "FULL_TEAM"]).default("SOLO_FOUNDER")
     }),
     outputSchema: z.object({
@@ -310,12 +310,12 @@ export const TIER0_AND_TIER1_SKILLS: SkillBlueprintItem[] = [
     inputSchema: z.object({
       brandSlug: z.string(),
       intervalMinutes: z.number().int().positive().default(60),
-      targetPageUrl: z.string().url().optional()
+      targetPageUrl: z.url().optional()
     }),
     outputSchema: z.object({
       consumedOwnerCommands: z.number().int().nonnegative(),
       workflowExported: z.boolean(),
-      publishedPostUrl: z.string().url().nullable(),
+      publishedPostUrl: z.url().nullable(),
       adsEscalationsTriggered: z.number().int().nonnegative()
     }),
     step0Context: [

@@ -1,27 +1,23 @@
 {
-  "$ref": "#/definitions/workflow-storyboard-packager_output",
-  "definitions": {
-    "workflow-storyboard-packager_output": {
-      "type": "object",
-      "properties": {
-        "jsonPath": {
-          "type": "string"
-        },
-        "csvPath": {
-          "type": "string"
-        },
-        "totalHookVideoCombinations": {
-          "type": "integer",
-          "exclusiveMinimum": 0
-        }
-      },
-      "required": [
-        "jsonPath",
-        "csvPath",
-        "totalHookVideoCombinations"
-      ],
-      "additionalProperties": false
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "jsonPath": {
+      "type": "string"
+    },
+    "csvPath": {
+      "type": "string"
+    },
+    "totalHookVideoCombinations": {
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
     }
   },
-  "$schema": "http://json-schema.org/draft-07/schema#"
+  "required": [
+    "jsonPath",
+    "csvPath",
+    "totalHookVideoCombinations"
+  ],
+  "additionalProperties": false
 }

@@ -1,31 +1,26 @@
 {
-  "$ref": "#/definitions/offer-b2b-proposal-and-sales-page-9_input",
-  "definitions": {
-    "offer-b2b-proposal-and-sales-page-9_input": {
-      "type": "object",
-      "properties": {
-        "brandSlug": {
-          "type": "string"
-        },
-        "deliverableType": {
-          "type": "string",
-          "enum": [
-            "RETAIL_OFFER",
-            "B2B_PROPOSAL_SOW",
-            "SALES_PAGE_9_BLOCKS"
-          ]
-        },
-        "targetSegment": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "brandSlug",
-        "deliverableType",
-        "targetSegment"
-      ],
-      "additionalProperties": false
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "brandSlug": {
+      "type": "string"
+    },
+    "deliverableType": {
+      "type": "string",
+      "enum": [
+        "RETAIL_OFFER",
+        "B2B_PROPOSAL_SOW",
+        "SALES_PAGE_9_BLOCKS"
+      ]
+    },
+    "targetSegment": {
+      "type": "string"
     }
   },
-  "$schema": "http://json-schema.org/draft-07/schema#"
+  "required": [
+    "brandSlug",
+    "deliverableType",
+    "targetSegment"
+  ],
+  "additionalProperties": false
 }
