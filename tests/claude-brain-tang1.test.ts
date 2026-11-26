@@ -27,6 +27,7 @@ import {
 } from "../src/office-server/connections-manager.js";
 import { composeBrandDraftVia9Router } from "../src/office-server/live-web-composer.js";
 import { createVanPhongMcpServer } from "../src/mcp/server.js";
+import { setMcpPageReaderOptionsForTests } from "../src/mcp/claude-brain-tools.js";
 
 const CLEAN_5_HOOKS = [
   {
@@ -98,7 +99,9 @@ describe("Claude Code 100% Brain — Floor 1 -> Text Post -> Meta Ads (Mandatory
   });
 
   afterEach(async () => {
+    delete process.env.VP_DRY_RUN;
     setDefaultClaudeCliRunnerForTests(null);
+    setMcpPageReaderOptionsForTests(undefined);
     await fs.rm(tmpRoot, { recursive: true, force: true });
   });
 
@@ -400,6 +403,493 @@ describe("Claude Code 100% Brain — Floor 1 -> Text Post -> Meta Ads (Mandatory
     } finally {
       await client.close();
       await mcpServer.close();
+    }
+  });
+
+  // =========================================================================
+  // PHẦN 2 & 3 — CLAUDE BRAIN MCP TOOLS & AUTONOMY GUARDS (TESTS 9..13, 15..18)
+  // =========================================================================
+
+  it("9, 10, 11. [Phần 2–3] post_publish_draft ignores humanApproved when autoPublish=false, publishes 1st post immediately when autoPublish=true + score>=8 (no 10-post wait), and enforces maxPostsPerDay", async () => {
+    const { paths } = await setupCompiledTestBrand(tmpRoot, "derma-mcp-publish");
+
+    let all1RunCalls = 0;
+    const mockAll1 = http.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+      const rpc = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+        id: number;
+        params?: { name?: string; arguments?: Record<string, unknown> };
+      };
+      const toolName = rpc.params?.name;
+      const toolArgs = rpc.params?.arguments ?? {};
+      res.writeHead(200, { "Content-Type": "application/json" });
+
+      if (toolName === "all1_api_request" && toolArgs.path === "/api/v1/automation/scenarios/validate") {
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result: { structuredContent: { valid: true } }
+          })
+        );
+        return;
+      }
+      if (toolName === "all1_api_request" && toolArgs.path === "/api/v1/automation/runs") {
+        all1RunCalls++;
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result: {
+              structuredContent: {
+                id: `run-mcp-${all1RunCalls}`,
+                status: "completed",
+                postUrl: `https://www.facebook.com/dermacalm/posts/100${all1RunCalls}`
+              }
+            }
+          })
+        );
+        return;
+      }
+      res.end(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: rpc.id,
+          result: { structuredContent: { profiles: [] } }
+        })
+      );
+    });
+    await new Promise<void>((resolve) => mockAll1.listen(0, "127.0.0.1", () => resolve()));
+    const all1Port = (mockAll1.address() as AddressInfo).port;
+
+    await saveTwoTierConnections(tmpRoot, "derma-mcp-publish", {
+      global: {
+        llmProvider: "CLAUDE_CODE",
+        all1Browser: { endpointUrl: `http://127.0.0.1:${all1Port}/mcp`, apiKey: "k" }
+      },
+      brand: {
+        browserProfileId: "prof-chrome-live-1",
+        browserProfileName: "DermaCalm Chrome",
+        targetPageUrl: "https://www.facebook.com/dermacalm"
+      }
+    });
+
+    setDefaultClaudeCliRunnerForTests(async () => ({
+      exitCode: 0,
+      stderr: "",
+      stdout: JSON.stringify({
+        score: 8.9,
+        factCheckFlags: [],
+        critique: "Chuẩn SSOT 420.000đ."
+      })
+    }));
+
+    const mcpServer = createVanPhongMcpServer(tmpRoot);
+    const client = new Client({ name: "mcp-pub-test", version: "1.0.0" });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([mcpServer.connect(st), client.connect(ct)]);
+
+    try {
+      // Submit Draft #1
+      const d1Res = await client.callTool({
+        name: "post_submit_draft",
+        arguments: {
+          cellId: "MA-H1-A",
+          caption:
+            "Chu trình tối giản hai bước buổi tối với Serum Phục Hồi B5 30ml niêm yết 420.000 đồng.",
+          firstCommentFaq: "Chính sách đổi trả rõ ràng trong 7 ngày."
+        }
+      });
+      const d1 = JSON.parse(((d1Res.content as Array<{ text: string }>)[0]?.text ?? "{}")) as {
+        draftId: string;
+        score: number;
+      };
+      expect(d1.score).toBe(8.9);
+
+      // Test 9: Sneaking `humanApproved: true` into MCP `post_publish_draft` while `autoPublish` is OFF -> WAITING_OWNER_APPROVAL, 0 All1 calls!
+      const blockedPub = await client.callTool({
+        name: "post_publish_draft",
+        arguments: {
+          draftId: d1.draftId,
+          humanApproved: true
+        }
+      });
+      const blockedPayload = JSON.parse(
+        ((blockedPub.content as Array<{ text: string }>)[0]?.text ?? "{}")
+      ) as { status: string };
+      expect(blockedPayload.status).toBe("WAITING_OWNER_APPROVAL");
+      expect(all1RunCalls).toBe(0);
+
+      // Test 10: Enable `autoPublish` with `maxPostsPerDay: 1` on first-time setup -> publishes immediately on 1st post (0 Trust Ladder streak needed!)
+      await client.callTool({
+        name: "autonomy_setup_submit",
+        arguments: {
+          autoPublish: { enabled: true, maxPostsPerDay: 1 },
+          autoAds: { enabled: false }
+        }
+      });
+
+      const okPub = await client.callTool({
+        name: "post_publish_draft",
+        arguments: { draftId: d1.draftId }
+      });
+      const okPayload = JSON.parse(
+        ((okPub.content as Array<{ text: string }>)[0]?.text ?? "{}")
+      ) as { status: string; postUrl: string };
+      expect(okPayload.status).toBe("PUBLISHED");
+      expect(okPayload.postUrl).toBe("https://www.facebook.com/dermacalm/posts/1001");
+      expect(all1RunCalls).toBe(1);
+
+      // Test 11: Submit Draft #2 on the same day -> exceeds `maxPostsPerDay = 1` -> REJECTED!
+      const d2Res = await client.callTool({
+        name: "post_submit_draft",
+        arguments: {
+          cellId: "MA-H2-B",
+          caption:
+            "Bổ sung độ ẩm dịu nhẹ vùng chữ T cùng Serum Phục Hồi B5 30ml giá niêm yết 420.000 đồng.",
+          firstCommentFaq: "Đổi trả minh bạch trong 7 ngày."
+        }
+      });
+      const d2 = JSON.parse(((d2Res.content as Array<{ text: string }>)[0]?.text ?? "{}")) as {
+        draftId: string;
+      };
+
+      let capErr = "";
+      try {
+        const overCap = await client.callTool({
+          name: "post_publish_draft",
+          arguments: { draftId: d2.draftId }
+        });
+        if (overCap.isError) {
+          capErr = (overCap.content as Array<{ text?: string }>)[0]?.text ?? "";
+        }
+      } catch (err) {
+        capErr = err instanceof Error ? err.message : String(err);
+      }
+      expect(capErr).toContain("MAX_POSTS_PER_DAY_EXCEEDED");
+      expect(all1RunCalls).toBe(1);
+      expect(paths.brandRoot).toBeTruthy();
+    } finally {
+      await client.close();
+      await mcpServer.close();
+      await new Promise<void>((resolve) => mockAll1.close(() => resolve()));
+    }
+  });
+
+  it("12, 13. [Phần 2–3] enforces strict autoAds cap schema (no defaults) and prevents MCP autonomy_setup_submit from enabling once autonomy.json exists (allowing disable only)", async () => {
+    await setupCompiledTestBrand(tmpRoot, "derma-autonomy-lock");
+
+    const mcpServer = createVanPhongMcpServer(tmpRoot);
+    const client = new Client({ name: "mcp-autonomy-test", version: "1.0.0" });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([mcpServer.connect(st), client.connect(ct)]);
+
+    try {
+      // Test 13: autoAds.enabled = true WITHOUT dailyCapVnd / totalCapVnd / dates -> schema error!
+      let missingCapErr = "";
+      try {
+        const badAds = await client.callTool({
+          name: "autonomy_setup_submit",
+          arguments: {
+            autoPublish: { enabled: false },
+            autoAds: { enabled: true }
+          }
+        });
+        if (badAds.isError) {
+          missingCapErr = (badAds.content as Array<{ text?: string }>)[0]?.text ?? "";
+        }
+      } catch (err) {
+        missingCapErr = err instanceof Error ? err.message : String(err);
+      }
+      expect(missingCapErr).toMatch(/MISSING_DAILY_CAP|MISSING_TOTAL_CAP/);
+
+      // First-time setup with valid caps succeeds
+      const firstSetup = await client.callTool({
+        name: "autonomy_setup_submit",
+        arguments: {
+          autoPublish: { enabled: true, maxPostsPerDay: 2 },
+          autoAds: {
+            enabled: true,
+            dailyCapVnd: 300_000,
+            totalCapVnd: 2_100_000,
+            startDate: "2026-11-26",
+            endDate: "2026-12-03",
+            maxActiveCampaigns: 2
+          }
+        }
+      });
+      expect(firstSetup.isError).toBeFalsy();
+
+      // Test 12A: Once autonomy.json exists, attempting to pass enabled: true via MCP MUST fail!
+      let reEnableErr = "";
+      try {
+        const attemptEnable = await client.callTool({
+          name: "autonomy_setup_submit",
+          arguments: {
+            autoPublish: { enabled: true, maxPostsPerDay: 5 }
+          }
+        });
+        if (attemptEnable.isError) {
+          reEnableErr = (attemptEnable.content as Array<{ text?: string }>)[0]?.text ?? "";
+        }
+      } catch (err) {
+        reEnableErr = err instanceof Error ? err.message : String(err);
+      }
+      expect(reEnableErr).toContain("AUTONOMY_MCP_ENABLE_FORBIDDEN");
+
+      // Test 12B: Turning permissions OFF via MCP (`enabled: false`) IS permitted!
+      const disableRes = await client.callTool({
+        name: "autonomy_setup_submit",
+        arguments: {
+          autoPublish: { enabled: false },
+          autoAds: { enabled: false }
+        }
+      });
+      const disabledJson = JSON.parse(
+        ((disableRes.content as Array<{ text: string }>)[0]?.text ?? "{}")
+      ) as { autonomy: { autoPublish: { enabled: boolean }; autoAds: { enabled: boolean } } };
+      expect(disabledJson.autonomy.autoPublish.enabled).toBe(false);
+      expect(disabledJson.autonomy.autoAds.enabled).toBe(false);
+    } finally {
+      await client.close();
+      await mcpServer.close();
+    }
+  });
+
+  it("15. [Phần 2] brand_setup_submit writes ssot/ on first-time setup, and creates pending proposal without modifying ssot/ byte-for-byte when ssot/ already exists", async () => {
+    const freshPaths = await initBrandVault(tmpRoot, "brand-first-setup");
+    await setActiveBrand(tmpRoot, "brand-first-setup");
+
+    const mcpServer = createVanPhongMcpServer(tmpRoot);
+    const client = new Client({ name: "mcp-setup-test", version: "1.0.0" });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([mcpServer.connect(st), client.connect(ct)]);
+
+    try {
+      // 1. First-time setup -> compiles 5 SSOT files directly
+      const firstRes = await client.callTool({
+        name: "brand_setup_submit",
+        arguments: {
+          brandName: "Nha Khoa Minh Tâm",
+          uspStatement: "Bọc sứ bảo tồn răng thật, bảo hành điện tử chính hãng 10 năm.",
+          products: [{ sku: "ZIR-01", name: "Răng sứ Zirconia Đức", priceVnd: 4_500_000 }],
+          cogsRatio: 0.25,
+          codReturnRate: 0.02
+        }
+      });
+      const firstJson = JSON.parse(
+        ((firstRes.content as Array<{ text: string }>)[0]?.text ?? "{}")
+      ) as { status: string; ssotFiles: string[] };
+      expect(firstJson.status).toBe("COMPILED_FIRST_TIME");
+      expect(firstJson.ssotFiles).toHaveLength(5);
+
+      // Snapshot all 5 ssot/*.md files byte-for-byte
+      const beforeBytes = new Map<string, Buffer>();
+      for (const f of firstJson.ssotFiles) {
+        beforeBytes.set(f, await fs.readFile(path.join(freshPaths.ssotDir, f)));
+      }
+
+      // 2. Second call when ssot/ ALREADY exists -> stages pending proposal, ssot/ unchanged byte-for-byte!
+      const secondRes = await client.callTool({
+        name: "brand_setup_submit",
+        arguments: {
+          brandName: "Nha Khoa Minh Tâm Đổi Giá",
+          uspStatement: "Thử ghi đè giá xuống 500.000đ trái phép",
+          products: [{ sku: "ZIR-01", name: "Răng sứ Zirconia Đức", priceVnd: 500_000 }]
+        }
+      });
+      const secondJson = JSON.parse(
+        ((secondRes.content as Array<{ text: string }>)[0]?.text ?? "{}")
+      ) as { status: string; proposalPath: string };
+      expect(secondJson.status).toBe("PENDING_OWNER_APPROVAL");
+      expect(secondJson.proposalPath).toContain("campaigns/pending-approvals/");
+
+      for (const [f, oldBuf] of beforeBytes.entries()) {
+        const afterBuf = await fs.readFile(path.join(freshPaths.ssotDir, f));
+        expect(Buffer.compare(oldBuf, afterBuf)).toBe(0);
+      }
+    } finally {
+      await client.close();
+      await mcpServer.close();
+    }
+  });
+
+  it("16, 17, 18. [Phần 2] enforces verbatim quote>=20 + MCP INFERRED on competitor_submit_findings, blocks lint-failing matrix items from storyboard_batch, and honors VP_DRY_RUN=1", async () => {
+    const { paths } = await setupCompiledTestBrand(tmpRoot, "derma-comp-matrix-dry");
+
+    // Local HTTP page simulating a public competitor site (pinned to 93.184.216.34 via lookupFn + custom fetchFn)
+    const compHtml = `<html><body><h1>Serum Đối Thủ X</h1><p>Sản phẩm giao hàng sau 5 đến 7 ngày làm việc và chưa công bố chính sách đổi trả mở hộp.</p></body></html>`;
+    setMcpPageReaderOptionsForTests({
+      lookupFn: async () => [{ address: "93.184.216.34", family: 4 }],
+      fetchFn: (async () =>
+        new Response(compHtml, {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" }
+        })) as unknown as typeof fetch
+    });
+
+    let externalHitsInDryRun = 0;
+    const trapExternal = http.createServer((_req, res) => {
+      externalHitsInDryRun++;
+      res.writeHead(500).end("Should not be called in VP_DRY_RUN=1");
+    });
+    await new Promise<void>((resolve) => trapExternal.listen(0, "127.0.0.1", () => resolve()));
+    const trapPort = (trapExternal.address() as AddressInfo).port;
+    await saveTwoTierConnections(tmpRoot, "derma-comp-matrix-dry", {
+      global: {
+        all1Browser: { endpointUrl: `http://127.0.0.1:${trapPort}/mcp`, apiKey: "k" }
+      },
+      brand: {
+        browserProfileId: "prof-1",
+        targetPageUrl: "https://www.facebook.com/dermacalm"
+      }
+    });
+
+    const mcpServer = createVanPhongMcpServer(tmpRoot);
+    const client = new Client({ name: "mcp-t16-18", version: "1.0.0" });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([mcpServer.connect(st), client.connect(ct)]);
+
+    try {
+      // Test 16: Fetch competitor page + submit 1 short quote (<20 chars), 1 fabricated quote, and 1 valid verbatim quote
+      const fetchRes = await client.callTool({
+        name: "competitor_fetch_page",
+        arguments: { url: "https://competitor-demo.example/serum" }
+      });
+      const fetchJson = JSON.parse(
+        ((fetchRes.content as Array<{ text: string }>)[0]?.text ?? "{}")
+      ) as { ok: boolean; sourcePath: string };
+      expect(fetchJson.ok).toBe(true);
+      expect(fetchJson.sourcePath).toMatch(/^sources\/competitors\//);
+
+      const submitFindingsRes = await client.callTool({
+        name: "competitor_submit_findings",
+        arguments: {
+          sourcePath: fetchJson.sourcePath,
+          findings: [
+            {
+              insight: "Trích dẫn quá ngắn",
+              quote: "giao hàng sau 5",
+              counterAngle: "Giao nhanh 24h"
+            },
+            {
+              insight: "Trích dẫn tự bịa không có trong trang nguồn",
+              quote: "Cam kết hoàn tiền gấp đôi nếu khách không hài lòng sau ba ngày",
+              counterAngle: "Đổi trả 7 ngày"
+            },
+            {
+              insight: "Đối thủ giao chậm 5-7 ngày và thiếu chính sách đổi trả mở hộp",
+              quote: "giao hàng sau 5 đến 7 ngày làm việc và chưa công bố chính sách đổi trả",
+              counterAngle: "Nhấn mạnh đổi trả minh bạch 7 ngày của DermaCalm Lab"
+            }
+          ]
+        }
+      });
+      const findingsJson = JSON.parse(
+        ((submitFindingsRes.content as Array<{ text: string }>)[0]?.text ?? "{}")
+      ) as { acceptedCount: number; rejectedCount: number; reportPath: string };
+      expect(findingsJson.acceptedCount).toBe(1);
+      expect(findingsJson.rejectedCount).toBe(2);
+      expect(findingsJson.reportPath).toMatch(/^campaigns\/competitor-reports\/\d{4}-\d{2}-\d{2}\.md$/);
+
+      const propFiles = (await fs.readdir(paths.proposalsDir)).filter((f) => f.endsWith(".json"));
+      expect(propFiles).toHaveLength(1);
+      const storedProp = JSON.parse(
+        await fs.readFile(path.join(paths.proposalsDir, propFiles[0]!), "utf8")
+      ) as { origin: string; evidence: string };
+      expect(storedProp.origin).toBe("MCP");
+      expect(storedProp.evidence).toBe("INFERRED");
+
+      // Verify content_context returns priors + voc + lessons + latestCompetitorReport
+      const ctxRes = await client.callTool({ name: "content_context", arguments: {} });
+      const ctxJson = JSON.parse(
+        ((ctxRes.content as Array<{ text: string }>)[0]?.text ?? "{}")
+      ) as {
+        products: Array<{ sellingPriceVnd: number }>;
+        memory: { winningPriors: unknown; vocBank: unknown };
+        latestCompetitorReport: { content: string } | null;
+      };
+      expect(ctxJson.products[0]!.sellingPriceVnd).toBe(420_000);
+      expect(ctxJson.memory.winningPriors).toBeTruthy();
+      expect(ctxJson.latestCompetitorReport?.content).toContain("chưa công bố chính sách đổi trả");
+
+      // Test 17: `content_submit_matrix` rejects Decree 38 / AI-slop violating item and writes ZERO storyboard_batch files!
+      const badMatrixRes = await client.callTool({
+        name: "content_submit_matrix",
+        arguments: {
+          items: [
+            {
+              cellId: "MA-H1-A",
+              funnelStage: "SEE",
+              persuasionModel: "PAS",
+              hookVariants: CLEAN_5_HOOKS,
+              postCaption:
+                "Không phải mỹ phẩm thường mà là sản phẩm số 1 Việt Nam trị dứt điểm 100% mụn!",
+              firstCommentFaq: "Đổi trả 7 ngày.",
+              bodyScenes: [
+                {
+                  sceneIndex: 1,
+                  durationSec: 18,
+                  visualAction: "Thoa serum",
+                  ttsLine: "Serum cấp ẩm dịu nhẹ cho vùng chữ T",
+                  onscreenText: "DỊU NHẸ CHỮ T",
+                  assetHint: "b5"
+                }
+              ],
+              ctaText: "Nhắn tin ngay để nhận tư vấn."
+            }
+          ]
+        }
+      });
+      const badMatrixJson = JSON.parse(
+        ((badMatrixRes.content as Array<{ text: string }>)[0]?.text ?? "{}")
+      ) as { status: string; passedCount: number; failedCount: number; workflowExport: unknown };
+      expect(badMatrixJson.status).toBe("REJECTED_BY_LINT");
+      expect(badMatrixJson.passedCount).toBe(0);
+      expect(badMatrixJson.failedCount).toBe(1);
+      expect(badMatrixJson.workflowExport).toBeNull();
+      expect(await fs.readdir(paths.workflowBatchesDir)).toHaveLength(0);
+
+      // Test 18: `VP_DRY_RUN=1` -> zero network requests to All1 Browser or Meta API!
+      setDefaultClaudeCliRunnerForTests(async () => ({
+        exitCode: 0,
+        stderr: "",
+        stdout: JSON.stringify({ score: 9.0, factCheckFlags: [], critique: "OK" })
+      }));
+      const cleanDraftRes = await client.callTool({
+        name: "post_submit_draft",
+        arguments: {
+          cellId: "MA-H1-A",
+          caption:
+            "Chu trình hai bước buổi tối gọn nhẹ với Serum Phục Hồi B5 30ml niêm yết 420.000 đồng.",
+          firstCommentFaq: "Đổi trả minh bạch trong 7 ngày."
+        }
+      });
+      const cleanDraft = JSON.parse(
+        ((cleanDraftRes.content as Array<{ text: string }>)[0]?.text ?? "{}")
+      ) as { draftId: string };
+
+      process.env.VP_DRY_RUN = "1";
+      const dryPub = await client.callTool({
+        name: "post_publish_draft",
+        arguments: { draftId: cleanDraft.draftId }
+      });
+      const dryAds = await client.callTool({
+        name: "ads_launch_for_post",
+        arguments: { draftId: cleanDraft.draftId, dailyBudgetVnd: 200_000, durationDays: 5 }
+      });
+      expect(JSON.parse(((dryPub.content as Array<{ text: string }>)[0]?.text ?? "{}")).status).toBe(
+        "DRY_RUN"
+      );
+      expect(JSON.parse(((dryAds.content as Array<{ text: string }>)[0]?.text ?? "{}")).status).toBe(
+        "DRY_RUN"
+      );
+      expect(externalHitsInDryRun).toBe(0);
+    } finally {
+      await client.close();
+      await mcpServer.close();
+      await new Promise<void>((resolve) => trapExternal.close(() => resolve()));
     }
   });
 });

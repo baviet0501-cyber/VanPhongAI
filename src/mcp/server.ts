@@ -40,6 +40,22 @@ import {
   type SpecialistAgentId
 } from "../agents/agent-workspace.js";
 import { runSpecialistAgentOnce } from "../agents/specialist-runners.js";
+import {
+  AdsLaunchForPostInputSchema,
+  AdsPauseInputSchema,
+  AdsStatusInputSchema,
+  handleAutonomyGet,
+  handleAutonomySetupSubmit,
+  handleBrandSetupStatus,
+  handleBrandSetupSubmit,
+  handleCompetitorFetchPage,
+  handleCompetitorSubmitFindings,
+  handleContentContext,
+  handleContentSubmitMatrix,
+  handlePostPublishDraft,
+  handlePostSubmitDraft,
+  isDryRunEnabled
+} from "./claude-brain-tools.js";
 
 export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
   const server = new Server(
@@ -216,6 +232,148 @@ export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
             sampleMessages: { type: "array", items: { type: "object" } }
           },
           required: ["agentId", "dataMode"]
+        }
+      },
+      {
+        name: "brand_setup_status",
+        description: "Return missing Brand Bible sections, autonomy status, and masked channel bindings for the active brand.",
+        inputSchema: { type: "object", properties: {} }
+      },
+      {
+        name: "brand_setup_submit",
+        description: "Write ssot/ directly ONLY on first-time setup (when ssot/ has no files yet); if ssot/ already exists, creates a pending approval proposal without overwriting ssot/.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            brandName: { type: "string" },
+            uspStatement: { type: "string" },
+            websiteUrl: { type: "string" },
+            primaryHex: { type: "string" },
+            products: { type: "array", items: { type: "object" } },
+            cogsRatio: { type: "number" },
+            codReturnRate: { type: "number" },
+            replenishmentCycleDays: { type: ["number", "null"] },
+            bannedWords: { type: "array", items: { type: "string" } },
+            approvedProofSnippets: { type: "array", items: { type: "string" } },
+            rawNotes: { type: "string" }
+          },
+          required: ["brandName", "uspStatement", "products"]
+        }
+      },
+      {
+        name: "autonomy_get",
+        description: "Read current autonomy.json permissions (autoPublish, autoAds, caps, history) for the active brand.",
+        inputSchema: { type: "object", properties: {} }
+      },
+      {
+        name: "autonomy_setup_submit",
+        description: "Write autonomy.json ONLY on first-time setup (when autonomy.json does not exist yet). Once autonomy.json exists, MCP may only disable permissions, never enable.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            autoPublish: { type: "object" },
+            autoAds: { type: "object" }
+          }
+        }
+      },
+      {
+        name: "competitor_fetch_page",
+        description: "Read a public competitor web page safely, archive raw snapshot in sources/competitors/, and return sourcePath + sanitized text (<= 30,000 chars).",
+        inputSchema: {
+          type: "object",
+          properties: { url: { type: "string" } },
+          required: ["url"]
+        }
+      },
+      {
+        name: "competitor_submit_findings",
+        description: "Verify verbatim quotes (>=20 chars, >=4 words, exact match in sourcePath), write campaigns/competitor-reports/<YYYY-MM-DD>.md, and propose memory updates with origin='MCP', evidence='INFERRED'.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            sourcePath: { type: "string" },
+            findings: { type: "array", items: { type: "object" } }
+          },
+          required: ["sourcePath", "findings"]
+        }
+      },
+      {
+        name: "content_context",
+        description: "Return SSOT summary, products + prices, voice profile, recalled memory (with winning-priors, voc-bank, lessons), and latest competitor report.",
+        inputSchema: { type: "object", properties: {} }
+      },
+      {
+        name: "content_submit_matrix",
+        description: "Lint every matrix item (Decree 38, anti-slop, SSOT price, 3-channel hook overlap). Passed items save matrix and export storyboard_batch; failed items return violation reasons without exporting.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            batchId: { type: "string" },
+            items: { type: "array", items: { type: "object" } }
+          },
+          required: ["items"]
+        }
+      },
+      {
+        name: "post_submit_draft",
+        description: "Lint caption + check SSOT prices + run independent Claude Reviewer -> save REAL draft in queue and return draftId, score, and flags.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            cellId: { type: "string" },
+            caption: { type: "string" },
+            firstCommentFaq: { type: "string" },
+            hookVariants: { type: "array", items: { type: "object" } }
+          },
+          required: ["cellId", "caption", "firstCommentFaq"]
+        }
+      },
+      {
+        name: "post_publish_draft",
+        description: "Publish a queued draft via All1 Browser ONLY when autonomy.autoPublish.enabled, daily cap not exceeded, and 3-layer gate issues signed receipt (NO humanApproved parameter).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            draftId: { type: "string" }
+          },
+          required: ["draftId"]
+        }
+      },
+      {
+        name: "ads_launch_for_post",
+        description: "Launch Meta Ads campaign/adset/ad for a PUBLISHED_ON_BROWSER draft subject to autonomy.json caps and spend_cap.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            draftId: { type: "string" },
+            dailyBudgetVnd: { type: "number" },
+            durationDays: { type: "number" },
+            objective: { type: "string" }
+          },
+          required: ["draftId", "dailyBudgetVnd", "durationDays"]
+        }
+      },
+      {
+        name: "ads_status",
+        description: "Read Meta Ads insights, enforce COST_KILL / budget cap rules, and record real performance into winning-priors.json.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            datePreset: { type: "string" },
+            tcplOverride: { type: "number" }
+          }
+        }
+      },
+      {
+        name: "ads_pause",
+        description: "Pause a system-created Meta Ads campaign, adset, or ad (always permitted).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            targetType: { type: "string", enum: ["campaign", "adset", "ad", "all_system"] },
+            targetId: { type: "string" },
+            reason: { type: "string" }
+          }
         }
       }
     ]
@@ -447,6 +605,131 @@ export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
         trigger: "MANUAL"
       });
       return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+    }
+
+    if (name === "brand_setup_status") {
+      const res = await handleBrandSetupStatus(rootDir);
+      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+    }
+
+    if (name === "brand_setup_submit") {
+      const res = await handleBrandSetupSubmit(rootDir, args);
+      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+    }
+
+    if (name === "autonomy_get") {
+      const res = await handleAutonomyGet(rootDir);
+      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+    }
+
+    if (name === "autonomy_setup_submit") {
+      const res = await handleAutonomySetupSubmit(rootDir, args);
+      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+    }
+
+    if (name === "competitor_fetch_page") {
+      const res = await handleCompetitorFetchPage(rootDir, args);
+      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+    }
+
+    if (name === "competitor_submit_findings") {
+      const res = await handleCompetitorSubmitFindings(rootDir, args);
+      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+    }
+
+    if (name === "content_context") {
+      const res = await handleContentContext(rootDir);
+      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+    }
+
+    if (name === "content_submit_matrix") {
+      const res = await handleContentSubmitMatrix(rootDir, args);
+      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+    }
+
+    if (name === "post_submit_draft") {
+      const res = await handlePostSubmitDraft(rootDir, args);
+      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+    }
+
+    if (name === "post_publish_draft") {
+      const res = await handlePostPublishDraft(rootDir, args);
+      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+    }
+
+    if (name === "ads_launch_for_post") {
+      const parsed = AdsLaunchForPostInputSchema.parse(args);
+      const active = await getActiveBrand(rootDir);
+      if (isDryRunEnabled()) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  status: "DRY_RUN",
+                  dryRun: true,
+                  activeBrand: active,
+                  wouldLaunchAds: parsed
+                },
+                null,
+                2
+              )
+            }
+          ]
+        };
+      }
+      throw new Error("ADS_WRITER_NOT_CONFIGURED: Tài khoản Meta Ads chưa sẵn sàng hoặc chờ cấu hình.");
+    }
+
+    if (name === "ads_status") {
+      const parsed = AdsStatusInputSchema.parse(args);
+      const active = await getActiveBrand(rootDir);
+      if (isDryRunEnabled()) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  status: "DRY_RUN",
+                  dryRun: true,
+                  activeBrand: active,
+                  wouldCheckAdsStatus: parsed
+                },
+                null,
+                2
+              )
+            }
+          ]
+        };
+      }
+      throw new Error("ADS_WRITER_NOT_CONFIGURED: Chưa cấu hình tài khoản Meta Ads.");
+    }
+
+    if (name === "ads_pause") {
+      const parsed = AdsPauseInputSchema.parse(args);
+      const active = await getActiveBrand(rootDir);
+      if (isDryRunEnabled()) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  status: "DRY_RUN",
+                  dryRun: true,
+                  activeBrand: active,
+                  wouldPauseAds: parsed
+                },
+                null,
+                2
+              )
+            }
+          ]
+        };
+      }
+      throw new Error("ADS_WRITER_NOT_CONFIGURED: Chưa cấu hình tài khoản Meta Ads.");
     }
 
     throw new Error(`Unknown MCP tool: ${name}`);
