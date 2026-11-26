@@ -26,8 +26,10 @@ import {
   slugifyMemoryKey
 } from "./security-guards.js";
 
+import { commitBrainLearnPass } from "./brain-git.js";
 export * from "./fact-schema.js";
 export * from "./security-guards.js";
+export * from "./brain-git.js";
 
 export const MEMORY_INDEX_MAX_CHARS = 20_000;
 export const MAX_AGENT_LESSONS_IN_PROMPT = 12;
@@ -128,18 +130,6 @@ export interface RecallMemoryResult {
   memoryMarkdown: string;
   lessons: string[];
   promptBlock: string;
-}
-
-// Optional hook registered by brain-git.ts (Step 3) so curateMemory commits atomically inside the brand lock.
-type PostCurateCommitHook = (
-  ref: ResolvedBrandRef,
-  counts: { factsAdded: number; wikiAdded: number; questionsAdded: number }
-) => Promise<string | null>;
-
-let registeredPostCurateCommitHook: PostCurateCommitHook | null = null;
-
-export function registerPostCurateCommitHook(hook: PostCurateCommitHook): void {
-  registeredPostCurateCommitHook = hook;
 }
 
 export function parseBrandMemoryRef(brand: BrandMemoryRef): ResolvedBrandRef {
@@ -839,8 +829,8 @@ export async function curateMemory(brand: BrandMemoryRef): Promise<CurateMemoryS
     }
 
     let commitHash: string | null = null;
-    if (registeredPostCurateCommitHook && factsAdded + wikiAdded + questionsAdded > 0) {
-      commitHash = await registeredPostCurateCommitHook(ref, {
+    if (factsAdded + wikiAdded + questionsAdded > 0) {
+      commitHash = await commitBrainLearnPass(ref, {
         factsAdded,
         wikiAdded,
         questionsAdded

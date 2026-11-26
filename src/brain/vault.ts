@@ -91,6 +91,8 @@ export async function initBrandVault(rootDir: string, brandSlug: string): Promis
   ];
 
   await Promise.all(dirsToCreate.map((dir) => fs.mkdir(dir, { recursive: true })));
+  const { initBrainGitForBrand } = await import("./memory/brain-git.js");
+  await initBrainGitForBrand({ rootDir, brandSlug });
   return paths;
 }
 
