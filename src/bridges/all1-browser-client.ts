@@ -45,17 +45,47 @@ export interface PublishPageResult {
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB for JPG/PNG/WebP
 const MAX_VIDEO_BYTES = 150 * 1024 * 1024; // 150 MB for MP4 Reels video
-const SECURITY_HALT_PATTERNS = /(checkpoint|956|282|captcha|2fa|login_required|domain_mismatch)/i;
+const SECURITY_HALT_PATTERNS =
+  /(checkpoint|956|282|captcha|2fa|two_factor|not_logged_in|logged_out|login_required|domain_mismatch|restricted|bị khóa|xác minh danh tính|chưa đăng nhập)/i;
+const ELIGIBLE_HEALTH_VALUES = new Set(["live", "unknown"]);
+
+interface All1RunProfileEntry {
+  profileId?: string;
+  status?: string;
+  step?: string | null;
+  errorCode?: string | null;
+  message?: string | null;
+  postUrl?: string | null;
+}
+
+interface All1RunResponse {
+  id?: string;
+  runId?: string;
+  status?: string;
+  errorCode?: string | null;
+  message?: string | null;
+  postUrl?: string | null;
+  profiles?: All1RunProfileEntry[];
+}
 
 export class All1BrowserClient {
   private readonly endpointUrl: string;
   private readonly apiKey: string;
+  private readonly pollIntervalMs: number;
+  private readonly maxWaitMs: number;
   private rpcCounter = 1;
 
-  constructor(opts?: { endpointUrl?: string; apiKey?: string }) {
+  constructor(opts?: {
+    endpointUrl?: string;
+    apiKey?: string;
+    pollIntervalMs?: number;
+    maxWaitMs?: number;
+  }) {
     this.endpointUrl =
       opts?.endpointUrl ?? process.env.ALL1_BROWSER_MCP_URL ?? "http://127.0.0.1:47860/mcp";
     this.apiKey = opts?.apiKey ?? process.env.ALL1_BROWSER_API_KEY ?? "";
+    this.pollIntervalMs = Math.max(10, opts?.pollIntervalMs ?? 1_000);
+    this.maxWaitMs = Math.max(500, opts?.maxWaitMs ?? 180_000);
   }
 
   private async callMcpTool<T>(toolName: string, args: Record<string, unknown>): Promise<T> {
@@ -83,11 +113,20 @@ export class All1BrowserClient {
 
     const payload = (await res.json()) as {
       error?: { message?: string };
-      result?: { structuredContent?: T; content?: Array<{ text?: string }> };
+      result?: {
+        isError?: boolean;
+        structuredContent?: T;
+        content?: Array<{ type?: string; text?: string }>;
+      };
     };
 
     if (payload.error) {
       throw new Error(`All1 Browser MCP RPC error: ${payload.error.message ?? "Unknown"}`);
+    }
+
+    if (payload.result?.isError === true) {
+      const errText = payload.result.content?.[0]?.text ?? "Unknown MCP tool error";
+      throw new Error(`All1 Browser MCP tool error (${toolName}): ${errText}`);
     }
 
     if (payload.result?.structuredContent !== undefined) {
@@ -95,24 +134,57 @@ export class All1BrowserClient {
     }
 
     const firstText = payload.result?.content?.[0]?.text;
-    if (firstText) {
+    if (firstText !== undefined) {
       return JSON.parse(firstText) as T;
     }
     throw new Error(`Empty response from All1 Browser MCP tool ${toolName}`);
   }
 
   /**
-   * Per profiledeck-pure-rust HANDOVER.md: automation only supports Chrome kernel profiles
-   * (Firefox is rejected) and requires health === "live".
+   * Per All1 Browser contract: automation only supports Chrome kernel profiles
+   * (Firefox is rejected) and excludes accounts flagged dead/logged_out/checkpoint/restricted.
    */
   async listEligiblePageProfiles(group?: string): Promise<All1Profile[]> {
-    const data = await this.callMcpTool<{ profiles?: All1Profile[] }>("all1_list_profiles", {
+    const data = await this.callMcpTool<{
+      profiles?: Array<{
+        id?: string;
+        name?: string | null;
+        browserType?: string | null;
+        health?: string | null;
+      }>;
+    }>("all1_list_profiles", {
       ...(group ? { group } : {})
     });
     const profiles = data.profiles ?? [];
-    return profiles.filter(
-      (p) => p.browserType.toLowerCase() === "chrome" && p.health.toLowerCase() === "live"
-    );
+    const eligible: All1Profile[] = [];
+    for (const p of profiles) {
+      if (!p.id) continue;
+      const browserType = (p.browserType ?? "chrome").trim().toLowerCase();
+      const rawHealth = (p.health ?? "unknown").trim().toLowerCase();
+      const normalizedHealth = rawHealth || "unknown";
+      if (browserType === "chrome" && ELIGIBLE_HEALTH_VALUES.has(normalizedHealth)) {
+        eligible.push({
+          id: p.id,
+          name: p.name ?? p.id,
+          browserType,
+          health: normalizedHealth
+        });
+      }
+    }
+    return eligible;
+  }
+
+  private async waitForRunCompletion(runId: string): Promise<All1RunResponse> {
+    const deadline = Date.now() + this.maxWaitMs;
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, this.pollIntervalMs));
+      const cur = await this.callMcpTool<All1RunResponse>("all1_get_run", { runId });
+      const status = (cur.status ?? "").toLowerCase();
+      if (status !== "running" && status !== "pending") {
+        return cur;
+      }
+    }
+    throw new Error(`All1 Browser run ${runId} timed out after ${this.maxWaitMs}ms`);
   }
 
   async publishApprovedPagePost(
@@ -193,12 +265,7 @@ export class All1BrowserClient {
       throw new Error("All1 Browser rejected facebook-post scenario payload validation.");
     }
 
-    const runRes = await this.callMcpTool<{
-      runId: string;
-      status: string;
-      errorCode?: string;
-      postUrl?: string | null;
-    }>("all1_api_request", {
+    const runRes = await this.callMcpTool<All1RunResponse>("all1_api_request", {
       method: "POST",
       path: "/api/v1/automation/runs",
       body: {
@@ -209,25 +276,62 @@ export class All1BrowserClient {
       }
     });
 
-    // Deterministic halt on Checkpoint / CAPTCHA / 2FA — NEVER retry or attempt to bypass!
-    if (runRes.errorCode && SECURITY_HALT_PATTERNS.test(runRes.errorCode)) {
+    const resolvedRunId = runRes.id ?? runRes.runId ?? null;
+    let finalRun: All1RunResponse = runRes;
+    const initialStatus = (runRes.status ?? "").toLowerCase();
+    if (
+      !req.scheduledAt &&
+      resolvedRunId &&
+      (initialStatus === "running" || initialStatus === "pending")
+    ) {
+      finalRun = await this.waitForRunCompletion(resolvedRunId);
+    }
+
+    const profileEntry =
+      finalRun.profiles?.find((p) => p.profileId === req.profileId) ?? finalRun.profiles?.[0];
+    const errorCode = (profileEntry?.errorCode ?? finalRun.errorCode ?? "") || "";
+    const errorMessage = (profileEntry?.message ?? finalRun.message ?? "") || "";
+    const combinedSignal = `${errorCode} ${errorMessage}`.trim();
+
+    // Deterministic halt on Checkpoint / CAPTCHA / 2FA / Not-Logged-In / Domain-Mismatch — NEVER retry!
+    if (
+      (errorCode && SECURITY_HALT_PATTERNS.test(errorCode)) ||
+      ((profileEntry?.status === "failed" || finalRun.status === "failed") &&
+        combinedSignal.length > 0 &&
+        SECURITY_HALT_PATTERNS.test(combinedSignal))
+    ) {
+      const reasonTag = errorCode || errorMessage || "security_gate";
       return {
         status: "HALTED_SECURITY_CHECKPOINT",
-        runId: runRes.runId,
+        runId: resolvedRunId,
         postUrl: null,
         firstCommentFaqQueued: req.firstCommentFaq,
-        haltReason: `Dừng an toàn tức thì do phát hiện cổng bảo mật nền tảng (${runRes.errorCode}). Cần người thật mở All1 Browser kiểm tra trực tiếp.`
+        haltReason: `Dừng an toàn tức thì do phát hiện cổng bảo mật nền tảng (${reasonTag}). Cần người thật mở All1 Browser kiểm tra trực tiếp.`
       };
     }
 
-    if (runRes.postUrl) {
-      await recordPostUrlInAdMatrix(brandRoot, brandContext.brandSlug, req.cellId, runRes.postUrl);
+    const rawPostUrl = profileEntry?.postUrl ?? finalRun.postUrl ?? null;
+    const postUrl =
+      typeof rawPostUrl === "string" && rawPostUrl.trim().length > 0 ? rawPostUrl.trim() : null;
+
+    if (
+      !req.scheduledAt &&
+      !postUrl &&
+      (profileEntry?.status === "failed" || finalRun.status === "failed")
+    ) {
+      throw new Error(
+        `All1 Browser facebook-post run failed: ${errorMessage || errorCode || "unknown error"}`
+      );
+    }
+
+    if (postUrl) {
+      await recordPostUrlInAdMatrix(brandRoot, brandContext.brandSlug, req.cellId, postUrl);
     }
 
     return {
       status: req.scheduledAt ? "SCHEDULED" : "PUBLISHED",
-      runId: runRes.runId,
-      postUrl: runRes.postUrl ?? null,
+      runId: resolvedRunId,
+      postUrl,
       firstCommentFaqQueued: req.firstCommentFaq
     };
   }

@@ -53,13 +53,19 @@ describe("Tier 3 Native All1 Browser MCP Client & Meta Ads Connector", () => {
             jsonrpc: "2.0",
             id: body.id,
             result: {
-              structuredContent: {
-                profiles: [
-                  { id: "prof-firefox-1", name: "FF Page", browserType: "firefox", health: "live" },
-                  { id: "prof-dead-1", name: "Broken Chrome", browserType: "chrome", health: "dead" },
-                  { id: "prof-chrome-main", name: "DermaCalm Official Page", browserType: "chrome", health: "live" }
-                ]
-              }
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    profiles: [
+                      { id: "prof-firefox-1", name: "FF Page", browserType: "firefox", health: "live" },
+                      { id: "prof-dead-1", name: "Broken Chrome", browserType: "chrome", health: "checkpoint_956" },
+                      { id: "prof-chrome-main", name: "DermaCalm Official Page", browserType: "chrome", health: "unknown" }
+                    ]
+                  })
+                }
+              ],
+              isError: false
             }
           })
         );
@@ -68,72 +74,165 @@ describe("Tier 3 Native All1 Browser MCP Client & Meta Ads Connector", () => {
 
       if (toolName === "all1_api_request") {
         if (args.path === "/api/v1/automation/media" && args.method === "POST") {
-          // Enforce exact Rust rule: block disk "path" with 403 when called via external MCP!
+          // Enforce exact Rust rule: MCP returns result.isError = true with "Lỗi 403: ..." text
           if ("path" in (args.body ?? {})) {
-            res.statusCode = 403;
-            res.end(JSON.stringify({ error: "path forbidden when from_ui=false" }));
+            res.end(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: body.id,
+                result: {
+                  content: [{ type: "text", text: "Lỗi 403: Chỉ giao diện ứng dụng mới được phép đọc file từ đường dẫn cục bộ" }],
+                  isError: true
+                }
+              })
+            );
             return;
           }
           if (!args.body?.dataBase64) {
-            res.statusCode = 400;
-            res.end(JSON.stringify({ error: "missing dataBase64" }));
+            res.end(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: body.id,
+                result: {
+                  content: [{ type: "text", text: "Lỗi 400: missing dataBase64" }],
+                  isError: true
+                }
+              })
+            );
             return;
           }
           res.end(
             JSON.stringify({
               jsonrpc: "2.0",
               id: body.id,
-              result: { structuredContent: { id: "media-uuid-001" } }
+              result: {
+                content: [{ type: "text", text: JSON.stringify({ id: "media-uuid-001", mimeType: "image/png", size: 8 }) }],
+                isError: false
+              }
             })
           );
           return;
         }
 
         if (args.path === "/api/v1/automation/scenarios/validate") {
+          if (args.body?.input?.targetUrl === "https://evil.example.com") {
+            res.end(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: body.id,
+                result: {
+                  content: [{ type: "text", text: "Lỗi 400: Đường dẫn đích phải thuộc facebook.com" }],
+                  isError: true
+                }
+              })
+            );
+            return;
+          }
           res.end(
             JSON.stringify({
               jsonrpc: "2.0",
               id: body.id,
-              result: { structuredContent: { valid: true } }
+              result: {
+                content: [{ type: "text", text: JSON.stringify({ valid: true, scenario: "facebook-post" }) }],
+                isError: false
+              }
             })
           );
           return;
         }
 
         if (args.path === "/api/v1/automation/runs") {
-          if (simulateCheckpoint) {
-            res.end(
-              JSON.stringify({
-                jsonrpc: "2.0",
-                id: body.id,
-                result: {
-                  structuredContent: {
-                    runId: "run-chk",
-                    status: "failed",
-                    errorCode: "checkpoint_956",
-                    postUrl: null
-                  }
-                }
-              })
-            );
-            return;
-          }
-
+          const runId = simulateCheckpoint ? "run-chk" : "run-ok-01";
           res.end(
             JSON.stringify({
               jsonrpc: "2.0",
               id: body.id,
               result: {
-                structuredContent: {
-                  runId: "run-ok-01",
-                  status: "completed",
-                  postUrl: "https://www.facebook.com/dermacalm/posts/99887766"
-                }
+                content: [
+                  {
+                    type: "text",
+                    text: JSON.stringify({
+                      id: runId,
+                      status: "running",
+                      profiles: [
+                        {
+                          profileId: "prof-chrome-main",
+                          status: "pending",
+                          errorCode: null,
+                          message: null,
+                          postUrl: ""
+                        }
+                      ]
+                    })
+                  }
+                ],
+                isError: false
               }
             })
           );
           return;
         }
+      }
+
+      if (toolName === "all1_get_run") {
+        if (args.runId === "run-chk") {
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: {
+                content: [
+                  {
+                    type: "text",
+                    text: JSON.stringify({
+                      id: "run-chk",
+                      status: "completed",
+                      profiles: [
+                        {
+                          profileId: "prof-chrome-main",
+                          status: "failed",
+                          errorCode: "checkpoint",
+                          message: "Tài khoản đang bị khóa hoặc cần xác minh danh tính trên Facebook (checkpoint)",
+                          postUrl: ""
+                        }
+                      ]
+                    })
+                  }
+                ],
+                isError: false
+              }
+            })
+          );
+          return;
+        }
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    id: "run-ok-01",
+                    status: "completed",
+                    profiles: [
+                      {
+                        profileId: "prof-chrome-main",
+                        status: "done",
+                        errorCode: null,
+                        message: null,
+                        postUrl: "https://www.facebook.com/dermacalm/posts/99887766"
+                      }
+                    ]
+                  })
+                }
+              ],
+              isError: false
+            }
+          })
+        );
+        return;
       }
 
       res.statusCode = 404;
@@ -152,10 +251,12 @@ describe("Tier 3 Native All1 Browser MCP Client & Meta Ads Connector", () => {
   });
 
   it("filters Chrome+live profiles, blocks unapproved publish, uploads via dataBase64, records postUrl, and halts on checkpoint_956", async () => {
-    const client = new All1BrowserClient({ endpointUrl: mcpUrl, apiKey: "test-key" });
+    const client = new All1BrowserClient({ endpointUrl: mcpUrl, apiKey: "test-key", pollIntervalMs: 15 });
     const eligible = await client.listEligiblePageProfiles("He_Thong_Fanpage");
     expect(eligible).toHaveLength(1);
     expect(eligible[0]!.id).toBe("prof-chrome-main");
+    expect(eligible[0]!.browserType).toBe("chrome");
+    expect(eligible[0]!.health).toBe("unknown");
 
     const sampleImgPath = path.join(tempRoot, "banner.png");
     await fs.writeFile(sampleImgPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
@@ -173,7 +274,20 @@ describe("Tier 3 Native All1 Browser MCP Client & Meta Ads Connector", () => {
       })
     ).rejects.toThrow(RedLineSecurityError);
 
-    // Approved publish succeeds with dataBase64 and writes postUrl into ad-matrix.json
+    // MCP result.isError === true (e.g. off-domain targetUrl) surfaces clean tool error instead of JSON SyntaxError
+    await expect(
+      client.publishApprovedPagePost(brandRoot, {
+        humanApproved: true,
+        profileId: "prof-chrome-main",
+        targetUrl: "https://evil.example.com",
+        cellId: "MA-H1-ERR",
+        content: "2 tuần làm dịu vùng chữ T cho da dầu nhạy cảm.",
+        imagePaths: [],
+        firstCommentFaq: ""
+      })
+    ).rejects.toThrow(/All1 Browser MCP tool error.*facebook\.com/);
+
+    // Approved publish succeeds via real async run + all1_get_run polling and writes postUrl into ad-matrix.json
     const pub = await client.publishApprovedPagePost(brandRoot, {
       humanApproved: true,
       profileId: "prof-chrome-main",
@@ -184,9 +298,10 @@ describe("Tier 3 Native All1 Browser MCP Client & Meta Ads Connector", () => {
       firstCommentFaq: "1. Không cồn khô. 2. Đổi trả trong 7 ngày."
     });
     expect(pub.status).toBe("PUBLISHED");
+    expect(pub.runId).toBe("run-ok-01");
     expect(pub.postUrl).toBe("https://www.facebook.com/dermacalm/posts/99887766");
 
-    // Simulate Facebook security checkpoint -> immediate deterministic halt without retry
+    // Simulate Facebook security checkpoint -> immediate deterministic halt with real runId
     simulateCheckpoint = true;
     const chk = await client.publishApprovedPagePost(brandRoot, {
       humanApproved: true,
@@ -198,6 +313,7 @@ describe("Tier 3 Native All1 Browser MCP Client & Meta Ads Connector", () => {
       firstCommentFaq: "FAQ chính hãng"
     });
     expect(chk.status).toBe("HALTED_SECURITY_CHECKPOINT");
+    expect(chk.runId).toBe("run-chk");
   });
 
   it("parses Vietnamese Meta Ads CSV, updates winning-priors.json, and hard-locks draft campaigns to PAUSED", async () => {
