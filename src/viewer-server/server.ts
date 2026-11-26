@@ -347,7 +347,7 @@ export async function startViewerServer(
       // 3. GET /viewer/api/snapshot
       if (method === "GET" && pathname === "/viewer/api/snapshot") {
         if (authMode === "PASSWORD") {
-          const sess = passwordAuth?.verifySessionFromHeader(req.headers.cookie);
+          const sess = await passwordAuth?.verifySessionFromHeader(rootDir, req.headers.cookie);
           if (!sess || !sess.valid) {
             sendJson(res, 401, { error: "UNAUTHORIZED" }, securityHeaders);
             return;

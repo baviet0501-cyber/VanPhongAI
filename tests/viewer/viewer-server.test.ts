@@ -768,4 +768,56 @@ describe("Remote Read-Only Viewer Server, Auth, Snapshot & Tunnel Guards", () =>
     expect(jsText).toContain("/office-ui/robots-and-motion.js");
     expect(htmlText).not.toContain("/api/");
   });
+
+  it("10. revokes active session immediately (401) when user is removed via CLI or password hash changes", async () => {
+    await addViewerUser(tmpRoot, "temp-viewer", "MatKhauBanDau123!");
+    await addViewerUser(tmpRoot, "keep-viewer", "MatKhauDuPhong456!");
+
+    const srv = await startViewerServer({ rootDir: tmpRoot, host: "127.0.0.1", port: 4186 });
+    openServers.push(srv);
+
+    // 1. Login as temp-viewer -> snapshot returns 200
+    const loginTemp = await fetch(`${srv.baseUrl}/viewer/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "temp-viewer", password: "MatKhauBanDau123!" })
+    });
+    expect(loginTemp.status).toBe(200);
+    const tempCookie = extractSessionCookie(loginTemp.headers.get("set-cookie"));
+
+    const beforeRemoveRes = await fetch(`${srv.baseUrl}/viewer/api/snapshot`, {
+      headers: { Cookie: tempCookie }
+    });
+    expect(beforeRemoveRes.status).toBe(200);
+
+    // 2. Remove temp-viewer via real CLI command -> active session must immediately return 401
+    await runCli(["viewer", "remove-user", "temp-viewer"], tmpRoot);
+
+    const afterRemoveRes = await fetch(`${srv.baseUrl}/viewer/api/snapshot`, {
+      headers: { Cookie: tempCookie }
+    });
+    expect(afterRemoveRes.status).toBe(401);
+
+    // 3. Password hash change check: login as keep-viewer -> rotate password hash -> old session must return 401
+    const loginKeep = await fetch(`${srv.baseUrl}/viewer/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "keep-viewer", password: "MatKhauDuPhong456!" })
+    });
+    expect(loginKeep.status).toBe(200);
+    const keepCookie = extractSessionCookie(loginKeep.headers.get("set-cookie"));
+
+    const keepOkRes = await fetch(`${srv.baseUrl}/viewer/api/snapshot`, {
+      headers: { Cookie: keepCookie }
+    });
+    expect(keepOkRes.status).toBe(200);
+
+    await runCli(["viewer", "remove-user", "keep-viewer"], tmpRoot);
+    await addViewerUser(tmpRoot, "keep-viewer", "MatKhauDaDoiMoi789!");
+
+    const afterHashChangeRes = await fetch(`${srv.baseUrl}/viewer/api/snapshot`, {
+      headers: { Cookie: keepCookie }
+    });
+    expect(afterHashChangeRes.status).toBe(401);
+  });
 });

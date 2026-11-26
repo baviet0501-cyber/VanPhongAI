@@ -209,8 +209,13 @@ export function parseCookies(cookieHeader: string | undefined): Record<string, s
   return out;
 }
 
+function computeUserAuthFingerprint(salt: string, passwordHash: string): string {
+  return crypto.createHash("sha256").update(`${salt}:${passwordHash}`, "utf8").digest("hex");
+}
+
 export interface ViewerSessionRecord {
   username: string;
+  authFingerprint: string;
   createdAtMs: number;
   expiresAtMs: number;
 }
@@ -335,6 +340,7 @@ export class ViewerPasswordAuthManager {
     const token = crypto.randomBytes(32).toString("hex");
     this.sessions.set(token, {
       username: user!.username,
+      authFingerprint: computeUserAuthFingerprint(user!.salt, user!.passwordHash),
       createdAtMs: now,
       expiresAtMs: now + this.sessionTtlMs
     });
@@ -348,9 +354,10 @@ export class ViewerPasswordAuthManager {
     };
   }
 
-  verifySessionFromHeader(
+  async verifySessionFromHeader(
+    rootDir: string,
     cookieHeader: string | undefined
-  ): { valid: true; username: string; token: string } | { valid: false } {
+  ): Promise<{ valid: true; username: string; token: string } | { valid: false }> {
     const cookies = parseCookies(cookieHeader);
     const token = cookies[VIEWER_COOKIE_NAME];
     if (!token) return { valid: false };
@@ -360,6 +367,28 @@ export class ViewerPasswordAuthManager {
       this.sessions.delete(token);
       return { valid: false };
     }
+
+    try {
+      const { data } = await readViewerAuthFile(rootDir);
+      const currentUser = data.users.find((u) => u.username === rec.username);
+      if (!currentUser) {
+        this.sessions.delete(token);
+        return { valid: false };
+      }
+      const currentFp = Buffer.from(
+        computeUserAuthFingerprint(currentUser.salt, currentUser.passwordHash),
+        "hex"
+      );
+      const sessionFp = Buffer.from(rec.authFingerprint, "hex");
+      if (currentFp.length !== sessionFp.length || !crypto.timingSafeEqual(currentFp, sessionFp)) {
+        this.sessions.delete(token);
+        return { valid: false };
+      }
+    } catch {
+      this.sessions.delete(token);
+      return { valid: false };
+    }
+
     return { valid: true, username: rec.username, token };
   }
 
