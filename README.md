@@ -165,3 +165,86 @@ Trước khi bật tự hành trên thương hiệu thật, chạy lần lượt
   - `meta-ads-connector.ts`: Đọc CSV & Graph API `Read-Only`, khóa cứng `status: "PAUSED"` cho mọi bản nháp chiến dịch.
 - **[`skills/`](./skills/) (`26 Skills × 4 files = 104 files`):** Đóng gói chuẩn kép (`SKILL.md` + `input.schema.json` + `output.schema.json` + `tools.json`), bao gồm cả 3 kỹ năng chưng cất mới: `carousel-and-static-ad-architect`, `brand-motion-html-promo` và `multi-platform-ads-audit-and-tiktok`.
 - **[`research/README.md`](./research/README.md):** Kho lưu trữ toàn bộ **19 chuyên đề nghiên cứu gốc** và bản mẫu 3D Giai đoạn 2 ([`research/prototypes-3d/`](./research/prototypes-3d/)).
+
+---
+
+## Chọn model
+
+Chủ doanh nghiệp có thể chọn AI và model cho từng trong **7 vai chạy thật** (`orchestrator`, `doi-thu`, `tin-tuc`, `noi-dung`, `dang-bai`, `quang-cao`, `reviewer`) lưu tại `workspace/agent-runtime.json` (chỉ máy cục bộ, không lên git):
+
+- **Mặc định không đổi gì:** Khi chưa tạo `workspace/agent-runtime.json`, hệ thống giữ nguyên tham số chạy cũ.
+- **Mở trên Giao diện Văn phòng 3D:** Bấm nút **🧠 Model** trên thanh đỉnh để chọn nhanh 1 trong 3 bộ gợi ý (`Tiết kiệm`, `Cân bằng`, `Chất lượng`), chỉnh từng vai, và xem bảng **Lượt dùng 7 ngày** (lưu ở `workspace/.runs/usage/<yyyy-mm-dd>.jsonl`, số liệu ước tính phía máy, gói Max không tính tiền theo số này). Lưu cấu hình bắt buộc có khóa phiên `X-VP-Session-Token`.
+- **Thao tác bằng CLI:**
+  ```powershell
+  npm run vp -- models show
+  npm run vp -- models preset tiet-kiem
+  npm run vp -- models set noi-dung CLAUDE_CODE:opus --fallback sonnet
+  npm run vp -- models set reviewer CODEX:gpt-5.4
+  npm run vp -- models compare --role reviewer --mau 3
+  ```
+- **Quy tắc an toàn bắt buộc:**
+  - Chặn mọi model chứa `[1m]` và `opusplan` để tránh tốn credit phát sinh ngoài gói Max.
+  - Không sửa `.claude/agents/*.md`; khi chạy `/vp-chay`, `scripts/run-tang1.ps1` gọi `agents render` để sinh `workspace/.runs/agents.generated.json` (yêu cầu Claude CLI `>= 2.1.281` hỗ trợ `--agents <file>`).
+  - Đợt này `CODEX` chỉ dùng cho vai `reviewer` độc lập (`--sandbox read-only`, thư mục tạm rỗng, biến môi trường đã lọc token của repo); mọi vai chạy chuỗi khác từ chối `CODEX`.
+  - Agent bị chặn đọc/ghi `workspace/agent-runtime.json` trong `.claude/settings.json`; không có tool MCP hay lệnh `/vp-*` nào đổi model.
+
+---
+
+## Trang xem từ xa
+
+Máy chủ Trang Xem (`src/viewer-server/`, cổng mặc định `4186`) là một máy chủ **riêng biệt, 100% chỉ đọc** chỉ nghe trên `127.0.0.1` — **tuyệt đối không** đưa máy chủ Văn Phòng (`127.0.0.1:4173`) ra Internet.
+
+### 1. Chế độ mật khẩu (`PASSWORD` — mặc định, dùng được với cả Quick Tunnel)
+
+```powershell
+# Tạo tài khoản chỉ xem (tối đa 5 tài khoản; mật khẩu nhập ẩn trong terminal)
+npm run vp -- viewer add-user sep-xem
+
+# Khởi động máy chủ Trang Xem (mặc định 127.0.0.1:4186)
+npm run vp -- viewer start
+
+# Hoặc đăng ký tự khởi động cùng Windows Task Scheduler (tùy chọn -WithViewer)
+powershell -ExecutionPolicy Bypass -File .\scripts\register-schedule.ps1 -WithViewer
+```
+
+- Chỉ dùng để thử nghiệm nhanh: `powershell -ExecutionPolicy Bypass -File .\scripts\start-quick-tunnel.ps1` (mở `cloudflared tunnel --url http://localhost:4186`; không tự tải `cloudflared`, không cam kết uptime, URL đổi mỗi lần chạy và không hỗ trợ SSE — giao diện tự cập nhật mỗi 5 giây).
+
+### 2. Chạy thật bằng Tunnel có tên + Cloudflare Access
+
+> **Bảo mật bắt buộc:** Token của Tunnel và bí mật cấu hình **không bao giờ** đưa vào repo, log hay chat. Xem chi tiết chính thức tại [Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/get-started/) và [Cloudflare Access Self-Hosted](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/).
+
+1. **Đưa tên miền lên Cloudflare.**
+2. **Tạo Tunnel có tên** trên bảng điều khiển Cloudflare Zero Trust.
+3. **Cài dịch vụ trên VPS Windows:** Mở Command Prompt bằng quyền Administrator và chạy `cloudflared.exe service install <TUNNEL_TOKEN>`.
+4. **Thêm Published application** trỏ hostname tới **`http://localhost:4186`** (**chỉ khai báo cổng 4186**, tuyệt đối không mở cổng `4173` của Văn phòng) và kết thúc danh sách luật bằng luật bắt-tất-cả `http_status:404`.
+5. **Tạo ứng dụng Cloudflare Access (Self-hosted)** cho hostname theo hướng dẫn chính thức (cấu hình chính sách cho phép theo email/One-time PIN trên dashboard Cloudflare), sau đó bật kiểm chứng JWT ở máy gốc (`authMode: "CLOUDFLARE_ACCESS"`, điền `teamDomain` và `aud` trong `workspace/viewer.json` theo [hướng dẫn xác thực JWT của Cloudflare](https://developers.cloudflare.com/cloudflare-one/access-controls/authorization-cookie/validating-json/)).
+
+---
+
+## Gắn / gỡ Skill & Cài đặt Plugin `superpowers` (Chỉ dành cho Chủ)
+
+Chủ doanh nghiệp có thể gắn thêm kỹ năng từ kho nội bộ (`skills/`), thư mục cá nhân (`~/.claude/skills/`) hoặc plugin đã cài (ví dụ `superpowers`) cho **5 subagent chạy trong chuỗi `/vp-chay`** (`doi-thu`, `tin-tuc`, `noi-dung`, `dang-bai`, `quang-cao`):
+
+- **Nguyên tắc an toàn cốt lõi:**
+  - **Gắn skill không cấp thêm quyền cho agent:** Trường `tools` của từng subagent trong file `--agents` sinh ra luôn giữ nguyên giống hệt `.claude/agents/<tên>.md` (không tự thêm `Skill` hay bất kỳ công cụ nào khác).
+  - **Giới hạn & đối tượng:** Tối đa **8 skill / vai**; không gắn cho `orchestrator` hay `reviewer`; từ chối các skill đặt `disable-model-invocation: true`.
+  - **Chống thay đổi ngầm bằng `sha256`:** Lúc gắn, hệ thống lưu mã băm `sha256` (chuẩn hóa dòng `LF`) của `SKILL.md` kèm lịch sử gắn/gỡ vào `workspace/agent-runtime.json`. Trước mỗi lượt chạy (`renderClaudeLaunch`), nếu `SKILL.md` bị xóa hoặc đổi nội dung làm lệch `sha256` (ví dụ plugin tự cập nhật), hệ thống **tự ngắt không nạp skill đó** và gửi cảnh báo lên **Owner Inbox / Telegram** chờ Chủ kiểm tra rồi xác nhận lại mã băm mới.
+  - **Đóng gói cục bộ qua `--plugin-dir`:** Các `SKILL.md` hợp lệ được kiểm mã băm `sha256` trên bytes gốc trước, sau đó sinh bản sao ghim tên riêng `vp-pin-<slug>` tại `workspace/.runtime/vp-skills/` và truyền qua `--plugin-dir` cho phiên chạy đó (nằm trong `workspace/` nên không bao giờ lên git).
+  - **Không chép file phụ ngoài mã băm:** Bản ghim chỉ sao chép duy nhất `SKILL.md` (không chép `references/`, `scripts/` hay file khác ngoài 4 file chuẩn); khi thư mục skill có file phụ, hệ thống hiển thị cảnh báo *"Skill có file phụ — chỉ nạp SKILL.md"* trên kết quả kiểm tra, giao diện, `agents skills list` và `vp doctor`.
+- **Thao tác trên Giao diện Văn phòng 3D:** Bấm vào Robot của 1 trong 5 subagent → mục **Kỹ năng của nhân sự này** → bấm **`+ Gắn skill`** hoặc **`✕ Gỡ`** (bắt buộc có `X-VP-Session-Token`). Khi gắn skill bên thứ ba (`USER` / `PLUGIN:*`), giao diện luôn hiện cảnh báo ***"Chỉ gắn skill bạn tin"*** trước khi lưu.
+- **Thao tác bằng CLI:**
+  ```powershell
+  npm run vp -- agents skills list
+  npm run vp -- agents skills add doi-thu tier1-competitor-spy/competitor-ad-and-funnel-teardown
+  npm run vp -- agents skills confirm doi-thu tier1-competitor-spy/competitor-ad-and-funnel-teardown
+  npm run vp -- agents skills remove doi-thu tier1-competitor-spy/competitor-ad-and-funnel-teardown
+  npm run vp -- doctor --skip-claude
+  ```
+- **Cách Chủ tự cài plugin `superpowers` (tuyệt đối không có agent nào tự cài thay):**
+  - Kho mã nguồn & tài liệu chính thức của `superpowers`: <https://github.com/obra/superpowers>
+  - Tài liệu quản lý Plugin chính thức của Claude Code: <https://code.claude.com/docs/en/plugins>
+  - Nếu bạn tin tưởng và muốn dùng bộ skill `superpowers`, tự chạy lệnh chính thức trên máy (yêu cầu `Claude Code >= 2.1.275`):
+    ```powershell
+    claude plugin install superpowers@claude-plugins-official
+    ```
+    *(Hoặc mở phiên `claude` tương tác và gõ `/plugin install superpowers@claude-plugins-official`). Sau khi cài xong, mở lại **📚 Danh mục skill** trên Văn phòng 3D để thấy các skill thuộc nguồn `Plugin: superpowers`.*

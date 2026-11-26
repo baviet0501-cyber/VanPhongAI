@@ -38,7 +38,13 @@
       "Write(workspace/.office-session.token)",
       "Read(.mcp.json)",
       "Edit(.mcp.json)",
-      "Write(.mcp.json)"
+      "Write(.mcp.json)",
+      "Read(workspace/agent-runtime.json)",
+      "Edit(workspace/agent-runtime.json)",
+      "Write(workspace/agent-runtime.json)",
+      "Read(workspace/viewer-auth.json)",
+      "Edit(workspace/viewer-auth.json)",
+      "Write(workspace/viewer-auth.json)"
     ]
   },
   "hooks": {
@@ -48,7 +54,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node -e \"let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{let s=d;try{const j=JSON.parse(d);if(j&&j.tool_input&&typeof j.tool_input.command==='string')s=j.tool_input.command}catch{}s=s.toLowerCase();for(const k of['47860','4173','graph.facebook.com','access_token','integrations.local','autonomy.json','ads-ledger','office-session','trust-ladder','competitors.json','news-sources.json']){if(s.includes(k)){console.error('BLOCKED: direct call or access to '+k+' is forbidden; use vanphongai-mcp.');process.exit(2)}}})\""
+            "command": "node -e \"let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{let s=d;try{const j=JSON.parse(d);if(j&&j.tool_input&&typeof j.tool_input.command==='string')s=j.tool_input.command}catch{}s=s.toLowerCase();for(const k of['47860','4173','graph.facebook.com','access_token','integrations.local','autonomy.json','ads-ledger','office-session','trust-ladder','competitors.json','news-sources.json','agent-runtime.json','viewer-auth']){if(s.includes(k)){console.error('BLOCKED: direct call or access to '+k+' is forbidden; use vanphongai-mcp.');process.exit(2)}}})\""
           }
         ]
       }

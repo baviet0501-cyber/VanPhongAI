@@ -2,16 +2,18 @@
   [string[]]$Times = @("08:00", "15:00"),
   [switch]$DryRun,
   [switch]$Unregister,
-  [switch]$SkipOffice
+  [switch]$SkipOffice,
+  [switch]$WithViewer
 )
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $OfficeTaskName = "VanPhongAI-Office"
 $VpChayTaskName = "VanPhongAI-VpChay"
+$ViewerTaskName = "VanPhongAI-Viewer"
 
 if ($Unregister) {
-  foreach ($taskName in @($OfficeTaskName, $VpChayTaskName)) {
+  foreach ($taskName in @($OfficeTaskName, $VpChayTaskName, $ViewerTaskName)) {
     $existing = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
     if ($existing) {
       Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
@@ -115,6 +117,32 @@ Register-ScheduledTask `
   -Principal $Principal `
   -Description "VanPhongAI /vp-chay automated chain ($($NormalizedTimes -join ', '))" `
   -Force | Out-Null
+
+# 6B. Task 3 (Optional -WithViewer): VanPhongAI-Viewer (read-only remote viewer server at logon, identical settings to Office)
+if ($WithViewer) {
+  $ViewerAction = New-ScheduledTaskAction `
+    -Execute "powershell.exe" `
+    -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -Command `"npm.cmd run vp -- viewer start`"" `
+    -WorkingDirectory $RepoRoot
+
+  $ViewerTrigger = New-ScheduledTaskTrigger -AtLogOn -User $CurrentUser
+
+  $ViewerSettings = New-ScheduledTaskSettingsSet `
+    -StartWhenAvailable `
+    -MultipleInstances IgnoreNew `
+    -RestartCount 3 `
+    -RestartInterval (New-TimeSpan -Minutes 1) `
+    -ExecutionTimeLimit ([TimeSpan]::Zero)
+
+  Register-ScheduledTask `
+    -TaskName $ViewerTaskName `
+    -Action $ViewerAction `
+    -Trigger $ViewerTrigger `
+    -Settings $ViewerSettings `
+    -Principal $Principal `
+    -Description "VanPhongAI Read-Only Remote Viewer Server (127.0.0.1:4186)" `
+    -Force | Out-Null
+}
 
 # 7. Print summary table & mandatory RDP Disconnect reminder
 Write-Host ""

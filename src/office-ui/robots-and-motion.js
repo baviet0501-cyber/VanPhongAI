@@ -30,6 +30,26 @@ export const OFFICE_ROSTER = [
     roleDesc: 'Chỉ huy tối cao: Phỏng vấn khóa SSOT, phân rã Goal Contract, cầm trịch Họp Bàn Tròn & cổng tự hành 24/7'
   },
   {
+    id: 'reviewer',
+    manifestId: 'cao',
+    rank: 'SPECIALIST',
+    rankBadge: '● GIÁM KHẢO',
+    scale: 1.0,
+    deskElevationY: 0,
+    shortName: 'Giám Khảo Độc Lập',
+    fullName: 'Giám Khảo Độc Lập — Chấm Điểm Bài Viết (>= 8.0/10)',
+    tierLabel: 'BẬC B · KIỂM ĐỊNH ĐỘC LẬP (TẦNG 0)',
+    accentHex: '#d97706',
+    secondaryHex: '#fde68a',
+    roomZone: 'ATRIUM',
+    deskPos: new THREE.Vector3(3.2, 0, 9.6),
+    deskRotY: -Math.PI * 0.75,
+    meetingSeatIndex: 10,
+    tripleMonitor: false,
+    accessoryType: 'JUDGE_BALANCE_HALO',
+    roleDesc: 'Lượt chấm điểm độc lập trong code (ClaudeCliProvider, không có tool): bài viết đạt từ 8.0/10 mới được phép đăng.'
+  },
+  {
     id: 'agent_01_brand_architect',
     manifestId: 'agent_01_brand_architect',
     rank: 'LEAD',
@@ -68,6 +88,26 @@ export const OFFICE_ROSTER = [
     tripleMonitor: false,
     accessoryType: 'RECON_RADAR_MONOCLE',
     roleDesc: 'Đào sâu thư viện quảng cáo đối thủ & trích xuất nguyên văn nỗi đau khách hàng (VoC)'
+  },
+  {
+    id: 'agent_tin_tuc',
+    manifestId: 'agent_02_competitor_spy',
+    rank: 'SPECIALIST',
+    rankBadge: '● BẢN TIN NGÀNH',
+    scale: 0.98,
+    deskElevationY: 0,
+    shortName: 'Bản Tin Ngành',
+    fullName: 'Biên Tập Viên Bản Tin Ngành (Hằng Ngày)',
+    tierLabel: 'BẬC B · BẢN TIN THỊ TRƯỜNG (TẦNG 1)',
+    accentHex: '#0ea5e9',
+    secondaryHex: '#bae6fd',
+    roomZone: 'NW',
+    deskPos: new THREE.Vector3(-10.4, 0, -4.0),
+    deskRotY: Math.PI,
+    meetingSeatIndex: 9,
+    tripleMonitor: false,
+    accessoryType: 'NEWS_ANTENNA_TABLET',
+    roleDesc: 'Mỗi ngày chọn 3–7 tin ngành mới nhất trong 7 ngày, kiểm chứng trích dẫn nguyên văn và loại tin nhạy cảm.'
   },
   {
     id: 'agent_03_content_matrix',
@@ -268,6 +308,20 @@ function createVisorFaceTexture(spec) {
       g.arc(176, 63, 19, 0, Math.PI * 2);
       g.stroke();
       g.fillRect(173, 59, 6, 8);
+    } else if (spec.id === 'agent_tin_tuc') {
+      // News scan visor eyes + subtle live ticker bar
+      g.beginPath();
+      g.roundRect(54, 46, 46, 26, 8);
+      g.roundRect(156, 46, 46, 26, 8);
+      g.fill();
+      g.fillRect(62, 84, 132, 6);
+    } else if (spec.id === 'reviewer') {
+      // Crisp symmetric judge visor
+      g.beginPath();
+      g.roundRect(52, 48, 48, 28, 6);
+      g.roundRect(156, 48, 48, 28, 6);
+      g.fill();
+      g.fillRect(118, 56, 20, 8);
     } else if (spec.id === 'agent_08_care_bowtie') {
       // Warm gentle curved eyes
       g.beginPath();
@@ -556,6 +610,51 @@ function attachRankAndRoleGear(spec, { root, bodyGroup, headGroup, accentMat, go
       bowGroup.add(wL, wR, centerPearl);
       headGroup.add(bowGroup);
       floatingParts.push({ mesh: bowGroup, baseY: 0.25, bobAmp: 0.025, rotSpeed: 0.8 });
+      break;
+    }
+
+    case 'NEWS_ANTENNA_TABLET': {
+      // News Agent: Dual Broadcast Fin Antennas + Floating News Ticker Tablet
+      for (const side of [-1, 1]) {
+        const fin = new THREE.Mesh(new RoundedBoxGeometry(0.022, 0.14, 0.07, 2, 0.006), accentMat);
+        fin.position.set(side * 0.18, 0.13, -0.03);
+        fin.rotation.z = side * -0.18;
+        headGroup.add(fin);
+      }
+
+      const tabletGroup = new THREE.Group();
+      tabletGroup.position.set(0.37, 0.64, 0.1);
+      const tablet = new THREE.Mesh(
+        new RoundedBoxGeometry(0.2, 0.14, 0.014, 2, 0.005),
+        new THREE.MeshBasicMaterial({ color: spec.accentHex, wireframe: true })
+      );
+      const newsCore = new THREE.Mesh(new RoundedBoxGeometry(0.14, 0.024, 0.018, 2, 0.004), accentMat);
+      newsCore.position.y = 0.025;
+      const newsSub = new THREE.Mesh(new RoundedBoxGeometry(0.11, 0.018, 0.018, 2, 0.004), silverMetalMat);
+      newsSub.position.y = -0.02;
+      tabletGroup.add(tablet, newsCore, newsSub);
+      bodyGroup.add(tabletGroup);
+      floatingParts.push({ mesh: tabletGroup, baseY: 0.64, bobAmp: 0.032, rotSpeed: 0.75 });
+      break;
+    }
+
+    case 'JUDGE_BALANCE_HALO': {
+      // Independent Reviewer: Golden Scale Halo + Floating Score Seal
+      const haloRing = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.016, 12, 32), goldMetalMat);
+      haloRing.rotation.x = Math.PI / 2;
+      haloRing.position.set(0, 0.26, 0);
+      headGroup.add(haloRing);
+
+      const sealGroup = new THREE.Group();
+      sealGroup.position.set(-0.36, 0.66, 0.08);
+      const sealBeam = new THREE.Mesh(new RoundedBoxGeometry(0.2, 0.022, 0.022, 2, 0.005), goldMetalMat);
+      const panL = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.02, 0.03, 14), accentMat);
+      panL.position.set(-0.085, -0.045, 0);
+      const panR = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.02, 0.03, 14), accentMat);
+      panR.position.set(0.085, -0.045, 0);
+      sealGroup.add(sealBeam, panL, panR);
+      bodyGroup.add(sealGroup);
+      floatingParts.push({ mesh: sealGroup, baseY: 0.66, bobAmp: 0.03, rotSpeed: 0.65 });
       break;
     }
   }
@@ -976,7 +1075,7 @@ export function createOfficeRobotsController(scene, interactables) {
     for (const id of list) {
       const bot = robots.get(id);
       if (!bot || !bot.activeInBrand) continue;
-      const angle = (bot.spec.meetingSeatIndex / 9) * Math.PI * 2;
+      const angle = (bot.spec.meetingSeatIndex / 11) * Math.PI * 2;
       const standSpot = new THREE.Vector3(
         Math.sin(angle) * 3.45,
         0,

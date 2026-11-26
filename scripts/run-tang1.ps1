@@ -87,6 +87,8 @@ $LogFileName = "vp-chay-$LogStamp.log"
 $LogAbsPath = Join-Path $LogsDir $LogFileName
 $RelLogPath = "workspace/logs/$LogFileName"
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$RootForCli = Split-Path -Parent $EffectiveWorkspace
+$TsxLocalCmd = Join-Path $RepoRoot "node_modules\.bin\tsx.cmd"
 
 $LockAcquired = $false
 $LockPayload = @{
@@ -99,6 +101,9 @@ $LockAcquired = $true
 Push-Location $RepoRoot
 $FinalExitCode = 1
 $CombinedLogBuffer = New-Object System.Text.StringBuilder
+$ClaudeInvoked = $false
+$RawClaudeStdout = ""
+$UsedOrchestratorModel = ""
 
 try {
   # 1. Resolve claude.exe using exact priority from Mục 1:
@@ -184,9 +189,10 @@ try {
 
       # 3. Strict Headless Invocation:
       #    - ONLY built-in subagent/command/search tools ("Agent,Skill,WebSearch") + vanphongai-mcp tools
-      #    - ZERO file/shell/fetch built-in tools (NO Read, Write, Edit, Bash, PowerShell, Glob, Grep, WebFetch)
+      #    - ZERO file/shell/fetch built-in tools
       $CliArgs = @(
         "-p", $SlashPrompt,
+        "--output-format", "json",
         "--strict-mcp-config",
         "--mcp-config", $McpConfigFile,
         "--tools", "Agent,Skill,WebSearch",
@@ -195,8 +201,39 @@ try {
         "--no-session-persistence"
       )
 
-      if ($ConfiguredModel.Trim().Length -gt 0) {
+      $RenderApplied = $false
+      try {
+        $CliEntry = Join-Path $RepoRoot "src\cli\index.ts"
+        $RenderJsonRaw = if (Test-Path -LiteralPath $TsxLocalCmd) {
+          (& $TsxLocalCmd $CliEntry agents render --root $RootForCli --claude-cli-path $ResolvedExe 2>$null) -join "`n"
+        } else {
+          (& npx.cmd tsx $CliEntry agents render --root $RootForCli --claude-cli-path $ResolvedExe 2>$null) -join "`n"
+        }
+        if ($LASTEXITCODE -eq 0 -and $RenderJsonRaw.Trim().Length -gt 0) {
+          $RenderObj = $RenderJsonRaw | ConvertFrom-Json
+          if ($RenderObj.warnings) {
+            foreach ($w in $RenderObj.warnings) {
+              if ($w) { [void]$CombinedLogBuffer.AppendLine("MODEL_CONFIG_WARNING: $w") }
+            }
+          }
+          if ($RenderObj.extraArgs -and $RenderObj.extraArgs.Count -gt 0) {
+            foreach ($ea in $RenderObj.extraArgs) {
+              $CliArgs += [string]$ea
+            }
+            $RenderApplied = $true
+            $modelIdx = [Array]::IndexOf($CliArgs, "--model")
+            if ($modelIdx -ge 0 -and ($modelIdx + 1) -lt $CliArgs.Count) {
+              $UsedOrchestratorModel = [string]$CliArgs[$modelIdx + 1]
+            }
+          }
+        }
+      } catch {
+        [void]$CombinedLogBuffer.AppendLine("MODEL_CONFIG_WARNING: Không đọc được agents render ($($_.Exception.Message)); giữ tham số mặc định.")
+      }
+
+      if ((-not $RenderApplied) -and $ConfiguredModel.Trim().Length -gt 0) {
         $CliArgs += @("--model", $ConfiguredModel.Trim())
+        $UsedOrchestratorModel = $ConfiguredModel.Trim()
       }
 
       $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -220,6 +257,7 @@ try {
         $psi.EnvironmentVariables["VP_DRY_RUN"] = "1"
       }
 
+      $ClaudeInvoked = $true
       $proc = [System.Diagnostics.Process]::Start($psi)
       $proc.StandardInput.Close()
       $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
@@ -238,6 +276,7 @@ try {
         [void]$proc.WaitForExit(3000)
         $partialOut = try { if ($stdoutTask.IsCompleted) { $stdoutTask.Result } else { "" } } catch { "" }
         $partialErr = try { if ($stderrTask.IsCompleted) { $stderrTask.Result } else { "" } } catch { "" }
+        $RawClaudeStdout = $partialOut
         if ($partialOut) { [void]$CombinedLogBuffer.AppendLine($partialOut) }
         if ($partialErr) { [void]$CombinedLogBuffer.AppendLine($partialErr) }
         [void]$CombinedLogBuffer.AppendLine("CLAUDE_RUN_TIMEOUT: Quá giới hạn $TimeoutMinutes phút, đã dừng tiến trình claude (mã thoát 124).")
@@ -246,6 +285,7 @@ try {
         $proc.WaitForExit()
         $outText = $stdoutTask.GetAwaiter().GetResult()
         $errText = $stderrTask.GetAwaiter().GetResult()
+        $RawClaudeStdout = $outText
         if ($outText) { [void]$CombinedLogBuffer.AppendLine($outText.TrimEnd()) }
         if ($errText) { [void]$CombinedLogBuffer.AppendLine($errText.TrimEnd()) }
 
@@ -267,10 +307,36 @@ try {
 } finally {
   Pop-Location
 
-  $FinishedAtIso = ([DateTime]::UtcNow).ToString("o")
+  $FinishedDate = [DateTime]::UtcNow
+  $FinishedAtIso = $FinishedDate.ToString("o")
+  $DurationMs = [int][Math]::Max(0, [Math]::Round(($FinishedDate - $StartedAtDate).TotalMilliseconds))
   $RedactedText = Redact-Secrets ($CombinedLogBuffer.ToString())
   [System.IO.File]::WriteAllText($LogAbsPath, $RedactedText, $Utf8NoBom)
   Prune-RunLogs -LogsDir $LogsDir -KeepCount 30
+
+  if ($ClaudeInvoked) {
+    $TempUsageOut = Join-Path $RunsDir ("usage-tmp-" + $PID + "-" + [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + ".json")
+    try {
+      $RedactedRawOut = Redact-Secrets $RawClaudeStdout
+      [System.IO.File]::WriteAllText($TempUsageOut, $RedactedRawOut, $Utf8NoBom)
+      $CliEntry = Join-Path $RepoRoot "src\cli\index.ts"
+      $UsageArgs = @($CliEntry, "usage", "record-vp-chay", "--root", $RootForCli, "--exit-code", "$FinalExitCode", "--duration-ms", "$DurationMs", "--output-file", $TempUsageOut)
+      if ($UsedOrchestratorModel.Trim().Length -gt 0) {
+        $UsageArgs += @("--model", $UsedOrchestratorModel.Trim())
+      }
+      if (Test-Path -LiteralPath $TsxLocalCmd) {
+        & $TsxLocalCmd @UsageArgs *> $null
+      } else {
+        & npx.cmd tsx @UsageArgs *> $null
+      }
+    } catch {
+      # Never mask original exit code if usage ledger write fails
+    } finally {
+      if (Test-Path -LiteralPath $TempUsageOut) {
+        Remove-Item -LiteralPath $TempUsageOut -Force -ErrorAction SilentlyContinue
+      }
+    }
+  }
 
   $LastRunObj = [ordered]@{
     startedAt  = $StartedAtIso

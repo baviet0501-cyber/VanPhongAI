@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { getActiveBrand, getBrandPaths } from "../brain/vault.js";
 import { readBrandAutonomy } from "../autopilot/brand-autonomy.js";
 import { readBrandCompetitors, MIN_HEALTHY_COMPETITOR_TARGETS } from "../brain/competitors-registry.js";
@@ -22,6 +24,23 @@ import {
   type ClaudeCliRunResult,
   type ClaudeCliRunner
 } from "../llm/claude-cli-provider.js";
+import {
+  MIN_CLAUDE_CLI_AGENTS_FILE_VERSION,
+  SUBAGENT_ROLE_IDS,
+  checkClaudeCliAgentsSupport,
+  inspectAttachedRoleSkills,
+  readAgentRuntime
+} from "../agents/agent-runtime-config.js";
+import {
+  EXTRA_SKILL_FILES_WARNING_VI,
+  readSkillCatalog
+} from "../agents/skill-catalog.js";
+import { checkCodexCliStatus } from "../llm/codex-cli-provider.js";
+import {
+  isLoopbackHost,
+  readViewerAuthFile,
+  readViewerConfig
+} from "../viewer-server/viewer-config.js";
 
 export type DoctorCheckSeverity = "ĐẠT" | "LỖI" | "CẢNH BÁO" | "THÔNG TIN" | "BỎ QUA";
 
@@ -53,6 +72,17 @@ export interface RunVpDoctorOptions {
   claudeRunner?: ClaudeCliRunner;
   metaGraphBaseUrl?: string;
   telegramApiBaseUrl?: string;
+  claudeVersionOverride?: string;
+  userClaudeDir?: string;
+  codexStatusRunner?: (req: {
+    command: string;
+    args: string[];
+    env: NodeJS.ProcessEnv;
+    timeoutMs: number;
+  }) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
+  viewerEnabled?: boolean;
+  viewerHost?: string;
+  officeHost?: string;
 }
 
 function scrubSecrets(text: string, knownSecrets: Array<string | undefined | null>): string {
@@ -769,6 +799,26 @@ export async function runVpDoctor(opts?: RunVpDoctorOptions): Promise<VpDoctorRe
     });
   }
 
+  rows.push(
+    await checkModelRuntimeForDoctor({
+      rootDir,
+      claudeCliPath: globalCfg.claudeCliPath,
+      skipClaude: Boolean(opts?.skipClaude),
+      claudeVersionOverride: opts?.claudeVersionOverride,
+      codexStatusRunner: opts?.codexStatusRunner
+    })
+  );
+
+  const viewerRows = await checkRemoteViewerDoctor(rootDir, opts);
+  rows.push(...viewerRows);
+
+  rows.push(
+    await checkAttachedSkillsForDoctor({
+      rootDir,
+      userClaudeDir: opts?.userClaudeDir
+    })
+  );
+
   // Final strict secret scrubbing across every row & rendered table
   const scrubbedRows: DoctorCheckRow[] = rows.map((r) => ({
     ...r,
@@ -791,5 +841,311 @@ export async function runVpDoctor(opts?: RunVpDoctorOptions): Promise<VpDoctorRe
     warningCount,
     rows: scrubbedRows,
     formattedTable
+  };
+}
+
+export async function checkModelRuntimeForDoctor(params: {
+  rootDir: string;
+  claudeCliPath?: string;
+  skipClaude?: boolean;
+  claudeVersionOverride?: string;
+  codexStatusRunner?: RunVpDoctorOptions["codexStatusRunner"];
+}): Promise<DoctorCheckRow> {
+  let runtimeState: Awaited<ReturnType<typeof readAgentRuntime>>;
+  try {
+    runtimeState = await readAgentRuntime(params.rootDir);
+  } catch (err) {
+    return {
+      id: "10_MODEL_RUNTIME",
+      label: "10. Cấu hình Model theo vai (agent-runtime.json)",
+      status: "LỖI",
+      detail: `workspace/agent-runtime.json không hợp lệ: ${err instanceof Error ? err.message : String(err)}`,
+      fix: "Chỉnh lại qua Giao diện Web (🧠 Model) hoặc lệnh: npm run vp -- models preset can-bang"
+    };
+  }
+
+  if (!runtimeState.exists) {
+    return {
+      id: "10_MODEL_RUNTIME",
+      label: "10. Cấu hình Model theo vai (agent-runtime.json)",
+      status: "THÔNG TIN",
+      detail: "Chưa cấu hình model theo vai (đang dùng mặc định hệ thống).",
+      fix: ""
+    };
+  }
+
+  const issues: string[] = [];
+  const fixes: string[] = [];
+
+  if (!params.skipClaude || params.claudeVersionOverride !== undefined) {
+    const claudeSupport = await checkClaudeCliAgentsSupport({
+      claudeCliPath: params.claudeCliPath,
+      versionStringOverride: params.claudeVersionOverride
+    });
+    if (!claudeSupport.supported) {
+      issues.push(
+        claudeSupport.reason ??
+          `Claude CLI chưa đạt phiên bản >= ${MIN_CLAUDE_CLI_AGENTS_FILE_VERSION} để dùng --agents <file>.`
+      );
+      fixes.push(`Cập nhật Claude Code lên >= ${MIN_CLAUDE_CLI_AGENTS_FILE_VERSION} (claude update).`);
+    }
+  }
+
+  const usesCodex = Object.values(runtimeState.config.roles).some((r) => r.provider === "CODEX");
+  if (usesCodex) {
+    const codexStatus = await checkCodexCliStatus({ runner: params.codexStatusRunner });
+    if (!codexStatus.installed) {
+      issues.push(`Vai reviewer đang chọn CODEX nhưng chưa cài Codex CLI (${codexStatus.detail}).`);
+      fixes.push("Cài đặt Codex CLI (npm i -g @openai/codex) rồi chạy 'codex login'.");
+    } else if (!codexStatus.loggedIn) {
+      issues.push(`Vai reviewer đang chọn CODEX nhưng chưa đăng nhập (${codexStatus.detail}).`);
+      fixes.push("Mở terminal và chạy 'codex login' trước khi vận hành.");
+    }
+  }
+
+  if (issues.length > 0) {
+    return {
+      id: "10_MODEL_RUNTIME",
+      label: "10. Cấu hình Model theo vai (agent-runtime.json)",
+      status: "LỖI",
+      detail: issues.join(" | "),
+      fix: fixes.join(" | ")
+    };
+  }
+
+  const rev = runtimeState.config.roles.reviewer;
+  return {
+    id: "10_MODEL_RUNTIME",
+    label: "10. Cấu hình Model theo vai (agent-runtime.json)",
+    status: "ĐẠT",
+    detail: `Cấu hình hợp lệ (orchestrator=${runtimeState.config.roles.orchestrator.model}, reviewer=${rev.provider}:${rev.model}).`,
+    fix: ""
+  };
+}
+
+/**
+ * Append-only remote viewer security check for `vp doctor`.
+ * Runs ONLY when remote viewer is enabled (`workspace/viewer.json` or `workspace/viewer-auth.json` exists, or `opts.viewerEnabled`).
+ */
+export async function checkRemoteViewerDoctor(
+  rootDir: string,
+  opts?: Pick<RunVpDoctorOptions, "viewerEnabled" | "viewerHost" | "officeHost">
+): Promise<DoctorCheckRow[]> {
+  const [viewerCfgState, viewerAuthState] = await Promise.all([
+    readViewerConfig(rootDir).catch(() => null),
+    readViewerAuthFile(rootDir).catch(() => null)
+  ]);
+
+  const hasViewerFiles = Boolean(viewerCfgState?.exists || viewerAuthState?.exists);
+  const explicitlyEnabled = opts?.viewerEnabled === true;
+  if (!hasViewerFiles && !explicitlyEnabled) {
+    return [];
+  }
+  if (viewerCfgState?.exists && viewerCfgState.config.enabled === false && !explicitlyEnabled) {
+    return [];
+  }
+
+  const cfg = viewerCfgState?.config;
+  const authUsersCount = viewerAuthState?.data.users.length ?? 0;
+  const rows: DoctorCheckRow[] = [];
+
+  // 1. Auth configured check
+  const authMode = cfg?.authMode ?? "PASSWORD";
+  const accessConfigured = Boolean(
+    cfg?.cloudflareAccess?.teamDomain?.trim() && cfg?.cloudflareAccess?.aud?.trim()
+  );
+  const authReady =
+    authMode === "CLOUDFLARE_ACCESS" ? accessConfigured : authUsersCount > 0;
+
+  if (!authReady) {
+    rows.push({
+      id: "10A_VIEWER_AUTH",
+      label: "10a. Xác thực Trang xem từ xa",
+      status: "LỖI",
+      detail:
+        authMode === "CLOUDFLARE_ACCESS"
+          ? "Chế độ CLOUDFLARE_ACCESS chưa cấu hình đủ teamDomain và aud."
+          : "Chế độ PASSWORD chưa có tài khoản nào trong workspace/viewer-auth.json.",
+      fix:
+        authMode === "CLOUDFLARE_ACCESS"
+          ? "Điền cloudflareAccess.teamDomain và cloudflareAccess.aud trong workspace/viewer.json."
+          : "Chạy: npm run vp -- viewer add-user <ten-tai-khoan>"
+    });
+  } else {
+    rows.push({
+      id: "10A_VIEWER_AUTH",
+      label: "10a. Xác thực Trang xem từ xa",
+      status: "ĐẠT",
+      detail:
+        authMode === "CLOUDFLARE_ACCESS"
+          ? "Đã cấu hình Cloudflare Access (JWT verification)."
+          : `Đã có ${authUsersCount} tài khoản chỉ xem (PASSWORD).`,
+      fix: ""
+    });
+  }
+
+  // 2. Viewer loopback + Office loopback check (ERROR if either is non-loopback)
+  const viewerHost = (opts?.viewerHost ?? cfg?.host ?? "127.0.0.1").trim();
+  let configuredOfficeHost = opts?.officeHost ?? process.env.VP_OFFICE_HOST ?? "";
+  if (!configuredOfficeHost) {
+    try {
+      const rawAuto = JSON.parse(
+        await fs.readFile(path.join(rootDir, "workspace", "autopilot.config.json"), "utf8")
+      ) as { officeHost?: string };
+      configuredOfficeHost = typeof rawAuto.officeHost === "string" ? rawAuto.officeHost : "127.0.0.1";
+    } catch {
+      configuredOfficeHost = "127.0.0.1";
+    }
+  }
+  const officeHost = configuredOfficeHost.trim() || "127.0.0.1";
+  const viewerLoopbackOk = isLoopbackHost(viewerHost);
+  const officeLoopbackOk = isLoopbackHost(officeHost);
+
+  if (!viewerLoopbackOk || !officeLoopbackOk) {
+    const problems: string[] = [];
+    if (!viewerLoopbackOk) problems.push(`Trang xem đang cấu hình host="${viewerHost}" (khác loopback)`);
+    if (!officeLoopbackOk) problems.push(`Máy chủ văn phòng đang cấu hình host="${officeHost}" (khác loopback)`);
+    rows.push({
+      id: "10B_VIEWER_LOOPBACK",
+      label: "10b. Cô lập Loopback (Trang xem & Văn phòng)",
+      status: "LỖI",
+      detail: problems.join("; "),
+      fix: "Đặt cả máy chủ Trang xem và máy chủ Văn phòng chỉ nghe trên 127.0.0.1. Tuyệt đối không đưa cổng văn phòng ra Internet."
+    });
+  } else {
+    rows.push({
+      id: "10B_VIEWER_LOOPBACK",
+      label: "10b. Cô lập Loopback (Trang xem & Văn phòng)",
+      status: "ĐẠT",
+      detail: `Trang xem (${viewerHost}) và Văn phòng (${officeHost}) đều chỉ nghe trên loopback.`,
+      fix: ""
+    });
+  }
+
+  // 3. Warn when using Quick Tunnel for production/real run
+  if (cfg?.tunnelMode === "QUICK_TUNNEL") {
+    rows.push({
+      id: "10C_VIEWER_QUICK_TUNNEL",
+      label: "10c. Chế độ Cloudflare Tunnel",
+      status: "CẢNH BÁO",
+      detail:
+        "Đang dùng Quick Tunnel (trycloudflare.com) — không cam kết uptime, URL đổi mỗi lần chạy, chỉ dùng để thử nghiệm (không dùng cho tuần chạy thật).",
+      fix: "Chuyển sang Named Tunnel (cloudflared service install) kèm Cloudflare Access cho tuần chạy thật."
+    });
+  }
+
+  return rows;
+}
+
+export async function checkAttachedSkillsForDoctor(params: {
+  rootDir: string;
+  userClaudeDir?: string;
+}): Promise<DoctorCheckRow> {
+  let runtimeState: Awaited<ReturnType<typeof readAgentRuntime>>;
+  try {
+    runtimeState = await readAgentRuntime(params.rootDir);
+  } catch (err) {
+    return {
+      id: "11_ATTACHED_SKILLS",
+      label: "11. Kỹ năng gắn cho Subagent (skills & sha256)",
+      status: "LỖI",
+      detail: `Không đọc được workspace/agent-runtime.json: ${err instanceof Error ? err.message : String(err)}`,
+      fix: "Kiểm tra lại workspace/agent-runtime.json hoặc chạy 'npm run vp -- agents skills list'."
+    };
+  }
+
+  const totalAttached = SUBAGENT_ROLE_IDS.reduce(
+    (sum, roleId) => sum + (runtimeState.config.roles[roleId].skills?.length ?? 0),
+    0
+  );
+  if (!runtimeState.exists || totalAttached === 0) {
+    return {
+      id: "11_ATTACHED_SKILLS",
+      label: "11. Kỹ năng gắn cho Subagent (skills & sha256)",
+      status: "THÔNG TIN",
+      detail: "Chưa gắn thêm skill nào cho 5 subagent (đang dùng prompt chuẩn).",
+      fix: ""
+    };
+  }
+
+  const repoFallback = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+  const effectiveCatalogRoot = fsSync.existsSync(path.join(params.rootDir, "skills"))
+    ? params.rootDir
+    : repoFallback;
+
+  const [inspection, catalog] = await Promise.all([
+    inspectAttachedRoleSkills(params.rootDir, {
+      catalogRootDir: effectiveCatalogRoot,
+      ...(params.userClaudeDir ? { userClaudeDir: params.userClaudeDir } : {})
+    }),
+    readSkillCatalog({
+      rootDir: effectiveCatalogRoot,
+      runtimeRootDir: params.rootDir,
+      ...(params.userClaudeDir ? { userClaudeDir: params.userClaudeDir } : {}),
+      skipRuntimeLookup: true
+    })
+  ]);
+
+  const installedPluginNames = new Set(
+    catalog.pluginDiscovery.installedPluginsFound.map((p) => p.name)
+  );
+  const issues: string[] = [];
+  const extraFileRefs: string[] = [];
+  let rolesWithSkills = 0;
+
+  for (const roleId of SUBAGENT_ROLE_IDS) {
+    const items = inspection.roles[roleId] ?? [];
+    if (items.length > 0) rolesWithSkills++;
+    for (const item of items) {
+      if (item.skillId.startsWith("plugin:")) {
+        const parts = item.skillId.split(":");
+        const pluginName = parts[1] ?? "";
+        if (pluginName && !installedPluginNames.has(pluginName)) {
+          issues.push(
+            `Vai '${roleId}' gắn '${item.skillId}' nhưng thiếu plugin '${pluginName}' trên máy`
+          );
+          continue;
+        }
+      }
+      if (item.state === "MISSING_ON_DISK") {
+        issues.push(`Vai '${roleId}': không tìm thấy file SKILL.md của '${item.skillId}'`);
+      } else if (item.state === "DISABLED_INVOCATION") {
+        issues.push(`Vai '${roleId}': skill '${item.skillId}' đặt disable-model-invocation: true`);
+      } else if (item.state === "UNPINNED" || item.state === "SHA256_MISMATCH") {
+        issues.push(
+          `Vai '${roleId}': skill '${item.skillId}' lệch sha256 so với bản đã gắn (cần Chủ xác nhận lại)`
+        );
+      } else if (item.hasExtraFiles) {
+        extraFileRefs.push(`${roleId}:${item.skillId}`);
+      }
+    }
+  }
+
+  if (issues.length > 0) {
+    return {
+      id: "11_ATTACHED_SKILLS",
+      label: "11. Kỹ năng gắn cho Subagent (skills & sha256)",
+      status: "LỖI",
+      detail: issues.join(" | "),
+      fix: "Chạy 'npm run vp -- agents skills confirm <vai> <id>' sau khi kiểm tra nội dung SKILL.md, hoặc gỡ bằng 'npm run vp -- agents skills remove <vai> <id>'."
+    };
+  }
+
+  if (extraFileRefs.length > 0) {
+    return {
+      id: "11_ATTACHED_SKILLS",
+      label: "11. Kỹ năng gắn cho Subagent (skills & sha256)",
+      status: "CẢNH BÁO",
+      detail: `${EXTRA_SKILL_FILES_WARNING_VI} (${extraFileRefs.join(", ")}).`,
+      fix: "Hệ thống cố ý không chép file phụ ngoài mã băm đã ghim; kiểm tra SKILL.md tự đủ nội dung hướng dẫn khi chạy."
+    };
+  }
+
+  return {
+    id: "11_ATTACHED_SKILLS",
+    label: "11. Kỹ năng gắn cho Subagent (skills & sha256)",
+    status: "ĐẠT",
+    detail: `Tất cả ${totalAttached} lượt gắn skill trên ${rolesWithSkills} subagent đều tìm thấy trên đĩa, khớp sha256 và đủ plugin nguồn.`,
+    fix: ""
   };
 }

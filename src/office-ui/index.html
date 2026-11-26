@@ -52,8 +52,14 @@
       <button id="btn-sim-cycle" class="btn btn-gold btn-xs" title="Diễn hoạt chu kỳ 4 Tầng để trình diễn">
         ▶ Demo
       </button>
+      <button id="btn-open-skill-catalog" class="btn btn-outline btn-xs" title="Xem danh mục toàn bộ kỹ năng và trạng thái nạp vào agent thật">
+        📚 Danh Mục Skill
+      </button>
       <button id="btn-open-connections" class="btn btn-outline btn-xs" title="Cấu hình 9Router, All1 Browser &amp; Fanpage riêng từng Brand">
         🔌 Kết Nối
+      </button>
+      <button id="btn-open-models" class="btn btn-outline btn-xs" title="Chọn AI &amp; Model cho từng vai + Lượt dùng 7 ngày">
+        🧠 Model
       </button>
       <button id="btn-toggle-drawer" class="btn btn-drawer-toggle btn-xs">
         <span>⚙ Điều Hành</span>
@@ -262,6 +268,33 @@
           <h3>Bàn Làm Việc Riêng Từng Agent</h3>
         </div>
         <select id="robot-picker" class="full-input"></select>
+        <div id="robot-detail-card" class="subtle-box" style="margin-top: 6px"></div>
+        <div id="robot-model-placeholder" class="model-placeholder-box">
+          <span class="field-label" style="margin:0">Model:</span>
+          <strong>Cấu hình ở bảng Model</strong>
+        </div>
+        <div id="robot-skills-section" class="pane-block" style="margin-top: 4px">
+          <div class="section-head">
+            <h3>Kỹ năng của nhân sự này</h3>
+            <div class="inline-row">
+              <button id="btn-attach-skill-for-robot" type="button" class="btn btn-primary btn-xs hidden">
+                + Gắn skill
+              </button>
+              <button id="btn-open-skill-catalog-from-robot" type="button" class="btn btn-outline btn-xs">
+                📚 Danh mục skill
+              </button>
+            </div>
+          </div>
+          <div class="skill-perm-guard-note">
+            🔒 Gắn skill không cấp thêm quyền cho agent — danh sách công cụ (tools) của agent giữ nguyên.
+          </div>
+          <div id="robot-skills-load-banner" class="helper-note"></div>
+          <div id="robot-skills-list" class="stack-list"></div>
+          <details id="robot-skills-history-wrap" class="skill-history-details">
+            <summary>Lịch sử gắn / gỡ skill (<span id="robot-skills-history-count">0</span>)</summary>
+            <div id="robot-skills-history-list" class="stack-list" style="margin-top: 6px"></div>
+          </details>
+        </div>
         <div class="agent-subtabs">
           <button type="button" class="agent-sub-btn active" data-asub="run">1. Giao Việc</button>
           <button type="button" class="agent-sub-btn" data-asub="playbook">2. Playbook</button>
@@ -271,7 +304,7 @@
 
         <!-- Sub-panel 1: Run & Feedback -->
         <div id="agent-sub-run" class="agent-sub-pane">
-          <div id="robot-detail-card" class="subtle-box"></div>
+          <div id="robot-legacy-workspace-note" class="subtle-box hidden"></div>
           <label class="field-label" style="margin-top: 6px">Đầu vào cho riêng Agent này (Link video, lời thoại, web đối thủ hoặc câu hỏi khách)</label>
           <textarea
             id="agent-task-input"
@@ -779,6 +812,75 @@
     </div>
   </div>
 
+  <!-- Skill Catalog & Subagent Skill Attachment Modal (A1 + A2) -->
+  <div id="skill-catalog-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="glass-card modal-card skill-catalog-modal-card">
+      <div class="section-head">
+        <h2>📚 Danh mục skill &amp; Gắn vào Subagent</h2>
+        <button id="btn-close-skill-catalog" class="btn btn-ghost btn-xs">✕ Đóng</button>
+      </div>
+      <div class="skill-perm-guard-note">
+        🔒 Gắn skill không cấp thêm quyền cho agent — chỉ gắn được cho 5 subagent của chuỗi /vp-chay (tối đa 8 skill / vai).
+      </div>
+      <div id="skill-catalog-summary" class="subtle-box">Đang tải danh mục kỹ năng...</div>
+      <div class="skill-attach-target-bar">
+        <label class="field-label" for="skill-attach-role-select" style="margin: 0">
+          Vai đích để gắn / gỡ skill:
+        </label>
+        <select id="skill-attach-role-select" class="full-input" style="max-width: 320px">
+          <option value="">-- Chỉ xem danh mục (chọn 1 trong 5 subagent để gắn) --</option>
+          <option value="doi-thu">Trinh Sát Đối Thủ (doi-thu)</option>
+          <option value="tin-tuc">Biên Tập Bản Tin Ngành (tin-tuc)</option>
+          <option value="noi-dung">Chuyên Gia Nội Dung 5-Hook (noi-dung)</option>
+          <option value="dang-bai">Chuyên Viên Đăng Bài Fanpage (dang-bai)</option>
+          <option value="quang-cao">Bác Sĩ Meta Ads (quang-cao)</option>
+        </select>
+        <span id="skill-attach-role-quota" class="helper-note"></span>
+      </div>
+      <div id="skill-thirdparty-confirm-box" class="skill-thirdparty-warn hidden" role="alert">
+        <strong id="skill-thirdparty-title">⚠ Cảnh báo nguồn bên thứ ba: Chỉ gắn skill bạn tin</strong>
+        <div id="skill-thirdparty-desc" class="helper-note"></div>
+        <div class="inline-row" style="margin-top: 6px">
+          <button id="btn-confirm-thirdparty-attach" type="button" class="btn btn-approve btn-xs">
+            ✓ Tôi tin tưởng — Gắn skill này
+          </button>
+          <button id="btn-cancel-thirdparty-attach" type="button" class="btn btn-outline btn-xs">
+            ✕ Hủy
+          </button>
+        </div>
+      </div>
+      <div class="skill-catalog-filters">
+        <div>
+          <label class="field-label" for="skill-filter-source">Nguồn skill</label>
+          <select id="skill-filter-source" class="full-input">
+            <option value="">Tất cả nguồn</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="skill-filter-agent">Nhân sự phụ trách</label>
+          <select id="skill-filter-agent" class="full-input">
+            <option value="">Tất cả nhân sự</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="skill-filter-loaded">Trạng thái gắn skill</label>
+          <select id="skill-filter-loaded" class="full-input">
+            <option value="">Tất cả trạng thái</option>
+            <option value="true">Đã gắn — chưa xác minh</option>
+            <option value="false">Chỉ là tài liệu — agent chưa nạp</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="skill-filter-search">Tìm theo tên hoặc mô tả</label>
+          <input id="skill-filter-search" type="text" class="full-input" placeholder="Nhập từ khóa..." />
+        </div>
+      </div>
+      <div id="skill-catalog-count" class="helper-note"></div>
+      <div id="skill-catalog-list" class="stack-list skill-catalog-list"></div>
+    </div>
+  </div>
+
   <script type="module" src="/app.js"></script>
+  <script type="module" src="/model-panel.js"></script>
 </body>
 </html>

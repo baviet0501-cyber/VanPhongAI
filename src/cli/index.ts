@@ -36,6 +36,28 @@ import {
 } from "../onboarding/selftest.js";
 import { runVpDoctor } from "../onboarding/vp-doctor.js";
 import { notifyVpChayFailureIfTelegramConfigured } from "../autopilot/vp-chay-run-tracker.js";
+import {
+  applyAgentRuntimePreset,
+  inspectAttachedRoleSkills,
+  readAgentRuntime,
+  renderClaudeLaunch,
+  updateRoleModel,
+  updateRoleSkills,
+  type AgentProviderKind
+} from "../agents/agent-runtime-config.js";
+import {
+  recordVpChayUsageRun,
+  summarizeUsageLast7Days
+} from "../llm/usage-ledger.js";
+import { compareReviewerModels } from "../llm/reviewer-compare.js";
+import { startViewerServer } from "../viewer-server/server.js";
+import {
+  addViewerUser,
+  listViewerUsers,
+  promptHiddenTerminalPassword,
+  removeViewerUser
+} from "../viewer-server/viewer-auth.js";
+import { readViewerConfig } from "../viewer-server/viewer-config.js";
 
 function openUrlInDefaultBrowser(url: string): void {
   if (process.platform === "win32") {
@@ -434,12 +456,282 @@ export async function runCli(argv: string[], rootDir = process.cwd()): Promise<v
       return;
     }
 
+    case "models": {
+      const sub = (rest[0] ?? "show").trim().toLowerCase();
+      if (sub === "show") {
+        const [runtimeState, usageLast7Days] = await Promise.all([
+          readAgentRuntime(rootDir),
+          summarizeUsageLast7Days(rootDir)
+        ]);
+        console.log(JSON.stringify({ ...runtimeState, usageLast7Days }, null, 2));
+        return;
+      }
+      if (sub === "set") {
+        const roleId = rest[1];
+        const spec = rest[2];
+        if (!roleId || !spec || !spec.includes(":")) {
+          throw new Error(
+            "Usage: npm run vp -- models set <role> <CLAUDE_CODE|CODEX>:<model> [--fallback <model|none>]"
+          );
+        }
+        const colonIdx = spec.indexOf(":");
+        const rawProv = spec.slice(0, colonIdx).trim().toUpperCase();
+        const model = spec.slice(colonIdx + 1).trim();
+        const provider: AgentProviderKind =
+          rawProv === "CODEX"
+            ? "CODEX"
+            : rawProv === "CLAUDE_CODE" || rawProv === "CLAUDE"
+              ? "CLAUDE_CODE"
+              : (rawProv as AgentProviderKind);
+        if (provider !== "CLAUDE_CODE" && provider !== "CODEX") {
+          throw new Error(`Provider '${rawProv}' không hợp lệ. Chỉ nhận CLAUDE_CODE hoặc CODEX.`);
+        }
+        const fbFlag = getFlag(rest, "--fallback");
+        const fallbackModel =
+          fbFlag === undefined ? undefined : fbFlag.toLowerCase() === "none" ? null : fbFlag;
+        const updated = await updateRoleModel(
+          rootDir,
+          roleId,
+          { provider, model, fallbackModel },
+          "OWNER_CLI"
+        );
+        console.log(JSON.stringify({ status: "OK", updatedBy: "OWNER_CLI", config: updated }, null, 2));
+        return;
+      }
+      if (sub === "preset") {
+        const preset = rest[1];
+        if (!preset) {
+          throw new Error("Usage: npm run vp -- models preset <tiet-kiem|can-bang|chat-luong>");
+        }
+        const updated = await applyAgentRuntimePreset(rootDir, preset, "OWNER_CLI");
+        console.log(
+          JSON.stringify({ status: "OK", preset, updatedBy: "OWNER_CLI", config: updated }, null, 2)
+        );
+        return;
+      }
+      if (sub === "compare") {
+        const role = getFlag(rest, "--role") ?? "reviewer";
+        const sampleCount = Number(getFlag(rest, "--mau") ?? "3");
+        const claudeModel = getFlag(rest, "--claude-model");
+        const codexModel = getFlag(rest, "--codex-model");
+        const report = await compareReviewerModels(rootDir, {
+          role,
+          sampleCount,
+          claudeModel,
+          codexModel
+        });
+        console.log(JSON.stringify(report, null, 2));
+        return;
+      }
+      throw new Error(
+        "Usage: npm run vp -- models [show | set <role> <provider>:<model> | preset <tiet-kiem|can-bang|chat-luong> | compare --role reviewer --mau <n>]"
+      );
+    }
+
+    case "agents": {
+      const sub = (rest[0] ?? "render").trim().toLowerCase();
+      if (sub === "render") {
+        const targetRoot = getFlag(rest, "--root") ? path.resolve(getFlag(rest, "--root")!) : rootDir;
+        const claudeCliPath = getFlag(rest, "--claude-cli-path");
+        const rendered = await renderClaudeLaunch(targetRoot, { claudeCliPath });
+        console.log(JSON.stringify(rendered, null, 2));
+        return;
+      }
+      if (sub === "skills") {
+        const targetRoot = getFlag(rest, "--root") ? path.resolve(getFlag(rest, "--root")!) : rootDir;
+        const userClaudeDirFlag = getFlag(rest, "--user-claude-dir");
+        const userClaudeDir = userClaudeDirFlag ? path.resolve(userClaudeDirFlag) : undefined;
+        const skillSub = (rest[1] ?? "list").trim().toLowerCase();
+        if (skillSub === "list") {
+          const inspection = await inspectAttachedRoleSkills(targetRoot, {
+            ...(userClaudeDir ? { userClaudeDir } : {})
+          });
+          console.log(
+            JSON.stringify(
+              {
+                ...inspection,
+                permissionNote: "Gắn skill không cấp thêm quyền cho agent"
+              },
+              null,
+              2
+            )
+          );
+          return;
+        }
+        if (skillSub === "add" || skillSub === "remove" || skillSub === "confirm") {
+          const roleId = rest[2]?.trim();
+          const skillId = rest[3]?.trim();
+          if (!roleId || !skillId) {
+            throw new Error(
+              `Usage: npm run vp -- agents skills ${skillSub} <mã vai> <id skill>`
+            );
+          }
+          const actionUpper = skillSub.toUpperCase() as "ADD" | "REMOVE" | "CONFIRM";
+          const updated = await updateRoleSkills(targetRoot, roleId, [skillId], "OWNER_CLI", {
+            action: actionUpper,
+            targetSkillId: skillId,
+            ...(userClaudeDir ? { userClaudeDir } : {})
+          });
+          const isThirdParty = skillId.startsWith("user:") || skillId.startsWith("plugin:");
+          console.log(
+            JSON.stringify(
+              {
+                status: "OK",
+                action: actionUpper,
+                updatedBy: "OWNER_CLI",
+                roleId,
+                skillId,
+                permissionNote: "Gắn skill không cấp thêm quyền cho agent",
+                ...(actionUpper === "ADD" && isThirdParty
+                  ? { thirdPartyWarning: "Chỉ gắn skill bạn tin (nguồn ngoài kho nội bộ)." }
+                  : {}),
+                config: updated
+              },
+              null,
+              2
+            )
+          );
+          return;
+        }
+        throw new Error(
+          "Usage: npm run vp -- agents skills [list | add <mã vai> <id skill> | remove <mã vai> <id skill> | confirm <mã vai> <id skill>]"
+        );
+      }
+      throw new Error(
+        "Usage: npm run vp -- agents [render [--root <dir>] [--claude-cli-path <exe>] | skills <list|add|remove|confirm>]"
+      );
+    }
+
+    case "usage": {
+      const sub = (rest[0] ?? "").trim().toLowerCase();
+      if (sub === "record-vp-chay") {
+        const targetRoot = getFlag(rest, "--root") ? path.resolve(getFlag(rest, "--root")!) : rootDir;
+        const exitCode = Number(getFlag(rest, "--exit-code") ?? "0");
+        const durationMs = Number(getFlag(rest, "--duration-ms") ?? "0");
+        const outputFile = getFlag(rest, "--output-file");
+        const model = getFlag(rest, "--model");
+        const rawStdout = outputFile
+          ? await fs.readFile(path.resolve(outputFile), "utf8").catch(() => "")
+          : "";
+        const ledgerPath = await recordVpChayUsageRun(targetRoot, {
+          rawStdout,
+          exitCode,
+          durationMs,
+          orchestratorModel: model
+        });
+        console.log(JSON.stringify({ status: "OK", ledgerPath }));
+        return;
+      }
+      throw new Error("Usage: npm run vp -- usage record-vp-chay --root <dir> --exit-code <n> --duration-ms <n> --output-file <path>");
+    }
+
+    case "viewer": {
+      const sub = rest[0] ?? "status";
+      if (sub === "start") {
+        const portFlag = getFlag(rest.slice(1), "--port");
+        const port = portFlag ? Number(portFlag) : undefined;
+        const running = await startViewerServer({ rootDir, ...(port ? { port } : {}) });
+        console.log(
+          JSON.stringify(
+            {
+              status: "VIEWER_SERVER_READY",
+              url: running.baseUrl,
+              authMode: running.authMode,
+              note: "Nhấn Ctrl+C để dừng máy chủ Trang Xem (Chỉ Đọc)."
+            },
+            null,
+            2
+          )
+        );
+        await new Promise<void>(() => {
+          // Keep process alive until SIGINT/SIGTERM
+        });
+        return;
+      }
+
+      if (sub === "add-user") {
+        const extraArgs = rest.slice(1);
+        const hasPasswordFlag = extraArgs.some(
+          (a) => a === "-p" || a === "--password" || a.startsWith("--password=") || a.startsWith("-p=")
+        );
+        if (hasPasswordFlag || extraArgs.length > 1) {
+          throw new Error(
+            "PASSWORD_CLI_ARG_FORBIDDEN: Không nhận mật khẩu qua tham số dòng lệnh. Chỉ dùng: npm run vp -- viewer add-user <ten-tai-khoan>"
+          );
+        }
+        const username = extraArgs[0];
+        if (!username) {
+          throw new Error("Usage: npm run vp -- viewer add-user <ten-tai-khoan>");
+        }
+        const pw1 = await promptHiddenTerminalPassword(`Nhập mật khẩu cho "${username}": `);
+        const pw2 = await promptHiddenTerminalPassword("Nhập lại mật khẩu để xác nhận: ");
+        if (pw1 !== pw2) {
+          throw new Error("PASSWORD_MISMATCH: Hai lần nhập mật khẩu không khớp.");
+        }
+        const created = await addViewerUser(rootDir, username, pw1);
+        console.log(
+          JSON.stringify(
+            {
+              status: "VIEWER_USER_ADDED",
+              username: created.username,
+              totalUsers: created.totalUsers
+            },
+            null,
+            2
+          )
+        );
+        return;
+      }
+
+      if (sub === "remove-user") {
+        const username = rest[1];
+        if (!username) {
+          throw new Error("Usage: npm run vp -- viewer remove-user <ten-tai-khoan>");
+        }
+        const removed = await removeViewerUser(rootDir, username);
+        console.log(JSON.stringify({ status: "VIEWER_USER_REMOVED", username, ...removed }, null, 2));
+        return;
+      }
+
+      if (sub === "status") {
+        const [{ exists, config }, users] = await Promise.all([
+          readViewerConfig(rootDir),
+          listViewerUsers(rootDir)
+        ]);
+        console.log(
+          JSON.stringify(
+            {
+              configExists: exists,
+              enabled: config.enabled,
+              authMode: config.authMode,
+              host: config.host,
+              port: config.port,
+              tunnelMode: config.tunnelMode,
+              cloudflareAccessConfigured: Boolean(
+                config.cloudflareAccess?.teamDomain && config.cloudflareAccess?.aud
+              ),
+              userCount: users.length,
+              users
+            },
+            null,
+            2
+          )
+        );
+        return;
+      }
+
+      throw new Error(
+        "Usage: npm run vp -- viewer [start [--port 4186] | add-user <name> | remove-user <name> | status]"
+      );
+    }
+
     default:
       console.log(
         [
           "VanPhongAI CLI (vp) — Commands:",
           "  npm start                               (Mở ngay Văn Phòng Kính AI 3D trên trình duyệt)",
           "  npm run vp -- office [--port 4173] [--open]",
+          "  npm run vp -- viewer [start [--port 4186] | add-user <name> | remove-user <name> | status]",
           "  npm run vp -- init-brand <slug>",
           "  npm run vp -- switch <slug>",
           "  npm run vp -- recon [--url https://...]",
@@ -452,7 +744,10 @@ export async function runCli(argv: string[], rootDir = process.cwd()): Promise<v
           "  npm run vp -- guard [--once] [--interval-sec 120]",
           "  npm run vp -- setup [--telegram true|false] [--claude-cli-path <path>] [--9router-url http://localhost:20128/v1]",
           "  npm run vp -- autopilot [--daemon --interval-min 60] [--page-url https://...]",
-          "  npm run vp -- inbox [list | approve <id> | reject <id> | command \"<text>\"]"
+          "  npm run vp -- inbox [list | approve <id> | reject <id> | command \"<text>\"]",
+          "  npm run vp -- models [show | set <role> <provider>:<model> | preset <tiet-kiem|can-bang|chat-luong> | compare --role reviewer --mau <n>]",
+          "  npm run vp -- agents render [--root <dir>]",
+          "  npm run vp -- agents skills [list | add <vai> <id> | remove <vai> <id> | confirm <vai> <id>]"
         ].join("\n")
       );
   }
