@@ -791,7 +791,7 @@ export async function runSpecialistAgentOnce(
       ? []
       : (input.memoryProposals ?? []).map((p) => ({
           ...p,
-          origin: p.origin ?? "AGENT"
+          origin: "AGENT"
         }));
 
     let summary = "";

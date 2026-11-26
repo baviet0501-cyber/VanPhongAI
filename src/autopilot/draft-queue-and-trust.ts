@@ -12,6 +12,8 @@ export type DraftStatus =
   | "READY_FOR_BROWSER_PUBLISH"
   | "APPROVED"
   | "PUBLISHING"
+  | "PUBLISHING_UNCONFIRMED"
+  | "PUBLISHED_UNCONFIRMED"
   | "PUBLISHED_ON_BROWSER"
   | "REJECTED"
   | "BLOCKED_BY_GATE"
@@ -42,6 +44,7 @@ export interface DraftQueueItem {
   workflowBatchId: string | null;
   hookVariants: HookVariant[];
   postUrl: string | null;
+  lastPublishRunId?: string | null;
   rejectionReason: string | null;
   boundBrowserProfileName: string;
   boundTargetPageUrl: string;
@@ -230,6 +233,16 @@ export async function acquireDraftPublishLock(
       `DUPLICATE_PUBLISH_BLOCKED: Bản nháp "${target.draftId}" đã được đăng hoặc đang trong tiến trình đăng.`
     );
   }
+  if (target.status === "PUBLISHING_UNCONFIRMED") {
+    throw new Error(
+      `PUBLISHING_UNCONFIRMED_LOCKED: Bản nháp "${target.draftId}" đang chờ xác nhận kết quả chạy trình duyệt (runId=${target.lastPublishRunId ?? "unknown"}). Chủ phải bấm "Kiểm tra lại" hoặc "Đánh dấu chưa đăng" thì mới mở lại được.`
+    );
+  }
+  if (target.status === "PUBLISHED_UNCONFIRMED") {
+    throw new Error(
+      `PUBLISHED_UNCONFIRMED_LOCKED: Bản nháp "${target.draftId}" đã chạy xong nhưng thiếu postUrl xác nhận. Chủ phải kiểm tra tay hoặc bấm "Đánh dấu chưa đăng" nếu bài chưa lên.`
+    );
+  }
   if (target.status === "REJECTED" || target.status === "BLOCKED_BY_GATE") {
     throw new Error(
       `DRAFT_NOT_PUBLISHABLE: Bản nháp "${target.draftId}" đang ở trạng thái ${target.status}, không thể đăng.`
@@ -268,6 +281,34 @@ export async function acquireDraftPublishLock(
   target.firstCommentFaq = nextComment;
   target.contentHash = nextHash;
   target.status = "PUBLISHING";
+  return saveDraftToQueue(brandRoot, target);
+}
+
+/**
+ * Owner manual unlock ("Đánh dấu chưa đăng"):
+ * Re-opens a draft stuck in `PUBLISHING_UNCONFIRMED`, `PUBLISHED_UNCONFIRMED`, or `HALTED_SECURITY_CHECKPOINT`
+ * after the owner has manually verified on Fanpage that the post did not go live.
+ */
+export async function markDraftAsUnpublished(
+  brandRoot: string,
+  draftId: string
+): Promise<DraftQueueItem> {
+  const cleanId = draftId.trim();
+  if (!cleanId) {
+    throw new Error("MISSING_DRAFT_ID: Bắt buộc truyền draftId khi đánh dấu chưa đăng.");
+  }
+  const target = await getDraftByIdOrLatest(brandRoot, cleanId);
+  if (!target) {
+    throw new Error(`Không tìm thấy bản nháp "${cleanId}".`);
+  }
+  if (target.status === "PUBLISHED_ON_BROWSER") {
+    throw new Error(
+      `DRAFT_ALREADY_PUBLISHED: Bản nháp "${cleanId}" đã có postUrl xác nhận đăng thành công, không thể đánh dấu chưa đăng.`
+    );
+  }
+  target.status = "READY_FOR_BROWSER_PUBLISH";
+  target.lastPublishRunId = null;
+  target.postUrl = null;
   return saveDraftToQueue(brandRoot, target);
 }
 

@@ -30,6 +30,7 @@ import {
   evaluateIndependentReviewerScore,
   getDraftByIdOrLatest,
   listBrandDraftQueue,
+  markDraftAsUnpublished,
   readTrustLadder,
   saveDraftToQueue,
   type DraftQueueItem
@@ -310,6 +311,8 @@ export async function publishWebDraftViaBrowser(
     mediaPaths?: string[];
     browserMcpUrlOverride?: string;
     browserApiKeyOverride?: string;
+    browserPollIntervalMsOverride?: number;
+    browserMaxWaitMsOverride?: number;
     browserProfileIdOverride?: string;
     browserProfileNameOverride?: string;
     targetPageUrlOverride?: string;
@@ -368,7 +371,9 @@ export async function publishWebDraftViaBrowser(
 
   const browserClient = new All1BrowserClient({
     endpointUrl: input?.browserMcpUrlOverride ?? globalCfg.all1Browser.endpointUrl,
-    apiKey: input?.browserApiKeyOverride ?? globalCfg.all1Browser.apiKey
+    apiKey: input?.browserApiKeyOverride ?? globalCfg.all1Browser.apiKey,
+    pollIntervalMs: input?.browserPollIntervalMsOverride,
+    maxWaitMs: input?.browserMaxWaitMsOverride
   });
 
   let publishResult: PublishPageResult;
@@ -392,6 +397,7 @@ export async function publishWebDraftViaBrowser(
 
   lockedDraft.boundBrowserProfileName = effectiveProfileName;
   lockedDraft.boundTargetPageUrl = effectiveTargetPageUrl;
+  lockedDraft.lastPublishRunId = publishResult.runId;
 
   if (publishResult.status === "HALTED_SECURITY_CHECKPOINT") {
     lockedDraft.status = "HALTED_SECURITY_CHECKPOINT";
@@ -407,6 +413,26 @@ export async function publishWebDraftViaBrowser(
       });
       await telegram.notifyEscalationIfEnabled(esc);
     }
+  } else if (publishResult.status === "RUN_STILL_IN_PROGRESS") {
+    // 180s poll window expired while run is still active -> hold in PUBLISHING_UNCONFIRMED (NEVER revert to READY_FOR_BROWSER_PUBLISH!)
+    lockedDraft.status = "PUBLISHING_UNCONFIRMED";
+    lockedDraft.postUrl = null;
+    const esc = await enqueueOwnerEscalation(paths.brandRoot, {
+      type: "BROWSER_PUBLISH_UNCONFIRMED",
+      title: `Bản nháp ${lockedDraft.draftId} hết thời gian chờ xác nhận All1 Browser (runId=${publishResult.runId ?? "unknown"})`,
+      summary:
+        "Tiến trình đăng trên All1 Browser vẫn đang chạy quá thời gian chờ. Bản nháp đã khóa ở trạng thái PUBLISHING_UNCONFIRMED — hãy bấm 'Kiểm tra lại' hoặc 'Đánh dấu chưa đăng' sau khi kiểm tra Fanpage.",
+      dedupeKey: `RUN_STILL_IN_PROGRESS:${publishResult.runId ?? lockedDraft.draftId}`
+    });
+    if (!esc.wasDeduplicated) {
+      const telegram = new OptionalTelegramAdapter(globalCfg.telegram, {
+        apiBaseUrl: input?.telegramApiBaseUrlOverride
+      });
+      await telegram.notifyEscalationIfEnabled(esc);
+    }
+  } else if (publishResult.status === "PUBLISHED_UNCONFIRMED") {
+    lockedDraft.status = "PUBLISHED_UNCONFIRMED";
+    lockedDraft.postUrl = null;
   } else {
     lockedDraft.status = "PUBLISHED_ON_BROWSER";
     lockedDraft.postUrl = publishResult.postUrl;
@@ -419,6 +445,90 @@ export async function publishWebDraftViaBrowser(
     draft: lockedDraft
   };
 }
+
+/**
+ * Owner "Kiểm tra lại" action: queries `all1_get_run` by `runId` for a draft in `PUBLISHING_UNCONFIRMED`.
+ * - If `all1_get_run` now succeeded with `postUrl`, transitions draft to `PUBLISHED_ON_BROWSER`.
+ * - If `all1_get_run` succeeded without `postUrl`, transitions draft to `PUBLISHED_UNCONFIRMED`.
+ * - If `all1_get_run` is still running, keeps draft in `PUBLISHING_UNCONFIRMED`.
+ * - If `all1_get_run` definitively failed/cancelled/errored, unlocks draft back to `READY_FOR_BROWSER_PUBLISH`.
+ */
+export async function recheckUnconfirmedDraftRun(
+  rootDir: string,
+  brandSlug: string,
+  input: {
+    draftId: string;
+    browserMcpUrlOverride?: string;
+    browserApiKeyOverride?: string;
+  }
+): Promise<{
+  publishResult: PublishPageResult | null;
+  draft: WebCampaignDraft;
+  runFailedError?: string;
+}> {
+  const paths = getBrandPaths(rootDir, brandSlug);
+  const [globalCfg, brandCfg] = await Promise.all([
+    readGlobalConnections(rootDir),
+    readBrandConnections(rootDir, brandSlug)
+  ]);
+
+  const draftId = input.draftId.trim();
+  if (!draftId) {
+    throw new Error("MISSING_DRAFT_ID: Bắt buộc truyền draftId khi kiểm tra lại lượt đăng.");
+  }
+  const draft = await getDraftByIdOrLatest(paths.brandRoot, draftId);
+  if (!draft) {
+    throw new Error(`Không tìm thấy bản nháp "${draftId}".`);
+  }
+  if (!draft.lastPublishRunId) {
+    throw new Error(
+      `MISSING_RUN_ID: Bản nháp "${draftId}" không có mã runId để gọi all1_get_run. Bạn có thể bấm 'Đánh dấu chưa đăng' nếu đã kiểm tra Fanpage.`
+    );
+  }
+
+  const browserClient = new All1BrowserClient({
+    endpointUrl: input.browserMcpUrlOverride ?? globalCfg.all1Browser.endpointUrl,
+    apiKey: input.browserApiKeyOverride ?? globalCfg.all1Browser.apiKey
+  });
+
+  try {
+    const inspected = await browserClient.inspectPublishRun(paths.brandRoot, {
+      runId: draft.lastPublishRunId,
+      profileId: brandCfg.browserProfileId || undefined,
+      cellId: draft.cellId,
+      firstCommentFaq: draft.firstCommentFaq,
+      draftId: draft.draftId
+    });
+
+    if (inspected.status === "PUBLISHED") {
+      draft.status = "PUBLISHED_ON_BROWSER";
+      draft.postUrl = inspected.postUrl;
+    } else if (inspected.status === "PUBLISHED_UNCONFIRMED") {
+      draft.status = "PUBLISHED_UNCONFIRMED";
+      draft.postUrl = null;
+    } else if (inspected.status === "HALTED_SECURITY_CHECKPOINT") {
+      draft.status = "HALTED_SECURITY_CHECKPOINT";
+      draft.postUrl = null;
+    } else {
+      draft.status = "PUBLISHING_UNCONFIRMED";
+    }
+    const saved = await saveDraftToQueue(paths.brandRoot, draft);
+    return { publishResult: inspected, draft: saved };
+  } catch (err) {
+    // Run definitively ended in failed / cancelled / error on All1 -> safe to unlock back to READY_FOR_BROWSER_PUBLISH
+    draft.status = "READY_FOR_BROWSER_PUBLISH";
+    draft.lastPublishRunId = null;
+    draft.postUrl = null;
+    const saved = await saveDraftToQueue(paths.brandRoot, draft);
+    return {
+      publishResult: null,
+      draft: saved,
+      runFailedError: err instanceof Error ? err.message : String(err)
+    };
+  }
+}
+
+export { markDraftAsUnpublished };
 
 /**
  * Optional Read-Only Meta Ads Insights pull (solely for reading spend/CTR/CPL metrics — NEVER publishes posts).

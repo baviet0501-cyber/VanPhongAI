@@ -685,12 +685,18 @@ function renderApprovalDeskFromState() {
             ${
               d.postUrl
                 ? `<div>✅ Đã đăng trình duyệt: <a href="${escapeHtml(d.postUrl)}" target="_blank">${escapeHtml(d.postUrl)}</a></div>`
-                : `<div class="inline-row" style="flex-wrap:wrap;margin-top:4px">
-                    <button type="button" class="btn btn-approve btn-xs" data-dq-action="APPROVE" data-draft-id="${escapeHtml(d.draftId)}">✓ Duyệt Thẳng (+1 Trust)</button>
-                    <button type="button" class="btn btn-outline btn-xs" data-dq-action="EDIT_AND_APPROVE" data-draft-id="${escapeHtml(d.draftId)}">✎ Lưu Sửa &amp; Duyệt</button>
-                    <button type="button" class="btn btn-reject btn-xs" data-dq-action="REJECT" data-draft-id="${escapeHtml(d.draftId)}">✕ Từ Chối + Lý Do</button>
-                    <button type="button" class="btn btn-primary btn-xs" data-dq-publish="${escapeHtml(d.draftId)}" data-content-hash="${escapeHtml(d.contentHash || '')}">🚀 Mở Chrome Đăng</button>
-                  </div>`
+                : d.status === 'PUBLISHING_UNCONFIRMED' || d.status === 'PUBLISHED_UNCONFIRMED'
+                  ? `<div class="helper-note" style="color:#d97706;margin-top:4px">⚠ Trạng thái <code>${escapeHtml(d.status)}</code> (runId: <code>${escapeHtml(d.lastPublishRunId || 'n/a')}</code>) — Đã khóa chống đăng trùng. Hãy kiểm tra Fanpage rồi chọn:</div>
+                     <div class="inline-row" style="flex-wrap:wrap;margin-top:4px">
+                       ${d.lastPublishRunId ? `<button type="button" class="btn btn-primary btn-xs" data-dq-recheck="${escapeHtml(d.draftId)}">🔄 Kiểm tra lại</button>` : ''}
+                       <button type="button" class="btn btn-outline btn-xs" data-dq-mark-unpub="${escapeHtml(d.draftId)}">🔓 Đánh dấu chưa đăng</button>
+                     </div>`
+                  : `<div class="inline-row" style="flex-wrap:wrap;margin-top:4px">
+                      <button type="button" class="btn btn-approve btn-xs" data-dq-action="APPROVE" data-draft-id="${escapeHtml(d.draftId)}">✓ Duyệt Thẳng (+1 Trust)</button>
+                      <button type="button" class="btn btn-outline btn-xs" data-dq-action="EDIT_AND_APPROVE" data-draft-id="${escapeHtml(d.draftId)}">✎ Lưu Sửa &amp; Duyệt</button>
+                      <button type="button" class="btn btn-reject btn-xs" data-dq-action="REJECT" data-draft-id="${escapeHtml(d.draftId)}">✕ Từ Chối + Lý Do</button>
+                      <button type="button" class="btn btn-primary btn-xs" data-dq-publish="${escapeHtml(d.draftId)}" data-content-hash="${escapeHtml(d.contentHash || '')}">🚀 Mở Chrome Đăng</button>
+                    </div>`
             }
           </div>
         `;
@@ -1008,6 +1014,45 @@ document.getElementById('draft-queue-list').addEventListener('click', async (e) 
     return;
   }
 
+  const recheckBtn = e.target.closest('[data-dq-recheck]');
+  if (recheckBtn) {
+    const draftId = recheckBtn.dataset.dqRecheck;
+    try {
+      setBanner(`Đang gọi all1_get_run kiểm tra lại bản nháp ${draftId}...`);
+      const res = await apiFetch('/api/browser/recheck-draft-run', {
+        method: 'POST',
+        body: JSON.stringify({ draftId })
+      });
+      appState.snapshot = res.snapshot;
+      renderAllFromState();
+      setBanner(
+        res.runFailedError
+          ? `Lượt chạy cũ đã báo lỗi (${res.runFailedError}) — Đã mở khóa lại bản nháp ${draftId}!`
+          : `Kết quả kiểm tra lại ${draftId}: ${res.draft.status} ${res.draft.postUrl || ''}`
+      );
+    } catch (err) {
+      setBanner(`Lỗi kiểm tra lại: ${err.message}`, 7000);
+    }
+    return;
+  }
+
+  const unpubBtn = e.target.closest('[data-dq-mark-unpub]');
+  if (unpubBtn) {
+    const draftId = unpubBtn.dataset.dqMarkUnpub;
+    try {
+      const res = await apiFetch('/api/browser/mark-unpublished', {
+        method: 'POST',
+        body: JSON.stringify({ draftId })
+      });
+      appState.snapshot = res.snapshot;
+      renderAllFromState();
+      setBanner(`🔓 Đã đánh dấu chưa đăng và mở khóa lại bản nháp ${draftId}.`);
+    } catch (err) {
+      setBanner(`Không thể mở khóa: ${err.message}`, 7000);
+    }
+    return;
+  }
+
   const pubBtn = e.target.closest('[data-dq-publish]');
   if (pubBtn) {
     const draftId = pubBtn.dataset.dqPublish;
@@ -1022,7 +1067,11 @@ document.getElementById('draft-queue-list').addEventListener('click', async (e) 
       });
       appState.snapshot = res.snapshot;
       renderAllFromState();
-      setBanner(`✅ Đã đăng ${draftId} trên trình duyệt thật: ${res.publishResult.postUrl || res.publishResult.status}`);
+      if (res.publishResult.status === 'PUBLISHED') {
+        setBanner(`✅ Đã đăng ${draftId} trên trình duyệt thật: ${res.publishResult.postUrl}`);
+      } else {
+        setBanner(`⚠ Trạng thái ${res.publishResult.status} (runId: ${res.publishResult.runId || 'n/a'}) — kiểm tra tại Bàn Duyệt.`);
+      }
     } catch (err) {
       setBanner(`Chặn an toàn / Lỗi đăng: ${err.message}`, 7000);
     }

@@ -66,8 +66,10 @@ import {
 } from "./connections-manager.js";
 import {
   composeBrandDraftVia9Router,
+  markDraftAsUnpublished,
   publishWebDraftViaBrowser,
   pullAndDiagnoseMetaAdsReadOnly,
+  recheckUnconfirmedDraftRun,
   type StagedMediaUpload
 } from "./live-web-composer.js";
 import {
@@ -1011,6 +1013,35 @@ export async function startOfficeServer(
         });
         const snapshot = await readBrandFullSnapshot(rootDir, activeBrand);
         sendJson(res, 200, { ...result, snapshot });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/browser/recheck-draft-run") {
+        const body = await readJsonBody(req);
+        const draftId = typeof body.draftId === "string" ? body.draftId.trim() : "";
+        if (!draftId) {
+          sendJson(res, 400, { error: "MISSING_DRAFT_ID: Bắt buộc truyền draftId khi kiểm tra lại." });
+          return;
+        }
+        const activeBrand = await getActiveBrand(rootDir);
+        const rechecked = await recheckUnconfirmedDraftRun(rootDir, activeBrand, { draftId });
+        const snapshot = await readBrandFullSnapshot(rootDir, activeBrand);
+        sendJson(res, 200, { ...rechecked, snapshot });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/browser/mark-unpublished") {
+        const body = await readJsonBody(req);
+        const draftId = typeof body.draftId === "string" ? body.draftId.trim() : "";
+        if (!draftId) {
+          sendJson(res, 400, { error: "MISSING_DRAFT_ID: Bắt buộc truyền draftId khi đánh dấu chưa đăng." });
+          return;
+        }
+        const activeBrand = await getActiveBrand(rootDir);
+        const { brandRoot } = getBrandPaths(rootDir, activeBrand);
+        const draft = await markDraftAsUnpublished(brandRoot, draftId);
+        const snapshot = await readBrandFullSnapshot(rootDir, activeBrand);
+        sendJson(res, 200, { draft, snapshot });
         return;
       }
 

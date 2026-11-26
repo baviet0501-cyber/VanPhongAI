@@ -464,7 +464,14 @@ describe("P0 & P1 Hardening — Daemon Independent Reviewer, HMAC Receipts, Mand
         JSON.stringify({
           jsonrpc: "2.0",
           id: 1,
-          result: { structuredContent: { valid: true, runId: "r1", postUrl: "https://fb.com/p/1" } }
+          result: {
+            structuredContent: {
+              valid: true,
+              runId: "r1",
+              status: "completed",
+              postUrl: "https://fb.com/p/1"
+            }
+          }
         })
       );
     });

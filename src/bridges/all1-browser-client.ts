@@ -7,6 +7,7 @@ import {
   isValidAutopilotReceipt,
   type AutopilotGateReceipt
 } from "../autopilot/autopilot-gate.js";
+import { enqueueOwnerEscalation } from "../autopilot/owner-inbox.js";
 
 export class RedLineSecurityError extends Error {
   constructor(message: string) {
@@ -36,7 +37,12 @@ export interface PublishPageRequest {
 }
 
 export interface PublishPageResult {
-  status: "PUBLISHED" | "SCHEDULED" | "HALTED_SECURITY_CHECKPOINT";
+  status:
+    | "PUBLISHED"
+    | "PUBLISHED_UNCONFIRMED"
+    | "RUN_STILL_IN_PROGRESS"
+    | "SCHEDULED"
+    | "HALTED_SECURITY_CHECKPOINT";
   runId: string | null;
   postUrl: string | null;
   firstCommentFaqQueued: string;
@@ -47,7 +53,32 @@ const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB for JPG/PNG/WebP
 const MAX_VIDEO_BYTES = 150 * 1024 * 1024; // 150 MB for MP4 Reels video
 const SECURITY_HALT_PATTERNS =
   /(checkpoint|956|282|captcha|2fa|two_factor|not_logged_in|logged_out|login_required|domain_mismatch|restricted|bị khóa|xác minh danh tính|chưa đăng nhập)/i;
-const ELIGIBLE_HEALTH_VALUES = new Set(["live", "unknown"]);
+
+/**
+ * Explicit terminal success statuses recognized from All1 Browser runs & per-profile entries.
+ * Any status outside this set (e.g. "failed", "cancelled", "canceled", "error", "timeout", "", unknown)
+ * is NEVER treated as PUBLISHED.
+ */
+export const ALL1_SUCCESS_STATUSES = new Set([
+  "succeeded",
+  "completed",
+  "done",
+  "success"
+]);
+
+export const ALL1_IN_PROGRESS_STATUSES = new Set([
+  "running",
+  "pending",
+  "queued",
+  "in_progress"
+]);
+
+const ALL1_SCHEDULED_ACCEPT_STATUSES = new Set([
+  "scheduled",
+  "queued",
+  "pending",
+  ...ALL1_SUCCESS_STATUSES
+]);
 
 interface All1RunProfileEntry {
   profileId?: string;
@@ -85,7 +116,7 @@ export class All1BrowserClient {
       opts?.endpointUrl ?? process.env.ALL1_BROWSER_MCP_URL ?? "http://127.0.0.1:47860/mcp";
     this.apiKey = opts?.apiKey ?? process.env.ALL1_BROWSER_API_KEY ?? "";
     this.pollIntervalMs = Math.max(10, opts?.pollIntervalMs ?? 1_000);
-    this.maxWaitMs = Math.max(500, opts?.maxWaitMs ?? 180_000);
+    this.maxWaitMs = Math.max(20, opts?.maxWaitMs ?? 180_000);
   }
 
   private async callMcpTool<T>(toolName: string, args: Record<string, unknown>): Promise<T> {
@@ -141,8 +172,9 @@ export class All1BrowserClient {
   }
 
   /**
-   * Per All1 Browser contract: automation only supports Chrome kernel profiles
-   * (Firefox is rejected) and excludes accounts flagged dead/logged_out/checkpoint/restricted.
+   * Per CLAUDE.md Law #2: ONLY accept profiles whose `browserType` is strictly "chrome"
+   * AND whose `health` is strictly "live" (after trim + lowercase).
+   * Missing fields or `"unknown"` health are strictly rejected.
    */
   async listEligiblePageProfiles(group?: string): Promise<All1Profile[]> {
     const data = await this.callMcpTool<{
@@ -159,32 +191,173 @@ export class All1BrowserClient {
     const eligible: All1Profile[] = [];
     for (const p of profiles) {
       if (!p.id) continue;
-      const browserType = (p.browserType ?? "chrome").trim().toLowerCase();
-      const rawHealth = (p.health ?? "unknown").trim().toLowerCase();
-      const normalizedHealth = rawHealth || "unknown";
-      if (browserType === "chrome" && ELIGIBLE_HEALTH_VALUES.has(normalizedHealth)) {
+      const browserType =
+        typeof p.browserType === "string" ? p.browserType.trim().toLowerCase() : "";
+      const health = typeof p.health === "string" ? p.health.trim().toLowerCase() : "";
+      if (browserType === "chrome" && health === "live") {
         eligible.push({
           id: p.id,
           name: p.name ?? p.id,
           browserType,
-          health: normalizedHealth
+          health
         });
       }
     }
     return eligible;
   }
 
-  private async waitForRunCompletion(runId: string): Promise<All1RunResponse> {
+  private async waitForRunCompletion(
+    runId: string
+  ): Promise<{ timedOut: true } | { timedOut: false; run: All1RunResponse }> {
     const deadline = Date.now() + this.maxWaitMs;
     while (Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, this.pollIntervalMs));
       const cur = await this.callMcpTool<All1RunResponse>("all1_get_run", { runId });
-      const status = (cur.status ?? "").toLowerCase();
-      if (status !== "running" && status !== "pending") {
-        return cur;
+      const status = (cur.status ?? "").trim().toLowerCase();
+      if (!ALL1_IN_PROGRESS_STATUSES.has(status)) {
+        return { timedOut: false, run: cur };
       }
     }
-    throw new Error(`All1 Browser run ${runId} timed out after ${this.maxWaitMs}ms`);
+    return { timedOut: true };
+  }
+
+  private async evaluateRunOutcome(
+    brandRoot: string,
+    brandSlug: string,
+    finalRun: All1RunResponse,
+    opts: {
+      resolvedRunId: string | null;
+      profileId?: string;
+      cellId: string;
+      firstCommentFaq: string;
+      draftId?: string;
+      scheduledAt?: string;
+    }
+  ): Promise<PublishPageResult> {
+    const profileEntry = opts.profileId
+      ? (finalRun.profiles?.find((p) => p.profileId === opts.profileId) ?? finalRun.profiles?.[0])
+      : finalRun.profiles?.[0];
+
+    const runStatus = (finalRun.status ?? "").trim().toLowerCase();
+    const profileStatus = (profileEntry?.status ?? "").trim().toLowerCase();
+    const errorCode = (profileEntry?.errorCode ?? finalRun.errorCode ?? "") || "";
+    const errorMessage = (profileEntry?.message ?? finalRun.message ?? "") || "";
+    const combinedSignal = `${errorCode} ${errorMessage}`.trim();
+
+    // 1. Deterministic halt on Checkpoint / CAPTCHA / 2FA / Not-Logged-In / Domain-Mismatch — NEVER retry!
+    if (
+      (errorCode && SECURITY_HALT_PATTERNS.test(errorCode)) ||
+      ((profileStatus === "failed" || runStatus === "failed") &&
+        combinedSignal.length > 0 &&
+        SECURITY_HALT_PATTERNS.test(combinedSignal))
+    ) {
+      const reasonTag = errorCode || errorMessage || "security_gate";
+      return {
+        status: "HALTED_SECURITY_CHECKPOINT",
+        runId: opts.resolvedRunId,
+        postUrl: null,
+        firstCommentFaqQueued: opts.firstCommentFaq,
+        haltReason: `Dừng an toàn tức thì do phát hiện cổng bảo mật nền tảng (${reasonTag}). Cần người thật mở All1 Browser kiểm tra trực tiếp.`
+      };
+    }
+
+    // 2. Scheduled run handling
+    if (opts.scheduledAt) {
+      const profileFailed =
+        profileStatus.length > 0 &&
+        !ALL1_SCHEDULED_ACCEPT_STATUSES.has(profileStatus);
+      if (!ALL1_SCHEDULED_ACCEPT_STATUSES.has(runStatus) || profileFailed) {
+        throw new Error(
+          `All1 Browser scheduled facebook-post run failed (runStatus="${runStatus || "unknown"}", profileStatus="${profileStatus || "none"}"): ${errorMessage || errorCode || "non-success scheduled state"}`
+        );
+      }
+      return {
+        status: "SCHEDULED",
+        runId: opts.resolvedRunId,
+        postUrl: null,
+        firstCommentFaqQueued: opts.firstCommentFaq
+      };
+    }
+
+    // 3. Still running / pending (e.g. inspected via all1_get_run before completion)
+    if (ALL1_IN_PROGRESS_STATUSES.has(runStatus)) {
+      return {
+        status: "RUN_STILL_IN_PROGRESS",
+        runId: opts.resolvedRunId,
+        postUrl: null,
+        firstCommentFaqQueued: opts.firstCommentFaq
+      };
+    }
+
+    // 4. Terminal state MUST explicitly be in ALL1_SUCCESS_STATUSES (and profileStatus, if present, must also succeed).
+    // Any other state ("failed", "cancelled", "canceled", "error", "timeout", "", unknown) MUST throw!
+    const isRunSuccess = ALL1_SUCCESS_STATUSES.has(runStatus);
+    const isProfileSuccess = !profileStatus || ALL1_SUCCESS_STATUSES.has(profileStatus);
+    if (!isRunSuccess || !isProfileSuccess) {
+      throw new Error(
+        `All1 Browser facebook-post run ended without success (runStatus="${runStatus || "unknown"}", profileStatus="${profileStatus || "none"}"): ${errorMessage || errorCode || "non-success terminal status"}`
+      );
+    }
+
+    // 5. Terminal success: require postUrl for PUBLISHED; otherwise return PUBLISHED_UNCONFIRMED + escalate to Owner Inbox!
+    const rawPostUrl = profileEntry?.postUrl ?? finalRun.postUrl ?? null;
+    const postUrl =
+      typeof rawPostUrl === "string" && rawPostUrl.trim().length > 0 ? rawPostUrl.trim() : null;
+
+    if (!postUrl) {
+      await enqueueOwnerEscalation(brandRoot, {
+        type: "BROWSER_PUBLISH_UNCONFIRMED",
+        title: `Lượt đăng All1 Browser hoàn tất nhưng thiếu postUrl (${opts.draftId ?? opts.cellId})`,
+        summary: `Run ${opts.resolvedRunId ?? "unknown"} báo trạng thái "${runStatus}" nhưng không trả về đường dẫn bài đăng (postUrl). Chủ doanh nghiệp cần mở Fanpage kiểm tra tay trước khi thao tác tiếp.`,
+        dedupeKey: `PUBLISHED_UNCONFIRMED:${opts.resolvedRunId ?? opts.draftId ?? opts.cellId}`
+      });
+      return {
+        status: "PUBLISHED_UNCONFIRMED",
+        runId: opts.resolvedRunId,
+        postUrl: null,
+        firstCommentFaqQueued: opts.firstCommentFaq
+      };
+    }
+
+    await recordPostUrlInAdMatrix(brandRoot, brandSlug, opts.cellId, postUrl);
+    return {
+      status: "PUBLISHED",
+      runId: opts.resolvedRunId,
+      postUrl,
+      firstCommentFaqQueued: opts.firstCommentFaq
+    };
+  }
+
+  /**
+   * Re-checks an existing All1 Browser run by `runId` via `all1_get_run` (used by Owner "Kiểm tra lại").
+   */
+  async inspectPublishRun(
+    brandRoot: string,
+    params: {
+      runId: string;
+      profileId?: string;
+      cellId: string;
+      firstCommentFaq: string;
+      draftId?: string;
+    }
+  ): Promise<PublishPageResult> {
+    const cleanRunId = params.runId.trim();
+    if (!cleanRunId) {
+      throw new Error("MISSING_RUN_ID: Không có mã runId để kiểm tra lại trên All1 Browser.");
+    }
+    const contextPath = path.join(brandRoot, "dist", "brand_context.json");
+    const brandContext = BrandContextSchema.parse(
+      JSON.parse(await fs.readFile(contextPath, "utf8"))
+    );
+    const curRun = await this.callMcpTool<All1RunResponse>("all1_get_run", { runId: cleanRunId });
+    const resolvedRunId = curRun.id ?? curRun.runId ?? cleanRunId;
+    return this.evaluateRunOutcome(brandRoot, brandContext.brandSlug, curRun, {
+      resolvedRunId,
+      profileId: params.profileId,
+      cellId: params.cellId,
+      firstCommentFaq: params.firstCommentFaq,
+      draftId: params.draftId
+    });
   }
 
   async publishApprovedPagePost(
@@ -278,62 +451,32 @@ export class All1BrowserClient {
 
     const resolvedRunId = runRes.id ?? runRes.runId ?? null;
     let finalRun: All1RunResponse = runRes;
-    const initialStatus = (runRes.status ?? "").toLowerCase();
+    const initialStatus = (runRes.status ?? "").trim().toLowerCase();
     if (
       !req.scheduledAt &&
       resolvedRunId &&
-      (initialStatus === "running" || initialStatus === "pending")
+      ALL1_IN_PROGRESS_STATUSES.has(initialStatus)
     ) {
-      finalRun = await this.waitForRunCompletion(resolvedRunId);
+      const polled = await this.waitForRunCompletion(resolvedRunId);
+      if (polled.timedOut) {
+        return {
+          status: "RUN_STILL_IN_PROGRESS",
+          runId: resolvedRunId,
+          postUrl: null,
+          firstCommentFaqQueued: req.firstCommentFaq
+        };
+      }
+      finalRun = polled.run;
     }
 
-    const profileEntry =
-      finalRun.profiles?.find((p) => p.profileId === req.profileId) ?? finalRun.profiles?.[0];
-    const errorCode = (profileEntry?.errorCode ?? finalRun.errorCode ?? "") || "";
-    const errorMessage = (profileEntry?.message ?? finalRun.message ?? "") || "";
-    const combinedSignal = `${errorCode} ${errorMessage}`.trim();
-
-    // Deterministic halt on Checkpoint / CAPTCHA / 2FA / Not-Logged-In / Domain-Mismatch — NEVER retry!
-    if (
-      (errorCode && SECURITY_HALT_PATTERNS.test(errorCode)) ||
-      ((profileEntry?.status === "failed" || finalRun.status === "failed") &&
-        combinedSignal.length > 0 &&
-        SECURITY_HALT_PATTERNS.test(combinedSignal))
-    ) {
-      const reasonTag = errorCode || errorMessage || "security_gate";
-      return {
-        status: "HALTED_SECURITY_CHECKPOINT",
-        runId: resolvedRunId,
-        postUrl: null,
-        firstCommentFaqQueued: req.firstCommentFaq,
-        haltReason: `Dừng an toàn tức thì do phát hiện cổng bảo mật nền tảng (${reasonTag}). Cần người thật mở All1 Browser kiểm tra trực tiếp.`
-      };
-    }
-
-    const rawPostUrl = profileEntry?.postUrl ?? finalRun.postUrl ?? null;
-    const postUrl =
-      typeof rawPostUrl === "string" && rawPostUrl.trim().length > 0 ? rawPostUrl.trim() : null;
-
-    if (
-      !req.scheduledAt &&
-      !postUrl &&
-      (profileEntry?.status === "failed" || finalRun.status === "failed")
-    ) {
-      throw new Error(
-        `All1 Browser facebook-post run failed: ${errorMessage || errorCode || "unknown error"}`
-      );
-    }
-
-    if (postUrl) {
-      await recordPostUrlInAdMatrix(brandRoot, brandContext.brandSlug, req.cellId, postUrl);
-    }
-
-    return {
-      status: req.scheduledAt ? "SCHEDULED" : "PUBLISHED",
-      runId: resolvedRunId,
-      postUrl,
-      firstCommentFaqQueued: req.firstCommentFaq
-    };
+    return this.evaluateRunOutcome(brandRoot, brandContext.brandSlug, finalRun, {
+      resolvedRunId: finalRun.id ?? finalRun.runId ?? resolvedRunId,
+      profileId: req.profileId,
+      cellId: req.cellId,
+      firstCommentFaq: req.firstCommentFaq,
+      draftId: req.draftId,
+      scheduledAt: req.scheduledAt
+    });
   }
 }
 

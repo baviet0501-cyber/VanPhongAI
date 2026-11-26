@@ -114,7 +114,8 @@ describe("Phase 4.5 — 2-Tier Web Connections, Live 9Router Composer & 100% Bro
         if (toolName === "all1_list_profiles") {
           resultObj = {
             profiles: [
-              { id: "prof-chrome-brand-a", name: "Chrome Fanpage Brand A", browserType: "chrome", health: "unknown" },
+              { id: "prof-chrome-brand-a", name: "Chrome Fanpage Brand A", browserType: "chrome", health: "live" },
+              { id: "prof-unknown-skip", name: "Unknown Health Chrome", browserType: "chrome", health: "unknown" },
               { id: "prof-firefox-skip", name: "Firefox Old", browserType: "firefox", health: "live" },
               { id: "prof-checkpoint-skip", name: "Locked Chrome", browserType: "chrome", health: "checkpoint_956" }
             ]

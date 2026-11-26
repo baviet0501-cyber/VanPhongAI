@@ -5,6 +5,7 @@ export type OwnerEscalationType =
   | "LIVE_AD_BUDGET_OR_LOSS_BREACH"
   | "SSOT_PRICE_OR_POLICY_CHANGE"
   | "BROWSER_SECURITY_CHECKPOINT"
+  | "BROWSER_PUBLISH_UNCONFIRMED"
   | "QUALITY_GATE_FAILED_TWICE";
 
 export interface OwnerEscalationItem {
