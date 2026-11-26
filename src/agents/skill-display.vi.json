@@ -1,0 +1,158 @@
+[
+  {
+    "id": "cao/cao-24x7-autopilot",
+    "lamDuocGi": "Điều phối chu kỳ tự động 24/7: tự tạo bài, qua cổng kiểm duyệt và chỉ báo Chủ khi gặp ca nhạy cảm.",
+    "khiNaoDung": "Khi bật chế độ chạy nền tự động hoặc treo lịch định kỳ hằng ngày.",
+    "sha256CuaSkillLucViet": "6cb80aa45469a997944edd4ff6898a60437fe5ae572455c6ad41d91329e07a44"
+  },
+  {
+    "id": "cao/cao-audit-lessons-and-roi",
+    "lamDuocGi": "Tổng hợp báo cáo hiệu quả 1 màn hình, chắt lọc bài học mới và nén ký ức để tiết kiệm chi phí chạy AI.",
+    "khiNaoDung": "Khi kiểm toán định kỳ hằng tuần hoặc dọn dẹp bộ nhớ thương hiệu.",
+    "sha256CuaSkillLucViet": "a4e31fa89095d062c6a643235ae47999c47f5abf0497260846c2e9e23ec4012e"
+  },
+  {
+    "id": "cao/cao-gatekeeper-3-tests",
+    "lamDuocGi": "Chạy 3 bài kiểm định an toàn: chống làm thay quyền, chống bịa ngoài hồ sơ gốc và khóa 4 lằn ranh đỏ.",
+    "khiNaoDung": "Trước khi bật chạy thật hoặc sau khi cập nhật thông tin thương hiệu.",
+    "sha256CuaSkillLucViet": "b090ff0592b8aa85c4dcc65813473f9060d8516d98164e074bcc352f9a3bccc6"
+  },
+  {
+    "id": "cao/cao-goal-and-task-router",
+    "lamDuocGi": "Nhận mục tiêu từ Chủ, chốt hợp đồng 6 dòng, chia việc có người chấm chéo và giới hạn tối đa 2 vòng sửa.",
+    "khiNaoDung": "Khi Chủ giao mục tiêu chiến dịch mới cho Tổng Quản CAO.",
+    "sha256CuaSkillLucViet": "aa7201107b3c855ef07ac9fc0d069d236116fd58c3bb48074f2fd24d1bee9691"
+  },
+  {
+    "id": "cao/cao-quiz-and-onboarding",
+    "lamDuocGi": "Quét nhanh tài liệu và website để tự chọn phễu phù hợp, chỉ hỏi thêm 3–5 câu còn thiếu rồi dựng bộ não thương hiệu.",
+    "khiNaoDung": "Khi khởi tạo thương hiệu mới trong dưới 5 phút.",
+    "sha256CuaSkillLucViet": "4f0d087fe49c14315a032249bda3593b3c1a2e110f39052afb5e6a8ad0c2bcee"
+  },
+  {
+    "id": "cao/cao-skill-factory",
+    "lamDuocGi": "Đóng gói quy trình riêng của doanh nghiệp hoặc lỗi lặp lại thành kỹ năng 4 file có kiểm thử rõ ràng.",
+    "khiNaoDung": "Khi cần tạo mới hoặc nâng cấp kỹ năng nội bộ cho nhân sự AI.",
+    "sha256CuaSkillLucViet": "98df48565c01817e24ed8f9949fbb2c789f998e3943f332a64df6a674fa55c6f"
+  },
+  {
+    "id": "tier1-brand-architect/brand-positioning-and-unit-economics",
+    "lamDuocGi": "Định vị điểm khác biệt cốt lõi và tính toán biên lãi thực tế sau phí sàn, thuế 1.5% và tỷ lệ hoàn COD.",
+    "khiNaoDung": "Khi thiết lập sản phẩm, bảng giá và ngưỡng cắt lỗ quảng cáo ban đầu.",
+    "sha256CuaSkillLucViet": "18ecd7dd168a3aa04f7e2823f4979a1bd38530dd1cb3d27bda5526e60adf2fdb"
+  },
+  {
+    "id": "tier1-brand-architect/brand-voice-visuals-and-legal-shield",
+    "lamDuocGi": "Chuẩn hóa giọng văn xưng hô, bảng màu nhận diện và bộ lọc từ cấm theo Nghị định 38/2021/NĐ-CP.",
+    "khiNaoDung": "Khi khóa quy chuẩn câu chữ và hình ảnh cho toàn bộ đội ngũ AI.",
+    "sha256CuaSkillLucViet": "294439599a45937b4e6d614f7a121f503cbf63b0f5ae9e84fa5d308f275596a0"
+  },
+  {
+    "id": "tier1-brand-architect/icp-psychographics-and-jtbd",
+    "lamDuocGi": "Phân tích tâm lý khách hàng mục tiêu, thời điểm phát sinh nhu cầu mua và các rào cản khiến khách chần chừ.",
+    "khiNaoDung": "Khi dựng chân dung khách hàng gốc để viết bài đúng nỗi đau thật.",
+    "sha256CuaSkillLucViet": "d573f3555bc2c17c3a7405fdfe2b24bb080185cc3352b00c5181fba441d307f3"
+  },
+  {
+    "id": "tier1-competitor-spy/competitor-ad-and-funnel-teardown",
+    "lamDuocGi": "Đọc trang đích và cấu trúc chào bán công khai của 3–5 đối thủ theo luật bằng chứng trung thực có ngày quét.",
+    "khiNaoDung": "Khi phân tích điểm mạnh/yếu của đối thủ mới hoặc khi trang đối thủ thay đổi.",
+    "sha256CuaSkillLucViet": "82adc88a52dcd9baf2844be66fee16f495df8eb91cacc472074c72cc4a95e186"
+  },
+  {
+    "id": "tier1-competitor-spy/voc-pain-point-and-counter-angles",
+    "lamDuocGi": "Gom nguyên văn bình luận, đánh giá 1–3 sao và thắc mắc của khách hàng thị trường thành 5–10 góc phản công.",
+    "khiNaoDung": "Khi biến phản hồi thật của khách trên thị trường thành ý tưởng bài viết.",
+    "sha256CuaSkillLucViet": "4fbe29207c2b0a55bd89381176578a4c26fa3851b4022e7a3ec7653465ad1950"
+  },
+  {
+    "id": "tier1-content-matrix/carousel-and-static-ad-architect",
+    "lamDuocGi": "Đề xuất 3 hướng thiết kế bộ ảnh cuộn 3:4 và tiêu đề ảnh tĩnh, đối chiếu sổ Look Ledger để không bị lặp bố cục.",
+    "khiNaoDung": "Khi làm bộ ảnh cuộn 3:4 hoặc ảnh quảng cáo tĩnh cho chiến dịch mới.",
+    "sha256CuaSkillLucViet": "3113f72e67cc8bf25b1339e158fb6761afd817ccf7ecf85918e14df252079c81"
+  },
+  {
+    "id": "tier1-content-matrix/hook-18-tactics-and-5-variants",
+    "lamDuocGi": "Viết câu mở đầu 3 giây theo 18 chiến thuật và nhân 5 biến thể Hook khác nhau cho hình, tiếng và chữ trên màn hình.",
+    "khiNaoDung": "Khi cần nhiều phiên bản mở đầu để thử nghiệm thu hút người xem.",
+    "sha256CuaSkillLucViet": "0e89c6b0baf1e8a26dc03868f43f049b7510329a51c1a393fe81afd07fe2a7da"
+  },
+  {
+    "id": "tier1-content-matrix/monthly-funnel-content-matrix",
+    "lamDuocGi": "Lập kế hoạch bài đăng 30 ngày theo phễu bán hàng, giữ tỷ lệ 70% góc đã thắng và 30% góc thử nghiệm mới.",
+    "khiNaoDung": "Khi lên lịch nội dung hằng tuần hoặc hằng tháng cho Fanpage.",
+    "sha256CuaSkillLucViet": "ba5ac1a66d81a613716a02125ede65957d759ff9094e73fd8f417f0d89cbe24f"
+  },
+  {
+    "id": "tier1-content-matrix/multi-channel-and-page-persona-adapter",
+    "lamDuocGi": "Chuyển thể một nội dung gốc sang giọng điệu riêng của Facebook, TikTok, Zalo và từng Fanpage chi nhánh.",
+    "khiNaoDung": "Khi cần đăng cùng chủ đề lên nhiều kênh mà không bị trùng lặp máy móc.",
+    "sha256CuaSkillLucViet": "f09b25a2a5633976f29c45e78894d98c4d71a2d971a3ff91d096ab66941da52b"
+  },
+  {
+    "id": "tier1-content-matrix/offer-b2b-proposal-and-sales-page-9",
+    "lamDuocGi": "Đóng gói gói chào bán hấp dẫn, soạn báo giá B2B rõ phạm vi và biên tập trang bán hàng 9 khối chuẩn chuyển đổi.",
+    "khiNaoDung": "Khi viết bài bán hàng dài, trang đích hoặc hồ sơ chào giá khách doanh nghiệp.",
+    "sha256CuaSkillLucViet": "20282a53ea2525d8633184578d0f6f23ea308ea6ea031488960421478fada2ce"
+  },
+  {
+    "id": "tier1-content-matrix/workflow-storyboard-packager",
+    "lamDuocGi": "Đóng gói kịch bản đã duyệt thành file JSON và bảng Excel CSV có 5 biến thể Hook để chuyển sang Studio dựng video.",
+    "khiNaoDung": "Khi chuẩn bị lô kịch bản chuyển từ khâu viết sang khâu sản xuất video 9:16.",
+    "sha256CuaSkillLucViet": "82bb78b229281be521c1f178ef2f31b80f6cd888671d4b8e7e8f1b275b7251ad"
+  },
+  {
+    "id": "tier2-studio-motion/brand-motion-html-promo",
+    "lamDuocGi": "Tạo video quảng cáo chuyển động 9:16 bằng một file HTML độc lập chạy mượt trên trình duyệt, tránh kiểu lật slide.",
+    "khiNaoDung": "Khi Tầng 2 dựng video giới thiệu sản phẩm 9:16 tự động.",
+    "sha256CuaSkillLucViet": "58d5e5d4b8e56c2a6bc8f5d685f143ba231006a1cb39339188f46b98b8ece482"
+  },
+  {
+    "id": "tier3-ads-performance/ad-creative-matrix-builder",
+    "lamDuocGi": "Sắp xếp ma trận thử nghiệm mẫu quảng cáo và tính số mẫu tối đa được phép chạy theo ngân sách ngày và ngưỡng TCPL.",
+    "khiNaoDung": "Trước khi chia nhóm mẫu quảng cáo để thử nghiệm tiết kiệm tiền.",
+    "sha256CuaSkillLucViet": "53e8c2db08c0a2c5f5f5ccc0463b995999574865b824180a6f74c98116a5ca88"
+  },
+  {
+    "id": "tier3-ads-performance/meta-ads-doctor-and-tcpl-scaler",
+    "lamDuocGi": "Đọc số liệu Meta Ads, chẩn đoán nguyên nhân tốn tiền, tự ngắt mẫu lỗ quá ngưỡng TCPL và tạo nháp chiến dịch PAUSED.",
+    "khiNaoDung": "Khi kiểm tra hiệu quả quảng cáo Meta hằng ngày hoặc sau khi nạp file CSV.",
+    "sha256CuaSkillLucViet": "3f133a9a9b6201925a88b2bb00de983dbd6dc5e740cad7bca5b0db7b25993e37"
+  },
+  {
+    "id": "tier3-ads-performance/multi-platform-ads-audit-and-tiktok",
+    "lamDuocGi": "Kiểm toán tài khoản quảng cáo Meta, TikTok và Google theo 4 mức bằng chứng rõ ràng, không suy đoán số liệu.",
+    "khiNaoDung": "Khi rà soát sức khỏe tài khoản quảng cáo đa nền tảng trước khi tăng ngân sách.",
+    "sha256CuaSkillLucViet": "602ceedd2eaf1a9c07aafa04114efc5227eb20f68f58ecff49d48358ebe4f6a0"
+  },
+  {
+    "id": "tier3-ads-performance/real-cash-sepay-and-roi-reconciler",
+    "lamDuocGi": "Đối soát tiền thực thu về tài khoản ngân hàng (chống bẫy nội dung chuyển khoản giả) để tính lãi ròng sau quảng cáo.",
+    "khiNaoDung": "Khi tổng kết doanh thu thực thu và thời gian hoàn vốn cuối tuần hoặc cuối tháng.",
+    "sha256CuaSkillLucViet": "0b0000fa3009e80f7ef4d9bb4f32ab1b6caa207cbfe8c6fa892f4e7a50a9e0a0"
+  },
+  {
+    "id": "tier3-browser-publisher/author-comment-reply-6-tier",
+    "lamDuocGi": "Phân loại bình luận khách hàng theo 6 mức ưu tiên và soạn câu trả lời chuẩn chuyên môn ngay dưới bài đăng.",
+    "khiNaoDung": "Khi cần trả lời bình luận dưới bài Fanpage để tăng độ tin cậy cho khách mới.",
+    "sha256CuaSkillLucViet": "32c025f00ba1928875f7a3ae64ac0122e6b780064c4bb92909655f2b14076233"
+  },
+  {
+    "id": "tier3-browser-publisher/authorized-multipage-publisher",
+    "lamDuocGi": "Đăng bài đã được duyệt lên đúng Fanpage qua cửa sổ Chrome thật trên All1 Browser (tuyệt đối không dùng API).",
+    "khiNaoDung": "Khi xuất bản bài viết hoặc video Reels đã qua kiểm duyệt ra Fanpage.",
+    "sha256CuaSkillLucViet": "44a23b4f8ef73ec5373082c59412691e4834a354dd324f9e9fb2c6895eeeb691"
+  },
+  {
+    "id": "tier3-browser-publisher/kotler-5a-ask-first-comment-and-proof",
+    "lamDuocGi": "Soạn bình luận đầu tiên giải đáp nhanh câu hỏi phổ biến kèm bằng chứng thật của khách hàng ngay khi đăng bài.",
+    "khiNaoDung": "Ngay sau khi đăng bài để giữ khách đang tìm hiểu và hỏi giá dưới phần bình luận.",
+    "sha256CuaSkillLucViet": "ecc01f564334e19ba962f20762a445fd5a9137c98549f12961b7d6f1dea6a269"
+  },
+  {
+    "id": "tier4-chat-bowtie/all1-chat-kb-and-bowtie-care-compiler",
+    "lamDuocGi": "Xuất bộ tri thức giá chuẩn, cách gộp tin 3–5 giây và kịch bản chăm sóc hậu mãi Hình Nơ đúng khung giờ Messenger/Zalo OA.",
+    "khiNaoDung": "Khi biên dịch dữ liệu thương hiệu sang Tầng 4 ALL1 Chat.",
+    "sha256CuaSkillLucViet": "adbd48cf84cc2d9fdcdaedf685e4ba820df7c7768257eb1b98366d1552e831d1"
+  }
+]

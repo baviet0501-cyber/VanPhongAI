@@ -52,6 +52,9 @@
       <button id="btn-sim-cycle" class="btn btn-gold btn-xs" title="Diễn hoạt chu kỳ 4 Tầng để trình diễn">
         ▶ Demo
       </button>
+      <button id="btn-open-skill-catalog" class="btn btn-outline btn-xs" title="Xem danh mục toàn bộ kỹ năng và trạng thái nạp vào agent thật">
+        📚 Danh Mục Skill
+      </button>
       <button id="btn-open-connections" class="btn btn-outline btn-xs" title="Cấu hình 9Router, All1 Browser &amp; Fanpage riêng từng Brand">
         🔌 Kết Nối
       </button>
@@ -265,6 +268,21 @@
           <h3>Bàn Làm Việc Riêng Từng Agent</h3>
         </div>
         <select id="robot-picker" class="full-input"></select>
+        <div id="robot-detail-card" class="subtle-box" style="margin-top: 6px"></div>
+        <div id="robot-model-placeholder" class="model-placeholder-box">
+          <span class="field-label" style="margin:0">Model:</span>
+          <strong>Cấu hình ở bảng Model</strong>
+        </div>
+        <div id="robot-skills-section" class="pane-block" style="margin-top: 4px">
+          <div class="section-head">
+            <h3>Kỹ năng của nhân sự này</h3>
+            <button id="btn-open-skill-catalog-from-robot" type="button" class="btn btn-outline btn-xs">
+              📚 Danh mục skill
+            </button>
+          </div>
+          <div id="robot-skills-load-banner" class="helper-note"></div>
+          <div id="robot-skills-list" class="stack-list"></div>
+        </div>
         <div class="agent-subtabs">
           <button type="button" class="agent-sub-btn active" data-asub="run">1. Giao Việc</button>
           <button type="button" class="agent-sub-btn" data-asub="playbook">2. Playbook</button>
@@ -274,7 +292,7 @@
 
         <!-- Sub-panel 1: Run & Feedback -->
         <div id="agent-sub-run" class="agent-sub-pane">
-          <div id="robot-detail-card" class="subtle-box"></div>
+          <div id="robot-legacy-workspace-note" class="subtle-box hidden"></div>
           <label class="field-label" style="margin-top: 6px">Đầu vào cho riêng Agent này (Link video, lời thoại, web đối thủ hoặc câu hỏi khách)</label>
           <textarea
             id="agent-task-input"
@@ -779,6 +797,45 @@
         </div>
         <div id="memory-review-queue-list" class="stack-list"></div>
       </div>
+    </div>
+  </div>
+
+  <!-- Read-Only Skill Catalog Modal (A1) -->
+  <div id="skill-catalog-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="glass-card modal-card skill-catalog-modal-card">
+      <div class="section-head">
+        <h2>📚 Danh mục skill (Chỉ đọc)</h2>
+        <button id="btn-close-skill-catalog" class="btn btn-ghost btn-xs">✕ Đóng</button>
+      </div>
+      <div id="skill-catalog-summary" class="subtle-box">Đang tải danh mục kỹ năng...</div>
+      <div class="skill-catalog-filters">
+        <div>
+          <label class="field-label" for="skill-filter-source">Nguồn skill</label>
+          <select id="skill-filter-source" class="full-input">
+            <option value="">Tất cả nguồn</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="skill-filter-agent">Nhân sự phụ trách</label>
+          <select id="skill-filter-agent" class="full-input">
+            <option value="">Tất cả nhân sự</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="skill-filter-loaded">Trạng thái nạp vào agent thật</label>
+          <select id="skill-filter-loaded" class="full-input">
+            <option value="">Tất cả trạng thái</option>
+            <option value="true">Đang dùng thật</option>
+            <option value="false">Chỉ là tài liệu — agent chưa nạp</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="skill-filter-search">Tìm theo tên hoặc mô tả</label>
+          <input id="skill-filter-search" type="text" class="full-input" placeholder="Nhập từ khóa..." />
+        </div>
+      </div>
+      <div id="skill-catalog-count" class="helper-note"></div>
+      <div id="skill-catalog-list" class="stack-list skill-catalog-list"></div>
     </div>
   </div>
 
