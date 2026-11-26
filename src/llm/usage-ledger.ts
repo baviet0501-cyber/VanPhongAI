@@ -516,3 +516,45 @@ export async function summarizeUsageLast7Days(
     byModel
   };
 }
+
+export async function recordVpChayUsageRun(
+  rootDir: string,
+  params: {
+    rawStdout: string;
+    exitCode: number;
+    durationMs: number;
+    orchestratorModel?: string;
+    timestamp?: string;
+  }
+): Promise<string> {
+  const parsed = parseClaudeJsonUsage(params.rawStdout);
+  const outcome: "OK" | "ERROR" | "EARLY_STOP" =
+    params.exitCode !== 0 || parsed.isError
+      ? "ERROR"
+      : parsed.isEarlyStop
+        ? "EARLY_STOP"
+        : "OK";
+
+  const modelName =
+    params.orchestratorModel?.trim() ||
+    Object.keys(parsed.modelUsage)[0] ||
+    "default";
+
+  return appendUsageLedgerEntry(rootDir, {
+    timestamp: params.timestamp ?? new Date().toISOString(),
+    runType: "vp-chay",
+    role: "orchestrator",
+    provider: "CLAUDE_CODE",
+    model: modelName,
+    inputTokens: parsed.inputTokens,
+    outputTokens: parsed.outputTokens,
+    cacheReadTokens: parsed.cacheReadTokens,
+    cacheCreationTokens: parsed.cacheCreationTokens,
+    totalCostUsd: parsed.totalCostUsd,
+    modelUsage: parsed.modelUsage,
+    durationMs: parsed.durationMs ?? Math.max(0, Math.round(params.durationMs)),
+    numTurns: parsed.numTurns,
+    outcome,
+    errorCode: params.exitCode !== 0 ? `EXIT_${params.exitCode}` : null
+  });
+}
