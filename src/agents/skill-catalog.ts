@@ -130,8 +130,13 @@ export function parseSkillFrontmatter(markdown: string): ParsedSkillFrontmatter 
   };
 }
 
+/**
+ * Hashes skill text with line endings normalized to LF, so the same commit yields the same
+ * sha256 whether git checked SKILL.md out with CRLF (Windows autocrlf) or LF (Linux, CI).
+ */
 function sha256Utf8(content: string): string {
-  return crypto.createHash("sha256").update(content, "utf8").digest("hex");
+  const normalized = content.replace(/\r\n/g, "\n");
+  return crypto.createHash("sha256").update(normalized, "utf8").digest("hex");
 }
 
 async function readInstalledSubagentLoadedSkills(

@@ -95,6 +95,31 @@ describe("A1 — Agent Roster, Read-Only Skill Catalog, XSS Safety & Office API 
     }
   });
 
+  it("hashes SKILL.md identically whether git checked it out with CRLF or LF line endings", async () => {
+    const skillId = "cao/cao-24x7-autopilot";
+    const realMd = await fs.readFile(
+      path.join(process.cwd(), "skills", skillId, "SKILL.md"),
+      "utf8"
+    );
+    const lfText = realMd.replace(/\r\n/g, "\n");
+    const crlfText = lfText.replace(/\n/g, "\r\n");
+    const emptyClaudeDir = path.join(tmpRoot, "empty-claude");
+    await fs.mkdir(emptyClaudeDir, { recursive: true });
+
+    const shas: string[] = [];
+    for (const [label, text] of [["lf", lfText], ["crlf", crlfText]] as const) {
+      const repo = path.join(tmpRoot, `repo-${label}`);
+      await fs.mkdir(path.join(repo, "skills", skillId), { recursive: true });
+      await fs.writeFile(path.join(repo, "skills", skillId, "SKILL.md"), text, "utf8");
+      const catalog = await readSkillCatalog({ rootDir: repo, userClaudeDir: emptyClaudeDir });
+      const sk = catalog.skills.find((s) => s.id === skillId);
+      expect(sk).toBeDefined();
+      expect(sk!.moTaCoTheDaCu).toBe(false);
+      shas.push(sk!.sha256);
+    }
+    expect(shas[0]).toBe(shas[1]);
+  });
+
   it("flags moTaCoTheDaCu when SKILL.md changes and loads external USER + PLUGIN skills safely", async () => {
     // Prepare isolated repo copy with 1 skill modified
     const miniRepo = path.join(tmpRoot, "mini-repo");
