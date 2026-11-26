@@ -531,9 +531,13 @@ export async function runCli(argv: string[], rootDir = process.cwd()): Promise<v
       }
       if (sub === "skills") {
         const targetRoot = getFlag(rest, "--root") ? path.resolve(getFlag(rest, "--root")!) : rootDir;
+        const userClaudeDirFlag = getFlag(rest, "--user-claude-dir");
+        const userClaudeDir = userClaudeDirFlag ? path.resolve(userClaudeDirFlag) : undefined;
         const skillSub = (rest[1] ?? "list").trim().toLowerCase();
         if (skillSub === "list") {
-          const inspection = await inspectAttachedRoleSkills(targetRoot);
+          const inspection = await inspectAttachedRoleSkills(targetRoot, {
+            ...(userClaudeDir ? { userClaudeDir } : {})
+          });
           console.log(
             JSON.stringify(
               {
@@ -557,7 +561,8 @@ export async function runCli(argv: string[], rootDir = process.cwd()): Promise<v
           const actionUpper = skillSub.toUpperCase() as "ADD" | "REMOVE" | "CONFIRM";
           const updated = await updateRoleSkills(targetRoot, roleId, [skillId], "OWNER_CLI", {
             action: actionUpper,
-            targetSkillId: skillId
+            targetSkillId: skillId,
+            ...(userClaudeDir ? { userClaudeDir } : {})
           });
           const isThirdParty = skillId.startsWith("user:") || skillId.startsWith("plugin:");
           console.log(

@@ -11,7 +11,9 @@ import { getActiveBrand, getBrandPaths } from "../brain/vault.js";
 import { resolveClaudeCliExecutable } from "../llm/claude-cli-provider.js";
 import { readGlobalConnections } from "../office-server/connections-manager.js";
 import {
+  EXTRA_SKILL_FILES_WARNING_VI,
   computeSkillSha256,
+  detectSkillDirHasExtraFiles,
   parseSkillFrontmatter,
   readSkillCatalog,
   resolveSkillAbsolutePath,
@@ -1083,6 +1085,8 @@ export interface AttachedRoleSkillStatusItem {
   state: AttachedSkillVerificationState;
   validForLoad: boolean;
   labelVi: string;
+  hasExtraFiles: boolean;
+  extraFilesWarning: string | null;
 }
 
 export interface InspectAttachedRoleSkillsResult {
@@ -1091,6 +1095,7 @@ export interface InspectAttachedRoleSkillsResult {
   subagentRoleIds: readonly SubagentRoleId[];
   roles: Record<SubagentRoleId, AttachedRoleSkillStatusItem[]>;
   skillHistory: SkillHistoryEntry[];
+  warnings: string[];
 }
 
 export async function inspectAttachedRoleSkills(
@@ -1116,6 +1121,8 @@ export async function inspectAttachedRoleSkills(
   );
 
   const roles = {} as Record<SubagentRoleId, AttachedRoleSkillStatusItem[]>;
+  const warnings: string[] = [];
+
   for (const roleId of SUBAGENT_ROLE_IDS) {
     const roleCfg = runtimeState.config.roles[roleId];
     const items: AttachedRoleSkillStatusItem[] = [];
@@ -1137,7 +1144,9 @@ export async function inspectAttachedRoleSkills(
           confirmedAt: pin?.confirmedAt ?? null,
           state: "MISSING_ON_DISK",
           validForLoad: false,
-          labelVi: "Skill đã thay đổi hoặc mất file — chờ Chủ xác nhận lại"
+          labelVi: "Skill đã thay đổi hoặc mất file — chờ Chủ xác nhận lại",
+          hasExtraFiles: false,
+          extraFilesWarning: null
         });
         continue;
       }
@@ -1151,6 +1160,13 @@ export async function inspectAttachedRoleSkills(
         disableInvocation = disableInvocation || parseSkillFrontmatter(rawMd).disableModelInvocation;
       } catch {
         currentSha256 = null;
+      }
+
+      const hasExtraFiles =
+        catEntry.coFilePhu || (await detectSkillDirHasExtraFiles(path.dirname(absPath)));
+      const extraFilesWarning = hasExtraFiles ? EXTRA_SKILL_FILES_WARNING_VI : null;
+      if (hasExtraFiles) {
+        warnings.push(`Vai '${roleId}' — skill '${skillId}': ${EXTRA_SKILL_FILES_WARNING_VI}`);
       }
 
       let state: AttachedSkillVerificationState;
@@ -1183,7 +1199,9 @@ export async function inspectAttachedRoleSkills(
         confirmedAt: pin?.confirmedAt ?? null,
         state,
         validForLoad: state === "MATCH",
-        labelVi
+        labelVi,
+        hasExtraFiles,
+        extraFilesWarning
       });
     }
 
@@ -1196,7 +1214,8 @@ export async function inspectAttachedRoleSkills(
     maxSkillsPerRole: MAX_SKILLS_PER_ROLE,
     subagentRoleIds: SUBAGENT_ROLE_IDS,
     roles,
-    skillHistory: historyDesc
+    skillHistory: historyDesc,
+    warnings
   };
 }
 

@@ -31,7 +31,10 @@ import {
   inspectAttachedRoleSkills,
   readAgentRuntime
 } from "../agents/agent-runtime-config.js";
-import { readSkillCatalog } from "../agents/skill-catalog.js";
+import {
+  EXTRA_SKILL_FILES_WARNING_VI,
+  readSkillCatalog
+} from "../agents/skill-catalog.js";
 import { checkCodexCliStatus } from "../llm/codex-cli-provider.js";
 
 export type DoctorCheckSeverity = "ĐẠT" | "LỖI" | "CẢNH BÁO" | "THÔNG TIN" | "BỎ QUA";
@@ -962,6 +965,7 @@ export async function checkAttachedSkillsForDoctor(params: {
     catalog.pluginDiscovery.installedPluginsFound.map((p) => p.name)
   );
   const issues: string[] = [];
+  const extraFileRefs: string[] = [];
   let rolesWithSkills = 0;
 
   for (const roleId of SUBAGENT_ROLE_IDS) {
@@ -986,6 +990,8 @@ export async function checkAttachedSkillsForDoctor(params: {
         issues.push(
           `Vai '${roleId}': skill '${item.skillId}' lệch sha256 so với bản đã gắn (cần Chủ xác nhận lại)`
         );
+      } else if (item.hasExtraFiles) {
+        extraFileRefs.push(`${roleId}:${item.skillId}`);
       }
     }
   }
@@ -997,6 +1003,16 @@ export async function checkAttachedSkillsForDoctor(params: {
       status: "LỖI",
       detail: issues.join(" | "),
       fix: "Chạy 'npm run vp -- agents skills confirm <vai> <id>' sau khi kiểm tra nội dung SKILL.md, hoặc gỡ bằng 'npm run vp -- agents skills remove <vai> <id>'."
+    };
+  }
+
+  if (extraFileRefs.length > 0) {
+    return {
+      id: "11_ATTACHED_SKILLS",
+      label: "11. Kỹ năng gắn cho Subagent (skills & sha256)",
+      status: "CẢNH BÁO",
+      detail: `${EXTRA_SKILL_FILES_WARNING_VI} (${extraFileRefs.join(", ")}).`,
+      fix: "Hệ thống cố ý không chép file phụ ngoài mã băm đã ghim; kiểm tra SKILL.md tự đủ nội dung hướng dẫn khi chạy."
     };
   }
 

@@ -15,6 +15,15 @@ import {
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 
+export const EXTRA_SKILL_FILES_WARNING_VI = "Skill có file phụ — chỉ nạp SKILL.md";
+
+export const STANDARD_SKILL_DIR_ENTRIES = new Set([
+  "SKILL.md",
+  "input.schema.json",
+  "output.schema.json",
+  "tools.json"
+]);
+
 export type SkillSourceKind = "REPO" | "USER" | `PLUGIN:${string}`;
 
 export interface SkillDisplayViEntry {
@@ -44,6 +53,8 @@ export interface SkillCatalogEntry {
   vaiDangNapHopLe: SubagentRoleId[];
   vaiCanXacNhanLai: SubagentRoleId[];
   disableModelInvocation: boolean;
+  coFilePhu: boolean;
+  canhBaoFilePhu: string | null;
   sourcePath: string;
 }
 
@@ -160,6 +171,15 @@ export function resolveSkillAbsolutePath(
     return path.resolve(repoRoot, entry.sourcePath);
   }
   return path.resolve(entry.sourcePath);
+}
+
+export async function detectSkillDirHasExtraFiles(skillDirPath: string): Promise<boolean> {
+  try {
+    const entries = await fs.readdir(skillDirPath, { withFileTypes: true });
+    return entries.some((entry) => !STANDARD_SKILL_DIR_ENTRIES.has(entry.name));
+  } catch {
+    return false;
+  }
 }
 
 function evaluateRuntimeSkillAttachment(
@@ -442,6 +462,7 @@ export async function readSkillCatalog(
       const shaExpected = displayEntry?.sha256CuaSkillLucViet ?? null;
       const stale = !displayEntry || shaExpected !== sha256;
       const ten = fm.name || skDir.name;
+      const coFilePhu = await detectSkillDirHasExtraFiles(absDir);
       const attachment = evaluateRuntimeSkillAttachment(
         runtimeCfg,
         id,
@@ -470,6 +491,8 @@ export async function readSkillCatalog(
         vaiDangNapHopLe: attachment.vaiDangNapHopLe,
         vaiCanXacNhanLai: attachment.vaiCanXacNhanLai,
         disableModelInvocation: fm.disableModelInvocation,
+        coFilePhu,
+        canhBaoFilePhu: coFilePhu ? EXTRA_SKILL_FILES_WARNING_VI : null,
         sourcePath: `skills/${id}/SKILL.md`
       });
     }
@@ -496,6 +519,7 @@ export async function readSkillCatalog(
       seenIds.add(id);
 
       const sha256 = computeSkillSha256(mdContent);
+      const coFilePhu = await detectSkillDirHasExtraFiles(skDir);
       const attachment = evaluateRuntimeSkillAttachment(
         runtimeCfg,
         id,
@@ -523,6 +547,8 @@ export async function readSkillCatalog(
         vaiDangNapHopLe: attachment.vaiDangNapHopLe,
         vaiCanXacNhanLai: attachment.vaiCanXacNhanLai,
         disableModelInvocation: fm.disableModelInvocation,
+        coFilePhu,
+        canhBaoFilePhu: coFilePhu ? EXTRA_SKILL_FILES_WARNING_VI : null,
         sourcePath: mdPath
       });
     }
@@ -552,6 +578,7 @@ export async function readSkillCatalog(
       seenIds.add(id);
 
       const sha256 = computeSkillSha256(mdContent);
+      const coFilePhu = await detectSkillDirHasExtraFiles(skDir);
       const attachment = evaluateRuntimeSkillAttachment(
         runtimeCfg,
         id,
@@ -579,6 +606,8 @@ export async function readSkillCatalog(
         vaiDangNapHopLe: attachment.vaiDangNapHopLe,
         vaiCanXacNhanLai: attachment.vaiCanXacNhanLai,
         disableModelInvocation: fm.disableModelInvocation,
+        coFilePhu,
+        canhBaoFilePhu: coFilePhu ? EXTRA_SKILL_FILES_WARNING_VI : null,
         sourcePath: mdPath
       });
     }

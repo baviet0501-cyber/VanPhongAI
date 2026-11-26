@@ -700,6 +700,13 @@ function createSkillCardElement(skill, cardOpts = {}) {
     badgeRow.appendChild(staleBadge);
   }
 
+  if (skill.coFilePhu || attachedItem?.hasExtraFiles) {
+    const extraBadge = document.createElement('span');
+    extraBadge.className = 'skill-badge-extra';
+    extraBadge.textContent = 'Skill có file phụ — chỉ nạp SKILL.md';
+    badgeRow.appendChild(extraBadge);
+  }
+
   const sourceBadge = document.createElement('span');
   sourceBadge.className = 'skill-badge-source';
   sourceBadge.textContent = formatSkillSourceLabel(skill.nguon);

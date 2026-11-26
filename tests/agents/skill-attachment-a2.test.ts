@@ -11,6 +11,7 @@ import {
   MAX_SKILLS_PER_ROLE,
   SUBAGENT_ROLE_IDS,
   applyAgentRuntimePreset,
+  inspectAttachedRoleSkills,
   parseClaudeAgentMarkdown,
   readAgentRuntime,
   renderClaudeLaunch,
@@ -20,6 +21,7 @@ import {
   writeAgentRuntime
 } from "../../src/agents/agent-runtime-config.js";
 import {
+  EXTRA_SKILL_FILES_WARNING_VI,
   computeSkillSha256,
   readSkillCatalog
 } from "../../src/agents/skill-catalog.js";
@@ -877,5 +879,124 @@ describe("A2 — Subagent Skill Attachment, sha256 Tamper Guard, --plugin-dir, C
     expect(byId.get("skill-thirdparty-desc")!.textContent).toContain(
       "<script>alert(1)</script>brainstorming"
     );
+  });
+
+  it("8. warns 'Skill có file phụ — chỉ nạp SKILL.md' across inspectAttachedRoleSkills, CLI list, UI textContent, and vp doctor (CẢNH BÁO) without copying auxiliary files", async () => {
+    const fakeClaudeDir = path.join(tmpRoot, "extra-files-claude");
+    const richSkillDir = path.join(fakeClaudeDir, "skills", "rich-skill");
+    await fs.mkdir(path.join(richSkillDir, "references"), { recursive: true });
+    await fs.mkdir(path.join(richSkillDir, "scripts"), { recursive: true });
+    await fs.writeFile(
+      path.join(richSkillDir, "SKILL.md"),
+      "---\nname: rich-skill\ndescription: Skill with references and scripts\n---\n\nSee references/guide.md\n",
+      "utf8"
+    );
+    await fs.writeFile(path.join(richSkillDir, "references", "guide.md"), "# Extra guide\n", "utf8");
+    await fs.writeFile(path.join(richSkillDir, "scripts", "run.sh"), "echo hi\n", "utf8");
+
+    await updateRoleSkills(tmpRoot, "tin-tuc", ["user:rich-skill"], "OWNER_CLI", {
+      action: "ADD",
+      targetSkillId: "user:rich-skill",
+      userClaudeDir: fakeClaudeDir
+    });
+
+    // Ensure renderClaudeLaunch NEVER copies auxiliary files into workspace/.runtime/vp-skills
+    const rendered = await renderClaudeLaunch(tmpRoot, {
+      claudeVersionOverride: "2.1.304",
+      userClaudeDir: fakeClaudeDir
+    });
+    expect(rendered.generatedAgents?.["tin-tuc"]?.skills).toEqual(["vp-pin-rich-skill"]);
+    const stagedDir = path.join(
+      tmpRoot,
+      "workspace",
+      ".runtime",
+      "vp-skills",
+      "skills",
+      "vp-pin-rich-skill"
+    );
+    const stagedEntries = await fs.readdir(stagedDir);
+    expect(stagedEntries).toEqual(["SKILL.md"]);
+
+    // (1) inspectAttachedRoleSkills surfaces warning
+    const inspection = await inspectAttachedRoleSkills(tmpRoot, { userClaudeDir: fakeClaudeDir });
+    const item = inspection.roles["tin-tuc"][0];
+    expect(item?.hasExtraFiles).toBe(true);
+    expect(item?.extraFilesWarning).toBe(EXTRA_SKILL_FILES_WARNING_VI);
+    expect(item?.extraFilesWarning).toBe("Skill có file phụ — chỉ nạp SKILL.md");
+    expect(inspection.warnings.some((w) => w.includes("Skill có file phụ — chỉ nạp SKILL.md"))).toBe(
+      true
+    );
+
+    // (2) CLI `agents skills list` surfaces warning
+    const logs: string[] = [];
+    const origLog = console.log;
+    console.log = (...args: unknown[]) => {
+      logs.push(args.map(String).join(" "));
+    };
+    try {
+      await runCli(
+        ["agents", "skills", "list", "--user-claude-dir", fakeClaudeDir],
+        tmpRoot
+      );
+    } finally {
+      console.log = origLog;
+    }
+    expect(logs.join("\n")).toContain("Skill có file phụ — chỉ nạp SKILL.md");
+
+    // (3) UI `createSkillCardElement` renders warning strictly via textContent
+    const appJsRaw = await fs.readFile(path.join(REPO_ROOT, "src", "office-ui", "app.js"), "utf8");
+    const snippet = appJsRaw.slice(
+      appJsRaw.indexOf("function formatSkillSourceLabel(nguon)"),
+      appJsRaw.indexOf("async function loadSelectedAgentWorkspace()")
+    );
+    class SimpleEl {
+      className = "";
+      children: SimpleEl[] = [];
+      private _t = "";
+      set textContent(v: string) {
+        this._t = String(v ?? "");
+      }
+      get textContent(): string {
+        return this._t + this.children.map((c) => c.textContent).join(" ");
+      }
+      set innerHTML(_v: string) {
+        throw new Error("innerHTML forbidden");
+      }
+      appendChild(c: SimpleEl) {
+        this.children.push(c);
+        return c;
+      }
+    }
+    const sb: Record<string, unknown> = {
+      document: { createElement: () => new SimpleEl() },
+      agentRosterData: { roster: AGENT_ROSTER },
+      skillCatalogData: null,
+      selectedRobotId: "agent_tin_tuc"
+    };
+    vm.createContext(sb);
+    vm.runInContext(snippet, sb);
+    const card = (sb.createSkillCardElement as (sk: unknown, opts?: unknown) => SimpleEl)(
+      {
+        id: "user:rich-skill",
+        nguon: "USER",
+        ten: "rich-skill",
+        lamDuocGi: "Desc",
+        khiNaoDung: "When needed",
+        toolDung: [],
+        khoaDo: [],
+        coFilePhu: true,
+        dangNapVaoAgentThat: true
+      },
+      { roleId: "tin-tuc", attachedItem: item }
+    );
+    expect(card.textContent).toContain("Skill có file phụ — chỉ nạp SKILL.md");
+
+    // (4) vp doctor reports status = "CẢNH BÁO" with exact message
+    const docRow = await checkAttachedSkillsForDoctor({
+      rootDir: tmpRoot,
+      userClaudeDir: fakeClaudeDir
+    });
+    expect(docRow.status).toBe("CẢNH BÁO");
+    expect(docRow.detail).toContain("Skill có file phụ — chỉ nạp SKILL.md");
   });
 });

@@ -821,6 +821,15 @@ input[type='number'],
   color: #b91c1c;
 }
 
+.skill-badge-extra {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 99px;
+  background: rgba(245, 158, 11, 0.18);
+  color: #92400e;
+}
+
 .skill-actions-row {
   display: flex;
   align-items: center;
