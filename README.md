@@ -63,7 +63,7 @@ npm run vp -- diagnose-ads --csv duong-dan-file-meta-ads.csv
 
 Hệ thống tự động chạy `Ads Doctor` + Cây quyết định `TCPL` 2 giai đoạn, xuất `campaigns/ad_diagnostics.json` và ghi nhớ các góc thắng/thua vào `memory/winning-priors.json` để đợt làm kịch bản kế tiếp tự động thông minh hơn!
 
-*(Để gắn trực tiếp làm MCP Server cho Claude Code / Cowork / Antigravity / Cursor và cấu hình tùy chọn nhận cảnh báo qua Telegram — mặc định không bắt buộc — chạy `npm run vp -- setup`).*
+*(Để gắn trực tiếp làm MCP Server cho Claude Code / Cowork / Antigravity / Cursor: copy file `.mcp.json.example` thành `.mcp.json` ở thư mục gốc repo bằng `copy .mcp.json.example .mcp.json`, hoặc chạy `npm run vp -- setup` để thiết lập kèm cấu hình tùy chọn Telegram. File `.mcp.json` đã được `.gitignore` giữ riêng trên từng máy).*
 
 ### Bước 5: Treo Chế Độ Tự Hành 24/24 Không Cần Người Quản Lý (`Autopilot 24/7`)
 Sau khi cấu hình xong, hệ thống tự vận hành 24/24 (chỉ đánh thức Owner ở đúng 3 ca nhạy cảm: *tiền Ads thật / lỗ > `1.5x TCPL`*, *đề xuất đổi giá SSOT*, hoặc *nick dính Checkpoint*):

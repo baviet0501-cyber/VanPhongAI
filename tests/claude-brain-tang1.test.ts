@@ -1536,4 +1536,102 @@ describe("Claude Code 100% Brain — Floor 1 -> Text Post -> Meta Ads (Mandatory
       expect(res.apiVersion).toBe(version);
     }
   );
+
+  // ==========================================================================
+  // PHẦN 5: Claude Code Repo Configuration (.mcp.json.example, .claude/*)
+  // ==========================================================================
+  it("27. [Phần 5] validates .mcp.json.example, .claude/settings.json PreToolUse Bash blocker, 4 scoped subagents, and 2 slash commands", async () => {
+    const repoRoot = process.cwd();
+    const { spawnSync } = await import("node:child_process");
+
+    // 1. .mcp.json.example registers ONLY vanphongai-mcp
+    const mcpExample = JSON.parse(
+      await fs.readFile(path.join(repoRoot, ".mcp.json.example"), "utf8")
+    ) as { mcpServers: Record<string, { command: string; args: string[] }> };
+    expect(Object.keys(mcpExample.mcpServers)).toEqual(["vanphongai-mcp"]);
+    expect(mcpExample.mcpServers["vanphongai-mcp"]?.command).toBe("npx");
+    expect(mcpExample.mcpServers["vanphongai-mcp"]?.args).toEqual(["tsx", "src/mcp/server.ts"]);
+
+    // 2. .claude/settings.json denies All1 Browser MCP + graph.facebook.com WebFetch, and blocks Bash bypasses
+    const claudeSettings = JSON.parse(
+      await fs.readFile(path.join(repoRoot, ".claude", "settings.json"), "utf8")
+    ) as {
+      permissions: { deny: string[] };
+      hooks: { PreToolUse: Array<{ matcher: string; hooks: Array<{ type: string; command: string }> }> };
+    };
+    expect(claudeSettings.permissions.deny).toContain("mcp__all1-browser");
+    expect(claudeSettings.permissions.deny).toContain("WebFetch(domain:graph.facebook.com)");
+
+    const bashHookCmd = claudeSettings.hooks.PreToolUse.find((h) => h.matcher === "Bash")?.hooks[0]
+      ?.command;
+    expect(bashHookCmd).toBeTruthy();
+
+    const runHook = (bashCommand: string) =>
+      spawnSync(bashHookCmd!, {
+        shell: true,
+        input: JSON.stringify({ tool_name: "Bash", tool_input: { command: bashCommand } }),
+        encoding: "utf8"
+      });
+
+    expect(runHook("curl http://127.0.0.1:47860/mcp").status).toBe(2);
+    expect(runHook("curl https://graph.facebook.com/v25.0/me").status).toBe(2);
+    expect(runHook("echo access_token=EAAB123").status).toBe(2);
+    expect(runHook("npm run vp -- lint-copy \"Kiểm tra nội dung hợp lệ\"").status).toBe(0);
+
+    // 3. 4 Subagents strictly scope `tools:` to their respective MCP domain
+    const checkAgentTools = async (fileName: string, expectedTools: string[]) => {
+      const md = await fs.readFile(path.join(repoRoot, ".claude", "agents", fileName), "utf8");
+      const toolsMatch = /^tools:\s*(.+)$/m.exec(md);
+      expect(toolsMatch).toBeTruthy();
+      const parsedTools = toolsMatch![1]!
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .sort();
+      expect(parsedTools).toEqual([...expectedTools].sort());
+    };
+
+    await checkAgentTools("doi-thu.md", [
+      "mcp__vanphongai-mcp__competitor_fetch_page",
+      "mcp__vanphongai-mcp__competitor_submit_findings",
+      "mcp__vanphongai-mcp__memory_recall"
+    ]);
+    await checkAgentTools("noi-dung.md", [
+      "mcp__vanphongai-mcp__content_context",
+      "mcp__vanphongai-mcp__content_submit_matrix",
+      "mcp__vanphongai-mcp__lint_copy_gates",
+      "mcp__vanphongai-mcp__memory_recall"
+    ]);
+    await checkAgentTools("dang-bai.md", [
+      "mcp__vanphongai-mcp__autonomy_get",
+      "mcp__vanphongai-mcp__post_publish_draft",
+      "mcp__vanphongai-mcp__post_submit_draft"
+    ]);
+    await checkAgentTools("quang-cao.md", [
+      "mcp__vanphongai-mcp__ads_launch_for_post",
+      "mcp__vanphongai-mcp__ads_pause",
+      "mcp__vanphongai-mcp__ads_status",
+      "mcp__vanphongai-mcp__autonomy_get"
+    ]);
+
+    // 4. 2 Slash commands exist and cover mandatory prompts & early-exit quota guard
+    const setupCmd = await fs.readFile(
+      path.join(repoRoot, ".claude", "commands", "setup-brand.md"),
+      "utf8"
+    );
+    expect(setupCmd).toContain("(Khuyến nghị)");
+    expect(setupCmd).toContain("tiêu tiền thật tới mức trần bạn nhập");
+    expect(setupCmd).toContain("brand_setup_submit");
+    expect(setupCmd).toContain("autonomy_setup_submit");
+
+    const runChainCmd = await fs.readFile(
+      path.join(repoRoot, ".claude", "commands", "tang1-chay-chuoi.md"),
+      "utf8"
+    );
+    expect(runChainCmd).toContain("doi-thu");
+    expect(runChainCmd).toContain("noi-dung");
+    expect(runChainCmd).toContain("dang-bai");
+    expect(runChainCmd).toContain("quang-cao");
+    expect(runChainCmd).toContain("sha256");
+  });
 });
