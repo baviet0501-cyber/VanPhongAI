@@ -161,11 +161,11 @@ export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
       },
       {
         name: "owner_inbox_manage",
-        description: "List pending Owner escalations, approve/reject an escalation, or queue a new Owner command.",
+        description: "List pending Owner escalations, reject an escalation, or log a status note/command (MCP cannot approve escalations or drafts).",
         inputSchema: {
           type: "object",
           properties: {
-            action: { type: "string", enum: ["list", "approve", "reject", "command"] },
+            action: { type: "string", enum: ["list", "reject", "command"] },
             escalationId: { type: "string" },
             text: { type: "string" }
           },
@@ -498,12 +498,17 @@ export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
     if (name === "owner_inbox_manage") {
       const active = await getActiveBrand(rootDir);
       const { brandRoot } = getBrandPaths(rootDir, active);
-      const action = String(args.action ?? "list");
-      if (action === "approve" || action === "reject") {
+      const action = String(args.action ?? "list").toLowerCase();
+      if (action === "approve") {
+        throw new Error(
+          "MCP_APPROVE_FORBIDDEN: Công cụ MCP owner_inbox_manage không được phép duyệt (approve). Chủ doanh nghiệp chỉ duyệt trực tiếp trên Giao diện Web Văn Phòng (session token) hoặc Telegram chính chủ."
+        );
+      }
+      if (action === "reject") {
         const res = await resolveOwnerEscalation(
           brandRoot,
           String(args.escalationId ?? ""),
-          action === "approve" ? "APPROVED" : "REJECTED",
+          "REJECTED",
           typeof args.text === "string" ? args.text : undefined
         );
         return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };

@@ -2713,4 +2713,91 @@ describe("Claude Code 100% Brain — Floor 1 -> Text Post -> Meta Ads (Mandatory
       await mcpServer.close();
     }
   });
+
+  // ==========================================================================
+  // BỘ LỆNH /vp-* (Mục 3 — Mandatory Test 6): Privilege Boundary Scan across .claude/commands/*.md & MCP Tools
+  // ==========================================================================
+  it("34. [/vp-* Mục 3] audits .claude/commands/*.md and all registered MCP tools to guarantee NO command or tool can approve drafts, enable autonomy after setup, or raise caps / maxClaudeCallsPerDay", async () => {
+    const repoRoot = process.cwd();
+    const cmdDir = path.join(repoRoot, ".claude", "commands");
+    const cmdFiles = (await fs.readdir(cmdDir)).filter((f) => f.endsWith(".md")).sort();
+
+    // 1. Scan `.claude/commands/*.md` — forbid `/vp-duyet`, `/vp-batdang`, `/vp-batads`, `/vp-tran`, etc.
+    const forbiddenCmdPattern =
+      /^(vp-(?:duyet|batdang|bat-dang|batads|bat-ads|tran|nang-?tran|approve|enable|quota|limit))/i;
+    for (const fileName of cmdFiles) {
+      const base = fileName.replace(/\.md$/i, "");
+      expect(forbiddenCmdPattern.test(base)).toBe(false);
+    }
+    expect(cmdFiles).toEqual([
+      "vp-baocao.md",
+      "vp-chay.md",
+      "vp-doithu.md",
+      "vp-dung.md",
+      "vp-setup.md"
+    ]);
+
+    // 2. Scan registered MCP tools list, schemas & runtime behavior
+    await setupCompiledTestBrand(tmpRoot, "derma-priv-audit");
+    const mcpServer = createVanPhongMcpServer(tmpRoot);
+    const client = new Client({ name: "mcp-priv-audit", version: "1.0.0" });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([mcpServer.connect(st), client.connect(ct)]);
+
+    try {
+      const { tools } = await client.listTools();
+      const toolNames = tools.map((t) => t.name);
+
+      // Forbidden tool names (approving drafts, enabling autonomy, raising budget/Claude caps)
+      const forbiddenToolNameRegex =
+        /(approve_draft|draft_approve|post_approve|autonomy_enable|autonomy_update|raise_cap|set_cap|update_cap|max_claude_calls|set_quota)/i;
+      for (const name of toolNames) {
+        expect(forbiddenToolNameRegex.test(name)).toBe(false);
+      }
+
+      // `post_publish_draft` MUST NOT expose `humanApproved` in inputSchema
+      const postPubTool = tools.find((t) => t.name === "post_publish_draft");
+      expect(postPubTool).toBeTruthy();
+      expect(
+        Object.keys((postPubTool!.inputSchema.properties ?? {}) as Record<string, unknown>)
+      ).not.toContain("humanApproved");
+
+      // Neither `owner_inbox_manage` nor `memory_resolve` may include `"approve"` in action enum
+      const inboxTool = tools.find((t) => t.name === "owner_inbox_manage");
+      const inboxActions = (
+        (inboxTool?.inputSchema.properties as Record<string, { enum?: string[] }>)?.action?.enum ??
+        []
+      );
+      expect(inboxActions).not.toContain("approve");
+
+      const memResolveTool = tools.find((t) => t.name === "memory_resolve");
+      const memResolveActions = (
+        (memResolveTool?.inputSchema.properties as Record<string, { enum?: string[] }>)?.action
+          ?.enum ?? []
+      );
+      expect(memResolveActions).not.toContain("approve");
+
+      // No MCP tool inputSchema may accept `maxClaudeCallsPerDay`
+      for (const t of tools) {
+        const propKeys = Object.keys((t.inputSchema.properties ?? {}) as Record<string, unknown>);
+        expect(propKeys).not.toContain("maxClaudeCallsPerDay");
+      }
+
+      // Runtime check: calling `owner_inbox_manage` with `action: "approve"` is hard-blocked
+      let inboxApproveErr = "";
+      try {
+        const res = await client.callTool({
+          name: "owner_inbox_manage",
+          arguments: { action: "approve", escalationId: "esc-1" }
+        });
+        if (res.isError) inboxApproveErr = (res.content as Array<{ text?: string }>)[0]?.text ?? "";
+      } catch (err) {
+        inboxApproveErr = err instanceof Error ? err.message : String(err);
+      }
+      expect(inboxApproveErr).toContain("MCP_APPROVE_FORBIDDEN");
+    } finally {
+      await client.close();
+      await mcpServer.close();
+    }
+  });
 });
