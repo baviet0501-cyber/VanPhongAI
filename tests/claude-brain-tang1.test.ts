@@ -3769,4 +3769,42 @@ describe("Claude Code 100% Brain — Floor 1 -> Text Post -> Meta Ads (Mandatory
     expect(reportEchoError.formattedTable).not.toContain(fakeTgSecret);
     expect(reportEchoError.formattedTable).not.toContain(fakeAll1Key);
   });
+
+  // ==========================================================================
+  // ĐẶT LỊCH VPS (Mục 6 — Mandatory Test 13): Static & Syntax Audit of `scripts/register-schedule.ps1`
+  // ==========================================================================
+  it("41. [VPS Mục 6] statically validates scripts/register-schedule.ps1 (LogonType Interactive, RunLevel Limited, StartWhenAvailable, IgnoreNew, no -Password, no RunLevel Highest) without registering real OS tasks", async () => {
+    const repoRoot = process.cwd();
+    const { spawnSync } = await import("node:child_process");
+
+    const scriptPath = path.join(repoRoot, "scripts", "register-schedule.ps1");
+    const rawPs1 = await fs.readFile(scriptPath, "utf8");
+
+    // Mandatory Test 13 static checks
+    expect(rawPs1).toContain("LogonType Interactive");
+    expect(rawPs1).toContain("RunLevel Limited");
+    expect(rawPs1).toContain("StartWhenAvailable");
+    expect(rawPs1).toContain("IgnoreNew");
+    expect(rawPs1).toContain("VanPhongAI-Office");
+    expect(rawPs1).toContain("VanPhongAI-VpChay");
+    expect(rawPs1).toContain("doctor --skip-claude");
+    expect(rawPs1).toContain("Khi rời VPS hãy Disconnect Remote Desktop, KHÔNG Sign out");
+
+    // Must NEVER store credentials or elevate to Highest
+    expect(rawPs1).not.toMatch(/-Password\b/i);
+    expect(rawPs1).not.toMatch(/RunLevel\s+Highest/i);
+    expect(rawPs1).not.toMatch(/LogonType\s+(?:Password|S4U)/i);
+
+    // Parse PowerShell AST cleanly without executing Task Scheduler cmdlets
+    const astCheck = spawnSync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-Command",
+        `$tokens = $null; $errors = $null; [void][System.Management.Automation.Language.Parser]::ParseFile('${scriptPath.replace(/'/g, "''")}', [ref]$tokens, [ref]$errors); if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_.ToString() }; exit 1 }`
+      ],
+      { encoding: "utf8" }
+    );
+    expect(astCheck.status).toBe(0);
+  });
 });
