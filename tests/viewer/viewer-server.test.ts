@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -6,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { updateAutonomyByOwner } from "../../src/autopilot/brand-autonomy.js";
 import {
   saveDraftToQueue,
@@ -960,5 +961,29 @@ describe("Remote Read-Only Viewer Server, Auth, Snapshot & Tunnel Guards", () =>
       expect(stderr).toContain("4196");
     }
     expect(mismatchFailed).toBe(true);
+  });
+
+  it("14. executes scrypt and timingSafeEqual on non-existent username login to prevent timing enumeration", async () => {
+    await addViewerUser(tmpRoot, "real-viewer", "RealPassword123!");
+    const srv = await startViewerServer({ rootDir: tmpRoot, host: "127.0.0.1", port: 4186 });
+    openServers.push(srv);
+
+    const scryptSpy = vi.spyOn(crypto, "scrypt");
+    const timingSpy = vi.spyOn(crypto, "timingSafeEqual");
+    try {
+      const unknownRes = await fetch(`${srv.baseUrl}/viewer/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: "nonexistent-account", password: "SomePassword123!" })
+      });
+      expect(unknownRes.status).toBe(401);
+      const unknownBody = (await unknownRes.json()) as { error?: string };
+      expect(unknownBody.error).toBe("INVALID_CREDENTIALS");
+      expect(scryptSpy).toHaveBeenCalledTimes(1);
+      expect(timingSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      scryptSpy.mockRestore();
+      timingSpy.mockRestore();
+    }
   });
 });

@@ -5,7 +5,6 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { Writable } from "node:stream";
-import { promisify } from "node:util";
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { redactVpChayLogSecrets } from "../autopilot/vp-chay-run-tracker.js";
 import {
@@ -18,7 +17,17 @@ import {
   type ViewerAuthFile
 } from "./viewer-config.js";
 
-const scryptAsync = promisify(crypto.scrypt);
+const DUMMY_SCRYPT_SALT = "76705f7669657765725f64756d6d795f73616c745f32303236";
+const DUMMY_SCRYPT_HASH_HEX = "5a".repeat(64);
+
+function runScrypt64(password: string, salt: string): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(password, salt, 64, (err, derivedKey) => {
+      if (err) reject(err);
+      else resolve(derivedKey);
+    });
+  });
+}
 
 export const VIEWER_COOKIE_NAME = "vp_viewer_session";
 export const VIEWER_SESSION_TTL_MS = 12 * 3600_000; // 12 hours
@@ -38,7 +47,7 @@ export async function hashViewerPassword(
     );
   }
   const usedSalt = salt ?? crypto.randomBytes(16).toString("hex");
-  const derived = (await scryptAsync(password, usedSalt, 64)) as Buffer;
+  const derived = await runScrypt64(password, usedSalt);
   return {
     salt: usedSalt,
     passwordHash: derived.toString("hex")
@@ -52,7 +61,7 @@ export async function verifyViewerPassword(
 ): Promise<boolean> {
   if (!password || !salt || !expectedHexHash) return false;
   try {
-    const derived = (await scryptAsync(password, salt, 64)) as Buffer;
+    const derived = await runScrypt64(password, salt);
     const expected = Buffer.from(expectedHexHash, "hex");
     if (derived.length !== expected.length) return false;
     return crypto.timingSafeEqual(derived, expected);
@@ -303,10 +312,13 @@ export class ViewerPasswordAuthManager {
       };
     }
 
-    // 3. Verify against scrypt hash in workspace/viewer-auth.json
+    // 3. Verify against scrypt hash in workspace/viewer-auth.json (run dummy scrypt + timingSafeEqual when user does not exist)
     const { data } = await readViewerAuthFile(rootDir);
     const user = data.users.find((u) => u.username === username);
-    const valid = user ? await verifyViewerPassword(password, user.salt, user.passwordHash) : false;
+    const passwordMatches = user
+      ? await verifyViewerPassword(password, user.salt, user.passwordHash)
+      : await verifyViewerPassword(password, DUMMY_SCRYPT_SALT, DUMMY_SCRYPT_HASH_HEX);
+    const valid = Boolean(user) && passwordMatches;
 
     if (!valid) {
       lockState.failedTimestamps = lockState.failedTimestamps.filter(
