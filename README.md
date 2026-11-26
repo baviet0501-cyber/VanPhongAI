@@ -89,6 +89,31 @@ npm run vp -- inbox command "Tập trung thêm 3 video Reels cho tệp dân văn
 - **Chạy custom slash command `/tang1-chay-chuoi` ở chế độ `-p` khi khóa `--tools`:** Hoạt động trực tiếp khi truyền `-p "/tang1-chay-chuoi"` kết hợp `--tools "Agent,Skill"` (trong đó `Skill` phục vụ nạp custom command/skill, đồng thời **loại bỏ hoàn toàn** `Read`, `Edit`, `Write`, `Bash`, `PowerShell`, `Glob`, `Grep`, `WebFetch`).
 - **Cờ cấp quyền trước cho MCP không cần hỏi tay:** `--allowedTools "mcp__vanphongai-mcp__*" "Agent" "Skill"` đi kèm `--strict-mcp-config --mcp-config .mcp.json --permission-prompts none --no-session-persistence`.
 
+### Chạy thử lần đầu (Quy trình an toàn trước khi vận hành thật trên VPS)
+
+Trước khi bật tự hành trên thương hiệu thật, chạy lần lượt các bước kiểm tra an toàn sau:
+
+0. **Kiểm tra đường dẫn `claude.exe` và trạng thái đăng nhập gói Max:**
+   ```powershell
+   npm run vp -- claude-selftest
+   ```
+   *(Nếu máy chưa đăng nhập và trả `CLAUDE_CLI_NOT_LOGGED_IN`, mở terminal chạy `claude` rồi gõ `/login`).*
+1. **Chạy thử khô toàn chuỗi với `VP_DRY_RUN=1` (0 bài đăng thật, 0 gọi All1 / Meta):**
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\scripts\run-tang1.ps1 -DryRun
+   ```
+   Đọc kỹ payload `"DRY_RUN"` trả về của `post_publish_draft` và `ads_launch_for_post` để đối chiếu nội dung bài, `profileId` và thông số ngân sách.
+2. **Kiểm tra kết nối & phiên bản Marketing API thật với `META_LIVE_CHECK=1`:**
+   ```powershell
+   $env:META_LIVE_CHECK = "1"
+   $env:META_LIVE_TOKEN = "<meta_access_token_thật>"
+   npx vitest run tests/claude-brain-tang1.test.ts
+   Remove-Item Env:\META_LIVE_CHECK, Env:\META_LIVE_TOKEN -ErrorAction SilentlyContinue
+   ```
+3. **Launch thật 1 chiến dịch thử nghiệm với trần tổng nhỏ (ví dụ `100.000đ`):**
+   - Đặt `totalCapVnd = 100000` (ví dụ `100.000đ`) trong `autonomy.json` (qua `/setup-brand`, Web UI hoặc Telegram `/batads`), bật bộ trực gác `npm run vp -- guard` (hoặc mở sẵn Web Office `npm start`), rồi chạy thật 1 lượt `.\scripts\run-tang1.ps1`.
+   - Nếu Meta trả lỗi thiếu trường theo cấu hình tài khoản quảng cáo cụ thể (ví dụ `bid_strategy` / chiến lược giá thầu, hoặc cờ chia sẻ ngân sách adset `is_adset_budget_sharing_enabled`), sửa đúng theo thông báo lỗi trả về của Meta và **tài liệu chính thức Marketing API `v25.0`** — tuyệt đối không đoán mò tham số.
+
 ---
 
 ## Kiến Trúc Kho Mã Nguồn Đã Hoàn Thiện (Phase 1, Phase 2 & Phase 4)
