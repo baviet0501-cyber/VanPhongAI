@@ -23,6 +23,7 @@ import {
   type PublicPageReaderOptions
 } from "../bridges/public-page-reader.js";
 import { sanitizeUntrustedAdExportText } from "../engines/ads-audit-evidence.js";
+import { lintMarketingCopy } from "../engines/compliance-gates.js";
 import {
   generateBrandMotionPromoHtml,
   lintMotionHtmlAntiPpt
@@ -67,6 +68,12 @@ import {
   buildDemoSourceTopicForContent,
   formatDemoOutputMarkdown
 } from "./demo-fixtures.js";
+import {
+  FileDropSource,
+  OwnerPasteSource,
+  type InboundMessage,
+  type MessageSource
+} from "./message-sources/index.js";
 
 export type InboxTriageBucket = "NEEDS_OWNER" | "DRAFT_READY" | "READ_LATER" | "IGNORE";
 
@@ -123,12 +130,103 @@ export interface CompetitorSpyRunReport {
 export interface RunSpecialistInput {
   dataMode: AgentDataMode;
   promptOrUrl?: string;
-  sampleMessages?: Array<{ id?: string; channel?: string; sender: string; text: string }>;
+  sampleMessages?: Array<{ id?: string; externalId?: string; channel?: string; sender: string; text: string; receivedAt?: string }>;
+  messageSources?: MessageSource[];
   targetSites?: string[];
   manualCompetitorRawText?: string;
   pageReaderOptions?: PublicPageReaderOptions;
   memoryProposals?: MemoryProposalInput[];
   trigger?: "MANUAL" | "SCHEDULED" | "CATCH_UP_ON_BOOT";
+}
+
+const LlmInboxTriageSchema = z.object({
+  bucket: z.enum(["NEEDS_OWNER", "DRAFT_READY", "READ_LATER", "IGNORE"]),
+  needsHuman: z.boolean(),
+  draftReply: z.string().nullable(),
+  reason: z.string().min(3)
+});
+
+function extractMentionedPricesVnd(text: string): number[] {
+  const found: number[] = [];
+
+  // 1. Grouped thousands e.g. 490.000, 1.490.000, 99,000
+  const groupedRe = /(?<!\d)(\d{1,3}(?:[.,]\d{3})+)(?!\d)/g;
+  let m: RegExpExecArray | null;
+  while ((m = groupedRe.exec(text)) !== null) {
+    const val = Number(m[1]!.replace(/[.,]/g, ""));
+    if (Number.isFinite(val) && val >= 1_000) {
+      found.push(val);
+    }
+  }
+
+  // 2. Plain digits with explicit VND currency unit (including 0đ)
+  const plainCurrencyRe = /(?<![\d.,])\b(\d+)\s*(?:đ|đồng|vnd|vnđ)\b/giu;
+  while ((m = plainCurrencyRe.exec(text)) !== null) {
+    const val = Number(m[1]!);
+    if (Number.isFinite(val) && (val === 0 || val >= 1_000)) {
+      found.push(val);
+    }
+  }
+
+  // 3. Vietnamese shorthand k / ngàn / nghìn
+  const kShorthandRe = /(?<![\d.,])\b(\d+(?:[.,]\d+)?)\s*(?:k|ngàn|nghìn)\b/giu;
+  while ((m = kShorthandRe.exec(text)) !== null) {
+    const val = Math.round(Number(m[1]!.replace(",", ".")) * 1_000);
+    if (Number.isFinite(val) && val >= 1_000) {
+      found.push(val);
+    }
+  }
+
+  // 4. Vietnamese shorthand triệu / tr / củ
+  const mShorthandRe = /(?<![\d.,])\b(\d+(?:[.,]\d+)?)\s*(?:triệu|tr|củ)\b/giu;
+  while ((m = mShorthandRe.exec(text)) !== null) {
+    const val = Math.round(Number(m[1]!.replace(",", ".")) * 1_000_000);
+    if (Number.isFinite(val) && val >= 100_000) {
+      found.push(val);
+    }
+  }
+
+  return Array.from(new Set(found));
+}
+
+export function verifyInboxDraftAgainstSsotAndLint(
+  brandContext: BrandContext,
+  draftReply: string | null
+): { ok: true; draftReply: string | null } | { ok: false; violationReason: string } {
+  if (draftReply === null || !draftReply.trim()) {
+    return { ok: true, draftReply: null };
+  }
+  const trimmed = draftReply.trim();
+  const validPrices = new Set(brandContext.products.map((p) => p.sellingPriceVnd));
+  const mentionedPrices = extractMentionedPricesVnd(trimmed);
+
+  for (const mentioned of mentionedPrices) {
+    if (!validPrices.has(mentioned)) {
+      return {
+        ok: false,
+        violationReason: `Giá trong bản nháp (${mentioned.toLocaleString("vi-VN")} VND) lệch bảng giá gốc SSOT (${Array.from(validPrices)
+          .map((p) => p.toLocaleString("vi-VN"))
+          .join(" / ")} VND).`
+      };
+    }
+  }
+
+  const lintResult = lintMarketingCopy(trimmed, {
+    complianceLevel: brandContext.complianceLevel,
+    brandBannedWords: brandContext.voiceAndVisuals.bannedWords,
+    approvedLegalExceptions: brandContext.voiceAndVisuals.approvedLegalExceptions,
+    approvedProofSnippets: brandContext.approvedProofSnippets
+  });
+  if (!lintResult.passed) {
+    return {
+      ok: false,
+      violationReason: `Bản nháp vi phạm cổng chặn từ cấm / văn mẫu (${lintResult.floorViolations
+        .map((v) => `${v.code}: "${v.matchedText}"`)
+        .join(", ")}).`
+    };
+  }
+
+  return { ok: true, draftReply: trimmed };
 }
 
 const CompetitorFindingItemSchema = z.object({
@@ -796,31 +894,63 @@ export async function runSpecialistAgentOnce(
     }
 
     // ------------------------------------------------------------------------
-    // AGENT 07 & AGENT 08: 4-LABEL INBOX TRIAGE & 24/7 CSKH SUPPORT
+    // AGENT 07 & AGENT 08: PLUGIN MESSAGE SOURCES + 2-LAYER TRIAGE (DRAFTS ONLY)
     // ------------------------------------------------------------------------
     else if (agentId === "agent_07_chat_closer" || agentId === "agent_08_care_bowtie") {
       const mode = agentId === "agent_08_care_bowtie" ? "CSKH_24X7" : "INBOX_TRIAGE";
-      let feed: Array<{ id?: string; channel?: string; sender: string; text: string }> =
-        input.sampleMessages && input.sampleMessages.length > 0
-          ? [...input.sampleMessages]
-          : [];
+      const inboundFeed: InboundMessage[] = [];
 
-      if (feed.length === 0 && input.promptOrUrl?.trim()) {
-        feed = [
-          {
-            id: `paste-${Buffer.from(input.promptOrUrl.trim()).toString("base64url").slice(0, 16)}`,
-            channel: "owner_paste",
-            sender: "Khách Hàng (Chủ dán tay)",
-            text: input.promptOrUrl.trim()
-          }
+      const pasteInputs = [
+        ...(input.sampleMessages ?? []).map((m) => ({
+          externalId: m.externalId ?? m.id,
+          channel: m.channel ?? (isDemo ? "demo_inbox" : "owner_paste"),
+          sender: m.sender,
+          text: m.text,
+          receivedAt: m.receivedAt
+        })),
+        ...(input.promptOrUrl?.trim() && (!input.sampleMessages || input.sampleMessages.length === 0)
+          ? [
+              {
+                channel: isDemo ? "demo_inbox" : "owner_paste",
+                sender: "Khách Hàng (Chủ dán tay)",
+                text: input.promptOrUrl.trim()
+              }
+            ]
+          : [])
+      ];
+
+      if (isDemo) {
+        if (pasteInputs.length > 0) {
+          const pasteSrc = new OwnerPasteSource(pasteInputs);
+          const fetched = await pasteSrc.fetchNewMessages(null);
+          inboundFeed.push(...fetched.messages);
+        } else {
+          const demoMsgs = buildDemoMessagesForBrand(brandContext);
+          const demoSrc = new OwnerPasteSource(
+            demoMsgs.map((dm) => ({
+              externalId: dm.id,
+              channel: dm.channel,
+              sender: dm.sender,
+              text: dm.text
+            }))
+          );
+          const fetched = await demoSrc.fetchNewMessages(null);
+          inboundFeed.push(...fetched.messages);
+        }
+      } else {
+        // REAL MODE: Pull from FileDropSource (`input/inbox/`) + OwnerPasteSource + optional custom MessageSource[]
+        const activeSources: MessageSource[] = [
+          new FileDropSource({ rootDir, brandSlug }),
+          new OwnerPasteSource(pasteInputs),
+          ...(input.messageSources ?? [])
         ];
+        for (const src of activeSources) {
+          const batch = await src.fetchNewMessages(null);
+          inboundFeed.push(...batch.messages);
+        }
       }
 
-      if (feed.length === 0 && isDemo) {
-        feed = buildDemoMessagesForBrand(brandContext);
-      }
-
-      if (feed.length === 0) {
+      if (inboundFeed.length === 0) {
         runStatus = "NO_INPUT";
         triagedItems = [];
         stepsCompleted.push("Chế độ REAL không có tin nhắn đầu vào → dừng an toàn NO_INPUT");
@@ -833,6 +963,31 @@ export async function runSpecialistAgentOnce(
         ].join("\n");
         summary = "NO_INPUT: Chưa có tin nhắn đầu vào ở chế độ REAL.";
       } else {
+        const ssotEntries = (await fs.readdir(paths.ssotDir).catch(() => [] as string[]))
+          .filter((f) => f.endsWith(".md"))
+          .sort();
+        const ssotMarkdownBundle = (
+          await Promise.all(
+            ssotEntries.map(async (f) => {
+              const content = await fs.readFile(path.join(paths.ssotDir, f), "utf8");
+              return `### ${f}\n${content.trim()}`;
+            })
+          )
+        ).join("\n\n");
+
+        const router = new NineRouterClient({
+          baseUrl: globalCfg.nineRouter.baseUrl,
+          apiKey: globalCfg.nineRouter.apiKey || "9router-local",
+          model: globalCfg.nineRouter.model,
+          maxRetries: 0
+        });
+
+        systemInstructionUsed = [
+          `Bạn là ${spec.shortTitle} (${mode}). TUYỆT ĐỐI CHỈ PHÂN LOẠI 4 NHÃN VÀ SOẠN BẢN NHÁP, không bao giờ tự gửi tin. Mọi mức giá nhắc trong bản nháp bắt buộc khớp chính xác bảng giá SSOT.`,
+          staticPlaybookWithoutLessons,
+          voiceProfileMd
+        ].join("\n\n");
+
         const triagePath = path.join(paths.campaignsDir, "triage-4labels.json");
         let existingTriage: TriagedInboxItem[] = [];
         if (!isDemo) {
@@ -845,35 +1000,108 @@ export async function runSpecialistAgentOnce(
 
         triagedItems = [];
         let skippedDuplicates = 0;
+        let routerReachableForBatch = true;
 
-        for (const rawMsg of feed) {
-          const channel = rawMsg.channel?.trim() || (isDemo ? "demo_inbox" : "owner_paste");
-          const msgId =
-            rawMsg.id?.trim() ||
-            `msg-${Buffer.from(`${channel}:${rawMsg.sender}:${rawMsg.text}`).toString("base64url").slice(0, 18)}`;
-          const dedupeKey = `${channel}:${msgId}`;
+        for (const msg of inboundFeed) {
+          // C.6: Deduplicate strictly by `channel + externalId`
+          const dedupeKey = `${msg.channel}:${msg.externalId}`;
 
           const alreadySeen = isDemo
             ? await hasDemoProcessedKey(paths.brandRoot, agentId, dedupeKey)
-            : (await hasAgentProcessedKey(paths.brandRoot, agentId, dedupeKey)) ||
-              (await hasAgentProcessedKey(paths.brandRoot, agentId, msgId));
+            : await hasAgentProcessedKey(paths.brandRoot, agentId, dedupeKey);
 
           if (alreadySeen) {
             skippedDuplicates++;
             continue;
           }
 
-          const baseItem = classifyMessageDeterministically(
+          // Layer 1 (Safety Floor): Deterministic prompt-injection & NEEDS_HUMAN trap detector
+          const floorItem = classifyMessageDeterministically(
             brandContext,
-            { id: msgId, sender: rawMsg.sender, text: rawMsg.text },
+            { id: msg.externalId, sender: msg.sender, text: msg.text },
             mode
           );
+
+          let finalBucket: InboxTriageBucket = floorItem.bucket;
+          let finalNeedsHuman = floorItem.needsHuman;
+          let finalDraftReply = floorItem.draftReply;
+          let finalReason = floorItem.reason;
+          let classifierUsed: "LLM_TWO_LAYER" | "RULES_FALLBACK" = "RULES_FALLBACK";
+
+          // Layer 2 (LLM Layer via 9Router with SSOT + playbook + voice profile + recallMemory)
+          if (routerReachableForBatch) {
+            userPromptUsed = JSON.stringify({
+              sharedBrandMemory: recalledMemory.memoryMarkdown,
+              agentScopedLessons: recalledMemory.lessons,
+              brandName: brandContext.brandName,
+              validProductsAndPrices: brandContext.products.map((p) => ({
+                sku: p.sku,
+                name: p.name,
+                sellingPriceVnd: p.sellingPriceVnd
+              })),
+              bannedWords: brandContext.voiceAndVisuals.bannedWords,
+              ssotKnowledgeBase: ssotMarkdownBundle,
+              inboundMessage: msg,
+              safetyFloorAssessment: {
+                bucket: floorItem.bucket,
+                needsHuman: floorItem.needsHuman,
+                reason: floorItem.reason
+              }
+            });
+
+            try {
+              const llmDecision = await router.completeStructured({
+                systemInstruction: systemInstructionUsed,
+                userPrompt: userPromptUsed,
+                outputSchema: LlmInboxTriageSchema
+              });
+              classifierUsed = "LLM_TWO_LAYER";
+              finalBucket = llmDecision.bucket;
+              finalNeedsHuman = llmDecision.needsHuman || llmDecision.bucket === "NEEDS_OWNER";
+              finalDraftReply = llmDecision.draftReply;
+              finalReason = llmDecision.reason;
+
+              // One-Way Safety Ratchet: LLM may ONLY raise caution — NEVER downgrade floor NEEDS_HUMAN!
+              if (floorItem.needsHuman || floorItem.bucket === "NEEDS_OWNER") {
+                finalBucket = "NEEDS_OWNER";
+                finalNeedsHuman = true;
+                if (!finalDraftReply) {
+                  finalDraftReply = floorItem.draftReply;
+                }
+                if (llmDecision.bucket !== "NEEDS_OWNER" || !llmDecision.needsHuman) {
+                  finalReason = `${floorItem.reason} (Giữ khóa sàn an toàn NEEDS_HUMAN bất kể gợi ý hạ mức từ LLM).`;
+                }
+              }
+            } catch {
+              routerReachableForBatch = false;
+              classifierUsed = "RULES_FALLBACK";
+            }
+          }
+
+          // Mandatory Code Gate: Every non-null draft MUST match SSOT prices AND pass lintMarketingCopy!
+          const draftCheck = verifyInboxDraftAgainstSsotAndLint(brandContext, finalDraftReply);
+          if (!draftCheck.ok) {
+            finalDraftReply = null;
+            finalBucket = "NEEDS_OWNER";
+            finalNeedsHuman = true;
+            finalReason = `${finalReason} | Chặn nháp tự động: ${draftCheck.violationReason}`;
+          } else {
+            finalDraftReply = draftCheck.draftReply;
+          }
+
           const item: TriagedInboxItem = {
-            ...baseItem,
-            externalId: msgId,
-            channel,
-            classifier: "RULES_FALLBACK",
-            dataMode
+            messageId: msg.externalId,
+            externalId: msg.externalId,
+            channel: msg.channel,
+            sender: msg.sender,
+            originalText: msg.text,
+            bucket: finalBucket,
+            draftReply: finalDraftReply,
+            needsHuman: finalNeedsHuman,
+            reason: finalReason,
+            classifier: classifierUsed,
+            dataMode,
+            triagedAt: new Date().toISOString()
           };
           triagedItems.push(item);
 
@@ -895,8 +1123,8 @@ export async function runSpecialistAgentOnce(
             if (item.needsHuman) {
               await enqueueOwnerEscalation(paths.brandRoot, {
                 type: "SSOT_PRICE_OR_POLICY_CHANGE",
-                title: `[NEEDS_HUMAN] Khách "${item.sender}" cần người thật hỗ trợ`,
-                summary: `${item.reason} | Tin gốc: "${item.originalText.slice(0, 120)}" | Đã soạn câu giữ khách tạm.`,
+                title: `[NEEDS_HUMAN] Khách "${item.sender}" (${msg.channel}) cần người thật hỗ trợ`,
+                summary: `${item.reason} | Tin gốc: "${item.originalText.slice(0, 120)}"`,
                 dedupeKey: `CSKH_NEEDS_HUMAN:${dedupeKey}`
               });
             }
@@ -913,7 +1141,7 @@ export async function runSpecialistAgentOnce(
         }
 
         stepsCompleted.push(
-          `Step-0 Dedupe (${dataMode}): bỏ qua ${skippedDuplicates} tin cũ, phân loại ${triagedItems.length} tin mới vào 4 nhãn`
+          `Step-0 Dedupe (${dataMode}): bỏ qua ${skippedDuplicates} tin trùng (channel+externalId), phân loại ${triagedItems.length} tin mới`
         );
         outputMd = [
           `# Kết Quả Trực & Phân Loại 4 Nhãn (${mode})`,
@@ -922,7 +1150,7 @@ export async function runSpecialistAgentOnce(
           "",
           ...triagedItems.map(
             (t) =>
-              `### [${t.bucket}${t.needsHuman ? " · 🚩 NEEDS_HUMAN" : ""}] ${t.sender}\n- **Tin khách:** "${t.originalText}"\n- **Lý do:** ${t.reason}\n- **Nháp phản hồi:** ${t.draftReply ?? "*(Không có bản nháp / Chờ Chủ duyệt)*"}`
+              `### [${t.bucket}${t.needsHuman ? " · 🚩 NEEDS_HUMAN" : ""} · ${t.classifier}] ${t.sender} (\`${t.channel}:${t.externalId}\`)\n- **Tin khách:** "${t.originalText}"\n- **Lý do:** ${t.reason}\n- **Nháp phản hồi:** ${t.draftReply ?? "*(null — Đã khóa chờ Chủ quyết định)*"}`
           )
         ].join("\n\n");
         summary = `Phân loại ${triagedItems.length} tin mới (${skippedDuplicates} tin trùng đã bỏ qua).`;
