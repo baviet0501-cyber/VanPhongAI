@@ -46,8 +46,8 @@ export const ALLOWED_CLAUDE_PRIMARY_ALIASES = [
 export const CLAUDE_FULL_MODEL_REGEX = /^claude-[a-z0-9-]+$/;
 
 /**
- * Verified from OpenAI Codex CLI docs (https://developers.openai.com/codex/models,
- * https://developers.openai.com/docs/models): models accepted by `codex exec --model`.
+ * Models offered for `codex exec --model`. NOT verified against a real Codex CLI yet
+ * (chưa kiểm): confirm each name on a logged-in machine before relying on it.
  */
 export const ALLOWED_CODEX_MODELS = [
   "gpt-5.4",
@@ -378,6 +378,13 @@ async function withAgentRuntimeLock<T>(rootDir: string, fn: () => Promise<T>): P
     }
   }
 
+  if (!fileLockHeld) {
+    release();
+    throw new Error(
+      "AGENT_RUNTIME_LOCK_TIMEOUT: Một tiến trình khác đang ghi workspace/agent-runtime.json; thử lại sau vài giây."
+    );
+  }
+
   try {
     return await fn();
   } finally {
@@ -422,11 +429,41 @@ export async function writeAgentRuntime(
       rawConfig && typeof rawConfig === "object" && !Array.isArray(rawConfig)
         ? (rawConfig as Record<string, unknown>)
         : {};
+    // `skills` is owned by updateRoleSkills(): a full-config save (the model panel) must neither
+    // overwrite attached skills with a stale client copy nor attach skills that skip its checks.
+    // A corrupt file must stay repairable from the panel, so fall back to defaults here.
+    const current = await readAgentRuntime(rootDir).catch(() => ({
+      exists: false,
+      config: buildDefaultAgentRuntime()
+    }));
+    const candidateRoles =
+      candidateObj.roles && typeof candidateObj.roles === "object" && !Array.isArray(candidateObj.roles)
+        ? (candidateObj.roles as Record<string, unknown>)
+        : null;
+    let rolesForParse: unknown = candidateObj.roles;
+    if (candidateRoles) {
+      const merged: Record<string, unknown> = {};
+      for (const [roleId, rawEntry] of Object.entries(candidateRoles)) {
+        if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) {
+          merged[roleId] = rawEntry;
+          continue;
+        }
+        const { skills: _ignoredClientSkills, ...rest } = rawEntry as Record<string, unknown>;
+        const existingSkills = (AGENT_ROLE_IDS as readonly string[]).includes(roleId)
+          ? current.config.roles[roleId as AgentRoleId].skills
+          : undefined;
+        merged[roleId] =
+          existingSkills && existingSkills.length > 0 && rest.provider === "CLAUDE_CODE"
+            ? { ...rest, skills: [...existingSkills] }
+            : rest;
+      }
+      rolesForParse = merged;
+    }
     const normalized = AgentRuntimeConfigSchema.parse({
       version: 1,
       updatedAt: new Date().toISOString(),
       updatedBy,
-      roles: candidateObj.roles
+      roles: rolesForParse
     });
     await atomicWriteJsonFile(agentRuntimeFilePath(rootDir), normalized);
     return normalized;

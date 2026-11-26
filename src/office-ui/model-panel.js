@@ -164,7 +164,9 @@ function renderModelsPanelData(data) {
   if (badge) {
     badge.textContent = data.exists ? `ĐÃ LƯU (${data.config.updatedBy})` : 'MẶC ĐỊNH HỆ THỐNG';
   }
-  if (statusBanner) {
+  if (statusBanner && data.invalidConfigError) {
+    statusBanner.textContent = `File workspace/agent-runtime.json đang lỗi (${data.invalidConfigError}). Bảng đang hiện cấu hình mặc định; bấm Lưu để ghi đè file lỗi.`;
+  } else if (statusBanner) {
     statusBanner.textContent = data.exists
       ? `Cập nhật lúc ${new Date(data.config.updatedAt).toLocaleString('vi-VN')} bởi ${data.config.updatedBy}.`
       : 'Chưa có workspace/agent-runtime.json — hệ thống đang chạy theo tham số mặc định cũ cho tới khi bạn bấm Lưu.';

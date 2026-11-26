@@ -255,6 +255,24 @@ describe("Model Selection, Codex Reviewer & 7-Day Usage Accounting (Branch B)", 
     expect(genJson["quang-cao"]!.model).toBe("haiku");
   });
 
+  it("3c. a full-config save keeps attached skills and ignores skills sent by the client", async () => {
+    const { writeAgentRuntime } = await import("../src/agents/agent-runtime-config.js");
+    const root = await makeTempWorkspace("vp-b-t3c-");
+    await applyAgentRuntimePreset(root, "tiet-kiem", "OWNER_CLI");
+    await updateRoleSkills(root, "noi-dung", ["voc-70-30"]);
+
+    const stale = (await readAgentRuntime(root)).config;
+    const clientRoles = JSON.parse(JSON.stringify(stale.roles));
+    clientRoles["noi-dung"].skills = ["injected-a", "injected-b"];
+    clientRoles["doi-thu"].skills = ["injected-c"];
+    clientRoles["tin-tuc"].model = "sonnet";
+
+    const saved = await writeAgentRuntime(root, { roles: clientRoles }, "OWNER_UI");
+    expect(saved.roles["tin-tuc"].model).toBe("sonnet");
+    expect(saved.roles["noi-dung"].skills).toEqual(["voc-70-30"]);
+    expect(saved.roles["doi-thu"].skills).toBeUndefined();
+  });
+
   it("3b. refuses to render --agents when a subagent definition has no tools line or a mismatched name", async () => {
     const root = await makeTempWorkspace("vp-b-t3b-");
     await applyAgentRuntimePreset(root, "tiet-kiem", "OWNER_CLI");

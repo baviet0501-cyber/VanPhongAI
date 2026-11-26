@@ -10,6 +10,7 @@ import {
   ALLOWED_CODEX_MODELS,
   SUBAGENT_ROLE_IDS,
   applyAgentRuntimePreset,
+  buildDefaultAgentRuntime,
   readAgentRuntime,
   updateRoleModel,
   writeAgentRuntime
@@ -46,13 +47,19 @@ export async function handleModelsApiRoute(
           () => []
         )
       : [];
+    let invalidConfigError: string | null = null;
     const [runtimeState, usageLast7Days] = await Promise.all([
-      readAgentRuntime(rootDir),
+      readAgentRuntime(rootDir).catch((err: unknown) => {
+        // Keep the panel usable so the owner can overwrite a corrupt file instead of seeing a 500.
+        invalidConfigError = formatValidationError(err);
+        return { exists: true, config: buildDefaultAgentRuntime() };
+      }),
       summarizeUsageLast7Days(rootDir, { drafts })
     ]);
 
     sendJson(res, 200, {
       exists: runtimeState.exists,
+      invalidConfigError,
       config: runtimeState.config,
       presets: AGENT_RUNTIME_PRESETS,
       roleIds: AGENT_ROLE_IDS,
