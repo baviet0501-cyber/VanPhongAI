@@ -21,6 +21,7 @@ export interface DraftQueueItem {
   draftId: string;
   brandSlug: string;
   agentId: string;
+  dataMode?: "REAL" | "DEMO";
   directive: string;
   createdAt: string;
   updatedAt: string;

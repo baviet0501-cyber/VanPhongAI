@@ -236,9 +236,18 @@
             rows="2"
             placeholder="VD: Dán link video/livestream, danh sách website cần soi, hoặc câu hỏi khách hàng..."
           ></textarea>
-          <button id="btn-run-specialist" type="button" class="btn btn-primary full-btn">
-            ▶ Chạy Ngay Việc Chuyên Trách Của Agent Này
-          </button>
+          <div style="margin-top: 6px">
+            <label class="field-label" for="agent-data-mode">Chế độ dữ liệu thực thi <span class="req-badge">Bắt buộc</span></label>
+            <div class="inline-row">
+              <select id="agent-data-mode" class="full-input" style="flex: 1">
+                <option value="REAL">🟢 REAL — Dữ liệu thật (Không tự bịa nếu trống)</option>
+                <option value="DEMO">🟡 DEMO — Chạy thử dữ liệu mẫu (Cô lập an toàn)</option>
+              </select>
+              <button id="btn-run-specialist" type="button" class="btn btn-primary">
+                ▶ Chạy Agent
+              </button>
+            </div>
+          </div>
 
           <div style="margin-top: 8px; border-top: 1px dashed #cbd5e1; padding-top: 7px">
             <label class="field-label">Góp ý để Agent cải tiến Playbook (Có bước Chủ duyệt trước khi lưu)</label>
@@ -264,7 +273,10 @@
 
         <!-- Sub-panel 3: Outputs & Step-0 Deduplication Tracker -->
         <div id="agent-sub-output" class="agent-sub-pane hidden">
-          <label class="field-label">Kết quả đầu ra gần nhất</label>
+          <div class="section-head" style="margin-bottom: 4px">
+            <label class="field-label" style="margin: 0">Kết quả đầu ra gần nhất</label>
+            <span id="agent-output-demo-badge" class="badge-demo-warning hidden">⚠️ DỮ LIỆU MẪU</span>
+          </div>
           <textarea id="agent-output-viewer" rows="8" readonly spellcheck="false"></textarea>
           <label class="field-label" style="margin-top: 6px">Bảng chống làm trùng `Step-0 Dedupe` (`tracker.csv`)</label>
           <div id="agent-tracker-list" class="stack-list"></div>

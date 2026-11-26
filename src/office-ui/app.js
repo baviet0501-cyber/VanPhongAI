@@ -488,18 +488,22 @@ function renderAgentWorkspacePanels() {
   } else {
     runsList.innerHTML = ws.recentRuns
       .slice(0, 5)
-      .map(
-        (r) => `
+      .map((r) => {
+        const modeBadge =
+          r.dataMode === 'DEMO'
+            ? `<span class="badge-demo-warning">DỮ LIỆU MẪU</span>`
+            : `<span class="badge-real-mode">REAL</span>`;
+        return `
         <div class="item-card ${r.status === 'SUCCESS' ? 'approved' : 'pending'}">
           <div class="section-head">
-            <strong>${escapeHtml(r.trigger)} · ${escapeHtml(r.status)}</strong>
+            <strong>${escapeHtml(r.trigger)} · ${escapeHtml(r.status)} ${modeBadge}</strong>
             <small>${new Date(r.finishedAt).toLocaleTimeString('vi-VN')}</small>
           </div>
           <div>${escapeHtml(r.summary)}</div>
           <small class="helper-note">${(r.stepsCompleted || []).map(escapeHtml).join(' → ')}</small>
         </div>
-      `
-      )
+      `;
+      })
       .join('');
   }
 
@@ -560,7 +564,14 @@ function renderAgentWorkspacePanels() {
   }
 
   // Sub-panel 3: Outputs & Step-0 Dedupe Tracker
-  document.getElementById('agent-output-viewer').value = ws.latestOutputMarkdown || '';
+  const outText = ws.latestOutputMarkdown || '';
+  document.getElementById('agent-output-viewer').value = outText;
+  const demoBadgeEl = document.getElementById('agent-output-demo-badge');
+  if (demoBadgeEl) {
+    const isDemoOut =
+      ws.latestOutputDataMode === 'DEMO' || outText.includes('DỮ LIỆU MẪU');
+    demoBadgeEl.classList.toggle('hidden', !isDemoOut);
+  }
   const trackerList = document.getElementById('agent-tracker-list');
   if (!ws.dedupeTrackerRows || ws.dedupeTrackerRows.length === 0) {
     trackerList.innerHTML = `<div class="helper-note">Bảng tracker.csv đang trống (0 mục đã xử lý).</div>`;
@@ -834,19 +845,25 @@ document.querySelectorAll('.agent-sub-btn').forEach((btn) => {
 
 document.getElementById('btn-run-specialist').addEventListener('click', async () => {
   const promptOrUrl = document.getElementById('agent-task-input').value.trim();
-  setBanner(`Đang chạy tác vụ chuyên trách của ${selectedRobotId}...`, 10000);
-  robotsCtrl.handoffDataBriefcase('cao', selectedRobotId, promptOrUrl || 'Thực thi nhiệm vụ chuyên trách');
+  const dataMode = document.getElementById('agent-data-mode')?.value === 'DEMO' ? 'DEMO' : 'REAL';
+  setBanner(`Đang chạy tác vụ chuyên trách của ${selectedRobotId} (chế độ ${dataMode})...`, 10000);
+  robotsCtrl.handoffDataBriefcase('cao', selectedRobotId, promptOrUrl || `Thực thi nhiệm vụ (${dataMode})`);
   try {
     const res = await apiFetch('/api/agents/run', {
       method: 'POST',
-      body: JSON.stringify({ agentId: selectedRobotId, promptOrUrl })
+      body: JSON.stringify({ agentId: selectedRobotId, dataMode, promptOrUrl })
     });
     document.getElementById('agent-task-input').value = '';
     appState.snapshot = res.snapshot;
     currentAgentWorkspace = res.workspace;
     renderAllFromState();
     renderAgentWorkspacePanels();
-    setBanner(`✅ ${res.runEntry.summary}`);
+    if (res.runEntry.status === 'NO_INPUT') {
+      document.querySelector('.agent-sub-btn[data-asub="output"]')?.click();
+      setBanner(`⚠ ${res.runEntry.summary} (Xem hướng dẫn ở ngăn 3. Đầu Ra)`, 7000);
+    } else {
+      setBanner(`${dataMode === 'DEMO' ? '🟡 [DỮ LIỆU MẪU]' : '✅'} ${res.runEntry.summary}`);
+    }
   } catch (err) {
     setBanner(`Lỗi chạy Agent: ${err.message}`, 7000);
   }

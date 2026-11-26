@@ -55,6 +55,10 @@ export interface PlaybookDiffProposal {
   resolvedAt: string | null;
 }
 
+export type AgentDataMode = "REAL" | "DEMO";
+
+export type AgentRunStatus = "SUCCESS" | "NO_INPUT" | "FETCHED_NOT_ANALYZED" | "ERROR";
+
 export interface AgentScheduleState {
   agentId: SpecialistAgentId;
   enabled: boolean;
@@ -63,7 +67,7 @@ export interface AgentScheduleState {
   intervalMinutes: number;
   catchUpOnBoot: boolean;
   lastRunAt: string | null;
-  lastRunStatus: "IDLE" | "RUNNING" | "SUCCESS" | "ERROR";
+  lastRunStatus: "IDLE" | "RUNNING" | AgentRunStatus;
   lastHeartbeatAt: string | null;
   nextRunAt: string | null;
 }
@@ -71,10 +75,11 @@ export interface AgentScheduleState {
 export interface AgentRunLogEntry {
   runId: string;
   agentId: SpecialistAgentId;
+  dataMode: AgentDataMode;
   trigger: "MANUAL" | "SCHEDULED" | "CATCH_UP_ON_BOOT";
   startedAt: string;
   finishedAt: string;
-  status: "SUCCESS" | "ERROR";
+  status: AgentRunStatus;
   stepsCompleted: string[];
   summary: string;
   outputFile?: string;
@@ -90,6 +95,7 @@ export interface AgentWorkspaceSnapshot {
   recentRuns: AgentRunLogEntry[];
   dedupeTrackerRows: Array<Record<string, string>>;
   latestOutputMarkdown: string;
+  latestOutputDataMode: AgentDataMode | null;
 }
 
 export const AGENT_REGISTRY_SPECS: Record<SpecialistAgentId, AgentDefinitionSpec> = {
@@ -422,6 +428,7 @@ export function releaseInProcessAgentLock(brandSlug: string, agentId: Specialist
 
 export function getAgentWorkspacePaths(brandRoot: string, agentId: SpecialistAgentId) {
   const agentDir = path.join(brandRoot, "agents", agentId);
+  const demoOutputsDir = path.join(agentDir, "outputs", "demo");
   return {
     agentDir,
     playbookPath: path.join(agentDir, "playbook.md"),
@@ -431,9 +438,104 @@ export function getAgentWorkspacePaths(brandRoot: string, agentId: SpecialistAge
     schedulePath: path.join(agentDir, "schedule.json"),
     runsLogPath: path.join(agentDir, "runs.jsonl"),
     trackerCsvPath: path.join(agentDir, "tracker.csv"),
+    legacyDemoTrackerCsvPath: path.join(agentDir, "tracker.legacy-demo.csv"),
     seenIdsPath: path.join(agentDir, "seen-ids.json"),
-    latestOutputPath: path.join(agentDir, "latest-output.md")
+    latestOutputPath: path.join(agentDir, "latest-output.md"),
+    demoOutputsDir,
+    demoLatestOutputPath: path.join(demoOutputsDir, "latest-demo.md"),
+    demoSeenIdsPath: path.join(demoOutputsDir, "demo-seen-ids.json")
   };
+}
+
+const TRACKER_CSV_HEADER =
+  "\uFEFFNgày ghi nhận,Mã định danh / URL,Phân loại,Tóm tắt phát hiện,Trạng thái nháp\n";
+
+export function isLegacyDemoTrackerKey(rawKey: string): boolean {
+  const k = rawKey.trim().toLowerCase();
+  if (!k) return false;
+  return (
+    k === "default-inquiry-price" ||
+    k === "default-refund-case" ||
+    k === "default-spam-pitch" ||
+    k.startsWith("doi-thu-cung-nganh-") ||
+    k.startsWith("nha-khoa-mau-")
+  );
+}
+
+function parseCsvColumns(line: string): string[] {
+  return line
+    .split(/,(?=(?:(?:[^"]*"){2})*[^"]*$)/)
+    .map((c) => c.replace(/^"|"$/g, "").replace(/""/g, '"'));
+}
+
+async function migrateLegacyDemoTrackerRows(
+  paths: ReturnType<typeof getAgentWorkspacePaths>
+): Promise<void> {
+  let rawCsv = "";
+  try {
+    rawCsv = await fs.readFile(paths.trackerCsvPath, "utf8");
+  } catch {
+    return;
+  }
+
+  const normalized = rawCsv.replace(/^\uFEFF/, "");
+  const lines = normalized.split(/\r?\n/).filter((ln) => ln.trim().length > 0);
+  if (lines.length <= 1) {
+    return;
+  }
+
+  const headerLine = lines[0]!;
+  const dataLines = lines.slice(1);
+  const cleanLines: string[] = [];
+  const legacyLines: string[] = [];
+  const migratedNormKeys = new Set<string>();
+
+  for (const ln of dataLines) {
+    const cols = parseCsvColumns(ln);
+    const rowKey = cols[1] ?? "";
+    if (isLegacyDemoTrackerKey(rowKey)) {
+      legacyLines.push(ln);
+      migratedNormKeys.add(rowKey.trim().toLowerCase());
+    } else {
+      cleanLines.push(ln);
+    }
+  }
+
+  // Only touch files on disk when legacy demo rows actually exist!
+  if (legacyLines.length === 0) {
+    return;
+  }
+
+  let existingLegacyContent = "";
+  try {
+    existingLegacyContent = await fs.readFile(paths.legacyDemoTrackerCsvPath, "utf8");
+  } catch {
+    existingLegacyContent = "";
+  }
+
+  const nextLegacyContent = existingLegacyContent.trim()
+    ? `${existingLegacyContent.trimEnd()}\n${legacyLines.join("\n")}\n`
+    : `\uFEFF${headerLine}\n${legacyLines.join("\n")}\n`;
+  await fs.writeFile(paths.legacyDemoTrackerCsvPath, nextLegacyContent, "utf8");
+
+  const nextCleanContent =
+    cleanLines.length > 0
+      ? `\uFEFF${headerLine}\n${cleanLines.join("\n")}\n`
+      : `\uFEFF${headerLine}\n`;
+  await fs.writeFile(paths.trackerCsvPath, nextCleanContent, "utf8");
+
+  // Also purge migrated legacy demo keys from seen-ids.json so real runs aren't poisoned
+  try {
+    const seen = JSON.parse(await fs.readFile(paths.seenIdsPath, "utf8")) as string[];
+    const filteredSeen = seen.filter(
+      (k) => !migratedNormKeys.has(k.trim().toLowerCase()) && !isLegacyDemoTrackerKey(k)
+    );
+    if (filteredSeen.length !== seen.length) {
+      await fs.writeFile(paths.seenIdsPath, JSON.stringify(filteredSeen, null, 2) + "\n", "utf8");
+    }
+  } catch {
+    // No seen-ids.json yet
+  }
 }
 
 function buildDefaultPlaybookMarkdown(
@@ -569,12 +671,9 @@ export async function ensureAgentWorkspaceInitialized(
 
   try {
     await fs.access(paths.trackerCsvPath);
+    await migrateLegacyDemoTrackerRows(paths);
   } catch {
-    await fs.writeFile(
-      paths.trackerCsvPath,
-      "\uFEFFNgày ghi nhận,Mã định danh / URL,Phân loại,Tóm tắt phát hiện,Trạng thái nháp\n",
-      "utf8"
-    );
+    await fs.writeFile(paths.trackerCsvPath, TRACKER_CSV_HEADER, "utf8");
   }
 
   return paths;
@@ -727,7 +826,8 @@ export async function updateAgentSchedule(
 
 /**
  * Step-0 Deduplication Helper (Modeled after Charlie's Video 13:37):
- * Checks if a target key (URL, business name, message ID) was already processed by this agent.
+ * Checks if a target key (URL+sha256, channel+externalId) was already processed by this agent in REAL mode.
+ * Strictly ignores `tracker.legacy-demo.csv` and `outputs/demo/`.
  */
 export async function hasAgentProcessedKey(
   brandRoot: string,
@@ -738,9 +838,59 @@ export async function hasAgentProcessedKey(
   const norm = itemKey.trim().toLowerCase();
   try {
     const seen = JSON.parse(await fs.readFile(paths.seenIdsPath, "utf8")) as string[];
+    if (seen.includes(norm)) return true;
+  } catch {
+    // Fall through to tracker.csv check
+  }
+
+  try {
+    const trackerRaw = await fs.readFile(paths.trackerCsvPath, "utf8");
+    const dataLines = trackerRaw.replace(/^\uFEFF/, "").trim().split(/\r?\n/).slice(1);
+    for (const ln of dataLines) {
+      if (!ln.trim()) continue;
+      const cols = parseCsvColumns(ln);
+      if ((cols[1] ?? "").trim().toLowerCase() === norm) {
+        return true;
+      }
+    }
+  } catch {
+    // Ignore
+  }
+  return false;
+}
+
+export async function hasDemoProcessedKey(
+  brandRoot: string,
+  agentId: SpecialistAgentId,
+  itemKey: string
+): Promise<boolean> {
+  const paths = await ensureAgentWorkspaceInitialized(brandRoot, agentId);
+  const norm = itemKey.trim().toLowerCase();
+  try {
+    const seen = JSON.parse(await fs.readFile(paths.demoSeenIdsPath, "utf8")) as string[];
     return seen.includes(norm);
   } catch {
     return false;
+  }
+}
+
+export async function recordDemoProcessedKey(
+  brandRoot: string,
+  agentId: SpecialistAgentId,
+  itemKey: string
+): Promise<void> {
+  const paths = await ensureAgentWorkspaceInitialized(brandRoot, agentId);
+  await fs.mkdir(paths.demoOutputsDir, { recursive: true });
+  const norm = itemKey.trim().toLowerCase();
+  let seen: string[] = [];
+  try {
+    seen = JSON.parse(await fs.readFile(paths.demoSeenIdsPath, "utf8")) as string[];
+  } catch {
+    seen = [];
+  }
+  if (!seen.includes(norm)) {
+    seen.push(norm);
+    await fs.writeFile(paths.demoSeenIdsPath, JSON.stringify(seen, null, 2) + "\n", "utf8");
   }
 }
 
@@ -785,10 +935,20 @@ export async function appendAgentRunLog(
   outputMarkdown?: string
 ): Promise<void> {
   const paths = await ensureAgentWorkspaceInitialized(brandRoot, entry.agentId);
-  await fs.appendFile(paths.runsLogPath, JSON.stringify(entry) + "\n", "utf8");
   if (outputMarkdown !== undefined) {
-    await fs.writeFile(paths.latestOutputPath, outputMarkdown.trim() + "\n", "utf8");
+    if (entry.dataMode === "DEMO") {
+      await fs.mkdir(paths.demoOutputsDir, { recursive: true });
+      const demoRunFile = path.join(paths.demoOutputsDir, `${entry.runId}.md`);
+      const formatted = outputMarkdown.trim() + "\n";
+      await fs.writeFile(demoRunFile, formatted, "utf8");
+      await fs.writeFile(paths.demoLatestOutputPath, formatted, "utf8");
+      entry.outputFile = `outputs/demo/${entry.runId}.md`;
+    } else {
+      await fs.writeFile(paths.latestOutputPath, outputMarkdown.trim() + "\n", "utf8");
+      entry.outputFile = "latest-output.md";
+    }
   }
+  await fs.appendFile(paths.runsLogPath, JSON.stringify(entry) + "\n", "utf8");
 
   const sched = JSON.parse(await fs.readFile(paths.schedulePath, "utf8")) as AgentScheduleState;
   sched.lastRunAt = entry.finishedAt;
@@ -805,16 +965,25 @@ export async function readAgentWorkspaceSnapshot(
   const spec = AGENT_REGISTRY_SPECS[agentId];
   const paths = await ensureAgentWorkspaceInitialized(brandRoot, agentId);
 
-  const [playbookMarkdown, historyFiles, intakeRaw, scheduleRaw, runsRaw, trackerRaw, latestOutputMarkdown] =
-    await Promise.all([
-      fs.readFile(paths.playbookPath, "utf8"),
-      fs.readdir(paths.playbookHistoryDir).catch(() => []),
-      fs.readFile(paths.intakePath, "utf8"),
-      fs.readFile(paths.schedulePath, "utf8"),
-      fs.readFile(paths.runsLogPath, "utf8").catch(() => ""),
-      fs.readFile(paths.trackerCsvPath, "utf8").catch(() => ""),
-      fs.readFile(paths.latestOutputPath, "utf8").catch(() => "Chưa có lượt chạy nào. Bấm '▶ Chạy Việc Của Agent Này' để bắt đầu.")
-    ]);
+  const [
+    playbookMarkdown,
+    historyFiles,
+    intakeRaw,
+    scheduleRaw,
+    runsRaw,
+    trackerRaw,
+    realOutputMarkdown,
+    demoOutputMarkdown
+  ] = await Promise.all([
+    fs.readFile(paths.playbookPath, "utf8"),
+    fs.readdir(paths.playbookHistoryDir).catch(() => []),
+    fs.readFile(paths.intakePath, "utf8"),
+    fs.readFile(paths.schedulePath, "utf8"),
+    fs.readFile(paths.runsLogPath, "utf8").catch(() => ""),
+    fs.readFile(paths.trackerCsvPath, "utf8").catch(() => ""),
+    fs.readFile(paths.latestOutputPath, "utf8").catch(() => ""),
+    fs.readFile(paths.demoLatestOutputPath, "utf8").catch(() => "")
+  ]);
 
   let proposals: PlaybookDiffProposal[] = [];
   try {
@@ -830,7 +999,11 @@ export async function readAgentWorkspaceSnapshot(
     .reverse()
     .map((line) => {
       try {
-        return JSON.parse(line) as AgentRunLogEntry;
+        const parsed = JSON.parse(line) as AgentRunLogEntry;
+        return {
+          ...parsed,
+          dataMode: parsed.dataMode === "DEMO" ? "DEMO" : "REAL"
+        } satisfies AgentRunLogEntry;
       } catch {
         return null;
       }
@@ -842,7 +1015,7 @@ export async function readAgentWorkspaceSnapshot(
     .slice(-20)
     .reverse()
     .map((ln) => {
-      const cols = ln.split(/,(?=(?:(?:[^"]*"){2})*[^"]*$)/).map((c) => c.replace(/^"|"$/g, "").replace(/""/g, '"'));
+      const cols = parseCsvColumns(ln);
       return {
         recordedAt: cols[0] ?? "",
         key: cols[1] ?? "",
@@ -853,6 +1026,22 @@ export async function readAgentWorkspaceSnapshot(
     })
     .filter((r) => r.key);
 
+  const latestRun = recentRuns[0] ?? null;
+  let latestOutputDataMode: AgentDataMode | null = latestRun ? latestRun.dataMode : null;
+  let latestOutputMarkdown =
+    "Chưa có lượt chạy nào. Chọn chế độ REAL/DEMO rồi bấm '▶ Chạy Ngay Việc Chuyên Trách Của Agent Này' để bắt đầu.";
+
+  if (latestRun?.dataMode === "DEMO" && demoOutputMarkdown) {
+    latestOutputMarkdown = demoOutputMarkdown;
+    latestOutputDataMode = "DEMO";
+  } else if (realOutputMarkdown) {
+    latestOutputMarkdown = realOutputMarkdown;
+    latestOutputDataMode = "REAL";
+  } else if (demoOutputMarkdown) {
+    latestOutputMarkdown = demoOutputMarkdown;
+    latestOutputDataMode = "DEMO";
+  }
+
   return {
     spec,
     playbookMarkdown,
@@ -862,6 +1051,7 @@ export async function readAgentWorkspaceSnapshot(
     schedule: JSON.parse(scheduleRaw) as AgentScheduleState,
     recentRuns,
     dedupeTrackerRows,
-    latestOutputMarkdown
+    latestOutputMarkdown,
+    latestOutputDataMode
   };
 }

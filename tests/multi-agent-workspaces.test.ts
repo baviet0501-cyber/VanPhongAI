@@ -101,6 +101,7 @@ describe("Phase 5 — Multi-Agent Isolated Workspaces, Playbook Diff Approval, 4
       },
       body: JSON.stringify({
         agentId: "agent_03_content_matrix",
+        dataMode: "DEMO",
         promptOrUrl: "Livestream hướng dẫn tối ưu quy trình phối hợp 3 phòng ban không sót tin khách"
       })
     });
@@ -131,6 +132,7 @@ describe("Phase 5 — Multi-Agent Isolated Workspaces, Playbook Diff Approval, 4
       },
       body: JSON.stringify({
         agentId: "agent_08_care_bowtie",
+        dataMode: "DEMO",
         sampleMessages
       })
     });
@@ -155,6 +157,7 @@ describe("Phase 5 — Multi-Agent Isolated Workspaces, Playbook Diff Approval, 4
       },
       body: JSON.stringify({
         agentId: "agent_08_care_bowtie",
+        dataMode: "DEMO",
         sampleMessages
       })
     });
@@ -168,7 +171,7 @@ describe("Phase 5 — Multi-Agent Isolated Workspaces, Playbook Diff Approval, 4
         "Content-Type": "application/json",
         "X-VP-Session-Token": server!.sessionToken
       },
-      body: JSON.stringify({ agentId: "agent_06_ads_performance" })
+      body: JSON.stringify({ agentId: "agent_06_ads_performance", dataMode: "DEMO" })
     });
     expect(roiRes.status).toBe(200);
     const roiJson = (await roiRes.json()) as {

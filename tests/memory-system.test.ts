@@ -644,7 +644,10 @@ describe("Shared Brand Memory System (Steps 2–5) — 12 Mandatory Security, Cu
         tmpRoot,
         "brand-agent-recall",
         "agent_03_content_matrix",
-        { promptOrUrl: "Video hướng dẫn kiểm tra tem niêm phong khi nhận hàng" }
+        {
+          dataMode: "REAL",
+          promptOrUrl: "Video hướng dẫn kiểm tra tem niêm phong khi nhận hàng"
+        }
       );
 
       expect(runRes.promptContext.recalledMemory.lessons.length).toBeLessThanOrEqual(12);

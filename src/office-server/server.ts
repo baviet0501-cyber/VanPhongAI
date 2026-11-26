@@ -1050,10 +1050,18 @@ export async function startOfficeServer(
           sendJson(res, 400, { error: `Unknown agentId: ${agentId}` });
           return;
         }
+        if (body.dataMode !== "REAL" && body.dataMode !== "DEMO") {
+          sendJson(res, 400, {
+            error:
+              'MISSING_DATA_MODE: Trường dataMode ("REAL" | "DEMO") là bắt buộc, không có giá trị mặc định ngầm.'
+          });
+          return;
+        }
         const result = await runSpecialistAgentOnce(rootDir, activeBrand, agentId, {
+          dataMode: body.dataMode,
           promptOrUrl: typeof body.promptOrUrl === "string" ? body.promptOrUrl : undefined,
           sampleMessages: Array.isArray(body.sampleMessages)
-            ? (body.sampleMessages as Array<{ id?: string; sender: string; text: string }>)
+            ? (body.sampleMessages as Array<{ id?: string; channel?: string; sender: string; text: string }>)
             : undefined,
           targetSites: Array.isArray(body.targetSites)
             ? body.targetSites.map((s) => String(s))

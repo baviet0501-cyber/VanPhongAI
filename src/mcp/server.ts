@@ -36,7 +36,11 @@ import {
   undoLastLearn,
   type MemoryProposalInput
 } from "../brain/memory/index.js";
-import type { SpecialistAgentId } from "../agents/agent-workspace.js";
+import {
+  AGENT_REGISTRY_SPECS,
+  type SpecialistAgentId
+} from "../agents/agent-workspace.js";
+import { runSpecialistAgentOnce } from "../agents/specialist-runners.js";
 
 export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
   const server = new Server(
@@ -199,6 +203,21 @@ export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
             humanApproved: { type: "boolean" }
           },
           required: ["humanApproved"]
+        }
+      },
+      {
+        name: "agent_run",
+        description: "Execute a specialist AI agent with mandatory explicit dataMode ('REAL' | 'DEMO'). Missing dataMode returns 400.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            agentId: { type: "string" },
+            dataMode: { type: "string", enum: ["REAL", "DEMO"] },
+            promptOrUrl: { type: "string" },
+            targetSites: { type: "array", items: { type: "string" } },
+            sampleMessages: { type: "array", items: { type: "object" } }
+          },
+          required: ["agentId", "dataMode"]
         }
       }
     ]
@@ -382,6 +401,48 @@ export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
       const active = await getActiveBrand(rootDir);
       const undone = await undoLastLearn({ rootDir, brandSlug: active });
       return { content: [{ type: "text", text: JSON.stringify(undone, null, 2) }] };
+    }
+
+    if (name === "agent_run") {
+      const agentId = String(args.agentId ?? "").trim() as SpecialistAgentId;
+      if (!AGENT_REGISTRY_SPECS[agentId]) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({ status: 400, error: `Unknown agentId: ${agentId}` })
+            }
+          ]
+        };
+      }
+      if (args.dataMode !== "REAL" && args.dataMode !== "DEMO") {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                status: 400,
+                error: 'MISSING_DATA_MODE: dataMode ("REAL" | "DEMO") is mandatory.'
+              })
+            }
+          ]
+        };
+      }
+      const active = await getActiveBrand(rootDir);
+      const result = await runSpecialistAgentOnce(rootDir, active, agentId, {
+        dataMode: args.dataMode,
+        promptOrUrl: typeof args.promptOrUrl === "string" ? args.promptOrUrl : undefined,
+        targetSites: Array.isArray(args.targetSites)
+          ? args.targetSites.map((s) => String(s))
+          : undefined,
+        sampleMessages: Array.isArray(args.sampleMessages)
+          ? (args.sampleMessages as Array<{ id?: string; channel?: string; sender: string; text: string }>)
+          : undefined,
+        trigger: "MANUAL"
+      });
+      return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
     }
 
     throw new Error(`Unknown MCP tool: ${name}`);

@@ -43,24 +43,39 @@ import {
   appendAgentRunLog,
   ensureAgentWorkspaceInitialized,
   hasAgentProcessedKey,
+  hasDemoProcessedKey,
   readAgentWorkspaceSnapshot,
   recordAgentProcessedRow,
+  recordDemoProcessedKey,
   releaseInProcessAgentLock,
+  type AgentDataMode,
   type AgentRunLogEntry,
+  type AgentRunStatus,
   type AgentWorkspaceSnapshot,
   type SpecialistAgentId
 } from "./agent-workspace.js";
+import {
+  DEMO_DATA_WARNING_LINE,
+  buildDemoCompetitorFixtures,
+  buildDemoMessagesForBrand,
+  buildDemoSourceTopicForContent,
+  formatDemoOutputMarkdown
+} from "./demo-fixtures.js";
 
 export type InboxTriageBucket = "NEEDS_OWNER" | "DRAFT_READY" | "READ_LATER" | "IGNORE";
 
 export interface TriagedInboxItem {
   messageId: string;
+  externalId?: string;
+  channel?: string;
   sender: string;
   originalText: string;
   bucket: InboxTriageBucket;
   draftReply: string | null;
   needsHuman: boolean;
   reason: string;
+  classifier?: "LLM_TWO_LAYER" | "RULES_FALLBACK";
+  dataMode?: AgentDataMode;
   triagedAt: string;
 }
 
@@ -77,8 +92,9 @@ export interface WeeklyValueReport {
 }
 
 export interface RunSpecialistInput {
+  dataMode: AgentDataMode;
   promptOrUrl?: string;
-  sampleMessages?: Array<{ id?: string; sender: string; text: string }>;
+  sampleMessages?: Array<{ id?: string; channel?: string; sender: string; text: string }>;
   targetSites?: string[];
   memoryProposals?: MemoryProposalInput[];
   trigger?: "MANUAL" | "SCHEDULED" | "CATCH_UP_ON_BOOT";
@@ -280,17 +296,19 @@ export function classifyMessageDeterministically(
 
 export async function compileWeeklyValueReport(brandRoot: string): Promise<WeeklyValueReport> {
   const brandSlug = path.basename(brandRoot);
-  const [drafts, ladder] = await Promise.all([
+  const [allDrafts, ladder] = await Promise.all([
     listBrandDraftQueue(brandRoot, 100),
     readTrustLadder(brandRoot)
   ]);
+  // Part A.5: Weekly Value Report counts ONLY REAL runs/items — NEVER DEMO runs!
+  const drafts = allDrafts.filter((d) => d.dataMode !== "DEMO");
 
   let triagedMessagesCount = 0;
   try {
     const triaged = JSON.parse(
       await fs.readFile(path.join(brandRoot, "campaigns", "triage-4labels.json"), "utf8")
     ) as TriagedInboxItem[];
-    triagedMessagesCount = triaged.length;
+    triagedMessagesCount = triaged.filter((t) => t.dataMode !== "DEMO").length;
   } catch {
     triagedMessagesCount = 0;
   }
@@ -307,10 +325,12 @@ export async function compileWeeklyValueReport(brandRoot: string): Promise<Weekl
   try {
     const diag = JSON.parse(
       await fs.readFile(path.join(brandRoot, "campaigns", "ad_diagnostics.json"), "utf8")
-    ) as { decisions?: Array<{ action: string }> };
-    losingAdsStoppedCount = (diag.decisions ?? []).filter(
-      (d) => d.action.includes("KILL") || d.action.includes("ABANDON")
-    ).length;
+    ) as { dataOrigin?: string; decisions?: Array<{ action: string }> };
+    if (diag.dataOrigin !== "DEMO" && diag.dataOrigin !== "ESTIMATED") {
+      losingAdsStoppedCount = (diag.decisions ?? []).filter(
+        (d) => d.action.includes("KILL") || d.action.includes("ABANDON")
+      ).length;
+    }
   } catch {
     losingAdsStoppedCount = 0;
   }
@@ -370,7 +390,7 @@ export async function runSpecialistAgentOnce(
   rootDir: string,
   brandSlug: string,
   agentId: SpecialistAgentId,
-  input?: RunSpecialistInput
+  input: RunSpecialistInput
 ): Promise<{
   runEntry: AgentRunLogEntry;
   workspace: AgentWorkspaceSnapshot;
@@ -387,6 +407,14 @@ export async function runSpecialistAgentOnce(
   if (!AGENT_REGISTRY_SPECS[agentId]) {
     throw new Error(`Không tồn tại nhân sự AI mã "${agentId}".`);
   }
+  if (!input || (input.dataMode !== "REAL" && input.dataMode !== "DEMO")) {
+    throw new Error(
+      'MISSING_DATA_MODE: Trường dataMode ("REAL" | "DEMO") là bắt buộc, không có giá trị mặc định ngầm.'
+    );
+  }
+  const dataMode: AgentDataMode = input.dataMode;
+  const isDemo = dataMode === "DEMO";
+
   if (!acquireInProcessAgentLock(brandSlug, agentId)) {
     throw new Error(
       `AGENT_BUSY_LOCK: Nhân sự "${agentId}" đang trong một phiên chạy khác. Chặn chạy chồng để bảo toàn dữ liệu.`
@@ -394,10 +422,11 @@ export async function runSpecialistAgentOnce(
   }
 
   const startedAt = new Date().toISOString();
-  const trigger = input?.trigger ?? "MANUAL";
+  const trigger = input.trigger ?? "MANUAL";
   const paths = getBrandPaths(rootDir, brandSlug);
   const wsPaths = await ensureAgentWorkspaceInitialized(paths.brandRoot, agentId);
   const stepsCompleted: string[] = [];
+  let runStatus: AgentRunStatus = "SUCCESS";
 
   try {
     // Step 5.1 — Recall Shared Memory (MEMORY.md + <=12 scoped lessons) BEFORE running, verified against active.json!
@@ -437,7 +466,9 @@ export async function runSpecialistAgentOnce(
       taskInput: input?.promptOrUrl ?? ""
     });
 
-    const postRunProposals: MemoryProposalInput[] = [...(input?.memoryProposals ?? [])];
+    const postRunProposals: MemoryProposalInput[] = isDemo
+      ? []
+      : [...(input.memoryProposals ?? [])];
 
     let summary = "";
     let outputMd = "";
@@ -449,140 +480,153 @@ export async function runSpecialistAgentOnce(
     // AGENT 03: CONTENT STRATEGIST & VIDEO REPURPOSER (1 Video -> Weekly Pack)
     // ------------------------------------------------------------------------
     if (agentId === "agent_03_content_matrix") {
-      const sourceText =
-        input?.promptOrUrl?.trim() ||
-        `Chuyển hóa điểm mạnh "${brandContext.uspStatement}" của ${brandContext.brandName} thành gói nội dung tuần`;
-      stepsCompleted.push("Phân tích nguồn video/livestream/chủ đề đầu vào");
+      const rawSourceText = input.promptOrUrl?.trim() ?? "";
+      if (!isDemo && !rawSourceText) {
+        runStatus = "NO_INPUT";
+        stepsCompleted.push("Chế độ REAL không có nguồn video/lời thoại đầu vào → dừng an toàn NO_INPUT");
+        outputMd = [
+          "# Chưa Có Nguồn Đầu Vào Thật (`NO_INPUT`)",
+          "- **Trạng thái:** `NO_INPUT` (Chế độ `REAL` — tuyệt đối không tự bịa chủ đề).",
+          "- **Hướng dẫn cho Chủ doanh nghiệp:** Vui lòng dán link video/livestream, bản gỡ băng lời thoại hoặc chủ đề thực tế cần nhân bản vào ô giao việc của Agent 03."
+        ].join("\n");
+        summary = "NO_INPUT: Chưa có video/lời thoại/chủ đề đầu vào ở chế độ REAL.";
+      } else {
+        const sourceText = rawSourceText || buildDemoSourceTopicForContent(brandContext);
+        stepsCompleted.push("Phân tích nguồn video/livestream/chủ đề đầu vào");
 
-      let pack = buildDeterministicRepurposedFallback(brandContext, sourceText);
-      const router = new NineRouterClient({
-        baseUrl: globalCfg.nineRouter.baseUrl,
-        apiKey: globalCfg.nineRouter.apiKey || "9router-local",
-        model: globalCfg.nineRouter.model,
-        maxRetries: 1
-      });
-
-      systemInstructionUsed = [
-        "Bạn là Content Strategist chuyên trách (1 Agent = 1 Việc): biến 1 video/livestream/chủ đề thành gói nội dung cả tuần.",
-        staticPlaybookWithoutLessons,
-        voiceProfileMd
-      ].join("\n\n");
-
-      userPromptUsed = JSON.stringify({
-        sharedBrandMemory: recalledMemory.memoryMarkdown,
-        agentScopedLessons: recalledMemory.lessons,
-        sourceVideoOrTopic: sourceText,
-        brandName: brandContext.brandName,
-        usp: brandContext.uspStatement,
-        products: brandContext.products,
-        bannedWords: brandContext.voiceAndVisuals.bannedWords,
-        winningPriors: priorsText,
-        vocBankExcerpt: vocRaw.slice(0, 600),
-        lessonsAndChecksExcerpt: lessonsChecksMd.slice(0, 600)
-      });
-
-      try {
-        pack = await router.completeStructured({
-          systemInstruction: systemInstructionUsed,
-          userPrompt: userPromptUsed,
-          outputSchema: RepurposedPackSchema
+        let pack = buildDeterministicRepurposedFallback(brandContext, sourceText);
+        const router = new NineRouterClient({
+          baseUrl: globalCfg.nineRouter.baseUrl,
+          apiKey: globalCfg.nineRouter.apiKey || "9router-local",
+          model: globalCfg.nineRouter.model,
+          maxRetries: 1
         });
-        stepsCompleted.push("Gọi 9Router nhân bản gói đa kênh (Reels + Fanpage + Zalo OA)");
-      } catch {
-        stepsCompleted.push("Dùng bộ nhân bản chuẩn SSOT nội bộ (9Router đang tắt)");
-      }
 
-      const indRev = await evaluateIndependentReviewerScore(brandContext, {
-        postCaption: pack.postCaption,
-        firstCommentFaq: pack.firstCommentFaq,
-        hookVariants: pack.hookVariants
-      });
-      stepsCompleted.push(`Chấm chéo Reviewer độc lập (${indRev.independentScore}/10) & gắn cờ Fact-Check`);
+        systemInstructionUsed = [
+          "Bạn là Content Strategist chuyên trách (1 Agent = 1 Việc): biến 1 video/livestream/chủ đề thành gói nội dung cả tuần.",
+          staticPlaybookWithoutLessons,
+          voiceProfileMd
+        ].join("\n\n");
 
-      const wfId = `wf-repurpose-${Date.now()}`;
-      await exportWorkflowBatch(paths.brandRoot, {
-        batchId: wfId,
-        brandSlug,
-        createdAt: new Date().toISOString(),
-        items: [
-          {
-            scriptId: `sc-${Date.now()}`,
-            cellId: pack.cellId,
-            funnelStage: "SEE",
-            persuasionModel: "PAS",
-            totalDurationSec: 30,
-            hookVariants: pack.hookVariants,
-            bodyScenes: [
+        userPromptUsed = JSON.stringify({
+          sharedBrandMemory: recalledMemory.memoryMarkdown,
+          agentScopedLessons: recalledMemory.lessons,
+          sourceVideoOrTopic: sourceText,
+          brandName: brandContext.brandName,
+          usp: brandContext.uspStatement,
+          products: brandContext.products,
+          bannedWords: brandContext.voiceAndVisuals.bannedWords,
+          winningPriors: priorsText,
+          vocBankExcerpt: vocRaw.slice(0, 600),
+          lessonsAndChecksExcerpt: lessonsChecksMd.slice(0, 600)
+        });
+
+        try {
+          pack = await router.completeStructured({
+            systemInstruction: systemInstructionUsed,
+            userPrompt: userPromptUsed,
+            outputSchema: RepurposedPackSchema
+          });
+          stepsCompleted.push("Gọi 9Router nhân bản gói đa kênh (Reels + Fanpage + Zalo OA)");
+        } catch {
+          stepsCompleted.push("Dùng bộ nhân bản chuẩn SSOT nội bộ (9Router đang tắt)");
+        }
+
+        const indRev = await evaluateIndependentReviewerScore(brandContext, {
+          postCaption: pack.postCaption,
+          firstCommentFaq: pack.firstCommentFaq,
+          hookVariants: pack.hookVariants
+        });
+        stepsCompleted.push(`Chấm chéo Reviewer độc lập (${indRev.independentScore}/10) & gắn cờ Fact-Check`);
+
+        const wfId = `wf-repurpose-${Date.now()}`;
+        if (!isDemo) {
+          await exportWorkflowBatch(paths.brandRoot, {
+            batchId: wfId,
+            brandSlug,
+            createdAt: new Date().toISOString(),
+            items: [
               {
-                sceneIndex: 1,
-                durationSec: 18,
-                visualAction: pack.clipTimestamps.join(" | "),
-                ttsLine: pack.coreTakeaways.join(". "),
-                onscreenText: brandContext.products[0]!.name.slice(0, 24),
-                assetHint: "video-repurpose"
+                scriptId: `sc-${Date.now()}`,
+                cellId: pack.cellId,
+                funnelStage: "SEE",
+                persuasionModel: "PAS",
+                totalDurationSec: 30,
+                hookVariants: pack.hookVariants,
+                bodyScenes: [
+                  {
+                    sceneIndex: 1,
+                    durationSec: 18,
+                    visualAction: pack.clipTimestamps.join(" | "),
+                    ttsLine: pack.coreTakeaways.join(". "),
+                    onscreenText: brandContext.products[0]!.name.slice(0, 24),
+                    assetHint: "video-repurpose"
+                  }
+                ],
+                ctaText: pack.ctaText,
+                firstCommentFaq: pack.firstCommentFaq
               }
-            ],
-            ctaText: pack.ctaText,
-            firstCommentFaq: pack.firstCommentFaq
-          }
-        ]
-      });
+            ]
+          });
+        }
 
-      const nowIso = new Date().toISOString();
-      createdDraft = await saveDraftToQueue(paths.brandRoot, {
-        draftId: `draft-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        brandSlug,
-        agentId: "agent_03_content_matrix",
-        directive: sourceText,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-        publishMethod: "ALL1_BROWSER_NATIVE_UI_ONLY",
-        status: indRev.independentScore >= 8.0 ? "READY_FOR_BROWSER_PUBLISH" : "BLOCKED_BY_GATE",
-        cellId: pack.cellId,
-        originalCaption: pack.postCaption,
-        postCaption: pack.postCaption,
-        firstCommentFaq: pack.firstCommentFaq,
-        zaloOaBroadcast: pack.zaloOaBroadcast,
-        factCheckFlags: indRev.factCheckFlags,
-        contentHash: computeDraftContentHash(pack.postCaption, pack.firstCommentFaq),
-        approvedContentHash: null,
-        crossReviewScore: indRev.independentScore,
-        reviewerCritique: indRev.critique,
-        gatePassed: indRev.independentScore >= 8.0,
-        gateFailureReasons: indRev.independentScore < 8.0 ? [indRev.critique] : [],
-        workflowBatchId: wfId,
-        hookVariants: pack.hookVariants,
-        postUrl: null,
-        rejectionReason: null,
-        boundBrowserProfileName: "",
-        boundTargetPageUrl: ""
-      });
-      stepsCompleted.push(`Đẩy bản nháp [${createdDraft.draftId}] vào Hàng chờ duyệt (Draft-First)`);
+        const nowIso = new Date().toISOString();
+        createdDraft = await saveDraftToQueue(paths.brandRoot, {
+          draftId: `draft-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          brandSlug,
+          agentId: "agent_03_content_matrix",
+          dataMode,
+          directive: sourceText,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          publishMethod: "ALL1_BROWSER_NATIVE_UI_ONLY",
+          status: indRev.independentScore >= 8.0 ? "READY_FOR_BROWSER_PUBLISH" : "BLOCKED_BY_GATE",
+          cellId: pack.cellId,
+          originalCaption: pack.postCaption,
+          postCaption: pack.postCaption,
+          firstCommentFaq: pack.firstCommentFaq,
+          zaloOaBroadcast: pack.zaloOaBroadcast,
+          factCheckFlags: indRev.factCheckFlags,
+          contentHash: computeDraftContentHash(pack.postCaption, pack.firstCommentFaq),
+          approvedContentHash: null,
+          crossReviewScore: indRev.independentScore,
+          reviewerCritique: indRev.critique,
+          gatePassed: indRev.independentScore >= 8.0,
+          gateFailureReasons: indRev.independentScore < 8.0 ? [indRev.critique] : [],
+          workflowBatchId: isDemo ? null : wfId,
+          hookVariants: pack.hookVariants,
+          postUrl: null,
+          rejectionReason: null,
+          boundBrowserProfileName: "",
+          boundTargetPageUrl: ""
+        });
+        stepsCompleted.push(`Đẩy bản nháp [${createdDraft.draftId}] vào Hàng chờ duyệt (Draft-First)`);
 
-      outputMd = [
-        `# Gói Nhân Bản Đa Kênh Từ 1 Nguồn — \`${createdDraft.draftId}\``,
-        `- **Nguồn đầu vào:** ${sourceText}`,
-        `- **Điểm Reviewer độc lập:** **${indRev.independentScore}/10** (${indRev.critique})`,
-        "",
-        `## 1. Ý chính & Mốc thời gian cắt Clip Reels`,
-        ...pack.coreTakeaways.map((t) => `- ${t}`),
-        ...pack.clipTimestamps.map((c) => `- 🎬 ${c}`),
-        "",
-        `## 2. Bản nháp bài đăng Fanpage (Chờ duyệt)`,
-        pack.postCaption,
-        "",
-        `## 3. Bình luận đầu (First-Comment FAQ)`,
-        pack.firstCommentFaq,
-        "",
-        `## 4. Tin nhắn Zalo OA chăm sóc lại`,
-        pack.zaloOaBroadcast,
-        "",
-        `## 5. Cờ kiểm chứng sự thật (Fact-Check trước khi đăng)`,
-        ...(indRev.factCheckFlags.length > 0
-          ? indRev.factCheckFlags.map((f) => `- ⚠ ${f}`)
-          : ["- ✅ Mọi con số giá và cam kết đều khớp 100% hồ sơ SSOT."])
-      ].join("\n");
-      summary = `Đã bóc nguồn đầu vào thành gói tuần (Reels 5-Hook + Bài Page + Zalo OA) → Bản nháp ${createdDraft.draftId}.`;
+        outputMd = [
+          `# Gói Nhân Bản Đa Kênh Từ 1 Nguồn — \`${createdDraft.draftId}\``,
+          `- **Nguồn đầu vào:** ${sourceText}`,
+          `- **Điểm Reviewer độc lập:** **${indRev.independentScore}/10** (${indRev.critique})`,
+          "",
+          `## 1. Ý chính & Mốc thời gian cắt Clip Reels`,
+          ...pack.coreTakeaways.map((t) => `- ${t}`),
+          ...pack.clipTimestamps.map((c) => `- 🎬 ${c}`),
+          "",
+          `## 2. Bản nháp bài đăng Fanpage (Chờ duyệt)`,
+          pack.postCaption,
+          "",
+          `## 3. Bình luận đầu (First-Comment FAQ)`,
+          pack.firstCommentFaq,
+          "",
+          `## 4. Tin nhắn Zalo OA chăm sóc lại`,
+          pack.zaloOaBroadcast,
+          "",
+          `## 5. Cờ kiểm chứng sự thật (Fact-Check trước khi đăng)`,
+          ...(indRev.factCheckFlags.length > 0
+            ? indRev.factCheckFlags.map((f) => `- ⚠ ${f}`)
+            : ["- ✅ Mọi con số giá và cam kết đều khớp 100% hồ sơ SSOT."])
+        ].join("\n");
+        summary = `Đã bóc nguồn đầu vào thành gói tuần (Reels 5-Hook + Bài Page + Zalo OA) → Bản nháp ${createdDraft.draftId}.`;
+      }
     }
 
     // ------------------------------------------------------------------------
@@ -590,167 +634,192 @@ export async function runSpecialistAgentOnce(
     // ------------------------------------------------------------------------
     else if (agentId === "agent_07_chat_closer" || agentId === "agent_08_care_bowtie") {
       const mode = agentId === "agent_08_care_bowtie" ? "CSKH_24X7" : "INBOX_TRIAGE";
-      let feed = input?.sampleMessages ?? [];
-      if (feed.length === 0 && input?.promptOrUrl?.trim()) {
+      let feed: Array<{ id?: string; channel?: string; sender: string; text: string }> =
+        input.sampleMessages && input.sampleMessages.length > 0
+          ? [...input.sampleMessages]
+          : [];
+
+      if (feed.length === 0 && input.promptOrUrl?.trim()) {
         feed = [
           {
-            id: `msg-${Date.now()}`,
-            sender: "Khách Hàng Mới",
+            id: `paste-${Buffer.from(input.promptOrUrl.trim()).toString("base64url").slice(0, 16)}`,
+            channel: "owner_paste",
+            sender: "Khách Hàng (Chủ dán tay)",
             text: input.promptOrUrl.trim()
           }
         ];
       }
+
+      if (feed.length === 0 && isDemo) {
+        feed = buildDemoMessagesForBrand(brandContext);
+      }
+
       if (feed.length === 0) {
-        feed = [
-          {
-            id: "default-inquiry-price",
-            sender: "Minh Anh",
-            text: `Cho mình hỏi giá ${brandContext.products[0]!.name} và chính sách giao hàng với shop?`
-          },
-          {
-            id: "default-refund-case",
-            sender: "Hoàng Nam",
-            text: "Mình muốn hỏi thủ tục hoàn tiền đơn tuần trước và xin làm đại lý tỉnh."
-          },
-          {
-            id: "default-spam-pitch",
-            sender: "Dịch Vụ Ngoài",
-            text: "Nhận kéo mem tăng like giá rẻ cam kết lên ngay."
+        runStatus = "NO_INPUT";
+        triagedItems = [];
+        stepsCompleted.push("Chế độ REAL không có tin nhắn đầu vào → dừng an toàn NO_INPUT");
+        outputMd = [
+          `# Chưa Có Tin Nhắn Đầu Vào (\`NO_INPUT\` — ${mode})`,
+          "- **Trạng thái:** `NO_INPUT` (Chế độ `REAL` — tuyệt đối không tự sinh tin khách mẫu).",
+          "- **Hướng dẫn cho Chủ doanh nghiệp:**",
+          "  1. Thả file `.csv` hoặc `.json` tin nhắn xuất từ hệ thống vào thư mục `input/inbox/` của thương hiệu, **hoặc**",
+          "  2. Dán trực tiếp tin nhắn thật của khách vào ô đầu vào của Agent rồi bấm chạy lại."
+        ].join("\n");
+        summary = "NO_INPUT: Chưa có tin nhắn đầu vào ở chế độ REAL.";
+      } else {
+        const triagePath = path.join(paths.campaignsDir, "triage-4labels.json");
+        let existingTriage: TriagedInboxItem[] = [];
+        if (!isDemo) {
+          try {
+            existingTriage = JSON.parse(await fs.readFile(triagePath, "utf8")) as TriagedInboxItem[];
+          } catch {
+            existingTriage = [];
           }
-        ];
-      }
-
-      const triagePath = path.join(paths.campaignsDir, "triage-4labels.json");
-      let existingTriage: TriagedInboxItem[] = [];
-      try {
-        existingTriage = JSON.parse(await fs.readFile(triagePath, "utf8")) as TriagedInboxItem[];
-      } catch {
-        existingTriage = [];
-      }
-
-      triagedItems = [];
-      let skippedDuplicates = 0;
-
-      for (const rawMsg of feed) {
-        const msgId =
-          rawMsg.id?.trim() ||
-          `msg-${Buffer.from(`${rawMsg.sender}:${rawMsg.text}`).toString("base64url").slice(0, 18)}`;
-
-        // STEP 0 — DEDUPE: Skip already-labeled messages!
-        if (await hasAgentProcessedKey(paths.brandRoot, agentId, msgId)) {
-          skippedDuplicates++;
-          continue;
         }
 
-        const item = classifyMessageDeterministically(
-          brandContext,
-          { id: msgId, sender: rawMsg.sender, text: rawMsg.text },
-          mode
+        triagedItems = [];
+        let skippedDuplicates = 0;
+
+        for (const rawMsg of feed) {
+          const channel = rawMsg.channel?.trim() || (isDemo ? "demo_inbox" : "owner_paste");
+          const msgId =
+            rawMsg.id?.trim() ||
+            `msg-${Buffer.from(`${channel}:${rawMsg.sender}:${rawMsg.text}`).toString("base64url").slice(0, 18)}`;
+          const dedupeKey = `${channel}:${msgId}`;
+
+          const alreadySeen = isDemo
+            ? await hasDemoProcessedKey(paths.brandRoot, agentId, dedupeKey)
+            : (await hasAgentProcessedKey(paths.brandRoot, agentId, dedupeKey)) ||
+              (await hasAgentProcessedKey(paths.brandRoot, agentId, msgId));
+
+          if (alreadySeen) {
+            skippedDuplicates++;
+            continue;
+          }
+
+          const baseItem = classifyMessageDeterministically(
+            brandContext,
+            { id: msgId, sender: rawMsg.sender, text: rawMsg.text },
+            mode
+          );
+          const item: TriagedInboxItem = {
+            ...baseItem,
+            externalId: msgId,
+            channel,
+            classifier: "RULES_FALLBACK",
+            dataMode
+          };
+          triagedItems.push(item);
+
+          if (isDemo) {
+            await recordDemoProcessedKey(paths.brandRoot, agentId, dedupeKey);
+          } else {
+            existingTriage.unshift(item);
+            await recordAgentProcessedRow(paths.brandRoot, agentId, {
+              key: dedupeKey,
+              category: item.bucket,
+              findingSummary: `${item.sender}: ${item.reason}`,
+              draftStatus: item.needsHuman
+                ? "NEEDS_HUMAN_HOLDING_DRAFT"
+                : item.draftReply
+                  ? "DRAFT_ONLY"
+                  : "NO_REPLY"
+            });
+
+            if (item.needsHuman) {
+              await enqueueOwnerEscalation(paths.brandRoot, {
+                type: "SSOT_PRICE_OR_POLICY_CHANGE",
+                title: `[NEEDS_HUMAN] Khách "${item.sender}" cần người thật hỗ trợ`,
+                summary: `${item.reason} | Tin gốc: "${item.originalText.slice(0, 120)}" | Đã soạn câu giữ khách tạm.`,
+                dedupeKey: `CSKH_NEEDS_HUMAN:${dedupeKey}`
+              });
+            }
+          }
+        }
+
+        if (!isDemo) {
+          await fs.mkdir(paths.campaignsDir, { recursive: true });
+          await fs.writeFile(
+            triagePath,
+            JSON.stringify(existingTriage.slice(0, 100), null, 2) + "\n",
+            "utf8"
+          );
+        }
+
+        stepsCompleted.push(
+          `Step-0 Dedupe (${dataMode}): bỏ qua ${skippedDuplicates} tin cũ, phân loại ${triagedItems.length} tin mới vào 4 nhãn`
         );
-        triagedItems.push(item);
-        existingTriage.unshift(item);
-
-        await recordAgentProcessedRow(paths.brandRoot, agentId, {
-          key: msgId,
-          category: item.bucket,
-          findingSummary: `${item.sender}: ${item.reason}`,
-          draftStatus: item.needsHuman ? "NEEDS_HUMAN_HOLDING_DRAFT" : item.draftReply ? "DRAFT_ONLY" : "NO_REPLY"
-        });
-
-        if (item.needsHuman) {
-          await enqueueOwnerEscalation(paths.brandRoot, {
-            type: "SSOT_PRICE_OR_POLICY_CHANGE",
-            title: `[NEEDS_HUMAN] Khách "${item.sender}" cần người thật hỗ trợ`,
-            summary: `${item.reason} | Tin gốc: "${item.originalText.slice(0, 120)}" | Đã soạn câu giữ khách tạm.`,
-            dedupeKey: `CSKH_NEEDS_HUMAN:${msgId}`
-          });
-        }
+        outputMd = [
+          `# Kết Quả Trực & Phân Loại 4 Nhãn (${mode})`,
+          `- Đã phân loại mới: **${triagedItems.length}** tin · Bỏ qua trùng lặp: **${skippedDuplicates}** tin`,
+          "- **Luật cứng:** Tuyệt đối không tự gửi tin — toàn bộ phản hồi nằm ở chế độ Bản nháp (`Drafts Only`).",
+          "",
+          ...triagedItems.map(
+            (t) =>
+              `### [${t.bucket}${t.needsHuman ? " · 🚩 NEEDS_HUMAN" : ""}] ${t.sender}\n- **Tin khách:** "${t.originalText}"\n- **Lý do:** ${t.reason}\n- **Nháp phản hồi:** ${t.draftReply ?? "*(Không có bản nháp / Chờ Chủ duyệt)*"}`
+          )
+        ].join("\n\n");
+        summary = `Phân loại ${triagedItems.length} tin mới (${skippedDuplicates} tin trùng đã bỏ qua).`;
       }
-
-      await fs.mkdir(paths.campaignsDir, { recursive: true });
-      await fs.writeFile(
-        triagePath,
-        JSON.stringify(existingTriage.slice(0, 100), null, 2) + "\n",
-        "utf8"
-      );
-
-      stepsCompleted.push(
-        `Step-0 Dedupe: bỏ qua ${skippedDuplicates} tin cũ, phân loại ${triagedItems.length} tin mới vào 4 nhãn`
-      );
-      outputMd = [
-        `# Kết Quả Trực & Phân Loại 4 Nhãn (${mode})`,
-        `- Đã phân loại mới: **${triagedItems.length}** tin · Bỏ qua trùng lặp: **${skippedDuplicates}** tin`,
-        "- **Luật cứng:** Tuyệt đối không tự gửi tin — toàn bộ phản hồi nằm ở chế độ Bản nháp (`Drafts Only`).",
-        "",
-        ...triagedItems.map(
-          (t) =>
-            `### [${t.bucket}${t.needsHuman ? " · 🚩 NEEDS_HUMAN" : ""}] ${t.sender}\n- **Tin khách:** "${t.originalText}"\n- **Lý do:** ${t.reason}\n- **Nháp phản hồi:** ${t.draftReply ?? "*(Không cần phản hồi)*"}`
-        )
-      ].join("\n\n");
-      summary = `Phân loại ${triagedItems.length} tin mới (${skippedDuplicates} tin trùng đã bỏ qua).`;
     }
 
     // ------------------------------------------------------------------------
     // AGENT 02: COMPETITOR & LEAD WATCH (7:00 AM + STEP-0 DEDUPE TRACKER.CSV)
     // ------------------------------------------------------------------------
     else if (agentId === "agent_02_competitor_spy") {
-      const targets =
-        input?.targetSites && input.targetSites.length > 0
-          ? input.targetSites
-          : input?.promptOrUrl?.trim()
+      const explicitTargets =
+        input.targetSites && input.targetSites.length > 0
+          ? input.targetSites.map((s) => s.trim()).filter(Boolean)
+          : input.promptOrUrl?.trim()
             ? input.promptOrUrl
                 .split(/[\n,;]+/)
                 .map((s) => s.trim())
                 .filter(Boolean)
-            : [`doi-thu-cung-nganh-${brandSlug}.vn`];
+            : [];
 
-      const newFindings: string[] = [];
-      let skippedCount = 0;
+      if (!isDemo && explicitTargets.length === 0) {
+        runStatus = "NO_INPUT";
+        stepsCompleted.push("Chế độ REAL không có URL đối thủ / nội dung dán tay → dừng an toàn NO_INPUT");
+        outputMd = [
+          "# Chưa Có Mục Tiêu Đối Thủ Đầu Vào (`NO_INPUT`)",
+          "- **Trạng thái:** `NO_INPUT` (Chế độ `REAL` — tuyệt đối không tự chế tên miền `doi-thu-cung-nganh-*` hay nhận định mẫu).",
+          "- **Hướng dẫn cho Chủ doanh nghiệp:**",
+          "  1. Nhập danh sách URL trang công khai (`https://...`) cần soi vào ô đầu vào, **hoặc**",
+          "  2. Dán thủ công nội dung bài quảng cáo đối thủ để lưu vào `sources/competitors/manual/`."
+        ].join("\n");
+        summary = "NO_INPUT: Chưa cung cấp URL hoặc dữ liệu đối thủ thật ở chế độ REAL.";
+      } else if (isDemo) {
+        const fixtures = buildDemoCompetitorFixtures(brandContext, explicitTargets);
+        const newFindings: string[] = [];
+        let skippedCount = 0;
 
-      for (const site of targets.slice(0, 5)) {
-        // STEP 0 — MANDATORY DEDUPLICATION AGAINST TRACKER.CSV / SEEN-IDS
-        if (await hasAgentProcessedKey(paths.brandRoot, agentId, site)) {
-          skippedCount++;
-          continue;
+        for (const fx of fixtures) {
+          if (await hasDemoProcessedKey(paths.brandRoot, agentId, fx.site)) {
+            skippedCount++;
+            continue;
+          }
+          await recordDemoProcessedKey(paths.brandRoot, agentId, fx.site);
+          newFindings.push(`- **${fx.site}:** ${fx.simulatedFinding}`);
         }
 
-        const finding = `Trang "${site}" chưa niêm yết rõ chính sách bảo hành/đổi trả ngay đầu trang và thiếu bảng hỏi đáp phản biện phí ẩn — cơ hội để ${brandContext.brandName} đánh mạnh USP "${brandContext.uspStatement}".`;
-        await recordAgentProcessedRow(paths.brandRoot, agentId, {
-          key: site,
-          category: "COMPETITOR_OR_LEAD",
-          findingSummary: finding,
-          draftStatus: "DRAFT_SAVED"
-        });
-        const archivedSource = await saveRawSourceDocument(
-          { rootDir, brandSlug },
-          `competitor-${site}`,
-          finding
+        stepsCompleted.push(
+          `Mô phỏng DEMO: bỏ qua ${skippedCount} mục tiêu trùng, sinh ví dụ minh họa cho ${newFindings.length} mục (0 ghi tracker.csv)`
         );
-        postRunProposals.push({
-          kind: "fact",
-          type: "business",
-          title: `Ghi nhận đối thủ ${site}`.slice(0, 80),
-          description: `Phát hiện điểm yếu trang ${site}`.slice(0, 100),
-          body: finding,
-          source: archivedSource.relativePath,
-          evidence: "INFERRED",
-          agentId
-        });
-        newFindings.push(`- **${site}:** ${finding}`);
+        outputMd = [
+          `# Báo Cáo Mô Phỏng Soi Đối Thủ (Chế Độ DEMO — Không Ghi \`tracker.csv\`)`,
+          `- Mục tiêu minh họa mới: **${newFindings.length}** · Đã chặn trùng trong phiên DEMO: **${skippedCount}**`,
+          "",
+          ...(newFindings.length > 0
+            ? newFindings
+            : ["- Toàn bộ mục tiêu trong danh sách DEMO đã được chạy thử trước đó."])
+        ].join("\n");
+        summary = `Mô phỏng DEMO ${newFindings.length} mục tiêu, chặn trùng ${skippedCount} mục tiêu.`;
+      } else {
+        // Real mode placeholder until Part B wires readPublicPage + quote verification
+        runStatus = "NO_INPUT";
+        outputMd = "# Đang nâng cấp bộ đọc trang công khai (Phần B)";
+        summary = "NO_INPUT";
       }
-
-      stepsCompleted.push(
-        `Step-0 Dedupe: bỏ qua ${skippedCount} mục tiêu đã có trong tracker.csv, ghi mới ${newFindings.length} mục`
-      );
-      outputMd = [
-        `# Báo Cáo Soi Đối Thủ & Khách Tiềm Năng (Có Khóa Chống Trùng \`tracker.csv\`)`,
-        `- Mục tiêu mới phát hiện: **${newFindings.length}** · Đã bỏ qua chống trùng: **${skippedCount}**`,
-        "",
-        ...(newFindings.length > 0
-          ? newFindings
-          : ["- Toàn bộ mục tiêu trong danh sách hôm nay đã được quét trước đó (0 trùng lặp)."])
-      ].join("\n");
-      summary = `Quét mới ${newFindings.length} mục tiêu, chặn trùng ${skippedCount} mục tiêu trong tracker.csv.`;
     }
 
     // ------------------------------------------------------------------------
@@ -761,29 +830,31 @@ export async function runSpecialistAgentOnce(
       try {
         const csvRaw = await fs.readFile(latestCsvPath, "utf8");
         await diagnoseBrandMetaAdsFromCsv(paths.brandRoot, csvRaw, {
-          dataOrigin: "CSV_IMPORT"
+          dataOrigin: isDemo ? "DEMO" : "CSV_IMPORT"
         });
-        stepsCompleted.push("Khám file CSV Meta Ads thực tế (nguồn CSV_IMPORT)");
+        stepsCompleted.push(`Khám file CSV Meta Ads (nguồn ${isDemo ? "DEMO" : "CSV_IMPORT"})`);
       } catch {
         stepsCompleted.push("Kiểm tra hồ sơ chẩn đoán quảng cáo hiện hành");
       }
 
-      const pausedSample = buildPausedCampaignDraftPayload({
-        campaignName: `Nháp dự phòng ${brandContext.brandName}`,
-        dailyBudgetVnd: 300_000,
-        existingPostId: "pending_post_id"
-      });
-      await fs.mkdir(paths.pendingApprovalsDir, { recursive: true });
-      await fs.writeFile(
-        path.join(paths.pendingApprovalsDir, "latest-paused-campaign-draft.json"),
-        JSON.stringify(pausedSample, null, 2) + "\n",
-        "utf8"
-      );
+      if (!isDemo) {
+        const pausedSample = buildPausedCampaignDraftPayload({
+          campaignName: `Nháp dự phòng ${brandContext.brandName}`,
+          dailyBudgetVnd: 300_000,
+          existingPostId: "pending_post_id"
+        });
+        await fs.mkdir(paths.pendingApprovalsDir, { recursive: true });
+        await fs.writeFile(
+          path.join(paths.pendingApprovalsDir, "latest-paused-campaign-draft.json"),
+          JSON.stringify(pausedSample, null, 2) + "\n",
+          "utf8"
+        );
+      }
 
       weeklyReport = await compileWeeklyValueReport(paths.brandRoot);
-      stepsCompleted.push("Tổng hợp Báo cáo Giá trị Tuần (Weekly ROI Digest)");
+      stepsCompleted.push("Tổng hợp Báo cáo Giá trị Tuần (chỉ cộng lượt chạy REAL)");
 
-      if (globalCfg.telegram.enabled) {
+      if (!isDemo && globalCfg.telegram.enabled) {
         const tg = new OptionalTelegramAdapter(globalCfg.telegram);
         await tg
           .sendPlainDigestIfEnabled(
@@ -793,17 +864,23 @@ export async function runSpecialistAgentOnce(
       }
 
       outputMd = weeklyReport.markdown;
-      summary = `Hoàn tất khám Ads & xuất Báo cáo Giá trị Tuần (~${weeklyReport.estimatedHoursSaved} giờ tiết kiệm).`;
+      summary = `Hoàn tất khám Ads & xuất Báo cáo Giá trị Tuần (~${weeklyReport.estimatedHoursSaved} giờ tiết kiệm từ dữ liệu REAL).`;
     }
 
     // ------------------------------------------------------------------------
     // AGENT 05: BROWSER PUBLISHER (OFFICE PC CHROME ONLY — APPROVED DRAFTS)
     // ------------------------------------------------------------------------
     else if (agentId === "agent_05_browser_publisher") {
-      const queue = await listBrandDraftQueue(paths.brandRoot, 30);
+      const queue = (await listBrandDraftQueue(paths.brandRoot, 30)).filter(
+        (d) => d.dataMode !== "DEMO"
+      );
       const nextApproved = queue.find((d) => d.status === "APPROVED");
-      if (!nextApproved) {
-        stepsCompleted.push("Kiểm tra Hàng chờ duyệt: chưa có bản nháp nào ở trạng thái APPROVED");
+      if (isDemo || !nextApproved) {
+        stepsCompleted.push(
+          isDemo
+            ? "Mô phỏng DEMO kiểm tra Hàng chờ duyệt (không mở Chrome thật)"
+            : "Kiểm tra Hàng chờ duyệt: chưa có bản nháp REAL nào ở trạng thái APPROVED"
+        );
         outputMd =
           "# Trạng Thái Agent Xuất Bản Trình Duyệt\n- Hiện chưa có bản nháp nào được Chủ bấm **✓ Duyệt (`APPROVED`)**.\n- Tuân thủ kỷ luật **Draft-First**: Agent đứng chờ lệnh duyệt chứ không tự ý đăng bài.";
         summary = "Đứng chờ an toàn: chưa có bản nháp APPROVED trong hàng chờ.";
@@ -822,26 +899,39 @@ export async function runSpecialistAgentOnce(
     // AGENT 01, AGENT 04, AND CAO
     // ------------------------------------------------------------------------
     else if (agentId === "agent_01_brand_architect") {
-      const [vp, lint] = await Promise.all([
-        syncVoiceProfileFromGoldSamples(paths.brandRoot),
-        runBrainLint(paths.brandRoot)
-      ]);
-      stepsCompleted.push(`Đồng bộ voice-profile.md (${vp.sampleCount} mẫu) & kiểm tra Brain Lint`);
-      outputMd = `${vp.markdown}\n\n## Kết quả Brain Lint\n- Trạng thái: **${lint.clean ? "Sạch 100%" : "Phát hiện lệch giá"}**`;
-      summary = `Đồng bộ giọng văn thật (${vp.sampleCount} mẫu) · Brain Lint: ${lint.clean ? "Sạch 100%" : "Cần kiểm tra"}.`;
+      if (isDemo) {
+        const lint = await runBrainLint(paths.brandRoot);
+        stepsCompleted.push("Mô phỏng kiểm tra giọng văn & Brain Lint (DEMO)");
+        outputMd = `# Kiểm Tra Kiến Trúc Giọng Văn & Brain Lint\n- Trạng thái Brain Lint: **${lint.clean ? "Sạch 100%" : "Phát hiện lệch giá"}**`;
+        summary = `Kiểm tra DEMO Brain Lint: ${lint.clean ? "Sạch 100%" : "Cần kiểm tra"}.`;
+      } else {
+        const [vp, lint] = await Promise.all([
+          syncVoiceProfileFromGoldSamples(paths.brandRoot),
+          runBrainLint(paths.brandRoot)
+        ]);
+        stepsCompleted.push(`Đồng bộ voice-profile.md (${vp.sampleCount} mẫu) & kiểm tra Brain Lint`);
+        outputMd = `${vp.markdown}\n\n## Kết quả Brain Lint\n- Trạng thái: **${lint.clean ? "Sạch 100%" : "Phát hiện lệch giá"}**`;
+        summary = `Đồng bộ giọng văn thật (${vp.sampleCount} mẫu) · Brain Lint: ${lint.clean ? "Sạch 100%" : "Cần kiểm tra"}.`;
+      }
     } else if (agentId === "agent_04_workflow_packager") {
-      const [promo, carousel] = await Promise.all([
-        generateBrandMotionPromoHtml(paths.brandRoot, brandContext),
-        proposeThreeVisualDirectionsAndPick(paths.brandRoot, {
-          awarenessStage: "PROBLEM_AWARE",
-          productName: brandContext.products[0]!.name,
-          primaryHex: brandContext.voiceAndVisuals.hexColors.primary
-        })
-      ]);
-      const promoLint = lintMotionHtmlAntiPpt(promo.html);
-      stepsCompleted.push("Xuất Motion HTML 9:16 & chọn khuôn 3:4 mới qua Look Ledger");
-      outputMd = `# Gói Studio 9:16 & Ảnh Cuộn 3:4\n- File Motion HTML: \`${path.basename(promo.filePath)}\` (Anti-PPT clean: \`${promoLint.passed}\`)\n- Khuôn 3:4 đã chọn: **${carousel.selectedDirection.paradigmId}** — ${carousel.selectedDirection.titleVi}`;
-      summary = `Đã dựng Motion 9:16 & chọn khuôn ảnh cuộn ${carousel.selectedDirection.paradigmId}.`;
+      if (isDemo) {
+        stepsCompleted.push("Mô phỏng đóng gói Studio 9:16 & khung ảnh 3:4 (DEMO)");
+        outputMd = `# Mô Phỏng Gói Studio 9:16 & Ảnh Cuộn 3:4\n- Sản phẩm mục tiêu: **${brandContext.products[0]!.name}**\n- Màu chủ đạo: \`${brandContext.voiceAndVisuals.hexColors.primary}\``;
+        summary = "Đã tạo bản mô phỏng gói Studio 9:16 & 3:4 (DEMO).";
+      } else {
+        const [promo, carousel] = await Promise.all([
+          generateBrandMotionPromoHtml(paths.brandRoot, brandContext),
+          proposeThreeVisualDirectionsAndPick(paths.brandRoot, {
+            awarenessStage: "PROBLEM_AWARE",
+            productName: brandContext.products[0]!.name,
+            primaryHex: brandContext.voiceAndVisuals.hexColors.primary
+          })
+        ]);
+        const promoLint = lintMotionHtmlAntiPpt(promo.html);
+        stepsCompleted.push("Xuất Motion HTML 9:16 & chọn khuôn 3:4 mới qua Look Ledger");
+        outputMd = `# Gói Studio 9:16 & Ảnh Cuộn 3:4\n- File Motion HTML: \`${path.basename(promo.filePath)}\` (Anti-PPT clean: \`${promoLint.passed}\`)\n- Khuôn 3:4 đã chọn: **${carousel.selectedDirection.paradigmId}** — ${carousel.selectedDirection.titleVi}`;
+        summary = `Đã dựng Motion 9:16 & chọn khuôn ảnh cuộn ${carousel.selectedDirection.paradigmId}.`;
+      }
     } else {
       const [lint, ladder, inbox] = await Promise.all([
         runBrainLint(paths.brandRoot),
@@ -859,24 +949,38 @@ export async function runSpecialistAgentOnce(
       summary = `SSOT ${lint.clean ? "Sạch" : "Lệch"} · Trust Ladder ${ladder.consecutiveCleanApprovals}/${ladder.trustThreshold} · Inbox chờ: ${pendingCount}.`;
     }
 
-    // Step 5.2 — Immediately propose any post-run memory updates & run curateMemory (no 15-minute delay!)
-    if (postRunProposals.length > 0) {
+    let memoryCuration: CurateMemorySummary = {
+      brandSlug,
+      processedCount: 0,
+      factsAdded: 0,
+      wikiAdded: 0,
+      questionsAdded: 0,
+      conflictsAdded: 0,
+      blockedCount: 0,
+      blockedReasons: [],
+      commitHash: null
+    };
+
+    if (isDemo) {
+      outputMd = formatDemoOutputMarkdown(agentId, outputMd);
+    } else if (postRunProposals.length > 0) {
       await proposeMemoryUpdates({ rootDir, brandSlug }, postRunProposals);
-    }
-    const memoryCuration = await curateMemory({ rootDir, brandSlug });
-    if (memoryCuration.processedCount > 0) {
-      stepsCompleted.push(
-        `Curate Memory tức thì: +${memoryCuration.factsAdded} fact, +${memoryCuration.questionsAdded} câu hỏi/mâu thuẫn`
-      );
+      memoryCuration = await curateMemory({ rootDir, brandSlug });
+      if (memoryCuration.processedCount > 0) {
+        stepsCompleted.push(
+          `Curate Memory tức thì: +${memoryCuration.factsAdded} fact, +${memoryCuration.questionsAdded} câu hỏi/mâu thuẫn`
+        );
+      }
     }
 
     const runEntry: AgentRunLogEntry = {
       runId: `run-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       agentId,
+      dataMode,
       trigger,
       startedAt,
       finishedAt: new Date().toISOString(),
-      status: "SUCCESS",
+      status: runStatus,
       stepsCompleted,
       summary
     };
@@ -900,6 +1004,7 @@ export async function runSpecialistAgentOnce(
     const failedEntry: AgentRunLogEntry = {
       runId: `run-${Date.now()}-err`,
       agentId,
+      dataMode,
       trigger,
       startedAt,
       finishedAt: new Date().toISOString(),
@@ -940,11 +1045,12 @@ export async function runDueAgentSchedules(
 
     try {
       const res = await runSpecialistAgentOnce(rootDir, brandSlug, agentId, {
+        dataMode: "REAL",
         trigger: mode === "CATCH_UP_ON_BOOT" ? "CATCH_UP_ON_BOOT" : "SCHEDULED"
       });
       executed.push({
         agentId,
-        status: "SUCCESS",
+        status: res.runEntry.status,
         summary: res.runEntry.summary
       });
     } catch (err) {
@@ -958,3 +1064,5 @@ export async function runDueAgentSchedules(
 
   return executed;
 }
+
+export { DEMO_DATA_WARNING_LINE };

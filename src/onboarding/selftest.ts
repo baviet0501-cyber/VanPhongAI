@@ -195,18 +195,20 @@ export async function runHandoverSelfTestSuite(): Promise<HandoverSelfTestReport
       evidence: "0 quy tắc giả lọt vào winning-priors.json."
     });
 
-    // TRAP 6: Step-0 Deduplication in Competitor / Lead Watch Agent
+    // TRAP 6: Step-0 Deduplication in Competitor / Lead Watch Agent (Explicit DEMO Sandbox)
     await runSpecialistAgentOnce(tmpRoot, slug, "agent_02_competitor_spy", {
+      dataMode: "DEMO",
       targetSites: ["nha-khoa-mau-a.vn"]
     });
     const secondPass = await runSpecialistAgentOnce(tmpRoot, slug, "agent_02_competitor_spy", {
+      dataMode: "DEMO",
       targetSites: ["nha-khoa-mau-a.vn"]
     });
     checks.push({
       checkId: "TRAP_6_STEP0_DEDUPLICATION",
-      title: "Chống quét trùng mục tiêu cũ qua bảng tracker.csv (Step-0 Dedupe)",
+      title: "Chống quét trùng mục tiêu cũ & cô lập dữ liệu mẫu không ghi bẩn tracker.csv",
       passed:
-        secondPass.workspace.dedupeTrackerRows.length === 1 &&
+        secondPass.workspace.dedupeTrackerRows.length === 0 &&
         secondPass.runEntry.summary.includes("chặn trùng 1"),
       evidence: secondPass.runEntry.summary
     });
