@@ -36,6 +36,14 @@ import {
 } from "../onboarding/selftest.js";
 import { runVpDoctor } from "../onboarding/vp-doctor.js";
 import { notifyVpChayFailureIfTelegramConfigured } from "../autopilot/vp-chay-run-tracker.js";
+import { startViewerServer } from "../viewer-server/server.js";
+import {
+  addViewerUser,
+  listViewerUsers,
+  promptHiddenTerminalPassword,
+  removeViewerUser
+} from "../viewer-server/viewer-auth.js";
+import { readViewerConfig } from "../viewer-server/viewer-config.js";
 
 function openUrlInDefaultBrowser(url: string): void {
   if (process.platform === "win32") {
@@ -434,12 +442,113 @@ export async function runCli(argv: string[], rootDir = process.cwd()): Promise<v
       return;
     }
 
+    case "viewer": {
+      const sub = rest[0] ?? "status";
+      if (sub === "start") {
+        const portFlag = getFlag(rest.slice(1), "--port");
+        const port = portFlag ? Number(portFlag) : undefined;
+        const running = await startViewerServer({ rootDir, ...(port ? { port } : {}) });
+        console.log(
+          JSON.stringify(
+            {
+              status: "VIEWER_SERVER_READY",
+              url: running.baseUrl,
+              authMode: running.authMode,
+              note: "Nhấn Ctrl+C để dừng máy chủ Trang Xem (Chỉ Đọc)."
+            },
+            null,
+            2
+          )
+        );
+        await new Promise<void>(() => {
+          // Keep process alive until SIGINT/SIGTERM
+        });
+        return;
+      }
+
+      if (sub === "add-user") {
+        const extraArgs = rest.slice(1);
+        const hasPasswordFlag = extraArgs.some(
+          (a) => a === "-p" || a === "--password" || a.startsWith("--password=") || a.startsWith("-p=")
+        );
+        if (hasPasswordFlag || extraArgs.length > 1) {
+          throw new Error(
+            "PASSWORD_CLI_ARG_FORBIDDEN: Không nhận mật khẩu qua tham số dòng lệnh. Chỉ dùng: npm run vp -- viewer add-user <ten-tai-khoan>"
+          );
+        }
+        const username = extraArgs[0];
+        if (!username) {
+          throw new Error("Usage: npm run vp -- viewer add-user <ten-tai-khoan>");
+        }
+        const pw1 = await promptHiddenTerminalPassword(`Nhập mật khẩu cho "${username}": `);
+        const pw2 = await promptHiddenTerminalPassword("Nhập lại mật khẩu để xác nhận: ");
+        if (pw1 !== pw2) {
+          throw new Error("PASSWORD_MISMATCH: Hai lần nhập mật khẩu không khớp.");
+        }
+        const created = await addViewerUser(rootDir, username, pw1);
+        console.log(
+          JSON.stringify(
+            {
+              status: "VIEWER_USER_ADDED",
+              username: created.username,
+              totalUsers: created.totalUsers
+            },
+            null,
+            2
+          )
+        );
+        return;
+      }
+
+      if (sub === "remove-user") {
+        const username = rest[1];
+        if (!username) {
+          throw new Error("Usage: npm run vp -- viewer remove-user <ten-tai-khoan>");
+        }
+        const removed = await removeViewerUser(rootDir, username);
+        console.log(JSON.stringify({ status: "VIEWER_USER_REMOVED", username, ...removed }, null, 2));
+        return;
+      }
+
+      if (sub === "status") {
+        const [{ exists, config }, users] = await Promise.all([
+          readViewerConfig(rootDir),
+          listViewerUsers(rootDir)
+        ]);
+        console.log(
+          JSON.stringify(
+            {
+              configExists: exists,
+              enabled: config.enabled,
+              authMode: config.authMode,
+              host: config.host,
+              port: config.port,
+              tunnelMode: config.tunnelMode,
+              cloudflareAccessConfigured: Boolean(
+                config.cloudflareAccess?.teamDomain && config.cloudflareAccess?.aud
+              ),
+              userCount: users.length,
+              users
+            },
+            null,
+            2
+          )
+        );
+        return;
+      }
+
+      throw new Error(
+        "Usage: npm run vp -- viewer [start [--port 4186] | add-user <name> | remove-user <name> | status]"
+      );
+    }
+
     default:
       console.log(
         [
           "VanPhongAI CLI (vp) — Commands:",
           "  npm start                               (Mở ngay Văn Phòng Kính AI 3D trên trình duyệt)",
           "  npm run vp -- office [--port 4173] [--open]",
+          "  npm run vp -- viewer [start [--port 4186] | add-user <name> | remove-user <name> | status]",
           "  npm run vp -- init-brand <slug>",
           "  npm run vp -- switch <slug>",
           "  npm run vp -- recon [--url https://...]",
