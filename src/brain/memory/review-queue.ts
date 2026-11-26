@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
-import { commitBrainLearnPass, listBrainLearnCommits, type BrainCommitInfo } from "./brain-git.js";
+import { commitBrainOwnerPass, listBrainLearnCommits, type BrainCommitInfo } from "./brain-git.js";
 import { FactDocumentSchema, serializeFactMarkdown } from "./fact-schema.js";
 import {
   parseBrandMemoryRef,
@@ -17,6 +17,7 @@ export interface MemoryQueueSnapshot {
   pendingProposals: StoredMemoryProposal[];
   openQuestions: StoredMemoryProposal[];
   conflicts: StoredMemoryProposal[];
+  blocked: StoredMemoryProposal[];
   recentLearnCommits: BrainCommitInfo[];
   openQuestionsMarkdown: string;
 }
@@ -56,9 +57,12 @@ export async function listMemoryReviewQueue(
 
   return {
     brandSlug: ref.brandSlug,
-    pendingProposals: all.filter((p) => p.status === "PENDING"),
+    pendingProposals: all.filter(
+      (p) => p.status === "PENDING" || p.status === "PENDING_OWNER_REVIEW"
+    ),
     openQuestions: all.filter((p) => p.status === "OPEN_QUESTION"),
     conflicts: all.filter((p) => p.status === "CONFLICT"),
+    blocked: all.filter((p) => p.status === "BLOCKED"),
     recentLearnCommits,
     openQuestionsMarkdown
   };
@@ -66,23 +70,31 @@ export async function listMemoryReviewQueue(
 
 export interface ResolveMemoryItemResult {
   id: string;
-  action: "APPROVE" | "REJECT";
+  action: "APPROVE" | "REJECT" | "FORCE_LEARN";
   proposal: StoredMemoryProposal;
   resolutionFilePath: string | null;
 }
 
+const NON_OVERRIDABLE_BLOCK_CODES = [
+  "SECRET_DETECTED",
+  "FORBIDDEN_TARGET_PATH",
+  "LEARN_LOCK_PROTECTED",
+  "PROMPT_INJECTION_BLOCKED"
+];
+
 /**
- * Step 4 — Approve or Reject an item in the Memory Review Queue (`proposalId`, `conflictId`, or `questionId`).
- * - REJECT: sets `revoked: true` and writes to `memory/revoked-ledger.json` to block future re-learning (`RELEARN_BLOCKED`).
- * - APPROVE on CONFLICT: creates `ssot/resolutions/<YYYY-MM-DD>-<topic>.md` ONLY AFTER human approval,
- *   never touching `ssot/01..05*.md`.
- * - APPROVE on OPEN_QUESTION / PENDING: promotes to a verified fact in `memory/facts/` and rebuilds `MEMORY.md`.
+ * Step 4 — Approve, Force-Learn ("Vẫn học"), or Reject an item in the Memory Review Queue.
+ * - REJECT: sets `revoked: true`, appends to `memory/revoked-ledger.json`, commits ONLY touched files under `owner:` prefix.
+ * - APPROVE on CONFLICT: creates `ssot/resolutions/<YYYY-MM-DD>-<topic>.md` ONLY AFTER human approval, commits under `owner:`.
+ * - APPROVE on OPEN_QUESTION / PENDING / PENDING_OWNER_REVIEW: promotes to verified fact, commits under `owner:`.
+ * - FORCE_LEARN ("Vẫn học") on BLOCKED (e.g. RELEARN_BLOCKED): allows human owner to override soft curator blocks, commits under `owner:`.
  */
 export async function resolveMemoryQueueItem(
   brand: BrandMemoryRef,
   input: {
     id: string;
-    action: "APPROVE" | "REJECT";
+    action: "APPROVE" | "REJECT" | "FORCE_LEARN";
+    forceLearn?: boolean;
     resolutionNote?: string;
   }
 ): Promise<ResolveMemoryItemResult> {
@@ -119,13 +131,14 @@ export async function resolveMemoryQueueItem(
   }
 
   const nowIso = new Date().toISOString();
+  const propRelPath = `proposals/${matchedFile}`;
 
   if (input.action === "REJECT") {
     matchedProposal.status = "REJECTED";
     matchedProposal.revoked = true;
     matchedProposal.updatedAt = nowIso;
     await fs.writeFile(
-      safeBrandPath(ref, `proposals/${matchedFile}`),
+      safeBrandPath(ref, propRelPath),
       JSON.stringify(matchedProposal, null, 2) + "\n",
       "utf8"
     );
@@ -138,7 +151,10 @@ export async function resolveMemoryQueueItem(
       reason: input.resolutionNote?.trim() || "Chủ doanh nghiệp bác bỏ trong hàng chờ bộ nhớ."
     });
 
-    await commitBrainLearnPass(ref, { factsAdded: 0, wikiAdded: 0, questionsAdded: 0 });
+    await commitBrainOwnerPass(ref, `reject ${targetId}`, [
+      propRelPath,
+      "memory/revoked-ledger.json"
+    ]);
     return {
       id: targetId,
       action: "REJECT",
@@ -147,11 +163,23 @@ export async function resolveMemoryQueueItem(
     };
   }
 
-  // APPROVE branch
-  let resolutionFilePath: string | null = null;
+  // Check if item was BLOCKED -> requires explicit FORCE_LEARN / forceLearn ("Vẫn học") and must not be a hard security wall
+  const isForceLearn = input.action === "FORCE_LEARN" || input.forceLearn === true;
+  if (matchedProposal.status === "BLOCKED") {
+    if (!isForceLearn) {
+      throw new Error(
+        `BLOCKED_PROPOSAL_REQUIRES_FORCE_LEARN: Mục "${targetId}" đang bị chặn (${matchedProposal.blockReason ?? "BLOCKED"}). Muốn ghi nhận cần bấm "Vẫn học" (forceLearn: true).`
+      );
+    }
+    const reasonStr = matchedProposal.blockReason ?? "";
+    if (NON_OVERRIDABLE_BLOCK_CODES.some((code) => reasonStr.includes(code))) {
+      throw new Error(
+        `SECURITY_BLOCK_NOT_OVERRIDABLE: Không thể "Vẫn học" cho mục vi phạm hàng rào an ninh cứng (${reasonStr}).`
+      );
+    }
+  }
 
   if (matchedProposal.status === "CONFLICT") {
-    // Create `ssot/resolutions/<YYYY-MM-DD>-<topic>.md` ONLY NOW after Owner approves!
     const datePrefix = nowIso.slice(0, 10);
     const topicSlug = slugifyMemoryKey(matchedProposal.subject || matchedProposal.title);
     const resolutionsDirAbs = safeBrandPath(ref, "ssot/resolutions");
@@ -198,11 +226,10 @@ export async function resolveMemoryQueueItem(
     ].join("\n");
 
     await fs.writeFile(safeBrandPath(ref, relResPath), resolutionMarkdown, "utf8");
-    resolutionFilePath = relResPath;
 
-    // Also record a pointer decision fact in memory/facts/ so MEMORY.md knows about the resolution
     const decisionId = `fact-res-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`;
     const decisionFileName = `phieu-chot-${topicSlug}-${Date.now().toString(36)}.md`;
+    const decisionFactRel = `memory/facts/${decisionFileName}`;
     const decisionDoc = FactDocumentSchema.parse({
       frontmatter: {
         id: decisionId,
@@ -217,11 +244,7 @@ export async function resolveMemoryQueueItem(
       },
       body: `Vì sao: Hai nguồn (${oldFact?.source ?? "bản cũ"} và ${matchedProposal.source}) có quy định theo giai đoạn khác nhau.\nÁp dụng: ${ownerConclusion} (Chi tiết tại \`${relResPath}\`).`
     });
-    await fs.writeFile(
-      safeBrandPath(ref, `memory/facts/${decisionFileName}`),
-      serializeFactMarkdown(decisionDoc),
-      "utf8"
-    );
+    await fs.writeFile(safeBrandPath(ref, decisionFactRel), serializeFactMarkdown(decisionDoc), "utf8");
 
     matchedProposal.status = "APPROVED";
     matchedProposal.resolutionFilePath = relResPath;
@@ -229,28 +252,34 @@ export async function resolveMemoryQueueItem(
     matchedProposal.appliedFactFile = decisionFileName;
     matchedProposal.updatedAt = nowIso;
     await fs.writeFile(
-      safeBrandPath(ref, `proposals/${matchedFile}`),
+      safeBrandPath(ref, propRelPath),
       JSON.stringify(matchedProposal, null, 2) + "\n",
       "utf8"
     );
 
     await rebuildMemoryIndex(ref);
-    await commitBrainLearnPass(ref, { factsAdded: 1, wikiAdded: 0, questionsAdded: 0 });
+    await commitBrainOwnerPass(ref, `approve-conflict ${targetId}`, [
+      propRelPath,
+      relResPath,
+      decisionFactRel,
+      "memory/MEMORY.md"
+    ]);
     return {
       id: targetId,
       action: "APPROVE",
       proposal: matchedProposal,
-      resolutionFilePath
+      resolutionFilePath: relResPath
     };
   }
 
-  // Approve an OPEN_QUESTION or PENDING proposal -> promote to verified OWNER_STATED fact
+  // Promote OPEN_QUESTION / PENDING / PENDING_OWNER_REVIEW / force-learned BLOCKED -> verified OWNER_STATED fact
   const promotedId = `fact-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`;
   const promotedFileName = `${slugifyMemoryKey(matchedProposal.slug || matchedProposal.title)}-${Date.now().toString(36)}.md`;
+  const promotedFactRel = `memory/facts/${promotedFileName}`;
   const effectiveBody =
     matchedProposal.type === "decision" &&
     (!/Vì sao\s*:/i.test(matchedProposal.body) || !/Áp dụng\s*:/i.test(matchedProposal.body))
-      ? `Vì sao: Chủ doanh nghiệp đã xác nhận từ hàng chờ câu hỏi mở.\nÁp dụng: ${matchedProposal.body}`
+      ? `Vì sao: Chủ doanh nghiệp đã xác nhận trực tiếp từ hàng chờ bộ nhớ.\nÁp dụng: ${matchedProposal.body}`
       : matchedProposal.body;
 
   const promotedDoc = FactDocumentSchema.parse({
@@ -259,9 +288,10 @@ export async function resolveMemoryQueueItem(
       type: matchedProposal.type,
       title: matchedProposal.title,
       description: matchedProposal.description.slice(0, 100),
-      source: matchedProposal.source === "owner" || matchedProposal.source.startsWith("sources/")
-        ? matchedProposal.source
-        : "owner",
+      source:
+        matchedProposal.source === "owner" || matchedProposal.source.startsWith("sources/")
+          ? matchedProposal.source
+          : "owner",
       evidence: "OWNER_STATED",
       createdAt: nowIso,
       ...(matchedProposal.effectiveFrom ? { effectiveFrom: matchedProposal.effectiveFrom } : {}),
@@ -270,11 +300,7 @@ export async function resolveMemoryQueueItem(
     body: effectiveBody
   });
 
-  await fs.writeFile(
-    safeBrandPath(ref, `memory/facts/${promotedFileName}`),
-    serializeFactMarkdown(promotedDoc),
-    "utf8"
-  );
+  await fs.writeFile(safeBrandPath(ref, promotedFactRel), serializeFactMarkdown(promotedDoc), "utf8");
 
   matchedProposal.status = "APPROVED";
   matchedProposal.evidence = "OWNER_STATED";
@@ -282,17 +308,21 @@ export async function resolveMemoryQueueItem(
   matchedProposal.appliedFactFile = promotedFileName;
   matchedProposal.updatedAt = nowIso;
   await fs.writeFile(
-    safeBrandPath(ref, `proposals/${matchedFile}`),
+    safeBrandPath(ref, propRelPath),
     JSON.stringify(matchedProposal, null, 2) + "\n",
     "utf8"
   );
 
   await rebuildMemoryIndex(ref);
-  await commitBrainLearnPass(ref, { factsAdded: 1, wikiAdded: 0, questionsAdded: 0 });
+  await commitBrainOwnerPass(
+    ref,
+    isForceLearn ? `force-learn ${targetId}` : `approve ${targetId}`,
+    [propRelPath, promotedFactRel, "memory/MEMORY.md"]
+  );
 
   return {
     id: targetId,
-    action: "APPROVE",
+    action: isForceLearn ? "FORCE_LEARN" : "APPROVE",
     proposal: matchedProposal,
     resolutionFilePath: null
   };

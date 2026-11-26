@@ -26,7 +26,7 @@ import {
   slugifyMemoryKey
 } from "./security-guards.js";
 
-import { commitBrainLearnPass } from "./brain-git.js";
+import { commitBrainDataPass, commitBrainLearnPass } from "./brain-git.js";
 export * from "./fact-schema.js";
 export * from "./security-guards.js";
 export * from "./brain-git.js";
@@ -42,10 +42,12 @@ export interface ResolvedBrandRef {
   brandSlug: string;
 }
 
+export type ProposalOrigin = "OWNER" | "AGENT" | "MCP";
+
 export interface MemoryProposalInput {
   proposalId?: string;
   kind?: "fact" | "wiki" | "lesson";
-  origin?: "OWNER" | "AGENT";
+  origin: ProposalOrigin;
   targetPath?: string;
   slug?: string;
   subject?: string;
@@ -63,6 +65,7 @@ export interface MemoryProposalInput {
 
 export type MemoryProposalStatus =
   | "PENDING"
+  | "PENDING_OWNER_REVIEW"
   | "APPLIED"
   | "OPEN_QUESTION"
   | "CONFLICT"
@@ -74,7 +77,7 @@ export type MemoryProposalStatus =
 export interface StoredMemoryProposal {
   proposalId: string;
   kind: "fact" | "wiki" | "lesson";
-  origin?: "OWNER" | "AGENT";
+  origin: ProposalOrigin;
   targetPath?: string;
   slug?: string;
   subject?: string;
@@ -304,6 +307,15 @@ export async function proposeMemoryUpdates(
 
   for (let i = 0; i < proposals.length; i++) {
     const item = proposals[i]!;
+    if (
+      !item ||
+      (item.origin !== "OWNER" && item.origin !== "AGENT" && item.origin !== "MCP")
+    ) {
+      throw new Error(
+        'MISSING_PROPOSAL_ORIGIN: Trường origin ("OWNER" | "AGENT" | "MCP") là bắt buộc cho mọi đề xuất bộ nhớ.'
+      );
+    }
+
     const proposalId =
       item.proposalId?.trim().replace(/[^a-zA-Z0-9_-]/g, "-") ||
       `prop-${Date.now()}-${i}-${crypto.randomBytes(3).toString("hex")}`;
@@ -311,7 +323,7 @@ export async function proposeMemoryUpdates(
     const stored: StoredMemoryProposal = {
       proposalId,
       kind: item.kind ?? "fact",
-      ...(item.origin !== undefined ? { origin: item.origin } : {}),
+      origin: item.origin,
       ...(item.targetPath !== undefined ? { targetPath: item.targetPath } : {}),
       ...(item.slug !== undefined ? { slug: item.slug } : {}),
       ...(item.subject !== undefined ? { subject: item.subject } : {}),
@@ -336,6 +348,24 @@ export async function proposeMemoryUpdates(
   }
 
   return created;
+}
+
+export async function saveClosedPeriodDataCache(
+  brand: BrandMemoryRef,
+  sourceKey: string,
+  yearMonth: string,
+  markdownContent: string
+): Promise<{ relativePath: string; commitHash: string | null }> {
+  const ref = parseBrandMemoryRef(brand);
+  await ensureMemorySubfolders(ref);
+  if (!/^\d{4}-\d{2}$/.test(yearMonth)) {
+    throw new Error(`INVALID_YEAR_MONTH: Kỳ số liệu "${yearMonth}" phải có dạng YYYY-MM.`);
+  }
+  const safeSrc = slugifyMemoryKey(sourceKey);
+  const relPath = `memory/data-cache/${safeSrc}_${yearMonth}.md`;
+  await fs.writeFile(safeBrandPath(ref, relPath), markdownContent.trim() + "\n", "utf8");
+  const commitHash = await commitBrainDataPass(ref, `${safeSrc}_${yearMonth}`, [relPath]);
+  return { relativePath: relPath, commitHash };
 }
 
 // Per-brand in-process serialization + cross-process file lock for curateMemory
@@ -502,6 +532,7 @@ export async function curateMemory(brand: BrandMemoryRef): Promise<CurateMemoryS
     let questionsAdded = 0;
     let conflictsAdded = 0;
     const blockedReasons: Array<{ proposalId: string; reason: string }> = [];
+    const touchedLearnFiles = new Set<string>();
 
     const allFacts = await loadAllFacts(ref);
     const activeFacts = allFacts.filter(
@@ -520,14 +551,38 @@ export async function curateMemory(brand: BrandMemoryRef): Promise<CurateMemoryS
 
     const saveProposalState = async (fileName: string, prop: StoredMemoryProposal) => {
       prop.updatedAt = new Date().toISOString();
-      await fs.writeFile(
-        safeBrandPath(ref, `proposals/${fileName}`),
-        JSON.stringify(prop, null, 2) + "\n",
-        "utf8"
-      );
+      const rel = `proposals/${fileName}`;
+      await fs.writeFile(safeBrandPath(ref, rel), JSON.stringify(prop, null, 2) + "\n", "utf8");
     };
 
     for (const { fileName, proposal } of pending) {
+      // 0. Enforce mandatory `origin` & anti-spoofing rules for AGENT / MCP!
+      if (
+        proposal.origin !== "OWNER" &&
+        proposal.origin !== "AGENT" &&
+        proposal.origin !== "MCP"
+      ) {
+        const reason =
+          'MISSING_PROPOSAL_ORIGIN: Đề xuất thiếu trường bắt buộc origin ("OWNER" | "AGENT" | "MCP").';
+        proposal.status = "BLOCKED";
+        proposal.blockReason = reason;
+        blockedReasons.push({ proposalId: proposal.proposalId, reason });
+        await saveProposalState(fileName, proposal);
+        continue;
+      }
+
+      const isUntrustedAgentOrMcp = proposal.origin === "AGENT" || proposal.origin === "MCP";
+      if (
+        isUntrustedAgentOrMcp &&
+        (proposal.source.trim().toLowerCase() === "owner" || proposal.evidence === "OWNER_STATED")
+      ) {
+        const reason = `OWNER_CLAIM_FORBIDDEN: Nguồn origin="${proposal.origin}" cấm khai báo source="owner" hoặc evidence="OWNER_STATED".`;
+        proposal.status = "BLOCKED";
+        proposal.blockReason = reason;
+        blockedReasons.push({ proposalId: proposal.proposalId, reason });
+        await saveProposalState(fileName, proposal);
+        continue;
+      }
       // 1. Check forbidden target paths (`ssot/`, `skills/`, traversal) & `learnLock: true`
       if (proposal.targetPath) {
         const normTarget = proposal.targetPath.replace(/\\/g, "/").replace(/^\/+/, "");
@@ -635,6 +690,35 @@ export async function curateMemory(brand: BrandMemoryRef): Promise<CurateMemoryS
         continue;
       }
 
+      // 4B. Validate source path early (before reading source file for VERIFIED quote check)
+      if (!isValidFactSource(proposal.source)) {
+        const reason = `INVALID_SOURCE: Nguồn "${proposal.source}" phải là "owner" hoặc đường dẫn hợp lệ trong "sources/".`;
+        proposal.status = "BLOCKED";
+        proposal.blockReason = reason;
+        blockedReasons.push({ proposalId: proposal.proposalId, reason });
+        await saveProposalState(fileName, proposal);
+        continue;
+      }
+
+      // 4C. If AGENT/MCP claims `VERIFIED`, verify `quote` verbatim against `proposal.source` file;
+      // if missing or mismatched, downgrade to `INFERRED`!
+      if (isUntrustedAgentOrMcp && proposal.evidence === "VERIFIED") {
+        let quoteVerifiedInSource = false;
+        const normQuote = String(proposal.quote ?? "").replace(/\s+/g, " ").trim();
+        if (normQuote.length > 0 && proposal.source.startsWith("sources/")) {
+          try {
+            const srcRaw = await fs.readFile(safeBrandPath(ref, proposal.source), "utf8");
+            const normSrc = srcRaw.replace(/\s+/g, " ").trim();
+            quoteVerifiedInSource = normSrc.includes(normQuote);
+          } catch {
+            quoteVerifiedInSource = false;
+          }
+        }
+        if (!quoteVerifiedInSource) {
+          proposal.evidence = "INFERRED";
+        }
+      }
+
       // 5. `evidence: INFERRED` -> NEVER write fact; divert to `wiki/_open-questions.md`!
       if (proposal.evidence === "INFERRED") {
         const questionId = `q-${proposal.proposalId}`;
@@ -648,6 +732,7 @@ export async function curateMemory(brand: BrandMemoryRef): Promise<CurateMemoryS
             `- **Chi tiết cần Chủ kiểm chứng:** ${proposal.body}`
           ].join("\n")
         );
+        touchedLearnFiles.add("wiki/_open-questions.md");
         proposal.status = "OPEN_QUESTION";
         proposal.questionId = questionId;
         questionsAdded++;
@@ -655,17 +740,15 @@ export async function curateMemory(brand: BrandMemoryRef): Promise<CurateMemoryS
         continue;
       }
 
-      // 6. Validate source path
-      if (!isValidFactSource(proposal.source)) {
-        const reason = `INVALID_SOURCE: Nguồn "${proposal.source}" phải là "owner" hoặc đường dẫn hợp lệ trong "sources/".`;
-        proposal.status = "BLOCKED";
-        proposal.blockReason = reason;
-        blockedReasons.push({ proposalId: proposal.proposalId, reason });
+      // 6. Even when a VERIFIED proposal from AGENT/MCP has a valid verbatim quote,
+      // it MUST stop at `PENDING_OWNER_REVIEW` (never auto-promoted to a fact without human approval)!
+      if (isUntrustedAgentOrMcp) {
+        proposal.status = "PENDING_OWNER_REVIEW";
         await saveProposalState(fileName, proposal);
         continue;
       }
 
-      // 7. Wiki note branch (`kind === "wiki"`)
+      // 7. Wiki note branch (`kind === "wiki"`, OWNER origin only)
       if (proposal.kind === "wiki") {
         const wikiSlug = slugifyMemoryKey(proposal.slug || proposal.title);
         const wikiRel = `wiki/${wikiSlug}.md`;
@@ -700,6 +783,7 @@ export async function curateMemory(brand: BrandMemoryRef): Promise<CurateMemoryS
           ].join("\n");
           await fs.writeFile(wikiAbs, wikiContent, "utf8");
         }
+        touchedLearnFiles.add(wikiRel);
         proposal.status = "APPLIED";
         wikiAdded++;
         await saveProposalState(fileName, proposal);
@@ -762,6 +846,7 @@ export async function curateMemory(brand: BrandMemoryRef): Promise<CurateMemoryS
               `- **Trạng thái:** Chờ Chủ doanh nghiệp duyệt Phiếu Chốt (Hệ thống tuyệt đối không tự chọn bản mới hơn).`
             ].join("\n")
           );
+          touchedLearnFiles.add("wiki/_open-questions.md");
 
           proposal.status = "CONFLICT";
           proposal.conflictId = conflictId;
@@ -811,8 +896,10 @@ export async function curateMemory(brand: BrandMemoryRef): Promise<CurateMemoryS
       // Add-only write: create new fact file, then mark old fact `supersededBy` if replacing (NEVER delete!)
       const desiredSlug = proposal.slug || proposal.title;
       const newFactFileName = await allocateUniqueFactFileName(ref, desiredSlug);
-      const newFactAbs = safeBrandPath(ref, `memory/facts/${newFactFileName}`);
+      const newFactRel = `memory/facts/${newFactFileName}`;
+      const newFactAbs = safeBrandPath(ref, newFactRel);
       await fs.writeFile(newFactAbs, serializeFactMarkdown(candidateDoc.data), "utf8");
+      touchedLearnFiles.add(newFactRel);
 
       if (sameSubjectEntry && proposal.replacesFactId === sameSubjectEntry.doc.frontmatter.id) {
         sameSubjectEntry.doc.frontmatter.supersededBy = newFactId;
@@ -821,13 +908,14 @@ export async function curateMemory(brand: BrandMemoryRef): Promise<CurateMemoryS
           serializeFactMarkdown(sameSubjectEntry.doc),
           "utf8"
         );
+        touchedLearnFiles.add(sameSubjectEntry.relPath);
         const idx = activeFacts.indexOf(sameSubjectEntry);
         if (idx >= 0) activeFacts.splice(idx, 1);
       }
 
       activeFacts.push({
         fileName: newFactFileName,
-        relPath: `memory/facts/${newFactFileName}`,
+        relPath: newFactRel,
         doc: candidateDoc.data
       });
       factsAdded++;
@@ -839,22 +927,28 @@ export async function curateMemory(brand: BrandMemoryRef): Promise<CurateMemoryS
 
     if (factsAdded > 0) {
       await rebuildMemoryIndex(ref);
+      touchedLearnFiles.add("memory/MEMORY.md");
     } else {
       // Ensure MEMORY.md exists if brand is initialized
       try {
         await fs.access(safeBrandPath(ref, "memory/MEMORY.md"));
       } catch {
         await rebuildMemoryIndex(ref);
+        touchedLearnFiles.add("memory/MEMORY.md");
       }
     }
 
     let commitHash: string | null = null;
     if (factsAdded + wikiAdded + questionsAdded > 0) {
-      commitHash = await commitBrainLearnPass(ref, {
-        factsAdded,
-        wikiAdded,
-        questionsAdded
-      });
+      commitHash = await commitBrainLearnPass(
+        ref,
+        {
+          factsAdded,
+          wikiAdded,
+          questionsAdded
+        },
+        Array.from(touchedLearnFiles)
+      );
     }
 
     return {

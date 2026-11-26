@@ -721,19 +721,21 @@ function renderApprovalDeskFromState() {
       .join('');
   }
 
-  // 3. Shared Memory Review Queue (Proposals, Open Questions & Conflicts)
+  // 3. Shared Memory Review Queue (Proposals, Open Questions, Conflicts & Blocked with "Vẫn học")
   const memListEl = document.getElementById('memory-review-queue-list');
   if (memListEl) {
     const mq = snap.memoryQueue || {
       pendingProposals: [],
       openQuestions: [],
       conflicts: [],
+      blocked: [],
       recentLearnCommits: []
     };
     const items = [
-      ...(mq.conflicts || []).map((x) => ({ ...x, _badge: 'MÂU THUẪN · CHỜ PHIẾU CHỐT' })),
-      ...(mq.openQuestions || []).map((x) => ({ ...x, _badge: 'CÂU HỎI MỞ (INFERRED)' })),
-      ...(mq.pendingProposals || []).map((x) => ({ ...x, _badge: 'ĐỀ XUẤT MỚI' }))
+      ...(mq.conflicts || []).map((x) => ({ ...x, _badge: 'MÂU THUẪN · CHỜ PHIẾU CHỐT', _isBlocked: false })),
+      ...(mq.openQuestions || []).map((x) => ({ ...x, _badge: 'CÂU HỎI MỞ (INFERRED)', _isBlocked: false })),
+      ...(mq.pendingProposals || []).map((x) => ({ ...x, _badge: 'CHỜ CHỦ DUYỆT', _isBlocked: false })),
+      ...(mq.blocked || []).map((x) => ({ ...x, _badge: 'ĐÃ CHẶN (BLOCKED)', _isBlocked: true }))
     ];
     if (items.length === 0) {
       const lastCommit = mq.recentLearnCommits?.[0];
@@ -749,7 +751,12 @@ function renderApprovalDeskFromState() {
           const itemId = item.conflictId || item.questionId || item.proposalId;
           const conflictDetail = item.conflictingFact
             ? `<div class="helper-note"><strong>Bản đang có (${escapeHtml(item.conflictingFact.source)}):</strong> ${escapeHtml(item.conflictingFact.body)}<br/><strong>Bản đề xuất (${escapeHtml(item.source)}${item.effectiveFrom ? `, hiệu lực ${escapeHtml(item.effectiveFrom)}` : ''}):</strong> ${escapeHtml(item.body)}</div>`
-            : `<div>${escapeHtml(item.body)}</div>`;
+            : item._isBlocked
+              ? `<div>${escapeHtml(item.body)}</div><div class="helper-note" style="color:#b45309">⚠ ${escapeHtml(item.blockReason || 'Bị chặn bởi bộ lọc bộ nhớ')}</div>`
+              : `<div>${escapeHtml(item.body)}</div>`;
+          const primaryBtn = item._isBlocked
+            ? `<button type="button" class="btn btn-outline btn-xs" data-mem-action="force-learn" data-mem-id="${escapeHtml(itemId)}">✓ Vẫn học</button>`
+            : `<button type="button" class="btn btn-approve btn-xs" data-mem-action="approve" data-mem-id="${escapeHtml(itemId)}">✓ Duyệt</button>`;
           return `
             <div class="item-card pending">
               <div class="section-head">
@@ -758,7 +765,7 @@ function renderApprovalDeskFromState() {
               </div>
               ${conflictDetail}
               <div class="inline-row" style="margin-top:4px">
-                <button type="button" class="btn btn-approve btn-xs" data-mem-action="approve" data-mem-id="${escapeHtml(itemId)}">✓ Duyệt</button>
+                ${primaryBtn}
                 <button type="button" class="btn btn-reject btn-xs" data-mem-action="reject" data-mem-id="${escapeHtml(itemId)}">✕ Bác (Chặn học lại)</button>
               </div>
             </div>
@@ -1044,17 +1051,19 @@ document.getElementById('memory-review-queue-list')?.addEventListener('click', a
   const id = btn.dataset.memId;
   const action = btn.dataset.memAction;
   try {
-    if (action === 'approve') {
+    if (action === 'approve' || action === 'force-learn') {
       const res = await apiFetch('/api/memory/approve', {
         method: 'POST',
-        body: JSON.stringify({ id })
+        body: JSON.stringify({ id, forceLearn: action === 'force-learn' })
       });
       appState.snapshot = res.snapshot;
       renderAllFromState();
       setBanner(
-        res.resolutionFilePath
-          ? `✓ Đã duyệt mâu thuẫn & tạo Phiếu chốt tại ${res.resolutionFilePath}!`
-          : `✓ Đã duyệt mục bộ nhớ ${id}!`
+        action === 'force-learn'
+          ? `✓ Đã xác nhận "Vẫn học" cho mục ${id}!`
+          : res.resolutionFilePath
+            ? `✓ Đã duyệt mâu thuẫn & tạo Phiếu chốt tại ${res.resolutionFilePath}!`
+            : `✓ Đã duyệt mục bộ nhớ ${id}!`
       );
     } else {
       const reason =

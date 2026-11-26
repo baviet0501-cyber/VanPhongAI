@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import dns from "node:dns/promises";
 import net from "node:net";
-import { Agent as UndiciAgent } from "undici";
+import { Agent as UndiciAgent, fetch as undiciFetch } from "undici";
 import { sanitizeSource } from "../brain/memory/index.js";
 
 export const PUBLIC_READER_USER_AGENT = "VanPhongAI-Reader/1.0";
@@ -492,7 +492,7 @@ async function fetchRobotsTxtForOrigin(
   originUrl: URL,
   opts: {
     lookupFn: (hostname: string) => Promise<DnsResolvedAddress[]>;
-    fetchFn: typeof fetch;
+    customFetchFn?: typeof fetch;
     usePinnedUndiciAgent: boolean;
     signal: AbortSignal;
     maxRedirects: number;
@@ -509,16 +509,26 @@ async function fetchRobotsTxtForOrigin(
       : null;
 
     try {
-      const res = await opts.fetchFn(currentUrl.toString(), {
-        method: "GET",
-        redirect: "manual",
-        signal: opts.signal,
-        headers: {
-          "User-Agent": PUBLIC_READER_USER_AGENT,
-          Accept: "text/plain, */*;q=0.1"
-        },
-        ...(pinnedAgent ? { dispatcher: pinnedAgent } : {})
-      } as RequestInit);
+      const res: Response = pinnedAgent
+        ? ((await undiciFetch(currentUrl.toString(), {
+            method: "GET",
+            redirect: "manual",
+            signal: opts.signal,
+            dispatcher: pinnedAgent,
+            headers: {
+              "User-Agent": PUBLIC_READER_USER_AGENT,
+              Accept: "text/plain, */*;q=0.1"
+            }
+          })) as unknown as Response)
+        : await opts.customFetchFn!(currentUrl.toString(), {
+            method: "GET",
+            redirect: "manual",
+            signal: opts.signal,
+            headers: {
+              "User-Agent": PUBLIC_READER_USER_AGENT,
+              Accept: "text/plain, */*;q=0.1"
+            }
+          });
 
       if (res.status >= 300 && res.status < 400) {
         const loc = res.headers.get("location");
@@ -561,8 +571,8 @@ export async function readPublicPage(
   const maxBytes = options?.maxBytes ?? PUBLIC_READER_MAX_BYTES;
   const maxRedirects = options?.maxRedirects ?? PUBLIC_READER_MAX_REDIRECTS;
   const lookupFn = options?.lookupFn ?? defaultLookupFn;
-  const fetchFn = options?.fetchFn ?? globalThis.fetch;
-  const usePinnedUndiciAgent = !options?.fetchFn;
+  const customFetchFn = options?.fetchFn;
+  const usePinnedUndiciAgent = !customFetchFn;
 
   let currentUrl: URL;
   try {
@@ -598,7 +608,7 @@ export async function readPublicPage(
         try {
           const robotsContent = await fetchRobotsTxtForOrigin(currentUrl, {
             lookupFn,
-            fetchFn,
+            customFetchFn,
             usePinnedUndiciAgent,
             signal: controller.signal,
             maxRedirects
@@ -637,16 +647,28 @@ export async function readPublicPage(
       let rawBody = "";
       let rawContentType = "";
       try {
-        res = await fetchFn(currentUrl.toString(), {
-          method: "GET",
-          redirect: "manual",
-          signal: controller.signal,
-          headers: {
-            "User-Agent": PUBLIC_READER_USER_AGENT,
-            Accept: "text/html, text/plain;q=0.9"
-          },
-          ...(pinnedAgent ? { dispatcher: pinnedAgent } : {})
-        } as RequestInit);
+        // Always call `fetch` imported from the SAME `undici` package as `UndiciAgent`
+        // (avoids cross-major Dispatcher incompatibilities with Node 22/24 built-in undici 6/7!)
+        res = pinnedAgent
+          ? ((await undiciFetch(currentUrl.toString(), {
+              method: "GET",
+              redirect: "manual",
+              signal: controller.signal,
+              dispatcher: pinnedAgent,
+              headers: {
+                "User-Agent": PUBLIC_READER_USER_AGENT,
+                Accept: "text/html, text/plain;q=0.9"
+              }
+            })) as unknown as Response)
+          : await customFetchFn!(currentUrl.toString(), {
+              method: "GET",
+              redirect: "manual",
+              signal: controller.signal,
+              headers: {
+                "User-Agent": PUBLIC_READER_USER_AGENT,
+                Accept: "text/html, text/plain;q=0.9"
+              }
+            });
 
         if (res.status >= 300 && res.status < 400) {
           await res.body?.cancel().catch(() => undefined);

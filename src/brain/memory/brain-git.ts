@@ -12,6 +12,8 @@ import {
 
 const execFileAsync = promisify(execFile);
 
+export type BrainCommitPrefix = "learn" | "owner" | "data";
+
 const BRAIN_GITIGNORE_CONTENT = [
   "# Isolated Brand Brain Git Allowlist (.brain-git)",
   "# Ignore everything by default",
@@ -26,6 +28,9 @@ const BRAIN_GITIGNORE_CONTENT = [
   "!memory/**/",
   "!proposals/",
   "!proposals/**/",
+  "!ssot/",
+  "!ssot/resolutions/",
+  "!ssot/resolutions/**/",
   "!agents/",
   "!agents/*/",
   "",
@@ -43,6 +48,7 @@ const BRAIN_GITIGNORE_CONTENT = [
   "!proposals/**/*.md",
   "!proposals/**/*.json",
   "!proposals/**/*.csv",
+  "!ssot/resolutions/**/*.md",
   "!agents/*/playbook.md",
   "!agents/*/tracker.csv",
   "",
@@ -88,6 +94,11 @@ export async function runBrainGit(
   const subCmd = args[0]?.toLowerCase() ?? "";
   if (subCmd === "push" || (subCmd === "remote" && args[1] && args[1] !== "-v")) {
     throw new Error("BRAIN_GIT_LOCAL_ONLY: .brain-git forbids remote configuration and git push.");
+  }
+  if (subCmd === "add" && args.some((a) => a === "-A" || a === "--all" || a === ".")) {
+    throw new Error(
+      "BRAIN_GIT_EXPLICIT_ADD_ONLY: Cấm dùng 'git add -A / --all / .'; phải chỉ định đúng danh sách file cần commit."
+    );
   }
 
   const brandRoot = path.dirname(safeBrandPath(ref, ".gitignore"));
@@ -136,7 +147,7 @@ export async function initBrainGitForBrand(brand: BrandMemoryRef): Promise<void>
   await runBrainGit(ref, ["config", "commit.gpgsign", "false"]);
   await runBrainGit(ref, ["config", "core.autocrlf", "false"]);
 
-  await runBrainGit(ref, ["add", "-A"]);
+  await runBrainGit(ref, ["add", "--", ".gitignore", "memory/MEMORY.md"]);
   await runBrainGit(ref, [
     "commit",
     "--allow-empty",
@@ -145,27 +156,131 @@ export async function initBrainGitForBrand(brand: BrandMemoryRef): Promise<void>
   ]);
 }
 
-export async function commitBrainLearnPass(
-  ref: ResolvedBrandRef,
-  counts: { factsAdded: number; wikiAdded: number; questionsAdded: number }
+function normalizeExplicitFiles(ref: ResolvedBrandRef, files: string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of files) {
+    const clean = String(raw ?? "")
+      .replace(/\\/g, "/")
+      .replace(/^\/+/, "")
+      .trim();
+    if (!clean) continue;
+    // Verify containment inside brand root via safeBrandPath
+    safeBrandPath(ref, clean);
+    if (!seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+/**
+ * Commits ONLY the explicitly listed relative paths under one of the 3 prefixes:
+ * - `learn:` (automatic curation of facts / wiki / open questions — NEVER `revoked-ledger.json`)
+ * - `owner:` (human owner approvals, rejections, `revoked-ledger.json`, resolutions, overrides)
+ * - `data:` (closed-period `memory/data-cache/{source}_{YYYY-MM}.md` snapshots)
+ */
+export async function commitBrainFiles(
+  brand: BrandMemoryRef,
+  opts: {
+    prefix: BrainCommitPrefix;
+    summary: string;
+    files: string[];
+  }
 ): Promise<string | null> {
+  const ref = parseBrandMemoryRef(brand);
   await initBrainGitForBrand(ref);
 
-  await runBrainGit(ref, ["add", "-A"]);
-  const stagedDiff = await runBrainGit(ref, ["diff", "--cached", "--quiet"]);
-  if (stagedDiff.exitCode === 0) {
-    // Nothing changed on disk -> no empty learn commit
+  const normalizedFiles = normalizeExplicitFiles(ref, opts.files);
+  if (normalizedFiles.length === 0) {
     return null;
   }
 
-  const msg = `learn: +${counts.factsAdded} fact +${counts.wikiAdded} wiki +${counts.questionsAdded} question`;
+  if (
+    opts.prefix === "learn" &&
+    normalizedFiles.some((f) => f === "memory/revoked-ledger.json" || f.endsWith("/revoked-ledger.json"))
+  ) {
+    throw new Error(
+      "LEARN_COMMIT_FORBIDS_REVOKED_LEDGER: Commit 'learn:' tuyệt đối không được chứa memory/revoked-ledger.json."
+    );
+  }
+
+  // Filter to files that exist on disk or are already tracked in git index
+  const stageableFiles: string[] = [];
+  for (const rel of normalizedFiles) {
+    try {
+      await fs.access(safeBrandPath(ref, rel));
+      stageableFiles.push(rel);
+    } catch {
+      const ls = await runBrainGit(ref, ["ls-files", "--error-unmatch", "--", rel]);
+      if (ls.exitCode === 0) {
+        stageableFiles.push(rel);
+      }
+    }
+  }
+
+  if (stageableFiles.length === 0) {
+    return null;
+  }
+
+  const addRes = await runBrainGit(ref, ["add", "--", ...stageableFiles]);
+  if (addRes.exitCode !== 0) {
+    throw new Error(`Failed to stage explicit brain files: ${addRes.stderr}`);
+  }
+
+  const stagedDiff = await runBrainGit(ref, ["diff", "--cached", "--quiet"]);
+  if (stagedDiff.exitCode === 0) {
+    return null;
+  }
+
+  const msg = `${opts.prefix}: ${opts.summary.trim()}`;
   const commitRes = await runBrainGit(ref, ["commit", "-m", msg]);
   if (commitRes.exitCode !== 0) {
-    throw new Error(`Failed to commit brain learn pass: ${commitRes.stderr}`);
+    throw new Error(`Failed to commit brain ${opts.prefix} pass: ${commitRes.stderr}`);
   }
 
   const headRes = await runBrainGit(ref, ["rev-parse", "HEAD"]);
   return headRes.stdout.trim() || null;
+}
+
+export async function commitBrainLearnPass(
+  ref: ResolvedBrandRef,
+  counts: { factsAdded: number; wikiAdded: number; questionsAdded: number },
+  files: string[]
+): Promise<string | null> {
+  const safeLearnFiles = files.filter(
+    (f) => f !== "memory/revoked-ledger.json" && !f.endsWith("/revoked-ledger.json")
+  );
+  return commitBrainFiles(ref, {
+    prefix: "learn",
+    summary: `+${counts.factsAdded} fact +${counts.wikiAdded} wiki +${counts.questionsAdded} question`,
+    files: safeLearnFiles
+  });
+}
+
+export async function commitBrainOwnerPass(
+  brand: BrandMemoryRef,
+  summary: string,
+  files: string[]
+): Promise<string | null> {
+  return commitBrainFiles(brand, {
+    prefix: "owner",
+    summary,
+    files
+  });
+}
+
+export async function commitBrainDataPass(
+  brand: BrandMemoryRef,
+  summary: string,
+  files: string[]
+): Promise<string | null> {
+  return commitBrainFiles(brand, {
+    prefix: "data",
+    summary,
+    files
+  });
 }
 
 export interface BrainCommitInfo {
@@ -211,8 +326,8 @@ export interface UndoLearnResult {
 
 /**
  * Step 3 — `undoLastLearn(brand)`
- * Runs `git revert` on the latest un-reverted `learn:` commit in `.brain-git`,
- * then rebuilds `memory/MEMORY.md` via `rebuildMemoryIndex`.
+ * Reverts ONLY the latest un-reverted `learn:` commit in `.brain-git` (skipping `owner:` and `data:`),
+ * refuses if that commit touches `memory/revoked-ledger.json`, and rebuilds `memory/MEMORY.md`.
  */
 export async function undoLastLearn(brand: BrandMemoryRef): Promise<UndoLearnResult> {
   const ref = parseBrandMemoryRef(brand);
@@ -242,6 +357,7 @@ export async function undoLastLearn(brand: BrandMemoryRef): Promise<UndoLearnRes
       return { hash: hash.trim(), subject: subject.trim() };
     });
 
+  // Strictly match ONLY `learn:` commits (never `owner:` or `data:`)
   const targetLearn = entries.find(
     (e) => e.subject.startsWith("learn:") && !revertedSet.has(e.hash.toLowerCase())
   );
@@ -250,14 +366,37 @@ export async function undoLastLearn(brand: BrandMemoryRef): Promise<UndoLearnRes
     throw new Error("NO_LEARN_COMMIT_TO_UNDO: Chưa có lượt học (commit learn:) nào để hoàn tác.");
   }
 
+  // Hard guard: Refuse if the target `learn:` commit touches `memory/revoked-ledger.json`!
+  const showFiles = await runBrainGit(ref, [
+    "show",
+    "--name-only",
+    "--pretty=format:",
+    targetLearn.hash
+  ]);
+  const touchedInCommit = showFiles.stdout
+    .split(/\r?\n/)
+    .map((s) => s.trim().replace(/\\/g, "/"))
+    .filter(Boolean);
+  if (
+    touchedInCommit.some(
+      (f) => f === "memory/revoked-ledger.json" || f.endsWith("/revoked-ledger.json")
+    )
+  ) {
+    throw new Error(
+      `UNDO_TOUCHES_REVOKED_LEDGER: Từ chối hoàn tác commit ${targetLearn.hash} vì có chạm tới memory/revoked-ledger.json.`
+    );
+  }
+
   const revertRes = await runBrainGit(ref, ["revert", "--no-edit", targetLearn.hash]);
   if (revertRes.exitCode !== 0) {
     await runBrainGit(ref, ["revert", "--abort"]);
-    throw new Error(`GIT_REVERT_FAILED: Không thể hoàn tác commit ${targetLearn.hash}: ${revertRes.stderr}`);
+    throw new Error(
+      `GIT_REVERT_FAILED: Không thể hoàn tác commit ${targetLearn.hash}: ${revertRes.stderr}`
+    );
   }
 
   const rebuilt = await rebuildMemoryIndex(ref);
-  await runBrainGit(ref, ["add", "memory/MEMORY.md"]);
+  await runBrainGit(ref, ["add", "--", "memory/MEMORY.md"]);
   const postRebuildDiff = await runBrainGit(ref, ["diff", "--cached", "--quiet"]);
   if (postRebuildDiff.exitCode !== 0) {
     await runBrainGit(ref, ["commit", "--amend", "--no-edit"]);

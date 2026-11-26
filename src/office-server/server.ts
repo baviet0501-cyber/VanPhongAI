@@ -1224,11 +1224,17 @@ export async function startOfficeServer(
         const body = await readJsonBody(req);
         const activeBrand = await getActiveBrand(rootDir);
         const id = String(body.id ?? "").trim();
+        const forceLearn = Boolean(body.forceLearn);
         const resolutionNote =
           typeof body.resolutionNote === "string" ? body.resolutionNote : undefined;
         const resolved = await resolveMemoryQueueItem(
           { rootDir, brandSlug: activeBrand },
-          { id, action: "APPROVE", resolutionNote }
+          {
+            id,
+            action: forceLearn ? "FORCE_LEARN" : "APPROVE",
+            forceLearn,
+            resolutionNote
+          }
         );
         const [queue, snapshot] = await Promise.all([
           listMemoryReviewQueue({ rootDir, brandSlug: activeBrand }),

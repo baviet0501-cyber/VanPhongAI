@@ -28,7 +28,6 @@ import {
   resolveOwnerEscalation
 } from "../autopilot/owner-inbox.js";
 import {
-  curateMemory,
   listMemoryReviewQueue,
   proposeMemoryUpdates,
   recallMemory,
@@ -162,19 +161,18 @@ export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
       },
       {
         name: "memory_propose",
-        description: "Submit memory update proposals into proposals/ (and optionally run curateMemory gatekeeper).",
+        description: "Submit memory update proposals into proposals/ with origin='MCP' (never auto-curates into facts).",
         inputSchema: {
           type: "object",
           properties: {
-            proposals: { type: "array", items: { type: "object" } },
-            runCurator: { type: "boolean" }
+            proposals: { type: "array", items: { type: "object" } }
           },
           required: ["proposals"]
         }
       },
       {
         name: "memory_queue_list",
-        description: "List pending memory proposals, open questions, conflicts, and recent .brain-git learn commits.",
+        description: "List pending memory proposals, open questions, conflicts, blocked items, and recent .brain-git learn commits.",
         inputSchema: {
           type: "object",
           properties: {}
@@ -182,12 +180,12 @@ export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
       },
       {
         name: "memory_resolve",
-        description: "Approve or reject a pending memory proposal / open question / conflict (requires humanApproved: true).",
+        description: "Reject a pending memory proposal / open question / conflict (MCP cannot approve; requires humanApproved: true).",
         inputSchema: {
           type: "object",
           properties: {
             id: { type: "string" },
-            action: { type: "string", enum: ["approve", "reject"] },
+            action: { type: "string", enum: ["reject"] },
             resolutionNote: { type: "string" },
             humanApproved: { type: "boolean" }
           },
@@ -350,15 +348,19 @@ export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
 
     if (name === "memory_propose") {
       const active = await getActiveBrand(rootDir);
-      const proposals = Array.isArray(args.proposals)
-        ? (args.proposals as MemoryProposalInput[])
+      const rawProposals = Array.isArray(args.proposals)
+        ? (args.proposals as Array<Record<string, unknown>>)
         : [];
-      const created = await proposeMemoryUpdates({ rootDir, brandSlug: active }, proposals);
-      const curated = args.runCurator
-        ? await curateMemory({ rootDir, brandSlug: active })
-        : null;
+      const mcpStampedProposals: MemoryProposalInput[] = rawProposals.map((p) => ({
+        ...(p as unknown as MemoryProposalInput),
+        origin: "MCP"
+      }));
+      const created = await proposeMemoryUpdates(
+        { rootDir, brandSlug: active },
+        mcpStampedProposals
+      );
       return {
-        content: [{ type: "text", text: JSON.stringify({ created, curated }, null, 2) }]
+        content: [{ type: "text", text: JSON.stringify({ created }, null, 2) }]
       };
     }
 
@@ -374,17 +376,19 @@ export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
           "WAITING_HUMAN_APPROVAL: memory_resolve bắt buộc phải có humanApproved: true từ Chủ doanh nghiệp."
         );
       }
+      const rawAction = String(args.action ?? "").toLowerCase();
+      if (rawAction !== "reject") {
+        throw new Error(
+          "MCP_APPROVE_FORBIDDEN: Công cụ MCP memory_resolve không được phép approve (chỉ Chủ doanh nghiệp duyệt trực tiếp trên Web UI; MCP chỉ được phép reject)."
+        );
+      }
       const active = await getActiveBrand(rootDir);
       const id = String(args.id ?? "").trim();
-      const rawAction = String(args.action ?? "").toLowerCase();
-      if (rawAction !== "approve" && rawAction !== "reject") {
-        throw new Error('memory_resolve action must be "approve" or "reject".');
-      }
       const res = await resolveMemoryQueueItem(
         { rootDir, brandSlug: active },
         {
           id,
-          action: rawAction === "approve" ? "APPROVE" : "REJECT",
+          action: "REJECT",
           resolutionNote:
             typeof args.resolutionNote === "string" ? args.resolutionNote : undefined
         }

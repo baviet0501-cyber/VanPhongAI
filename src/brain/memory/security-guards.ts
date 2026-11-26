@@ -133,7 +133,6 @@ const VN_STOPWORDS = new Set([
   "nay",
   "kia",
   "duoc",
-  "khong",
   "anh",
   "chi",
   "ban",
@@ -146,6 +145,20 @@ const VN_STOPWORDS = new Set([
   "must",
   "always"
 ]);
+
+export function hasNegationPolarity(raw: string): boolean {
+  if (!raw) return false;
+  // Normalize to NFC BEFORE stripping accents so Vietnamese words like
+  // "cấm" vs "cam kết", "đừng" vs "dùng"/"đúng" are distinguished accurately.
+  const nfcLower = raw
+    .normalize("NFC")
+    .toLowerCase()
+    .replace(/\b(?:không\s+gian|hàng\s+không|chân\s+không|không\s+khí|khong\s+gian|hang\s+khong)\b/gu, " ");
+
+  const negationPattern =
+    /(?:^|[^\p{L}\p{N}])(?:không|ko|chẳng|đừng|cấm|nghiêm\s+cấm|từ\s+chối|khong|chang|not|never|dont|don't|cannot|can't|forbid|forbidden)(?=$|[^\p{L}\p{N}])/iu;
+  return negationPattern.test(nfcLower);
+}
 
 export function foldVietnameseText(raw: string): string {
   return raw
@@ -173,11 +186,20 @@ export function extractDistinctiveTokens(raw: string): string[] {
 
 /**
  * Checks whether a candidate memory/lesson matches or paraphrases a previously revoked rule (`RELEARN_BLOCKED`).
+ * Sentences with opposite negation polarity (e.g. "Không giảm giá 10%..." vs "Giảm giá 10%...") are NEVER treated as similar.
  */
 export function isSimilarToRevokedText(candidate: string, revokedSample: string): boolean {
   const foldA = foldVietnameseText(candidate);
   const foldB = foldVietnameseText(revokedSample);
   if (!foldA || !foldB) return false;
+
+  // Opposite negation polarity -> opposite meaning -> NEVER block!
+  const negA = hasNegationPolarity(candidate);
+  const negB = hasNegationPolarity(revokedSample);
+  if (negA !== negB) {
+    return false;
+  }
+
   if (foldA === foldB) return true;
   if (foldA.length >= 16 && foldB.length >= 16 && (foldA.includes(foldB) || foldB.includes(foldA))) {
     return true;
