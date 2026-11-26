@@ -89,21 +89,41 @@ Gõ `/vp` trong Claude Code để thấy trọn bộ 5 lệnh điều hành theo
 
 | Lệnh | Khi nào dùng | Ai dùng | Có tốn lượt Claude không? | Có đăng bài / tiêu tiền không? |
 |---|---|---|---|---|
-| `/vp-setup` | Thiết lập lần đầu cho thương hiệu: phỏng vấn trắc nghiệm từng câu để lập `ssot/` và `autonomy.json` | Chủ dự án / Quản lý | Có (1 phiên hỏi–đáp ngắn, không gọi subagent phụ) | **Không** (chỉ ghi cấu hình khởi tạo) |
-| `/vp-chay` | Chạy trọn chuỗi Tầng 1 → Đăng bài chữ → Meta Ads (`doi-thu` → `noi-dung` → `dang-bai` → `quang-cao`, tự dừng sớm nếu không có dữ liệu mới) | Lịch tự động trên VPS (`scripts/run-tang1.ps1`) hoặc Chủ gọi tay | Có (tối ưu dừng sớm khi `sha256` đối thủ và dữ liệu Ads không đổi; +1 lượt Reviewer độc lập khi chấm bài) | **Có** khi Chủ đã bật `autoPublish` / `autoAds` trong `autonomy.json` (nếu tắt thì chỉ lưu nháp chờ duyệt / tạo campaign `PAUSED`) |
-| `/vp-baocao` | Xem nhanh việc chờ Chủ, bài đã đăng hôm nay / 7 ngày, chi tiêu Ads so với trần, lượt gọi Claude và câu hỏi mở bộ nhớ | Chủ dự án / Sếp | Tối thiểu (1 lượt trình bày kết quả tool chỉ đọc `report_summary`, **không** gọi Claude phụ) | **Không** (chỉ đọc 100%, 0 ghi file) |
-| `/vp-doithu <url...>` | Chỉ soi các trang công khai đối thủ được truyền vào và xuất báo cáo trích dẫn nguyên văn | Chủ dự án / Marketer | Nhẹ (chỉ chạy duy nhất subagent `doi-thu` trên URL được giao) | **Không** (không viết bài, không đăng, không chạy Ads) |
+| `/vp-setup` | Thiết lập lần đầu cho thương hiệu: phỏng vấn trắc nghiệm lập `ssot/` + `autonomy.json`, cuối buổi gọi `doi-thu` tự tìm 3–5 đối thủ đầu tiên | Chủ dự án / Quản lý | Có (1 phiên hỏi–đáp + 1 lượt tìm đối thủ đầu tiên) | **Không** (chỉ ghi cấu hình khởi tạo & danh sách đối thủ) |
+| `/vp-chay` | Chạy trọn chuỗi Tầng 1 → Đăng bài chữ → Meta Ads (`doi-thu` → `tin-tuc` → `noi-dung` → `dang-bai` → `quang-cao`, tự dừng sớm nếu không có dữ liệu mới) | Lịch tự động trên VPS (`scripts/run-tang1.ps1`) hoặc Chủ gọi tay | Có (tối ưu dừng sớm khi đối thủ không đổi, đã có bản tin hôm nay và không có dữ liệu Ads/lệnh mới; +1 lượt Reviewer độc lập khi chấm bài) | **Có** khi Chủ đã bật `autoPublish` / `autoAds` trong `autonomy.json` (nếu tắt thì chỉ lưu nháp chờ duyệt / tạo campaign `PAUSED`) |
+| `/vp-baocao` | Xem nhanh việc chờ Chủ, bài đã đăng hôm nay / 7 ngày, đối thủ & bản tin ngành, chi tiêu Ads so với trần, lượt gọi Claude và câu hỏi mở bộ nhớ | Chủ dự án / Sếp | Tối thiểu (1 lượt trình bày kết quả tool chỉ đọc `report_summary`, **không** gọi Claude phụ) | **Không** (chỉ đọc 100%, 0 ghi file) |
+| `/vp-doithu <url...> [--luu]` | Chỉ soi các trang công khai đối thủ được truyền vào (thêm `--luu` nếu muốn lưu vào `competitors.json`) và xuất báo cáo trích dẫn nguyên văn | Chủ dự án / Marketer | Nhẹ (chỉ chạy duy nhất subagent `doi-thu` trên URL được giao) | **Không** (không viết bài, không đăng, không chạy Ads) |
 | `/vp-dung` | Dừng khẩn cấp ngay lập tức khi cần phanh toàn bộ hệ thống | Chủ dự án / Sếp | Rất nhẹ (1 lượt gọi thẳng `emergency_stop`) | **Không** — chiều ngược lại: **tắt hết Ads hệ thống**, khóa cả `autoPublish` + `autoAds` và reset thang tin cậy |
 
 > **Lưu ý vận hành & phân quyền quan trọng:**
-> - **Lịch tự động trên VPS** gọi `scripts/run-tang1.ps1`, tức là gọi lệnh **`/vp-chay`** ở chế độ cô lập (`--strict-mcp-config`, `--tools "Agent,Skill"`, không có quyền đọc/ghi file hay chạy Bash).
-> - **Duyệt bài thủ công và bật quyền tự động / nâng trần ngân sách** **chỉ** thực hiện trên **Giao diện Web Văn Phòng** (`http://127.0.0.1:4173`, có khóa phiên `X-VP-Session-Token`) hoặc **Telegram chính chủ** (`/batdang`, `/batads`) — không có bất kỳ lệnh `/vp-*` hay tool MCP nào cho phép Claude tự duyệt bài hoặc tự bật quyền.
+> - **Lịch tự động trên VPS** gọi `scripts/run-tang1.ps1`, tức là gọi lệnh **`/vp-chay`** ở chế độ cô lập (`--strict-mcp-config`, `--tools "Agent,Skill,WebSearch"`, không có quyền đọc/ghi file, chạy Bash hay `WebFetch`), tự che secret trước khi ghi `workspace/logs/vp-chay-*.log` (giữ 30 file mới nhất) và khóa đơn phiên `workspace/.runs/vp-chay.lock`.
+> - **Duyệt bài thủ công, gạch đối thủ/nguồn tin và bật quyền tự động / nâng trần ngân sách** **chỉ** thực hiện trên **Giao diện Web Văn Phòng** (`http://127.0.0.1:4173`, có khóa phiên `X-VP-Session-Token`) hoặc **Telegram chính chủ** (`/batdang`, `/batads`, `/bodoithu <domain>`, `/bonguon <domain>`) — không có bất kỳ lệnh `/vp-*` hay tool MCP nào cho phép Claude tự duyệt bài, tự gạch/bỏ gạch đối thủ hay tự bật quyền.
 
-#### Ghi chú kiểm chứng cờ CLI `Claude Code 2.1.304` (cho `scripts/run-tang1.ps1`)
-Đã kiểm chứng trực tiếp bằng `claude.exe --help`, chạy thử nghiệm trên `Claude Code 2.1.304` Windows và đối chiếu tài liệu chính thức `code.claude.com`:
-- **Tên built-in tool gọi subagent:** `Agent` (khởi chạy các subagent trong `.claude/agents/*.md`, thay cho tên `Task` đời cũ).
-- **Chạy custom slash command `/vp-chay` ở chế độ `-p` khi khóa `--tools`:** Hoạt động trực tiếp khi truyền `-p "/vp-chay"` kết hợp `--tools "Agent,Skill"` (trong đó `Skill` phục vụ nạp custom command/skill, đồng thời **loại bỏ hoàn toàn** `Read`, `Edit`, `Write`, `Bash`, `PowerShell`, `Glob`, `Grep`, `WebFetch`).
-- **Cờ cấp quyền trước cho MCP không cần hỏi tay:** `--allowedTools "mcp__vanphongai-mcp__*" "Agent" "Skill"` đi kèm `--strict-mcp-config --mcp-config .mcp.json --permission-prompts none --no-session-persistence`.
+#### Đặt lịch tự hành trên VPS Windows & Tự động tìm Đối thủ / Bản tin ngành
+
+Xem trọn bộ hướng dẫn từng bước tại **[Sổ Tay Chạy Thử Trên VPS Windows (`docs/runbook/chay-thu-vps.md`)](./docs/runbook/chay-thu-vps.md)**:
+- **Tự tìm đối thủ (`doi-thu` + `competitors.json`):** Tự động tìm tối đa **5 website đối thủ cùng ngành + khu vực** (tối đa 1 lần / 7 ngày hoặc khi `< 3` đối thủ), kiểm chặn SSRF, đối chiếu trích dẫn nguyên văn `≥ 20` ký tự và tự loại sàn TMĐT / MXH / báo chí / domain của chính brand. Chủ gạch đối thủ trên Web UI hoặc Telegram `/bodoithu <domain>` (agent không bao giờ thêm lại mục trong `excluded`).
+- **Bản tin ngành mỗi ngày (`tin-tuc` + `campaigns/news-briefs/<YYYY-MM-DD>.json`):** Mỗi ngày 1 lần theo múi giờ `UTC+07:00`, tìm 3–7 tin ngành trong 7 ngày gần nhất, đối chiếu trích dẫn nguyên văn `≤ 300` ký tự, tự gắn cờ `usableForContent: false` với tin nhạy cảm (tai nạn, bão lũ, thiên tai, chính trị…) và `usableForNumbers: false` với số liệu y tế ngoài nguồn chính thống (`*.gov.vn`, `who.int`). Chủ gạch nguồn tin bằng Web UI hoặc Telegram `/bonguon <domain>`.
+- **Kiểm tra tổng thể trước khi chạy (`doctor`):**
+  ```powershell
+  npm run vp -- doctor
+  npm run vp -- doctor --skip-claude
+  ```
+  Kiểm chỉ đọc 9 hạng mục (`ĐẠT` / `LỖI` / `CẢNH BÁO`): Node ≥ 22 + `.mcp.json`, `claude.exe` + lượt thử `WebSearch` thật, múi giờ `UTC+07:00`, `ssot/` + `autonomy.json` + đối thủ + bản tin, All1 Browser profile `chrome` + `live`, Meta Marketing API `currency`, Telegram `getMe`, xung đột lịch agent cũ và tóm tắt quyền tự động.
+- **Đặt lịch bằng Windows Task Scheduler (`scripts/register-schedule.ps1`):**
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File .\scripts\register-schedule.ps1 -Times "08:00","15:00"
+  powershell -ExecutionPolicy Bypass -File .\scripts\register-schedule.ps1 -Unregister
+  ```
+  Đăng ký 2 tác vụ `VanPhongAI-Office` (chạy nền khi đăng nhập) và `VanPhongAI-VpChay` (chạy `/vp-chay` hằng ngày) với `LogonType Interactive`, `RunLevel Limited` (không lưu mật khẩu; khi rời VPS chọn **Disconnect Remote Desktop**, không Sign out).
+
+#### Ghi chú kiểm chứng cờ CLI `Claude Code 2.1.304` & `WebSearch` (cho `scripts/run-tang1.ps1`)
+Đã kiểm chứng trực tiếp bằng `claude.exe` trên `Claude Code 2.1.304` Windows và đối chiếu tài liệu chính thức `code.claude.com` / `docs.anthropic.com`:
+- **Tên built-in tool gọi subagent & nạp lệnh `/vp-chay`:** `--tools "Agent,Skill,WebSearch"` kèm `--allowedTools "mcp__vanphongai-mcp__*" "Agent" "Skill" "WebSearch" --strict-mcp-config --mcp-config .mcp.json --permission-prompts none --no-session-persistence` (**không** cấp `Read`, `Edit`, `Write`, `Bash`, `PowerShell`, `Glob`, `Grep`, `WebFetch`).
+- **Kết quả kiểm chứng `WebSearch` trong `claude -p` (gói Max):**
+  1. **Chế độ `-p` với gói Max:** `claude.exe -p` chấp nhận trực tiếp `--tools "Agent,Skill,WebSearch"` và `--allowedTools ... "WebSearch"` (`permission_denials: []`), chạy bằng phiên đăng nhập `/login` của gói Max mà không cần API key riêng.
+  2. **Giới hạn khu vực & IP VPS:** Anthropic hỗ trợ Claude Code và tìm kiếm web tại các quốc gia/vùng lãnh thổ được hỗ trợ (bao gồm Việt Nam, trừ các vùng bị cấm vận); **tuy nhiên** mô tả schema nội bộ của built-in `WebSearch` từng gắn ghi chú *"Web search is only available in the US"* và một số dải IP datacenter/VPS có thể bị chặn theo vùng. Vì vậy `npm run vp -- doctor` chạy 1 lượt thử `claude -p --tools WebSearch` thật ngay trên VPS: nếu bị chặn hoặc báo lỗi thì `doctor` báo `LỖI` rõ ràng và `/vp-chay` ghi nguyên nhân vào báo cáo (hệ thống **không** tự ý chuyển sang dịch vụ tìm kiếm khác khi chưa có quyết định của chủ dự án).
+  3. **Kế thừa quyền ở Subagent:** Theo tài liệu subagents của Claude Code, subagent kế thừa cấu hình quyền (`--allowedTools`) của phiên cha `claude -p`, đồng thời trường `tools:` trong frontmatter `.claude/agents/*.md` thu hẹp danh sách công cụ mà từng subagent được thấy — nhờ đó chỉ `doi-thu` và `tin-tuc` gọi được `WebSearch`, còn bộ điều phối `/vp-chay` và 3 subagent `noi-dung`, `dang-bai`, `quang-cao` không có `WebSearch`.
 
 ### Chạy thử lần đầu (Quy trình an toàn trước khi vận hành thật trên VPS)
 
