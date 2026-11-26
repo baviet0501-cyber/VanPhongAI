@@ -7,6 +7,15 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { updateAutonomyByOwner } from "../../src/autopilot/brand-autonomy.js";
+import {
+  saveDraftToQueue,
+  saveTrustLadder
+} from "../../src/autopilot/draft-queue-and-trust.js";
+import { saveBrandCompetitors } from "../../src/brain/competitors-registry.js";
+import { submitDailyNewsBrief } from "../../src/brain/news-briefs.js";
+import { setActiveBrand } from "../../src/brain/vault.js";
+import { saveAdsLedger } from "../../src/bridges/meta-ads-writer.js";
 import { runCli } from "../../src/cli/index.js";
 import { runVpDoctor } from "../../src/onboarding/vp-doctor.js";
 import { startViewerServer, type RunningViewerServer } from "../../src/viewer-server/server.js";
@@ -237,11 +246,7 @@ describe("Remote Read-Only Viewer Server, Auth, Snapshot & Tunnel Guards", () =>
     const secretChatId = "9988776655";
     const secretSsotMarker = "INTERNAL_RAW_SSOT_DO_NOT_LEAK_COGS_022";
 
-    await fs.writeFile(
-      path.join(tmpRoot, "workspace", "brands", "active.json"),
-      JSON.stringify({ activeBrand: slug }),
-      "utf8"
-    );
+    await setActiveBrand(tmpRoot, slug);
     await fs.writeFile(
       path.join(tmpRoot, "workspace", ".office-session.token"),
       secretOfficeSession,
@@ -281,9 +286,10 @@ describe("Remote Read-Only Viewer Server, Auth, Snapshot & Tunnel Guards", () =>
       }),
       "utf8"
     );
-    await fs.writeFile(
-      path.join(brandRoot, "autonomy.json"),
-      JSON.stringify({
+    await updateAutonomyByOwner(
+      brandRoot,
+      "SETUP",
+      {
         autoPublish: { enabled: true, maxPostsPerDay: 3 },
         autoAds: {
           enabled: true,
@@ -291,73 +297,142 @@ describe("Remote Read-Only Viewer Server, Auth, Snapshot & Tunnel Guards", () =>
           totalCapVnd: 2_100_000,
           startDate: "2026-11-20",
           endDate: "2026-11-30"
-        },
-        grantedAt: "2026-11-26T00:00:00.000Z",
-        grantedVia: "SETUP",
-        history: [{ at: "2026-11-26T00:00:00.000Z", via: "SETUP", change: "SECRET_AUTONOMY_NOTE" }]
-      }),
-      "utf8"
+        }
+      },
+      "SECRET_AUTONOMY_NOTE"
     );
-    await fs.writeFile(
-      path.join(brandRoot, "memory", "trust-ladder.json"),
-      JSON.stringify({ consecutiveCleanApprovals: 9, autoPublishUnlocked: false }),
-      "utf8"
-    );
-    await fs.writeFile(
-      path.join(brandRoot, "campaigns", "ads-ledger.json"),
-      JSON.stringify({
-        updatedAt: new Date().toISOString(),
-        entries: [
-          {
-            campaignId: "camp_secret_123",
-            status: "ACTIVE",
-            actualSpendVnd: 145_000,
-            dailyBudgetVnd: 300_000,
-            createdAt: new Date().toISOString()
-          }
-        ]
-      }),
-      "utf8"
-    );
+    await saveTrustLadder(brandRoot, {
+      brandSlug: slug,
+      consecutiveCleanApprovals: 9,
+      trustThreshold: 10,
+      totalApprovedClean: 9,
+      totalEdited: 0,
+      totalRejected: 0,
+      autoPublishUnlocked: false,
+      updatedAt: "2026-11-26T00:00:00.000Z"
+    });
+    await saveAdsLedger(brandRoot, {
+      brandSlug: slug,
+      updatedAt: new Date().toISOString(),
+      entries: [
+        {
+          draftId: "draft-1",
+          cellId: "MA-H1-A",
+          postUrl: "https://www.facebook.com/auraclinic/posts/123456",
+          objectStoryId: "111222_123456",
+          campaignId: "camp_secret_123",
+          adSetId: "adset_secret_123",
+          adCreativeId: "cre_secret_123",
+          adId: "ad_secret_123",
+          currency: "VND",
+          dailyBudgetVnd: 300_000,
+          durationDays: 7,
+          allocatedCapVnd: 2_100_000,
+          spendCapSubunits: 2_100_000,
+          endTimeIso: "2026-11-30T23:59:59+07:00",
+          status: "ACTIVE",
+          adSetStatus: "ACTIVE",
+          adStatus: "ACTIVE",
+          actualSpendVnd: 145_000,
+          createdAt: new Date().toISOString()
+        }
+      ]
+    });
+    // Real repo writer writes to <brandRoot>/competitors.json (NOT campaigns/competitors.json)
+    await saveBrandCompetitors(tmpRoot, slug, {
+      targets: [
+        {
+          domain: "nhakhoabenchmark.vn",
+          url: "https://nhakhoabenchmark.vn",
+          label: "Benchmark",
+          addedAt: "2026-11-26T00:00:00.000Z",
+          addedVia: "AUTO_DISCOVERY"
+        }
+      ],
+      excluded: [],
+      lastDiscoveryAt: "2026-11-26T08:00:00.000Z"
+    });
+    // Decoy at wrong path <brandRoot>/campaigns/competitors.json must NEVER be read
     await fs.writeFile(
       path.join(brandRoot, "campaigns", "competitors.json"),
       JSON.stringify({
-        targets: [{ domain: "nhakhoabenchmark.vn", url: "https://nhakhoabenchmark.vn", label: "Benchmark", addedAt: "2026-11-26T00:00:00Z", addedVia: "AUTO_DISCOVERY" }],
+        targets: [
+          {
+            domain: "wrong-campaigns-path-decoy.vn",
+            url: "https://wrong-campaigns-path-decoy.vn",
+            label: "Decoy",
+            addedAt: "2026-11-26T00:00:00.000Z",
+            addedVia: "AUTO_DISCOVERY"
+          }
+        ],
         excluded: [],
         lastDiscoveryAt: "2026-11-26T08:00:00.000Z"
       }),
       "utf8"
     );
-    const todayUtc7 = new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
-    await fs.writeFile(
-      path.join(brandRoot, "campaigns", "news-briefs", `${todayUtc7}.json`),
-      JSON.stringify({
-        date: todayUtc7,
-        generatedAt: new Date().toISOString(),
+    await submitDailyNewsBrief(
+      tmpRoot,
+      slug,
+      {
         items: [
           {
+            url: "https://suckhoedoisong.vn/bai-viet-1",
             title: "Xu hướng chăm sóc răng miệng 2026",
-            url: "https://suckhoedoisong.vn/bai-viet-1"
+            publishedAt: new Date().toISOString(),
+            quote: "Chăm sóc răng miệng định kỳ mỗi sáu tháng giúp phòng ngừa viêm nha chu bền vững.",
+            summary: "Khuyến nghị kiểm tra răng miệng định kỳ 6 tháng.",
+            angle: "Nhắc lịch kiểm tra định kỳ"
           }
         ]
-      }),
-      "utf8"
+      },
+      {
+        telegramApiBaseUrl: "http://127.0.0.1:9",
+        pageReaderOptions: {
+          lookupFn: async () => [{ address: "93.184.216.34", family: 4 }],
+          fetchFn: async (inputUrl) => {
+            const urlStr = String(inputUrl);
+            if (urlStr.endsWith("/robots.txt")) {
+              return new Response("User-agent: *\nAllow: /\n", {
+                status: 200,
+                headers: { "content-type": "text/plain" }
+              });
+            }
+            return new Response(
+              "<html><body><p>Chăm sóc răng miệng định kỳ mỗi sáu tháng giúp phòng ngừa viêm nha chu bền vững.</p></body></html>",
+              { status: 200, headers: { "content-type": "text/html; charset=utf-8" } }
+            );
+          }
+        }
+      }
     );
-    await fs.writeFile(
-      path.join(brandRoot, "campaigns", "drafts", "draft-1.json"),
-      JSON.stringify({
-        draftId: "draft-1",
-        cellId: "MA-H1-A",
-        dataMode: "REAL",
-        status: "PUBLISHED_ON_BROWSER",
-        postCaption: `Bài giới thiệu sạch ${secretMetaToken} ${secretTgToken} ${secretSkKey} ${secretQueryParam}`,
-        postUrl: "https://www.facebook.com/auraclinic/posts/123456",
-        crossReviewScore: 9.1,
-        createdAt: "2026-11-26T09:00:00.000Z",
-        updatedAt: "2026-11-26T09:10:00.000Z"
-      }),
-      "utf8"
-    );
+    await saveDraftToQueue(brandRoot, {
+      draftId: "draft-1",
+      brandSlug: slug,
+      agentId: "agent_03_content_matrix",
+      dataMode: "REAL",
+      directive: "Chuẩn bị bài viết",
+      createdAt: "2026-11-26T09:00:00.000Z",
+      updatedAt: "2026-11-26T09:10:00.000Z",
+      publishMethod: "ALL1_BROWSER_NATIVE_UI_ONLY",
+      status: "PUBLISHED_ON_BROWSER",
+      cellId: "MA-H1-A",
+      originalCaption: "Bài giới thiệu sạch",
+      postCaption: `Bài giới thiệu sạch ${secretMetaToken} ${secretTgToken} ${secretSkKey} ${secretQueryParam}`,
+      firstCommentFaq: "Giải đáp câu hỏi thường gặp",
+      factCheckFlags: [],
+      contentHash: "",
+      approvedContentHash: null,
+      crossReviewScore: 9.1,
+      reviewerCritique: "Đạt chuẩn",
+      gatePassed: true,
+      gateFailureReasons: [],
+      workflowBatchId: null,
+      hookVariants: [],
+      postUrl: "https://www.facebook.com/auraclinic/posts/123456",
+      rejectionReason: null,
+      boundBrowserProfileName: "Aura",
+      boundTargetPageUrl: "https://www.facebook.com/auraclinic"
+    });
     await fs.writeFile(
       path.join(tmpRoot, "workspace", "logs", "vp-chay-20261126-090000.log"),
       `doi-thu xong\n${secretMetaToken}\n${secretTgToken}\n${secretSkKey}\n${secretQueryParam}\n`,
@@ -424,6 +499,8 @@ describe("Remote Read-Only Viewer Server, Auth, Snapshot & Tunnel Guards", () =>
       activeCampaignsCount: 1
     });
     expect(snapshot.competitors).toEqual(["nhakhoabenchmark.vn"]);
+    expect(jsonText).not.toContain("wrong-campaigns-path-decoy.vn");
+    await expect(fs.access(path.join(brandRoot, "competitors.json"))).resolves.toBeUndefined();
     expect(snapshot.news?.items).toEqual([
       { title: "Xu hướng chăm sóc răng miệng 2026", url: "https://suckhoedoisong.vn/bai-viet-1" }
     ]);

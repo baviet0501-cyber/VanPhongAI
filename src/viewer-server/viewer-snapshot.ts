@@ -1,13 +1,21 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { assertValidBrandSlug, getBrandPaths } from "../brain/vault.js";
-import { todayYmdUtc7 } from "../brain/news-briefs.js";
+import { readBrandAutonomy } from "../autopilot/brand-autonomy.js";
+import { listBrandDraftQueue } from "../autopilot/draft-queue-and-trust.js";
+import { readOwnerInbox } from "../autopilot/owner-inbox.js";
 import {
   LastVpChayRunSchema,
   VP_CHAY_LOCK_STALE_MS,
   redactVpChayLogSecrets,
   type LastVpChayRun
 } from "../autopilot/vp-chay-run-tracker.js";
+import { readBrandCompetitors } from "../brain/competitors-registry.js";
+import {
+  readLatestUsableNewsBriefForContent,
+  todayYmdUtc7
+} from "../brain/news-briefs.js";
+import { getActiveBrand, getBrandPaths } from "../brain/vault.js";
+import { readAdsLedger } from "../bridges/meta-ads-writer.js";
 import {
   readViewerConfig,
   type ViewerHiddenSections
@@ -136,12 +144,8 @@ function summarizePostTitle(draft: {
 }
 
 async function resolveActiveBrandReadOnly(rootDir: string): Promise<string | null> {
-  const activeFile = path.resolve(rootDir, "workspace", "brands", "active.json");
-  const parsed = await readJsonSafe<{ activeBrand?: string }>(activeFile);
-  const candidate = typeof parsed?.activeBrand === "string" ? parsed.activeBrand.trim() : "";
-  if (!candidate) return null;
   try {
-    assertValidBrandSlug(candidate);
+    const candidate = await getActiveBrand(rootDir);
     const paths = getBrandPaths(rootDir, candidate);
     await fs.access(paths.brandRoot);
     return candidate;
@@ -284,13 +288,13 @@ export async function buildViewerSnapshot(
 
     const [
       brandCtxRaw,
-      competitorsRaw,
-      newsBriefRaw,
-      autonomyRaw,
-      adsLedgerRaw,
-      inboxRaw,
+      competitorsState,
+      latestNewsBrief,
+      autonomyState,
+      adsLedger,
+      inboxData,
       runtimeRaw,
-      draftFileNames
+      draftQueue
     ] = await Promise.all([
       readJsonSafe<{
         brandSlug?: string;
@@ -300,37 +304,18 @@ export async function buildViewerSnapshot(
         voiceAndVisuals?: { hexColors?: { primary?: string } };
         funnelBlueprint?: { industryPack?: string };
       }>(path.join(paths.distDir, "brand_context.json")),
-      readJsonSafe<{
-        targets?: Array<{ domain?: string }>;
-        lastDiscoveryAt?: string | null;
-      }>(path.join(paths.campaignsDir, "competitors.json")),
-      readJsonSafe<{
-        generatedAt?: string;
-        items?: Array<{ title?: string; url?: string }>;
-      }>(path.join(paths.campaignsDir, "news-briefs", `${todayUtc7}.json`)),
-      // Read autonomy.json ONLY internally for numeric caps; NEVER expose the file or flags
-      readJsonSafe<{
-        autoAds?: { enabled?: boolean; dailyCapVnd?: number; totalCapVnd?: number };
-      }>(path.join(paths.brandRoot, "autonomy.json")),
-      // Read ads-ledger.json ONLY internally for aggregate spend & active count; NEVER expose IDs or entries
-      readJsonSafe<{
-        updatedAt?: string;
-        entries?: Array<{
-          status?: string;
-          actualSpendVnd?: number;
-          createdAt?: string;
-          pausedAt?: string;
-        }>;
-      }>(path.join(paths.campaignsDir, "ads-ledger.json")),
-      readJsonSafe<{
-        escalations?: Array<{ title?: string; status?: string; createdAt?: string }>;
-        ownerCommands?: Array<{ text?: string; source?: string; receivedAt?: string }>;
-      }>(path.join(paths.campaignsDir, "owner-inbox.json")),
+      readBrandCompetitors(absRoot, activeSlug).catch(() => null),
+      readLatestUsableNewsBriefForContent(absRoot, activeSlug).catch(() => null),
+      // Read autonomy.json ONLY internally via repo helper for numeric caps; NEVER expose the file or flags
+      readBrandAutonomy(paths.brandRoot).catch(() => null),
+      // Read ads-ledger.json ONLY internally via repo helper for aggregate spend & active count; NEVER expose IDs or entries
+      readAdsLedger(paths.brandRoot).catch(() => null),
+      readOwnerInbox(paths.brandRoot).catch(() => null),
       readJsonSafe<{
         lastGuardRunAt?: string | null;
         lastVpChayRunAt?: string | null;
       }>(path.join(paths.campaignsDir, "runtime-status.json")),
-      fs.readdir(path.join(paths.campaignsDir, "drafts")).catch(() => [] as string[])
+      listBrandDraftQueue(paths.brandRoot, 200).catch(() => [])
     ]);
 
     if (brandCtxRaw) {
@@ -344,34 +329,43 @@ export async function buildViewerSnapshot(
       };
     }
 
-    // Competitors (strictly domains only)
-    if (Array.isArray(competitorsRaw?.targets)) {
-      competitorsList = competitorsRaw.targets
-        .map((t) => (typeof t.domain === "string" ? t.domain.trim() : ""))
+    // Competitors (strictly domains only, read via readBrandCompetitors -> <brandRoot>/competitors.json)
+    if (competitorsState) {
+      competitorsList = competitorsState.data.targets
+        .map((t) => t.domain.trim())
         .filter(Boolean);
-    }
-    if (typeof competitorsRaw?.lastDiscoveryAt === "string") {
-      competitorsLastAt = competitorsRaw.lastDiscoveryAt;
-      timelineEvents.push({
-        title: `Cập nhật danh sách đối thủ (${competitorsList.length} trang)`,
-        timestamp: competitorsRaw.lastDiscoveryAt
-      });
+      if (typeof competitorsState.data.lastDiscoveryAt === "string") {
+        competitorsLastAt = competitorsState.data.lastDiscoveryAt;
+        timelineEvents.push({
+          title: `Cập nhật danh sách đối thủ (${competitorsList.length} trang)`,
+          timestamp: competitorsState.data.lastDiscoveryAt
+        });
+      } else if (competitorsState.data.targets.length > 0) {
+        const latestAdded = competitorsState.data.targets
+          .map((t) => t.addedAt)
+          .filter(Boolean)
+          .sort()
+          .reverse()[0];
+        if (latestAdded) {
+          competitorsLastAt = latestAdded;
+        }
+      }
     }
 
-    // Today's news brief (strictly title + url only)
-    if (newsBriefRaw) {
-      newsGeneratedAt =
-        typeof newsBriefRaw.generatedAt === "string" ? newsBriefRaw.generatedAt : null;
-      if (Array.isArray(newsBriefRaw.items)) {
-        newsItems = newsBriefRaw.items
-          .filter((i) => typeof i.title === "string" && typeof i.url === "string")
-          .map((i) => ({ title: i.title!.trim(), url: i.url!.trim() }));
-      }
-      if (newsGeneratedAt) {
-        timelineEvents.push({
-          title: `Bản tin ngành ngày ${todayUtc7} (${newsItems.length} tin)`,
-          timestamp: newsGeneratedAt
-        });
+    // Today's news brief (strictly title + url only, read via readLatestUsableNewsBriefForContent)
+    if (latestNewsBrief) {
+      newsGeneratedAt = latestNewsBrief.generatedAt || null;
+      if (latestNewsBrief.date === todayUtc7) {
+        newsItems = latestNewsBrief.items.map((i) => ({
+          title: i.title.trim(),
+          url: i.url.trim()
+        }));
+        if (newsGeneratedAt) {
+          timelineEvents.push({
+            title: `Bản tin ngành ngày ${todayUtc7} (${newsItems.length} tin)`,
+            timestamp: newsGeneratedAt
+          });
+        }
       }
     }
 
@@ -390,25 +384,7 @@ export async function buildViewerSnapshot(
       "HALTED_SECURITY_CHECKPOINT"
     ]);
 
-    const draftItems = await Promise.all(
-      draftFileNames
-        .filter((f) => f.endsWith(".json"))
-        .map((f) =>
-          readJsonSafe<{
-            dataMode?: string;
-            status?: string;
-            cellId?: string;
-            postCaption?: string;
-            directive?: string;
-            postUrl?: string | null;
-            crossReviewScore?: number | null;
-            createdAt?: string;
-            updatedAt?: string;
-          }>(path.join(paths.campaignsDir, "drafts", f))
-        )
-    );
-
-    const realDrafts = draftItems.filter((d): d is NonNullable<typeof d> => Boolean(d && d.dataMode !== "DEMO"));
+    const realDrafts = draftQueue.filter((d) => Boolean(d && d.dataMode !== "DEMO"));
     for (const d of realDrafts) {
       const createdAt = typeof d.createdAt === "string" ? d.createdAt : "";
       const updatedAt = typeof d.updatedAt === "string" ? d.updatedAt : createdAt;
@@ -451,24 +427,24 @@ export async function buildViewerSnapshot(
     publishedPosts.sort((a, b) => b.publishedAt.localeCompare(a.publishedAt));
 
     // Ads summary (strictly numeric aggregates + caps only)
+    const autoAdsCfg = autonomyState?.exists ? autonomyState.autonomy.autoAds : undefined;
     const dailyCapVnd =
-      typeof autonomyRaw?.autoAds?.dailyCapVnd === "number" &&
-      Number.isFinite(autonomyRaw.autoAds.dailyCapVnd)
-        ? autonomyRaw.autoAds.dailyCapVnd
+      typeof autoAdsCfg?.dailyCapVnd === "number" && Number.isFinite(autoAdsCfg.dailyCapVnd)
+        ? autoAdsCfg.dailyCapVnd
         : null;
     const totalCapVnd =
-      typeof autonomyRaw?.autoAds?.totalCapVnd === "number" &&
-      Number.isFinite(autonomyRaw.autoAds.totalCapVnd)
-        ? autonomyRaw.autoAds.totalCapVnd
+      typeof autoAdsCfg?.totalCapVnd === "number" && Number.isFinite(autoAdsCfg.totalCapVnd)
+        ? autoAdsCfg.totalCapVnd
         : null;
 
-    const entries = Array.isArray(adsLedgerRaw?.entries) ? adsLedgerRaw.entries : [];
+    const entries = Array.isArray(adsLedger?.entries) ? adsLedger.entries : [];
     let spendTodayVnd = 0;
     let totalSpendVnd = 0;
     let activeCampaignsCount = 0;
     const ledgerUpdatedToday =
-      typeof adsLedgerRaw?.updatedAt === "string" &&
-      todayYmdUtc7(new Date(adsLedgerRaw.updatedAt)) === todayUtc7;
+      entries.length > 0 &&
+      typeof adsLedger?.updatedAt === "string" &&
+      todayYmdUtc7(new Date(adsLedger.updatedAt)) === todayUtc7;
 
     for (const e of entries) {
       const spend = Math.max(0, Number(e.actualSpendVnd || 0));
@@ -487,8 +463,8 @@ export async function buildViewerSnapshot(
         latestAdsAt = e.createdAt;
       }
     }
-    if (!latestAdsAt && typeof adsLedgerRaw?.updatedAt === "string") {
-      latestAdsAt = adsLedgerRaw.updatedAt;
+    if (!latestAdsAt && entries.length > 0 && typeof adsLedger?.updatedAt === "string") {
+      latestAdsAt = adsLedger.updatedAt;
     }
 
     adsSummary = {
@@ -500,8 +476,8 @@ export async function buildViewerSnapshot(
     };
 
     // Timeline events from owner-inbox commands / escalations (redacted, title + timestamp only)
-    if (Array.isArray(inboxRaw?.ownerCommands)) {
-      for (const cmd of inboxRaw.ownerCommands) {
+    if (Array.isArray(inboxData?.ownerCommands)) {
+      for (const cmd of inboxData.ownerCommands) {
         if (typeof cmd.text === "string" && typeof cmd.receivedAt === "string") {
           timelineEvents.push({
             title: cmd.text.trim().slice(0, 160),
@@ -510,8 +486,8 @@ export async function buildViewerSnapshot(
         }
       }
     }
-    if (Array.isArray(inboxRaw?.escalations)) {
-      for (const esc of inboxRaw.escalations) {
+    if (Array.isArray(inboxData?.escalations)) {
+      for (const esc of inboxData.escalations) {
         if (typeof esc.title === "string" && typeof esc.createdAt === "string") {
           timelineEvents.push({
             title: `Chờ duyệt: ${esc.title.trim().slice(0, 140)}`,
