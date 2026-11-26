@@ -1,64 +1,59 @@
 {
-  "$ref": "#/definitions/brand-positioning-and-unit-economics_input",
-  "definitions": {
-    "brand-positioning-and-unit-economics_input": {
-      "type": "object",
-      "properties": {
-        "brandSlug": {
-          "type": "string"
-        },
-        "competitiveAlternatives": {
-          "type": "array",
-          "items": {
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "brandSlug": {
+      "type": "string"
+    },
+    "competitiveAlternatives": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "uniqueAttributes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "skuPricingInputs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "sku": {
             "type": "string"
+          },
+          "sellingPriceVnd": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "cogsVnd": {
+            "type": "number",
+            "minimum": 0
+          },
+          "codReturnRate": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
           }
         },
-        "uniqueAttributes": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "skuPricingInputs": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "sku": {
-                "type": "string"
-              },
-              "sellingPriceVnd": {
-                "type": "number",
-                "exclusiveMinimum": 0
-              },
-              "cogsVnd": {
-                "type": "number",
-                "minimum": 0
-              },
-              "codReturnRate": {
-                "type": "number",
-                "minimum": 0,
-                "maximum": 1
-              }
-            },
-            "required": [
-              "sku",
-              "sellingPriceVnd",
-              "cogsVnd",
-              "codReturnRate"
-            ],
-            "additionalProperties": false
-          }
-        }
-      },
-      "required": [
-        "brandSlug",
-        "competitiveAlternatives",
-        "uniqueAttributes",
-        "skuPricingInputs"
-      ],
-      "additionalProperties": false
+        "required": [
+          "sku",
+          "sellingPriceVnd",
+          "cogsVnd",
+          "codReturnRate"
+        ],
+        "additionalProperties": false
+      }
     }
   },
-  "$schema": "http://json-schema.org/draft-07/schema#"
+  "required": [
+    "brandSlug",
+    "competitiveAlternatives",
+    "uniqueAttributes",
+    "skuPricingInputs"
+  ],
+  "additionalProperties": false
 }

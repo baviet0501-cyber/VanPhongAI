@@ -1,29 +1,24 @@
 {
-  "$ref": "#/definitions/meta-ads-doctor-and-tcpl-scaler_input",
-  "definitions": {
-    "meta-ads-doctor-and-tcpl-scaler_input": {
-      "type": "object",
-      "properties": {
-        "brandSlug": {
-          "type": "string"
-        },
-        "csvFilePath": {
-          "type": "string"
-        },
-        "tcplOverrideVnd": {
-          "type": "number",
-          "exclusiveMinimum": 0
-        },
-        "hasReadyReplacementAds": {
-          "type": "boolean",
-          "default": true
-        }
-      },
-      "required": [
-        "brandSlug"
-      ],
-      "additionalProperties": false
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "brandSlug": {
+      "type": "string"
+    },
+    "csvFilePath": {
+      "type": "string"
+    },
+    "tcplOverrideVnd": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "hasReadyReplacementAds": {
+      "default": true,
+      "type": "boolean"
     }
   },
-  "$schema": "http://json-schema.org/draft-07/schema#"
+  "required": [
+    "brandSlug"
+  ],
+  "additionalProperties": false
 }

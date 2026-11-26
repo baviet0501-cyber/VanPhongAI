@@ -89,7 +89,7 @@ export const CompetitorAddedViaSchema = z.enum([
 ]);
 
 export const CompetitorTargetSchema = z.object({
-  url: z.string().url(),
+  url: z.url(),
   domain: z.string().min(1),
   label: z.string().min(1),
   addedAt: z.string(),

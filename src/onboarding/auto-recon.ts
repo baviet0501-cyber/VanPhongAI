@@ -45,6 +45,15 @@ function stripHtmlTags(raw: string): string {
 }
 
 async function defaultFetchRawHtml(url: string): Promise<string> {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return "";
+    }
+  } catch {
+    return "";
+  }
+
   // Optional Firecrawl Cloud/Local endpoint if configured by power users
   if (process.env.FIRECRAWL_API_KEY) {
     try {

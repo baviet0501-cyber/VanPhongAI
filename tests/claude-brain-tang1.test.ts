@@ -3768,6 +3768,29 @@ describe("Claude Code 100% Brain — Floor 1 -> Text Post -> Meta Ads (Mandatory
     expect(reportEchoError.formattedTable).not.toContain(fakeMetaSecret);
     expect(reportEchoError.formattedTable).not.toContain(fakeTgSecret);
     expect(reportEchoError.formattedTable).not.toContain(fakeAll1Key);
+
+    // Node >= 22.12.0 gate in vp doctor (aligned with Vitest 5 & package.json engines.node)
+    const reportOldNode = await runVpDoctor({
+      rootDir: tmpRoot,
+      skipClaude: true,
+      nodeVersion: "v22.11.0",
+      timezoneOffsetMinutes: 420,
+      fetchFn: mockFetch
+    });
+    const oldNodeRow = reportOldNode.rows.find((r) => r.id === "1_NODE_AND_MCP");
+    expect(oldNodeRow?.status).toBe("LỖI");
+    expect(oldNodeRow?.fix).toContain(">= 22.12.0");
+
+    const reportMinNode = await runVpDoctor({
+      rootDir: tmpRoot,
+      skipClaude: true,
+      nodeVersion: "v22.12.0",
+      timezoneOffsetMinutes: 420,
+      fetchFn: mockFetch
+    });
+    const minNodeRow = reportMinNode.rows.find((r) => r.id === "1_NODE_AND_MCP");
+    expect(minNodeRow?.status).toBe("ĐẠT");
+    expect(minNodeRow?.detail).toContain(">= 22.12.0");
   });
 
   // ==========================================================================

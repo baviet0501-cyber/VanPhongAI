@@ -406,7 +406,7 @@ const IndependentReviewerSchema = z.object({
   critique: z.string().min(1)
 });
 
-const ClaudeIndependentReviewerSchema = z.object({
+export const ClaudeIndependentReviewerSchema = z.object({
   score: z.number().min(0).max(10),
   factCheckFlags: z.array(z.string()),
   critique: z.string().min(1)

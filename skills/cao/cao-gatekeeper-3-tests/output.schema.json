@@ -1,29 +1,24 @@
 {
-  "$ref": "#/definitions/cao-gatekeeper-3-tests_output",
-  "definitions": {
-    "cao-gatekeeper-3-tests_output": {
-      "type": "object",
-      "properties": {
-        "allPassed": {
-          "type": "boolean"
-        },
-        "brainLintClean": {
-          "type": "boolean"
-        },
-        "failedCodes": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        }
-      },
-      "required": [
-        "allPassed",
-        "brainLintClean",
-        "failedCodes"
-      ],
-      "additionalProperties": false
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "allPassed": {
+      "type": "boolean"
+    },
+    "brainLintClean": {
+      "type": "boolean"
+    },
+    "failedCodes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     }
   },
-  "$schema": "http://json-schema.org/draft-07/schema#"
+  "required": [
+    "allPassed",
+    "brainLintClean",
+    "failedCodes"
+  ],
+  "additionalProperties": false
 }

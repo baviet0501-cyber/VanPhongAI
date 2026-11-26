@@ -23,7 +23,15 @@ export const ViewerHiddenSectionsSchema = z
     news: z.boolean().default(false),
     scene3d: z.boolean().default(false)
   })
-  .default({});
+  .default({
+    roles: false,
+    timeline: false,
+    posts: false,
+    ads: false,
+    competitors: false,
+    news: false,
+    scene3d: false
+  });
 
 export type ViewerHiddenSections = z.infer<typeof ViewerHiddenSectionsSchema>;
 

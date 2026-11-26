@@ -74,7 +74,7 @@ export const NewsSubmitBriefInputSchema = z.object({
 });
 
 export const VerifiedNewsBriefItemSchema = z.object({
-  url: z.string().url(),
+  url: z.url(),
   domain: z.string().min(1),
   title: z.string().min(1),
   publishedAt: z.string().min(1),

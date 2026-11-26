@@ -1,55 +1,50 @@
 {
-  "$ref": "#/definitions/authorized-multipage-publisher_input",
-  "definitions": {
-    "authorized-multipage-publisher_input": {
-      "type": "object",
-      "properties": {
-        "brandSlug": {
-          "type": "string"
-        },
-        "humanApproved": {
-          "type": "boolean"
-        },
-        "profileId": {
-          "type": "string"
-        },
-        "targetUrl": {
-          "type": "string",
-          "format": "uri"
-        },
-        "cellId": {
-          "type": "string",
-          "pattern": "^MA-H[1-5]-[A-D]$"
-        },
-        "content": {
-          "type": "string"
-        },
-        "imagePaths": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "maxItems": 10
-        },
-        "firstCommentFaq": {
-          "type": "string"
-        },
-        "scheduledAt": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "brandSlug",
-        "humanApproved",
-        "profileId",
-        "targetUrl",
-        "cellId",
-        "content",
-        "imagePaths",
-        "firstCommentFaq"
-      ],
-      "additionalProperties": false
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "brandSlug": {
+      "type": "string"
+    },
+    "humanApproved": {
+      "type": "boolean"
+    },
+    "profileId": {
+      "type": "string"
+    },
+    "targetUrl": {
+      "type": "string",
+      "format": "uri"
+    },
+    "cellId": {
+      "type": "string",
+      "pattern": "^MA-H[1-5]-[A-D]$"
+    },
+    "content": {
+      "type": "string"
+    },
+    "imagePaths": {
+      "maxItems": 10,
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "firstCommentFaq": {
+      "type": "string"
+    },
+    "scheduledAt": {
+      "type": "string"
     }
   },
-  "$schema": "http://json-schema.org/draft-07/schema#"
+  "required": [
+    "brandSlug",
+    "humanApproved",
+    "profileId",
+    "targetUrl",
+    "cellId",
+    "content",
+    "imagePaths",
+    "firstCommentFaq"
+  ],
+  "additionalProperties": false
 }

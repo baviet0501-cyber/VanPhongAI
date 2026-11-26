@@ -1,26 +1,21 @@
 {
-  "$ref": "#/definitions/kotler-5a-ask-first-comment-and-proof_input",
-  "definitions": {
-    "kotler-5a-ask-first-comment-and-proof_input": {
-      "type": "object",
-      "properties": {
-        "brandSlug": {
-          "type": "string"
-        },
-        "postTopic": {
-          "type": "string"
-        },
-        "landingOrCatalogUrl": {
-          "type": "string",
-          "format": "uri"
-        }
-      },
-      "required": [
-        "brandSlug",
-        "postTopic"
-      ],
-      "additionalProperties": false
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "brandSlug": {
+      "type": "string"
+    },
+    "postTopic": {
+      "type": "string"
+    },
+    "landingOrCatalogUrl": {
+      "type": "string",
+      "format": "uri"
     }
   },
-  "$schema": "http://json-schema.org/draft-07/schema#"
+  "required": [
+    "brandSlug",
+    "postTopic"
+  ],
+  "additionalProperties": false
 }

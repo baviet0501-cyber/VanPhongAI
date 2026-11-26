@@ -1,43 +1,38 @@
 {
-  "$ref": "#/definitions/cao-goal-and-task-router_input",
-  "definitions": {
-    "cao-goal-and-task-router_input": {
-      "type": "object",
-      "properties": {
-        "objective": {
-          "type": "string"
-        },
-        "deadlineIso": {
-          "type": "string"
-        },
-        "budgetVnd": {
-          "type": "number",
-          "minimum": 0
-        },
-        "constraints": {
-          "type": "string"
-        },
-        "doneDefinition": {
-          "type": "string"
-        },
-        "approvalGates": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "minItems": 1
-        }
-      },
-      "required": [
-        "objective",
-        "deadlineIso",
-        "budgetVnd",
-        "constraints",
-        "doneDefinition",
-        "approvalGates"
-      ],
-      "additionalProperties": false
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "objective": {
+      "type": "string"
+    },
+    "deadlineIso": {
+      "type": "string"
+    },
+    "budgetVnd": {
+      "type": "number",
+      "minimum": 0
+    },
+    "constraints": {
+      "type": "string"
+    },
+    "doneDefinition": {
+      "type": "string"
+    },
+    "approvalGates": {
+      "minItems": 1,
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     }
   },
-  "$schema": "http://json-schema.org/draft-07/schema#"
+  "required": [
+    "objective",
+    "deadlineIso",
+    "budgetVnd",
+    "constraints",
+    "doneDefinition",
+    "approvalGates"
+  ],
+  "additionalProperties": false
 }

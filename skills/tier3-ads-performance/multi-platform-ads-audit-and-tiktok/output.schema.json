@@ -1,72 +1,67 @@
 {
-  "$ref": "#/definitions/multi-platform-ads-audit-and-tiktok_output",
-  "definitions": {
-    "multi-platform-ads-audit-and-tiktok_output": {
-      "type": "object",
-      "properties": {
-        "platform": {
-          "type": "string",
-          "enum": [
-            "META",
-            "TIKTOK",
-            "GOOGLE"
-          ]
-        },
-        "evidenceCoveragePct": {
-          "type": "number",
-          "minimum": 0,
-          "maximum": 100
-        },
-        "coverageGrade": {
-          "type": "string",
-          "enum": [
-            "GRADED",
-            "PROVISIONAL",
-            "INSUFFICIENT_EVIDENCE"
-          ]
-        },
-        "checks": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "checkId": {
-                "type": "string"
-              },
-              "status": {
-                "type": "string",
-                "enum": [
-                  "PASS",
-                  "FAIL",
-                  "UNKNOWN",
-                  "NOT_APPLICABLE"
-                ]
-              },
-              "evidence": {
-                "type": "string"
-              },
-              "remediation": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "checkId",
-              "status",
-              "evidence",
-              "remediation"
-            ],
-            "additionalProperties": false
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "platform": {
+      "type": "string",
+      "enum": [
+        "META",
+        "TIKTOK",
+        "GOOGLE"
+      ]
+    },
+    "evidenceCoveragePct": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "coverageGrade": {
+      "type": "string",
+      "enum": [
+        "GRADED",
+        "PROVISIONAL",
+        "INSUFFICIENT_EVIDENCE"
+      ]
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "checkId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "PASS",
+              "FAIL",
+              "UNKNOWN",
+              "NOT_APPLICABLE"
+            ]
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "remediation": {
+            "type": "string"
           }
-        }
-      },
-      "required": [
-        "platform",
-        "evidenceCoveragePct",
-        "coverageGrade",
-        "checks"
-      ],
-      "additionalProperties": false
+        },
+        "required": [
+          "checkId",
+          "status",
+          "evidence",
+          "remediation"
+        ],
+        "additionalProperties": false
+      }
     }
   },
-  "$schema": "http://json-schema.org/draft-07/schema#"
+  "required": [
+    "platform",
+    "evidenceCoveragePct",
+    "coverageGrade",
+    "checks"
+  ],
+  "additionalProperties": false
 }

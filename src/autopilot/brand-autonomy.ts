@@ -47,7 +47,7 @@ export const BrandAutonomySchema = z
         val.autoAds.dailyCapVnd <= 0
       ) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["autoAds", "dailyCapVnd"],
           message:
             "MISSING_DAILY_CAP: Khi autoAds.enabled=true bắt buộc nhập trần chi tiêu ngày dailyCapVnd > 0 (không có giá trị mặc định)."
@@ -59,7 +59,7 @@ export const BrandAutonomySchema = z
         val.autoAds.totalCapVnd <= 0
       ) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["autoAds", "totalCapVnd"],
           message:
             "MISSING_TOTAL_CAP: Khi autoAds.enabled=true bắt buộc nhập trần chi tiêu cả đợt totalCapVnd > 0 (không có giá trị mặc định)."
@@ -67,7 +67,7 @@ export const BrandAutonomySchema = z
       }
       if (!val.autoAds.startDate || !/^\d{4}-\d{2}-\d{2}$/.test(val.autoAds.startDate)) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["autoAds", "startDate"],
           message:
             "MISSING_START_DATE: Khi autoAds.enabled=true bắt buộc nhập ngày bắt đầu startDate (YYYY-MM-DD)."
@@ -75,7 +75,7 @@ export const BrandAutonomySchema = z
       }
       if (!val.autoAds.endDate || !/^\d{4}-\d{2}-\d{2}$/.test(val.autoAds.endDate)) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["autoAds", "endDate"],
           message:
             "MISSING_END_DATE: Khi autoAds.enabled=true bắt buộc nhập ngày kết thúc endDate (YYYY-MM-DD)."
@@ -89,7 +89,7 @@ export const BrandAutonomySchema = z
         val.autoAds.endDate < val.autoAds.startDate
       ) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["autoAds", "endDate"],
           message: "INVALID_DATE_RANGE: endDate phải lớn hơn hoặc bằng startDate."
         });
@@ -100,7 +100,7 @@ export const BrandAutonomySchema = z
         val.autoAds.dailyCapVnd > val.autoAds.totalCapVnd
       ) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["autoAds", "totalCapVnd"],
           message: "INVALID_CAP_RANGE: totalCapVnd phải lớn hơn hoặc bằng dailyCapVnd."
         });

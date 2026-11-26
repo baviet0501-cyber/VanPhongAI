@@ -233,7 +233,7 @@ function validateRoleEntry(
   if (entry.provider === "CODEX") {
     if (roleId !== "reviewer") {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: [...pathPrefix, "provider"],
         message: "Chạy chuỗi bằng Codex: đợt sau (đợt này CODEX chỉ dùng cho vai 'reviewer')."
       });
@@ -241,28 +241,28 @@ function validateRoleEntry(
     }
     if (!isValidCodexModel(entry.model)) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: [...pathPrefix, "model"],
         message: `Model Codex '${entry.model}' không hợp lệ. Chỉ nhận: ${ALLOWED_CODEX_MODELS.join(", ")}.`
       });
     }
     if (entry.fallbackModel !== undefined) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: [...pathPrefix, "fallbackModel"],
         message: "fallbackModel chỉ áp dụng cho provider CLAUDE_CODE."
       });
     }
     if (entry.skills && entry.skills.length > 0) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: [...pathPrefix, "skills"],
         message: "skills chỉ dùng cho subagent Claude."
       });
     }
     if (entry.skillPins && Object.keys(entry.skillPins).length > 0) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: [...pathPrefix, "skillPins"],
         message: "skillPins chỉ dùng cho subagent Claude."
       });
@@ -273,7 +273,7 @@ function validateRoleEntry(
   // CLAUDE_CODE validation
   if (isBlockedClaudeModelName(entry.model)) {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: "custom",
       path: [...pathPrefix, "model"],
       message: `Model Claude '${entry.model}' bị chặn (cấm [1m] và opusplan để bảo vệ hạn mức gói Max).`
     });
@@ -282,7 +282,7 @@ function validateRoleEntry(
 
   if (!isValidClaudeModelForRole(entry.model, roleId)) {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: "custom",
       path: [...pathPrefix, "model"],
       message:
         entry.model.trim() === "inherit"
@@ -296,7 +296,7 @@ function validateRoleEntry(
     const fbCheck = validateFallbackModelsForPrimary(entry.model, entry.fallbackModel);
     if (!fbCheck.valid) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: [...pathPrefix, "fallbackModel"],
         message: fbCheck.reason ?? "fallbackModel không hợp lệ."
       });
@@ -305,7 +305,7 @@ function validateRoleEntry(
 
   if (entry.skills && !isSubagentRole(roleId)) {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: "custom",
       path: [...pathPrefix, "skills"],
       message: `Trường skills chỉ áp dụng cho 5 subagent Claude, không dùng cho '${roleId}'.`
     });
@@ -313,7 +313,7 @@ function validateRoleEntry(
 
   if (entry.skillPins && !isSubagentRole(roleId)) {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: "custom",
       path: [...pathPrefix, "skillPins"],
       message: `Trường skillPins chỉ áp dụng cho 5 subagent Claude, không dùng cho '${roleId}'.`
     });

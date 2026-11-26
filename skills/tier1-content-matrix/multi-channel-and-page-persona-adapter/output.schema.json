@@ -1,38 +1,33 @@
 {
-  "$ref": "#/definitions/multi-channel-and-page-persona-adapter_output",
-  "definitions": {
-    "multi-channel-and-page-persona-adapter_output": {
-      "type": "object",
-      "properties": {
-        "adaptedVersions": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "targetId": {
-                "type": "string"
-              },
-              "adaptedBody": {
-                "type": "string"
-              },
-              "firstCommentWithLinkAndFaq": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "targetId",
-              "adaptedBody",
-              "firstCommentWithLinkAndFaq"
-            ],
-            "additionalProperties": false
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "adaptedVersions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "targetId": {
+            "type": "string"
+          },
+          "adaptedBody": {
+            "type": "string"
+          },
+          "firstCommentWithLinkAndFaq": {
+            "type": "string"
           }
-        }
-      },
-      "required": [
-        "adaptedVersions"
-      ],
-      "additionalProperties": false
+        },
+        "required": [
+          "targetId",
+          "adaptedBody",
+          "firstCommentWithLinkAndFaq"
+        ],
+        "additionalProperties": false
+      }
     }
   },
-  "$schema": "http://json-schema.org/draft-07/schema#"
+  "required": [
+    "adaptedVersions"
+  ],
+  "additionalProperties": false
 }

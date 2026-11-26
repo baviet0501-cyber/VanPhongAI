@@ -4,7 +4,6 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
-import { zodToJsonSchema } from "zod-to-json-schema";
 import { getActiveBrand, getBrandPaths } from "../brain/vault.js";
 import { enqueueOwnerEscalation } from "../autopilot/owner-inbox.js";
 import { readAgentRuntime } from "../agents/agent-runtime-config.js";
@@ -461,6 +460,15 @@ export interface ClaudeCliProviderOptions {
   runner?: ClaudeCliRunner;
 }
 
+export function buildClaudeOutputJsonSchema(outputSchema: z.ZodType): Record<string, unknown> {
+  const rawSchema = z.toJSONSchema(outputSchema, {
+    target: "draft-07",
+    reused: "inline"
+  }) as Record<string, unknown>;
+  const { $schema: _ignoredSchemaMeta, ...cleanJsonSchema } = rawSchema;
+  return cleanJsonSchema;
+}
+
 export class ClaudeCliProvider implements StructuredLlmProvider {
   public readonly providerKind: LlmProviderKind = "CLAUDE_CODE";
   private readonly rootDir: string;
@@ -593,10 +601,7 @@ export class ClaudeCliProvider implements StructuredLlmProvider {
 
     await this.checkAndConsumeDailyBudget(purpose);
 
-    const rawSchema = zodToJsonSchema(params.outputSchema, {
-      $refStrategy: "none"
-    }) as Record<string, unknown>;
-    const { $schema: _ignoredSchemaMeta, ...cleanJsonSchema } = rawSchema;
+    const cleanJsonSchema = buildClaudeOutputJsonSchema(params.outputSchema);
 
     const args: string[] = [
       "-p",

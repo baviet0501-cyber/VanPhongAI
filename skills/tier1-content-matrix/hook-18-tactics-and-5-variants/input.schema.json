@@ -1,26 +1,21 @@
 {
-  "$ref": "#/definitions/hook-18-tactics-and-5-variants_input",
-  "definitions": {
-    "hook-18-tactics-and-5-variants_input": {
-      "type": "object",
-      "properties": {
-        "scriptId": {
-          "type": "string"
-        },
-        "corePainVoc": {
-          "type": "string"
-        },
-        "coreMechanismAndSolution": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "scriptId",
-        "corePainVoc",
-        "coreMechanismAndSolution"
-      ],
-      "additionalProperties": false
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "scriptId": {
+      "type": "string"
+    },
+    "corePainVoc": {
+      "type": "string"
+    },
+    "coreMechanismAndSolution": {
+      "type": "string"
     }
   },
-  "$schema": "http://json-schema.org/draft-07/schema#"
+  "required": [
+    "scriptId",
+    "corePainVoc",
+    "coreMechanismAndSolution"
+  ],
+  "additionalProperties": false
 }

@@ -1,26 +1,21 @@
 {
-  "$ref": "#/definitions/offer-b2b-proposal-and-sales-page-9_output",
-  "definitions": {
-    "offer-b2b-proposal-and-sales-page-9_output": {
-      "type": "object",
-      "properties": {
-        "deliverableType": {
-          "type": "string"
-        },
-        "markdownDocument": {
-          "type": "string"
-        },
-        "sevenSweepsPassed": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "deliverableType",
-        "markdownDocument",
-        "sevenSweepsPassed"
-      ],
-      "additionalProperties": false
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "deliverableType": {
+      "type": "string"
+    },
+    "markdownDocument": {
+      "type": "string"
+    },
+    "sevenSweepsPassed": {
+      "type": "boolean"
     }
   },
-  "$schema": "http://json-schema.org/draft-07/schema#"
+  "required": [
+    "deliverableType",
+    "markdownDocument",
+    "sevenSweepsPassed"
+  ],
+  "additionalProperties": false
 }

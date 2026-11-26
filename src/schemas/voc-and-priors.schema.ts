@@ -29,7 +29,7 @@ export const AdMatrixCellSchema = z.object({
   hookText: z.string().min(1),
   angleType: z.string().min(1),
   format: z.enum(["SHORT_VIDEO_9_16", "STATIC_CARD", "CAROUSEL"]),
-  postUrl: z.string().url().nullable().default(null),
+  postUrl: z.url().nullable().default(null),
   status: z.enum(["DRAFT", "ORGANIC_TESTING", "PAUSED_AD_DRAFT", "SCALING", "KILLED"]).default("DRAFT")
 });
 

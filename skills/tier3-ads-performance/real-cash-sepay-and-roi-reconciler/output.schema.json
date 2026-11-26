@@ -1,37 +1,32 @@
 {
-  "$ref": "#/definitions/real-cash-sepay-and-roi-reconciler_output",
-  "definitions": {
-    "real-cash-sepay-and-roi-reconciler_output": {
-      "type": "object",
-      "properties": {
-        "recognizedCashRevenueVnd": {
-          "type": "number",
-          "minimum": 0
-        },
-        "pendingSeparateVnd": {
-          "type": "number",
-          "minimum": 0
-        },
-        "netCashContributionVnd": {
-          "type": "number"
-        },
-        "paybackStatus": {
-          "type": "string",
-          "enum": [
-            "RECOVERED",
-            "UNRECOVERED",
-            "EXCEEDS_RUNWAY"
-          ]
-        }
-      },
-      "required": [
-        "recognizedCashRevenueVnd",
-        "pendingSeparateVnd",
-        "netCashContributionVnd",
-        "paybackStatus"
-      ],
-      "additionalProperties": false
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "recognizedCashRevenueVnd": {
+      "type": "number",
+      "minimum": 0
+    },
+    "pendingSeparateVnd": {
+      "type": "number",
+      "minimum": 0
+    },
+    "netCashContributionVnd": {
+      "type": "number"
+    },
+    "paybackStatus": {
+      "type": "string",
+      "enum": [
+        "RECOVERED",
+        "UNRECOVERED",
+        "EXCEEDS_RUNWAY"
+      ]
     }
   },
-  "$schema": "http://json-schema.org/draft-07/schema#"
+  "required": [
+    "recognizedCashRevenueVnd",
+    "pendingSeparateVnd",
+    "netCashContributionVnd",
+    "paybackStatus"
+  ],
+  "additionalProperties": false
 }
