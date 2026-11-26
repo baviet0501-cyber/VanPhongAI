@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VanPhongAI — Trang Xem Hoạt Động Agent (Chỉ Đọc)</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/vendor/three/build/three.module.js",
+        "three/addons/": "/vendor/three/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <!-- Top Read-Only Status Bar -->
+  <header class="viewer-topbar">
+    <div class="topbar-brand">
+      <span id="brand-dot" class="brand-dot"></span>
+      <div class="brand-meta">
+        <strong id="brand-name">VanPhongAI · Đang tải...</strong>
+        <span id="brand-sub" class="muted-text">Chế độ chỉ đọc (Cập nhật mỗi 5 giây)</span>
+      </div>
+    </div>
+
+    <div class="topbar-controls">
+      <label class="cam-label" for="cam-select">Góc nhìn 3D:</label>
+      <select id="cam-select" aria-label="Chọn góc nhìn 3D">
+        <option value="overview">Toàn cảnh</option>
+        <option value="atrium">Sảnh CAO</option>
+        <option value="tier1">Tầng 1 · Brain</option>
+        <option value="tier2">Tầng 2 · Studio</option>
+        <option value="tier3">Tầng 3 · Ads</option>
+        <option value="tier4">Tầng 4 · Chat</option>
+      </select>
+      <span id="poll-badge" class="pill-badge">Chỉ đọc</span>
+      <button id="btn-logout" type="button" class="btn-outline hidden">Đăng xuất</button>
+    </div>
+  </header>
+
+  <!-- Main Responsive Split Layout: 3D Office Canvas + Read-Only Telemetry Cards -->
+  <main id="viewer-main" class="viewer-layout">
+    <section id="scene-section" class="scene-pane" aria-label="Không gian văn phòng 3D">
+      <div id="canvas-wrap"></div>
+      <div id="scene-fallback" class="scene-fallback hidden">
+        <p id="scene-fallback-text">Đang khởi tạo cảnh Văn Phòng 3D...</p>
+      </div>
+      <div class="scene-legend">
+        <span class="readonly-tag">CHẾ ĐỘ XEM TỪ XA · CHỈ ĐỌC</span>
+        <span id="last-sync-text" class="muted-text">Chưa đồng bộ</span>
+      </div>
+    </section>
+
+    <aside class="cards-pane" aria-label="Thông tin hoạt động">
+      <!-- 1. 7 Roles Status Card -->
+      <section id="card-roles" class="info-card">
+        <div class="card-head">
+          <h2>Trạng thái 7 vai vận hành</h2>
+          <span id="roles-summary-pill" class="pill-badge">0/7</span>
+        </div>
+        <div id="roles-list" class="roles-list"></div>
+      </section>
+
+      <!-- 2. Ads Summary Card -->
+      <section id="card-ads" class="info-card">
+        <div class="card-head">
+          <h2>Tóm tắt Meta Ads</h2>
+          <span id="ads-active-pill" class="pill-badge">0 đang chạy</span>
+        </div>
+        <div class="ads-grid">
+          <div class="metric-box">
+            <span class="metric-label">Chi hôm nay</span>
+            <strong id="ads-spend-today" class="metric-value">0 đ</strong>
+          </div>
+          <div class="metric-box">
+            <span class="metric-label">Tổng chi đợt</span>
+            <strong id="ads-spend-total" class="metric-value">0 đ</strong>
+          </div>
+          <div class="metric-box">
+            <span class="metric-label">Trần ngày</span>
+            <strong id="ads-daily-cap" class="metric-value">Chưa đặt</strong>
+          </div>
+          <div class="metric-box">
+            <span class="metric-label">Trần cả đợt</span>
+            <strong id="ads-total-cap" class="metric-value">Chưa đặt</strong>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. Published Posts & Pending Drafts -->
+      <section id="card-posts" class="info-card">
+        <div class="card-head">
+          <h2>Bài đã đăng &amp; Hàng nháp</h2>
+          <span id="drafts-pending-pill" class="pill-badge">0 nháp chờ</span>
+        </div>
+        <div id="posts-list" class="stack-list"></div>
+      </section>
+
+      <!-- 4. Timeline Card -->
+      <section id="card-timeline" class="info-card">
+        <div class="card-head">
+          <h2>Dòng thời gian gần đây</h2>
+          <span id="timeline-count-pill" class="pill-badge">0</span>
+        </div>
+        <div id="timeline-list" class="stack-list timeline-scroll"></div>
+      </section>
+
+      <!-- 5. Competitors & Today's News -->
+      <section id="card-competitors" class="info-card">
+        <div class="card-head">
+          <h2>Đối thủ đang theo dõi</h2>
+          <span id="competitors-count-pill" class="pill-badge">0</span>
+        </div>
+        <div id="competitors-list" class="chip-list"></div>
+      </section>
+
+      <section id="card-news" class="info-card">
+        <div class="card-head">
+          <h2>Bản tin ngành hôm nay</h2>
+          <span id="news-date-pill" class="pill-badge">--</span>
+        </div>
+        <div id="news-list" class="stack-list"></div>
+      </section>
+    </aside>
+  </main>
+
+  <!-- Mandatory Login Screen (Shown when 401 in PASSWORD mode) -->
+  <div id="login-overlay" class="login-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="login-title">
+    <form id="login-form" class="login-card">
+      <h1 id="login-title">Đăng nhập Trang Xem VanPhongAI</h1>
+      <p class="muted-text">Trang xem chỉ đọc. Vui lòng nhập tài khoản được cấp để theo dõi hoạt động agent.</p>
+      <label class="field-label" for="login-username">Tên đăng nhập</label>
+      <input id="login-username" name="username" type="text" autocomplete="username" required />
+      <label class="field-label" for="login-password">Mật khẩu</label>
+      <input id="login-password" name="password" type="password" autocomplete="current-password" required />
+      <p id="login-error" class="error-text hidden"></p>
+      <button id="btn-login-submit" type="submit" class="btn-primary">Đăng nhập</button>
+    </form>
+  </div>
+
+  <!-- Cloudflare Access / Forbidden Overlay (Shown when 403) -->
+  <div id="forbidden-overlay" class="login-overlay hidden" role="alert">
+    <div class="login-card">
+      <h1>Truy cập bị từ chối</h1>
+      <p id="forbidden-message" class="muted-text">Phiên chưa được xác thực qua Cloudflare Access.</p>
+    </div>
+  </div>
+
+  <script type="module" src="/viewer-app.js"></script>
+</body>
+</html>
