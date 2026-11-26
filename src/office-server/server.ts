@@ -102,6 +102,7 @@ import {
   resolveActiveBrandOrNull,
   updateBrandSsotFileSafely
 } from "./office-state.js";
+import { handleSkillsAndRosterGetRoute } from "./routes-skills.js";
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_UI_DIR = path.resolve(MODULE_DIR, "..", "office-ui");
@@ -390,6 +391,8 @@ export async function startOfficeServer(
           return;
         }
       }
+
+      if (await handleSkillsAndRosterGetRoute({ method, pathname, reqUrl, rootDir, res })) return;
 
       // 1. Live Server-Sent Events Stream
       if (method === "GET" && pathname === "/api/events") {
