@@ -625,10 +625,14 @@ export async function checkClaudeCliAgentsSupport(opts?: {
     };
   }
 
+  const isWinCmd = process.platform === "win32" && /\.(cmd|bat)$/i.test(res.executablePath);
+  const cmdToRun = isWinCmd ? "cmd.exe" : res.executablePath;
+  const cmdArgs = isWinCmd ? ["/d", "/c", res.executablePath, "--version"] : ["--version"];
+
   return new Promise((resolve) => {
     execFile(
-      res.executablePath,
-      ["--version"],
+      cmdToRun,
+      cmdArgs,
       { windowsHide: true, timeout: 5000 },
       (err, stdout, stderr) => {
         const raw = `${stdout ?? ""}\n${stderr ?? ""}`.trim();
