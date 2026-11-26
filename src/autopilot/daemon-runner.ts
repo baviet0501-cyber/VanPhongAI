@@ -161,6 +161,22 @@ export async function runLightweightGuardOnce(
       }
     }
 
+    // Record lightweight guard heartbeat timestamp for `/vp-baocao` (`report_summary`)
+    try {
+      const statusPath = path.join(brandRoot, "campaigns", "runtime-status.json");
+      let prevStatus: Record<string, unknown> = {};
+      try {
+        prevStatus = JSON.parse(await fs.readFile(statusPath, "utf8")) as Record<string, unknown>;
+      } catch {
+        prevStatus = {};
+      }
+      prevStatus.lastGuardRunAt = new Date().toISOString();
+      await fs.mkdir(path.dirname(statusPath), { recursive: true });
+      await fs.writeFile(statusPath, JSON.stringify(prevStatus, null, 2) + "\n", "utf8");
+    } catch {
+      // Non-fatal status recording
+    }
+
     return {
       skippedOverlap: false,
       activeBrand,

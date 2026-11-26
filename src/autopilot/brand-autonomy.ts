@@ -3,7 +3,12 @@ import path from "node:path";
 import { z } from "zod";
 import { readTrustLadder, saveTrustLadder } from "./draft-queue-and-trust.js";
 
-export const AutonomyGrantedViaSchema = z.enum(["SETUP", "OWNER_UI", "TELEGRAM_OWNER"]);
+export const AutonomyGrantedViaSchema = z.enum([
+  "SETUP",
+  "OWNER_UI",
+  "TELEGRAM_OWNER",
+  "OWNER_CLAUDE"
+]);
 export type AutonomyGrantedVia = z.infer<typeof AutonomyGrantedViaSchema>;
 
 export const AutoPublishPermissionSchema = z.object({
@@ -304,7 +309,7 @@ async function fallbackPauseSystemAdsInLedger(
  */
 export async function executeEmergencyStopForBrand(
   brandRoot: string,
-  via: "OWNER_UI" | "TELEGRAM_OWNER"
+  via: "OWNER_UI" | "TELEGRAM_OWNER" | "OWNER_CLAUDE"
 ): Promise<{
   autonomy: BrandAutonomy;
   pausedCampaignIds: string[];

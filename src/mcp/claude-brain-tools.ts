@@ -43,9 +43,17 @@ import { evaluateAutopilotPublishGate } from "../autopilot/autopilot-gate.js";
 import { enqueueOwnerEscalation } from "../autopilot/owner-inbox.js";
 import { OptionalTelegramAdapter } from "../autopilot/telegram-adapter.js";
 import {
+  executeEmergencyStopForBrand,
   readBrandAutonomy,
   submitAutonomyViaMcp
 } from "../autopilot/brand-autonomy.js";
+import { readAdsLedger } from "../bridges/meta-ads-writer.js";
+import { readClaudeDailyUsage } from "../llm/claude-cli-provider.js";
+import {
+  AGENT_REGISTRY_SPECS,
+  type AgentScheduleState,
+  type SpecialistAgentId
+} from "../agents/agent-workspace.js";
 import {
   buildWorkspaceLlmProvider,
   getMaskedConnectionsView,
@@ -162,6 +170,15 @@ export const AdsPauseInputSchema = z.object({
   targetId: z.string().optional(),
   reason: z.string().optional()
 });
+
+export const ReportSummaryInputSchema = z.object({}).strict().optional().default({});
+
+export const EmergencyStopInputSchema = z
+  .object({
+    reason: z.string().optional()
+  })
+  .optional()
+  .default({});
 
 // ============================================================================
 // HELPERS
@@ -997,5 +1014,318 @@ export async function handlePostPublishDraft(rootDir: string, rawArgs: unknown) 
     draftStatus: pub.draft.status,
     runId: pub.publishResult.runId,
     postUrl: pub.publishResult.postUrl
+  };
+}
+
+function scrubAllKnownSecrets(rawText: string, secrets: Array<string | undefined>): string {
+  let out = rawText;
+  for (const s of secrets) {
+    const clean = (s ?? "").trim();
+    if (clean.length >= 4) {
+      out = out.split(clean).join("[REDACTED_SECRET]");
+    }
+  }
+  out = out.replace(/access_token=[^&\s"']+/gi, "access_token=[REDACTED_SECRET]");
+  out = out.replace(/\bEAA[A-Za-z0-9]{12,}\b/g, "[REDACTED_SECRET]");
+  out = out.replace(/\b\d{6,14}:[A-Za-z0-9_-]{20,}\b/g, "[REDACTED_SECRET]");
+  return out;
+}
+
+/**
+ * MCP `report_summary` (for `/vp-baocao`):
+ * STRICTLY READ-ONLY — performs ZERO file writes, ZERO mkdirs, ZERO LLM calls, and NEVER leaks tokens/secrets.
+ */
+export async function handleReportSummary(rootDir: string, rawArgs?: unknown) {
+  ReportSummaryInputSchema.parse(rawArgs ?? {});
+  const activeBrand = await getActiveBrand(rootDir);
+  const paths = getBrandPaths(rootDir, activeBrand);
+  const now = new Date();
+  const todayYmd = now.toISOString().slice(0, 10);
+  const sevenDaysAgoMs = now.getTime() - 7 * 86_400_000;
+
+  const [
+    globalCfg,
+    brandCfg,
+    autonomyState,
+    drafts,
+    adsLedger,
+    inboxRaw,
+    runtimeRaw,
+    proposalFileNames,
+    sessionTokenRaw
+  ] = await Promise.all([
+    readGlobalConnections(rootDir),
+    readBrandConnections(rootDir, activeBrand),
+    readBrandAutonomy(paths.brandRoot),
+    listBrandDraftQueue(paths.brandRoot, 200),
+    readAdsLedger(paths.brandRoot),
+    fs.readFile(path.join(paths.brandRoot, "campaigns", "owner-inbox.json"), "utf8").catch(() => null),
+    fs.readFile(path.join(paths.brandRoot, "campaigns", "runtime-status.json"), "utf8").catch(() => null),
+    fs.readdir(path.join(paths.brandRoot, "proposals")).catch(() => [] as string[]),
+    fs.readFile(path.join(rootDir, "workspace", ".office-session.token"), "utf8").catch(() => null)
+  ]);
+
+  const claudeUsage = await readClaudeDailyUsage(
+    rootDir,
+    todayYmd,
+    globalCfg.maxClaudeCallsPerDay
+  );
+
+  // 1. Drafts: published today / 7 days & drafts awaiting Owner decision
+  const realDrafts = drafts.filter((d) => d.dataMode !== "DEMO");
+  const publishedStatuses = new Set([
+    "PUBLISHED_ON_BROWSER",
+    "PUBLISHED_UNCONFIRMED",
+    "PUBLISHING_UNCONFIRMED"
+  ]);
+  const pendingOwnerStatuses = new Set([
+    "READY_FOR_BROWSER_PUBLISH",
+    "BLOCKED_BY_GATE",
+    "PUBLISHING_UNCONFIRMED",
+    "PUBLISHED_UNCONFIRMED",
+    "HALTED_SECURITY_CHECKPOINT"
+  ]);
+
+  const mapPublishedItem = (d: DraftQueueItem) => ({
+    draftId: d.draftId,
+    cellId: d.cellId,
+    status: d.status,
+    postUrl: d.postUrl,
+    reviewerScore: d.crossReviewScore,
+    updatedAt: d.updatedAt ?? d.createdAt
+  });
+
+  const publishedToday = realDrafts
+    .filter(
+      (d) =>
+        publishedStatuses.has(d.status) &&
+        (d.updatedAt ?? d.createdAt).slice(0, 10) === todayYmd
+    )
+    .map(mapPublishedItem);
+
+  const publishedLast7Days = realDrafts
+    .filter((d) => {
+      if (!publishedStatuses.has(d.status)) return false;
+      const ts = Date.parse(d.updatedAt ?? d.createdAt);
+      return Number.isFinite(ts) && ts >= sevenDaysAgoMs;
+    })
+    .map(mapPublishedItem);
+
+  const pendingOwnerDrafts = realDrafts
+    .filter((d) => pendingOwnerStatuses.has(d.status))
+    .map((d) => ({
+      draftId: d.draftId,
+      cellId: d.cellId,
+      status: d.status,
+      reviewerScore: d.crossReviewScore,
+      factCheckFlags: d.factCheckFlags,
+      createdAt: d.createdAt
+    }));
+
+  // 2. Owner Inbox escalations & `/vp-chay` fallback timestamp
+  let pendingEscalations: Array<{ id: string; type: string; title: string; createdAt: string }> = [];
+  let inboxVpChayLastAt: string | null = null;
+  if (inboxRaw) {
+    try {
+      const parsedInbox = JSON.parse(inboxRaw) as {
+        escalations?: Array<{ id: string; type: string; title: string; status: string; createdAt: string }>;
+        ownerCommands?: Array<{ text?: string; createdAt?: string }>;
+      };
+      pendingEscalations = (parsedInbox.escalations ?? [])
+        .filter((e) => e.status === "PENDING")
+        .map((e) => ({
+          id: e.id,
+          type: e.type,
+          title: e.title,
+          createdAt: e.createdAt
+        }));
+      const vpChayCmds = (parsedInbox.ownerCommands ?? [])
+        .filter((c) => typeof c.text === "string" && c.text.includes("[/vp-chay]"))
+        .map((c) => c.createdAt ?? "")
+        .filter(Boolean)
+        .sort()
+        .reverse();
+      if (vpChayCmds[0]) {
+        inboxVpChayLastAt = vpChayCmds[0];
+      }
+    } catch {
+      // Ignore malformed file
+    }
+  }
+
+  // 3. Runtime timestamps (Guard & `/vp-chay`)
+  let lastGuardRunAt: string | null = null;
+  let lastVpChayRunAt: string | null = inboxVpChayLastAt;
+  if (runtimeRaw) {
+    try {
+      const parsedRt = JSON.parse(runtimeRaw) as {
+        lastGuardRunAt?: string | null;
+        lastVpChayRunAt?: string | null;
+      };
+      if (typeof parsedRt.lastGuardRunAt === "string") {
+        lastGuardRunAt = parsedRt.lastGuardRunAt;
+      }
+      if (typeof parsedRt.lastVpChayRunAt === "string") {
+        lastVpChayRunAt = parsedRt.lastVpChayRunAt;
+      }
+    } catch {
+      // Ignore malformed runtime status
+    }
+  }
+
+  // 4. Memory open questions & conflicts (pure read-only scan of proposals/*.json)
+  let openQuestionsCount = 0;
+  let conflictsCount = 0;
+  let pendingMemoryProposalsCount = 0;
+  const jsonPropFiles = proposalFileNames.filter((f) => f.endsWith(".json"));
+  await Promise.all(
+    jsonPropFiles.map(async (fileName) => {
+      try {
+        const raw = await fs.readFile(
+          path.join(paths.brandRoot, "proposals", fileName),
+          "utf8"
+        );
+        const p = JSON.parse(raw) as { status?: string };
+        if (p.status === "OPEN_QUESTION") openQuestionsCount++;
+        else if (p.status === "CONFLICT") conflictsCount++;
+        else if (p.status === "PENDING" || p.status === "PENDING_OWNER_REVIEW") {
+          pendingMemoryProposalsCount++;
+        }
+      } catch {
+        // Ignore unreadable proposal
+      }
+    })
+  );
+
+  // 5. Legacy specialist agents with active schedules (`agents/<id>/schedule.json`, pure read-only)
+  const agentIds = Object.keys(AGENT_REGISTRY_SPECS) as SpecialistAgentId[];
+  const legacyScheduledAgents: Array<{
+    agentId: SpecialistAgentId;
+    shortTitle: string;
+    mode: string;
+    dailyTimeHHMM: string;
+    intervalMinutes: number;
+  }> = [];
+
+  await Promise.all(
+    agentIds.map(async (agentId) => {
+      try {
+        const schedRaw = await fs.readFile(
+          path.join(paths.brandRoot, "agents", agentId, "schedule.json"),
+          "utf8"
+        );
+        const sched = JSON.parse(schedRaw) as AgentScheduleState;
+        if (sched.enabled && sched.mode !== "MANUAL_ONLY") {
+          legacyScheduledAgents.push({
+            agentId,
+            shortTitle: AGENT_REGISTRY_SPECS[agentId].shortTitle,
+            mode: sched.mode,
+            dailyTimeHHMM: sched.dailyTimeHHMM,
+            intervalMinutes: sched.intervalMinutes
+          });
+        }
+      } catch {
+        // Agent workspace not initialized yet — treated as not scheduled
+      }
+    })
+  );
+  legacyScheduledAgents.sort((a, b) => a.agentId.localeCompare(b.agentId));
+
+  // 6. Meta Ads spend vs caps, active campaigns & paused campaigns with reasons
+  const activeAds = adsLedger.entries.filter((e) => e.status === "ACTIVE");
+  const pausedAds = adsLedger.entries.filter((e) => e.status === "PAUSED");
+  const totalActualSpendVnd = adsLedger.entries.reduce(
+    (sum, e) => sum + Math.max(0, Number(e.actualSpendVnd || 0)),
+    0
+  );
+  const activeDailyBudgetSumVnd = activeAds.reduce((s, e) => s + e.dailyBudgetVnd, 0);
+  const dailyCapVnd = autonomyState.autonomy.autoAds.dailyCapVnd ?? null;
+  const totalCapVnd = autonomyState.autonomy.autoAds.totalCapVnd ?? null;
+
+  const rawSummary = {
+    activeBrand,
+    generatedAt: now.toISOString(),
+    awaitingOwner: {
+      pendingDrafts: pendingOwnerDrafts,
+      pendingEscalations,
+      memoryOpenQuestionsCount: openQuestionsCount,
+      memoryConflictsCount: conflictsCount,
+      pendingMemoryProposalsCount,
+      legacyScheduledAgents
+    },
+    posts: {
+      publishedToday,
+      publishedLast7Days
+    },
+    autonomy: {
+      exists: autonomyState.exists,
+      autoPublish: autonomyState.autonomy.autoPublish,
+      autoAds: autonomyState.autonomy.autoAds,
+      grantedAt: autonomyState.autonomy.grantedAt,
+      grantedVia: autonomyState.autonomy.grantedVia
+    },
+    ads: {
+      dailyCapVnd,
+      totalCapVnd,
+      activeDailyBudgetSumVnd,
+      totalActualSpendVnd,
+      remainingTotalCapVnd:
+        totalCapVnd !== null ? Math.max(0, totalCapVnd - totalActualSpendVnd) : null,
+      activeCampaignsCount: activeAds.length,
+      activeCampaignIds: activeAds.map((e) => e.campaignId),
+      pausedCampaigns: pausedAds.map((e) => ({
+        campaignId: e.campaignId,
+        draftId: e.draftId,
+        cellId: e.cellId,
+        actualSpendVnd: e.actualSpendVnd,
+        pausedAt: e.pausedAt ?? null,
+        reason: e.pauseReason ?? "PAUSED_ON_CREATE_OR_OWNER"
+      }))
+    },
+    claudeUsageToday: {
+      date: todayYmd,
+      callsToday: claudeUsage.count,
+      maxClaudeCallsPerDay: globalCfg.maxClaudeCallsPerDay,
+      remainingCallsToday: Math.max(0, globalCfg.maxClaudeCallsPerDay - claudeUsage.count)
+    },
+    runtime: {
+      llmProvider: globalCfg.llmProvider,
+      lastGuardRunAt,
+      lastVpChayRunAt
+    }
+  };
+
+  const secretsToScrub = [
+    brandCfg.metaAdsReadOnly.accessToken,
+    globalCfg.telegram.botToken,
+    globalCfg.nineRouter.apiKey,
+    globalCfg.all1Browser.apiKey,
+    sessionTokenRaw?.trim()
+  ];
+  const safeJson = scrubAllKnownSecrets(JSON.stringify(rawSummary), secretsToScrub);
+  return JSON.parse(safeJson) as typeof rawSummary;
+}
+
+/**
+ * MCP `emergency_stop` (for `/vp-dung`):
+ * One-way safety-only action: pauses all system Meta Ads, disables `autoPublish` and `autoAds`
+ * with `via: "OWNER_CLAUDE"`, and resets Trust Ladder to 0.
+ */
+export async function handleEmergencyStop(rootDir: string, rawArgs?: unknown) {
+  EmergencyStopInputSchema.parse(rawArgs ?? {});
+  const activeBrand = await getActiveBrand(rootDir);
+  const { brandRoot } = getBrandPaths(rootDir, activeBrand);
+  const stopped = await executeEmergencyStopForBrand(brandRoot, "OWNER_CLAUDE");
+  return {
+    status: "EMERGENCY_STOPPED" as const,
+    activeBrand,
+    pausedCount: stopped.pausedCount,
+    pausedCampaignIds: stopped.pausedCampaignIds,
+    autoPublishEnabled: stopped.autonomy.autoPublish.enabled,
+    autoAdsEnabled: stopped.autonomy.autoAds.enabled,
+    trustLadderReset: true,
+    grantedVia: stopped.autonomy.grantedVia,
+    reEnableInstructions:
+      "Để bật lại quyền tự động, Chủ doanh nghiệp thao tác trực tiếp trên Giao diện Web Văn Phòng (http://127.0.0.1:4173) hoặc gửi lệnh Telegram chính chủ (/batdang, /batads). Claude không được phép tự bật lại."
   };
 }

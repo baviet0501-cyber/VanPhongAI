@@ -2346,4 +2346,371 @@ describe("Claude Code 100% Brain — Floor 1 -> Text Post -> Meta Ads (Mandatory
       await new Promise<void>((resolve) => trapAll1.close(() => resolve()));
     }
   });
+
+  // ==========================================================================
+  // BỘ LỆNH /vp-* (Mục 1–2): 5 commands, read-only report_summary (0 writes, 0 secrets), & emergency_stop (OWNER_CLAUDE)
+  // ==========================================================================
+  it("33. [/vp-* Mục 1–2] verifies 5 vp-*.md commands, /vp-baocao allowed-tools, zero-write/zero-secret report_summary, and MCP emergency_stop with via='OWNER_CLAUDE'", async () => {
+    const repoRoot = process.cwd();
+
+    // 1. Mandatory Test 1 & Test 7: 5 vp-*.md files, no old files, every file has `description:`, and vp-baocao allowed-tools
+    const cmdDir = path.join(repoRoot, ".claude", "commands");
+    const files = (await fs.readdir(cmdDir)).filter((f) => f.endsWith(".md")).sort();
+    expect(files).not.toContain("setup-brand.md");
+    expect(files).not.toContain("tang1-chay-chuoi.md");
+    expect(files).toEqual([
+      "vp-baocao.md",
+      "vp-chay.md",
+      "vp-doithu.md",
+      "vp-dung.md",
+      "vp-setup.md"
+    ]);
+
+    for (const f of files) {
+      const md = await fs.readFile(path.join(cmdDir, f), "utf8");
+      expect(/^description:\s*\S+/m.test(md)).toBe(true);
+    }
+
+    const baocaoMd = await fs.readFile(path.join(cmdDir, "vp-baocao.md"), "utf8");
+    const allowedMatch = /^allowed-tools:\s*(.+)$/m.exec(baocaoMd);
+    expect(allowedMatch).toBeTruthy();
+    const baocaoTools = allowedMatch![1]!
+      .split(",")
+      .map((t) => t.trim().replace(/^mcp__vanphongai-mcp__/, ""))
+      .filter(Boolean)
+      .sort();
+    expect(baocaoTools).toEqual(["autonomy_get", "report_summary"]);
+
+    // 2. Mandatory Test 2: scripts/run-tang1.ps1 calls /vp-chay with --strict-mcp-config and --tools "Agent,Skill"
+    const ps1 = await fs.readFile(path.join(repoRoot, "scripts", "run-tang1.ps1"), "utf8");
+    expect(ps1).toContain('"/vp-chay"');
+    expect(ps1).toContain("--strict-mcp-config");
+    expect(ps1).toContain('"--tools", "Agent,Skill"');
+
+    // 3. Seed rich brand state + synthetic secrets to verify Mandatory Tests 3, 4, and 5
+    const { paths } = await setupCompiledTestBrand(tmpRoot, "derma-vp-suite");
+    const fakeMetaToken = "EAAB_FAKE_META_SECRET_999111222";
+    const fakeTgToken = "88776655:FAKE_TELEGRAM_BOT_SECRET_TOKEN_XYZ123456";
+    const fakeSessionToken = "vp_sess_super_secret_token_abcdef987654";
+
+    await fs.writeFile(
+      path.join(tmpRoot, "workspace", ".office-session.token"),
+      `${fakeSessionToken}\n`,
+      "utf8"
+    );
+
+    await saveTwoTierConnections(tmpRoot, "derma-vp-suite", {
+      global: {
+        llmProvider: "CLAUDE_CODE",
+        maxClaudeCallsPerDay: 45,
+        telegram: {
+          enabled: true,
+          botToken: fakeTgToken,
+          ownerChatId: "112233"
+        }
+      },
+      brand: {
+        pageId: "99887766",
+        targetPageUrl: "https://www.facebook.com/dermacalm",
+        metaAdsReadOnly: {
+          adAccountId: "act_123321",
+          accessToken: fakeMetaToken
+        }
+      }
+    });
+
+    await updateAutonomyByOwner(paths.brandRoot, "OWNER_UI", {
+      autoPublish: { enabled: true, maxPostsPerDay: 4 },
+      autoAds: {
+        enabled: true,
+        dailyCapVnd: 600_000,
+        totalCapVnd: 3_000_000,
+        startDate: "2026-11-26",
+        endDate: "2026-12-05",
+        maxActiveCampaigns: 3
+      }
+    });
+
+    await saveTrustLadder(paths.brandRoot, {
+      brandSlug: "derma-vp-suite",
+      consecutiveCleanApprovals: 11,
+      trustThreshold: 10,
+      totalApprovedClean: 11,
+      totalEdited: 0,
+      totalRejected: 0,
+      autoPublishUnlocked: true,
+      updatedAt: new Date().toISOString()
+    });
+
+    // Seed 1 published post today + 1 pending draft
+    const nowIso = new Date().toISOString();
+    const pubCap = "Bài đã đăng thật hôm nay với giá niêm yết 420.000 đồng.";
+    const pendCap = "Bài nháp đang chờ Chủ duyệt với giá niêm yết 420.000 đồng.";
+    await saveDraftToQueue(paths.brandRoot, {
+      draftId: "draft-rep-pub",
+      brandSlug: "derma-vp-suite",
+      agentId: "agent_03_content_matrix",
+      dataMode: "REAL",
+      directive: "Published",
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      publishMethod: "ALL1_BROWSER_NATIVE_UI_ONLY",
+      status: "PUBLISHED_ON_BROWSER",
+      cellId: "MA-H1-A",
+      originalCaption: pubCap,
+      postCaption: pubCap,
+      firstCommentFaq: "Đổi trả 7 ngày.",
+      factCheckFlags: [],
+      contentHash: computeDraftContentHash(pubCap, "Đổi trả 7 ngày."),
+      approvedContentHash: computeDraftContentHash(pubCap, "Đổi trả 7 ngày."),
+      crossReviewScore: 9.1,
+      reviewerCritique: "OK",
+      gatePassed: true,
+      gateFailureReasons: [],
+      workflowBatchId: null,
+      hookVariants: [],
+      postUrl: "https://www.facebook.com/dermacalm/posts/88801",
+      rejectionReason: null,
+      boundBrowserProfileName: "Chrome",
+      boundTargetPageUrl: "https://www.facebook.com/dermacalm"
+    });
+    await saveDraftToQueue(paths.brandRoot, {
+      draftId: "draft-rep-wait",
+      brandSlug: "derma-vp-suite",
+      agentId: "agent_03_content_matrix",
+      dataMode: "REAL",
+      directive: "Waiting",
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      publishMethod: "ALL1_BROWSER_NATIVE_UI_ONLY",
+      status: "READY_FOR_BROWSER_PUBLISH",
+      cellId: "MA-H2-B",
+      originalCaption: pendCap,
+      postCaption: pendCap,
+      firstCommentFaq: "Đổi trả 7 ngày.",
+      factCheckFlags: [],
+      contentHash: computeDraftContentHash(pendCap, "Đổi trả 7 ngày."),
+      approvedContentHash: null,
+      crossReviewScore: 8.6,
+      reviewerCritique: "OK",
+      gatePassed: true,
+      gateFailureReasons: [],
+      workflowBatchId: null,
+      hookVariants: [],
+      postUrl: null,
+      rejectionReason: null,
+      boundBrowserProfileName: "Chrome",
+      boundTargetPageUrl: "https://www.facebook.com/dermacalm"
+    });
+
+    // Seed 1 ACTIVE + 1 PAUSED campaign in ads-ledger.json
+    const { saveAdsLedger } = await import("../src/bridges/meta-ads-writer.js");
+    await saveAdsLedger(paths.brandRoot, {
+      brandSlug: "derma-vp-suite",
+      updatedAt: nowIso,
+      entries: [
+        {
+          draftId: "draft-rep-pub",
+          cellId: "MA-H1-A",
+          postUrl: "https://www.facebook.com/dermacalm/posts/88801",
+          objectStoryId: "99887766_88801",
+          campaignId: "camp_active_vp1",
+          adSetId: "set_vp1",
+          adCreativeId: "cr_vp1",
+          adId: "ad_vp1",
+          currency: "VND",
+          dailyBudgetVnd: 250_000,
+          durationDays: 3,
+          allocatedCapVnd: 750_000,
+          spendCapSubunits: 750_000,
+          endTimeIso: "2026-11-28T23:59:59+07:00",
+          status: "ACTIVE",
+          adSetStatus: "ACTIVE",
+          adStatus: "ACTIVE",
+          actualSpendVnd: 120_000,
+          createdAt: nowIso
+        },
+        {
+          draftId: "draft-old-paused",
+          cellId: "MA-H3-C",
+          postUrl: "https://www.facebook.com/dermacalm/posts/88800",
+          objectStoryId: "99887766_88800",
+          campaignId: "camp_paused_vp0",
+          adSetId: "set_vp0",
+          adCreativeId: "cr_vp0",
+          adId: "ad_vp0",
+          currency: "VND",
+          dailyBudgetVnd: 200_000,
+          durationDays: 2,
+          allocatedCapVnd: 400_000,
+          spendCapSubunits: 400_000,
+          endTimeIso: "2026-11-27T23:59:59+07:00",
+          status: "PAUSED",
+          adSetStatus: "PAUSED",
+          adStatus: "PAUSED",
+          actualSpendVnd: 180_000,
+          createdAt: nowIso,
+          pausedAt: nowIso,
+          pauseReason: "AUTO_COST_KILL_NEW_CREATIVE"
+        }
+      ]
+    });
+
+    // Seed runtime-status.json, 1 open question + 1 conflict in proposals/, and 1 legacy scheduled agent
+    await fs.writeFile(
+      path.join(paths.brandRoot, "campaigns", "runtime-status.json"),
+      JSON.stringify(
+        {
+          lastGuardRunAt: "2026-11-26T08:00:00.000Z",
+          lastVpChayRunAt: "2026-11-26T07:30:00.000Z"
+        },
+        null,
+        2
+      ) + "\n",
+      "utf8"
+    );
+    await fs.mkdir(path.join(paths.brandRoot, "proposals"), { recursive: true });
+    await fs.writeFile(
+      path.join(paths.brandRoot, "proposals", "p-q1.json"),
+      JSON.stringify({ proposalId: "p-q1", status: "OPEN_QUESTION" }),
+      "utf8"
+    );
+    await fs.writeFile(
+      path.join(paths.brandRoot, "proposals", "p-c1.json"),
+      JSON.stringify({ proposalId: "p-c1", status: "CONFLICT" }),
+      "utf8"
+    );
+    const { updateAgentSchedule } = await import("../src/agents/agent-workspace.js");
+    await updateAgentSchedule(paths.brandRoot, "agent_02_competitor_spy", {
+      enabled: true,
+      mode: "DAILY_CLOCK",
+      dailyTimeHHMM: "07:00"
+    });
+
+    const pausedMetaIds: string[] = [];
+    setDefaultMetaAdsWriterOptionsForTests({
+      graphBaseUrl: "https://mock-graph.example",
+      fetchFn: (async (inputUrl: string | URL | Request, init?: RequestInit) => {
+        if ((init?.method ?? "GET") === "POST") {
+          pausedMetaIds.push(String(inputUrl).split("/").pop() ?? "");
+        }
+        return new Response(JSON.stringify({ success: true }), { status: 200 });
+      }) as unknown as typeof fetch
+    });
+
+    // Helper to snapshot all paths + mtimeMs across workspace/
+    const snapshotWorkspaceMtimes = async (dir: string): Promise<Array<[string, number]>> => {
+      const entries = await fs.readdir(dir, { withFileTypes: true });
+      const out: Array<[string, number]> = [];
+      for (const e of entries) {
+        const full = path.join(dir, e.name);
+        const st = await fs.stat(full);
+        out.push([path.relative(tmpRoot, full), Math.round(st.mtimeMs)]);
+        if (e.isDirectory()) {
+          out.push(...(await snapshotWorkspaceMtimes(full)));
+        }
+      }
+      return out.sort((a, b) => a[0].localeCompare(b[0]));
+    };
+
+    const mcpServer = createVanPhongMcpServer(tmpRoot);
+    const client = new Client({ name: "mcp-vp-suite", version: "1.0.0" });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([mcpServer.connect(st), client.connect(ct)]);
+
+    try {
+      // Mandatory Test 4: Snapshot workspace mtimes BEFORE calling report_summary
+      await new Promise((r) => setTimeout(r, 30));
+      const mtimesBefore = await snapshotWorkspaceMtimes(path.join(tmpRoot, "workspace"));
+
+      const repRes = await client.callTool({ name: "report_summary", arguments: {} });
+      const repRawText = (repRes.content as Array<{ text: string }>)[0]?.text ?? "{}";
+
+      const mtimesAfter = await snapshotWorkspaceMtimes(path.join(tmpRoot, "workspace"));
+      expect(mtimesAfter).toEqual(mtimesBefore);
+
+      // Mandatory Test 3: Verify ZERO secret leakage & ALL required summary sections
+      expect(repRawText).not.toContain(fakeMetaToken);
+      expect(repRawText).not.toContain(fakeTgToken);
+      expect(repRawText).not.toContain(fakeSessionToken);
+
+      const rep = JSON.parse(repRawText) as {
+        awaitingOwner: {
+          pendingDrafts: Array<{ draftId: string }>;
+          memoryOpenQuestionsCount: number;
+          memoryConflictsCount: number;
+          legacyScheduledAgents: Array<{ agentId: string }>;
+        };
+        posts: {
+          publishedToday: Array<{ draftId: string; postUrl: string; reviewerScore: number }>;
+          publishedLast7Days: Array<{ draftId: string }>;
+        };
+        autonomy: { autoPublish: { enabled: boolean }; autoAds: { enabled: boolean } };
+        ads: {
+          dailyCapVnd: number;
+          totalCapVnd: number;
+          totalActualSpendVnd: number;
+          activeCampaignsCount: number;
+          pausedCampaigns: Array<{ campaignId: string; reason: string }>;
+        };
+        claudeUsageToday: { callsToday: number; maxClaudeCallsPerDay: number };
+        runtime: { lastGuardRunAt: string; lastVpChayRunAt: string };
+      };
+
+      expect(rep.posts.publishedToday).toHaveLength(1);
+      expect(rep.posts.publishedToday[0]?.postUrl).toBe(
+        "https://www.facebook.com/dermacalm/posts/88801"
+      );
+      expect(rep.posts.publishedToday[0]?.reviewerScore).toBe(9.1);
+      expect(rep.posts.publishedLast7Days).toHaveLength(1);
+      expect(rep.awaitingOwner.pendingDrafts.map((d) => d.draftId)).toContain("draft-rep-wait");
+      expect(rep.autonomy.autoPublish.enabled).toBe(true);
+      expect(rep.autonomy.autoAds.enabled).toBe(true);
+      expect(rep.ads.dailyCapVnd).toBe(600_000);
+      expect(rep.ads.totalCapVnd).toBe(3_000_000);
+      expect(rep.ads.totalActualSpendVnd).toBe(300_000);
+      expect(rep.ads.activeCampaignsCount).toBe(1);
+      expect(rep.ads.pausedCampaigns).toEqual([
+        expect.objectContaining({
+          campaignId: "camp_paused_vp0",
+          reason: "AUTO_COST_KILL_NEW_CREATIVE"
+        })
+      ]);
+      expect(rep.claudeUsageToday.maxClaudeCallsPerDay).toBe(45);
+      expect(rep.runtime.lastGuardRunAt).toBe("2026-11-26T08:00:00.000Z");
+      expect(rep.runtime.lastVpChayRunAt).toBe("2026-11-26T07:30:00.000Z");
+      expect(rep.awaitingOwner.memoryOpenQuestionsCount).toBe(1);
+      expect(rep.awaitingOwner.memoryConflictsCount).toBe(1);
+      expect(rep.awaitingOwner.legacyScheduledAgents.map((a) => a.agentId)).toEqual([
+        "agent_02_competitor_spy"
+      ]);
+
+      // Mandatory Test 5: `emergency_stop` via MCP pauses all system ads, disables both permissions,
+      // resets trust ladder, and records `via: "OWNER_CLAUDE"` in history!
+      const stopRes = await client.callTool({ name: "emergency_stop", arguments: {} });
+      const stopJson = JSON.parse(
+        ((stopRes.content as Array<{ text: string }>)[0]?.text ?? "{}")
+      ) as {
+        status: string;
+        pausedCampaignIds: string[];
+        grantedVia: string;
+      };
+      expect(stopJson.status).toBe("EMERGENCY_STOPPED");
+      expect(stopJson.pausedCampaignIds).toEqual(["camp_active_vp1"]);
+      expect(stopJson.grantedVia).toBe("OWNER_CLAUDE");
+      expect(pausedMetaIds).toContain("camp_active_vp1");
+
+      const autonomyAfter = await readBrandAutonomy(paths.brandRoot);
+      expect(autonomyAfter.autonomy.autoPublish.enabled).toBe(false);
+      expect(autonomyAfter.autonomy.autoAds.enabled).toBe(false);
+      expect(autonomyAfter.autonomy.history.at(-1)?.via).toBe("OWNER_CLAUDE");
+
+      const ladderAfter = await readTrustLadder(paths.brandRoot);
+      expect(ladderAfter.consecutiveCleanApprovals).toBe(0);
+      expect(ladderAfter.autoPublishUnlocked).toBe(false);
+    } finally {
+      await client.close();
+      await mcpServer.close();
+    }
+  });
 });

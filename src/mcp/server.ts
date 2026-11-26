@@ -52,8 +52,10 @@ import {
   handleCompetitorSubmitFindings,
   handleContentContext,
   handleContentSubmitMatrix,
+  handleEmergencyStop,
   handlePostPublishDraft,
   handlePostSubmitDraft,
+  handleReportSummary,
   isDryRunEnabled
 } from "./claude-brain-tools.js";
 import {
@@ -380,6 +382,21 @@ export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
             reason: { type: "string" }
           }
         }
+      },
+      {
+        name: "report_summary",
+        description: "Read-only operational summary for /vp-baocao: pending drafts/escalations, published posts (today/7d), autonomy status, Meta Ads spend vs caps, daily Claude calls, last guard & /vp-chay runs, memory open questions/conflicts, and active legacy schedules (0 writes, 0 secrets).",
+        inputSchema: { type: "object", properties: {} }
+      },
+      {
+        name: "emergency_stop",
+        description: "One-way emergency stop for /vp-dung: pauses all system Meta Ads, disables autoPublish and autoAds (via='OWNER_CLAUDE'), and resets Trust Ladder.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            reason: { type: "string" }
+          }
+        }
       }
     ]
   }));
@@ -492,7 +509,24 @@ export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
         return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
       }
       if (action === "command") {
-        const res = await enqueueRemoteOwnerCommand(brandRoot, String(args.text ?? ""), "CLI");
+        const text = String(args.text ?? "");
+        const res = await enqueueRemoteOwnerCommand(brandRoot, text, "CLI");
+        if (text.includes("[/vp-chay]")) {
+          try {
+            const rtPath = path.join(brandRoot, "campaigns", "runtime-status.json");
+            let prevRt: Record<string, unknown> = {};
+            try {
+              prevRt = JSON.parse(await fs.readFile(rtPath, "utf8")) as Record<string, unknown>;
+            } catch {
+              prevRt = {};
+            }
+            prevRt.lastVpChayRunAt = new Date().toISOString();
+            await fs.mkdir(path.dirname(rtPath), { recursive: true });
+            await fs.writeFile(rtPath, JSON.stringify(prevRt, null, 2) + "\n", "utf8");
+          } catch {
+            // Non-fatal runtime status update
+          }
+        }
         return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
       }
       const inbox = await readOwnerInbox(brandRoot);
@@ -738,6 +772,16 @@ export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
       }
       const paused = await pauseSystemMetaAds(rootDir, active, parsed);
       return { content: [{ type: "text", text: JSON.stringify(paused, null, 2) }] };
+    }
+
+    if (name === "report_summary") {
+      const summary = await handleReportSummary(rootDir, args);
+      return { content: [{ type: "text", text: JSON.stringify(summary, null, 2) }] };
+    }
+
+    if (name === "emergency_stop") {
+      const stopped = await handleEmergencyStop(rootDir, args);
+      return { content: [{ type: "text", text: JSON.stringify(stopped, null, 2) }] };
     }
 
     throw new Error(`Unknown MCP tool: ${name}`);
