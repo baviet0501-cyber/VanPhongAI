@@ -57,6 +57,8 @@ import {
   handleContentContext,
   handleContentSubmitMatrix,
   handleEmergencyStop,
+  handleNewsBriefDue,
+  handleNewsSubmitBrief,
   handlePostPublishDraft,
   handlePostSubmitDraft,
   handleReportSummary,
@@ -341,6 +343,22 @@ export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
             findings: { type: "array", items: { type: "object" } }
           },
           required: ["sourcePath", "findings"]
+        }
+      },
+      {
+        name: "news_brief_due",
+        description: "Return due=true if the active brand does not yet have a verified daily industry news brief for today in UTC+07:00.",
+        inputSchema: { type: "object", properties: {} }
+      },
+      {
+        name: "news_submit_brief",
+        description: "Verify daily industry news items (readPublicPage, verbatim quote 20..300 chars, summary<=300 chars, publishedAt within 7 days, not Owner-excluded, sensitive/medical flags), archive sources/news/<YYYY-MM-DD>.md + campaigns/news-briefs/<YYYY-MM-DD>.json, and send Telegram summary.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            items: { type: "array", items: { type: "object" } }
+          },
+          required: ["items"]
         }
       },
       {
@@ -737,6 +755,16 @@ export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
 
     if (name === "competitor_submit_findings") {
       const res = await handleCompetitorSubmitFindings(rootDir, args);
+      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+    }
+
+    if (name === "news_brief_due") {
+      const res = await handleNewsBriefDue(rootDir);
+      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+    }
+
+    if (name === "news_submit_brief") {
+      const res = await handleNewsSubmitBrief(rootDir, args);
       return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
     }
 

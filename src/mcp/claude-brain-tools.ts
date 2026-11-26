@@ -57,12 +57,21 @@ import {
   submitCompetitorDiscoveryCandidates
 } from "../brain/competitors-registry.js";
 import {
+  checkNewsBriefDue,
+  excludeNewsSourceByOwner,
+  readBrandNewsSources,
+  readLatestUsableNewsBriefForContent,
+  submitDailyNewsBrief,
+  todayYmdUtc7
+} from "../brain/news-briefs.js";
+import {
   AGENT_REGISTRY_SPECS,
   type AgentScheduleState,
   type SpecialistAgentId
 } from "../agents/agent-workspace.js";
 
 void excludeCompetitorByOwner; // Loaded to ensure Telegram /bodoithu hook is registered
+void excludeNewsSourceByOwner; // Loaded to ensure Telegram /bonguon hook is registered
 import {
   buildWorkspaceLlmProvider,
   getMaskedConnectionsView,
@@ -467,6 +476,24 @@ export async function handleCompetitorsAdd(rootDir: string, rawArgs: unknown) {
   });
 }
 
+export async function handleNewsBriefDue(rootDir: string, now?: Date) {
+  const activeBrand = await getActiveBrand(rootDir);
+  return checkNewsBriefDue(rootDir, activeBrand, now);
+}
+
+export async function handleNewsSubmitBrief(
+  rootDir: string,
+  rawArgs: unknown,
+  opts?: { nowDateFn?: () => Date; telegramApiBaseUrl?: string }
+) {
+  const activeBrand = await getActiveBrand(rootDir);
+  return submitDailyNewsBrief(rootDir, activeBrand, rawArgs, {
+    pageReaderOptions: pageReaderOptionsForTests,
+    nowDateFn: opts?.nowDateFn,
+    telegramApiBaseUrl: opts?.telegramApiBaseUrl
+  });
+}
+
 export async function handleCompetitorFetchPage(rootDir: string, rawArgs: unknown) {
   const activeBrand = await getActiveBrand(rootDir);
   const { url } = CompetitorFetchPageInputSchema.parse(rawArgs);
@@ -644,9 +671,10 @@ export async function handleContentContext(rootDir: string) {
     }))
   );
 
-  const [voiceProfile, memory] = await Promise.all([
+  const [voiceProfile, memory, latestNewsBrief] = await Promise.all([
     loadVoiceProfilePromptBlock(paths.brandRoot),
-    recallMemory({ rootDir, brandSlug: activeBrand }, "agent_03_content_matrix")
+    recallMemory({ rootDir, brandSlug: activeBrand }, "agent_03_content_matrix"),
+    readLatestUsableNewsBriefForContent(rootDir, activeBrand)
   ]);
 
   let latestCompetitorReport: { fileName: string; content: string } | null = null;
@@ -678,7 +706,8 @@ export async function handleContentContext(rootDir: string) {
     ssotSummary,
     voiceProfile,
     memory,
-    latestCompetitorReport
+    latestCompetitorReport,
+    latestNewsBrief
   };
 }
 
@@ -1093,6 +1122,8 @@ export async function handleReportSummary(rootDir: string, rawArgs?: unknown) {
     brandCfg,
     autonomyState,
     competitorsState,
+    newsSourcesState,
+    newsDueState,
     drafts,
     adsLedger,
     inboxRaw,
@@ -1104,6 +1135,8 @@ export async function handleReportSummary(rootDir: string, rawArgs?: unknown) {
     readBrandConnections(rootDir, activeBrand),
     readBrandAutonomy(paths.brandRoot),
     readBrandCompetitors(rootDir, activeBrand),
+    readBrandNewsSources(rootDir, activeBrand),
+    checkNewsBriefDue(rootDir, activeBrand, now),
     listBrandDraftQueue(paths.brandRoot, 200),
     readAdsLedger(paths.brandRoot),
     fs.readFile(path.join(paths.brandRoot, "campaigns", "owner-inbox.json"), "utf8").catch(() => null),
@@ -1314,6 +1347,12 @@ export async function handleReportSummary(rootDir: string, rawArgs?: unknown) {
       })),
       excludedDomains: competitorsState.data.excluded.map((e) => e.domain),
       lastDiscoveryAt: competitorsState.data.lastDiscoveryAt
+    },
+    news: {
+      dateUtc7: todayYmdUtc7(now),
+      hasTodayBrief: !newsDueState.due,
+      todayBriefPath: newsDueState.briefPath,
+      excludedDomains: newsSourcesState.data.excluded.map((e) => e.domain)
     },
     autonomy: {
       exists: autonomyState.exists,

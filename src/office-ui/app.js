@@ -476,7 +476,45 @@ function renderAllFromState() {
   renderRobotInspector();
   renderApprovalDeskFromState();
   loadCompetitorsPanel().catch(() => undefined);
+  loadNewsSourcesPanel().catch(() => undefined);
 }
+
+async function loadNewsSourcesPanel() {
+  const noteEl = document.getElementById('news-excluded-note');
+  if (!noteEl || !appState?.activeBrand) return;
+  try {
+    const res = await apiFetch('/api/news');
+    const excluded = Array.isArray(res.excluded) ? res.excluded : [];
+    const briefCount = res.latestBrief?.items?.length || 0;
+    noteEl.innerHTML =
+      `Bản tin ngành hôm nay (${escapeHtml(res.dateYmd || '')}): <strong>${res.due ? 'Chưa có (sẽ tìm ở lượt chạy tới)' : `Đã có (${briefCount} tin an toàn)`}</strong>` +
+      (excluded.length > 0
+        ? ` · Nguồn tin đã gạch: <code>${excluded.map((e) => escapeHtml(e.domain)).join(', ')}</code>`
+        : '');
+  } catch {
+    // Ignore transient load error
+  }
+}
+
+document.getElementById('btn-exclude-news')?.addEventListener('click', async () => {
+  const inp = document.getElementById('news-exclude-input');
+  const domain = inp?.value?.trim() || '';
+  if (!domain) {
+    setBanner('Vui lòng nhập tên miền nguồn tin cần gạch bỏ.');
+    return;
+  }
+  try {
+    await apiFetch('/api/news/exclude', {
+      method: 'POST',
+      body: JSON.stringify({ domain })
+    });
+    if (inp) inp.value = '';
+    await loadNewsSourcesPanel();
+    setBanner(`Đã gạch nguồn tin "${domain}" — subagent tin-tuc sẽ không lấy tin từ nguồn này nữa.`);
+  } catch (err) {
+    setBanner(`Lỗi gạch nguồn tin: ${err.message}`);
+  }
+});
 
 async function loadCompetitorsPanel() {
   const box = document.getElementById('competitors-list-box');

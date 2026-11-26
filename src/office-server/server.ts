@@ -35,6 +35,12 @@ import {
   readBrandCompetitors
 } from "../brain/competitors-registry.js";
 import {
+  checkNewsBriefDue,
+  excludeNewsSourceByOwner,
+  readBrandNewsSources,
+  readLatestUsableNewsBriefForContent
+} from "../brain/news-briefs.js";
+import {
   listMemoryReviewQueue,
   resolveMemoryQueueItem,
   undoLastLearn
@@ -1117,6 +1123,36 @@ export async function startOfficeServer(
           return;
         }
         const resEx = await excludeCompetitorByOwner(rootDir, activeBrand, domainOrUrl, "OWNER_UI");
+        sendJson(res, 200, { activeBrand, ...resEx });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/news") {
+        const activeBrand = await getActiveBrand(rootDir);
+        const [dueState, sourcesState, latestBrief] = await Promise.all([
+          checkNewsBriefDue(rootDir, activeBrand),
+          readBrandNewsSources(rootDir, activeBrand),
+          readLatestUsableNewsBriefForContent(rootDir, activeBrand)
+        ]);
+        sendJson(res, 200, {
+          activeBrand,
+          due: dueState.due,
+          dateYmd: dueState.dateYmd,
+          excluded: sourcesState.data.excluded,
+          latestBrief
+        });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/news/exclude") {
+        const body = await readJsonBody(req);
+        const activeBrand = await getActiveBrand(rootDir);
+        const domainOrUrl = String(body.domain ?? body.url ?? "").trim();
+        if (!domainOrUrl) {
+          sendJson(res, 400, { error: "MISSING_DOMAIN: Bắt buộc truyền domain hoặc url nguồn tin cần gạch." });
+          return;
+        }
+        const resEx = await excludeNewsSourceByOwner(rootDir, activeBrand, domainOrUrl, "OWNER_UI");
         sendJson(res, 200, { activeBrand, ...resEx });
         return;
       }

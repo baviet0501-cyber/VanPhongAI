@@ -1612,6 +1612,12 @@ describe("Claude Code 100% Brain — Floor 1 -> Text Post -> Meta Ads (Mandatory
       "mcp__vanphongai-mcp__content_context",
       "mcp__vanphongai-mcp__memory_recall"
     ]);
+    await checkAgentTools("tin-tuc.md", [
+      "WebSearch",
+      "mcp__vanphongai-mcp__content_context",
+      "mcp__vanphongai-mcp__news_brief_due",
+      "mcp__vanphongai-mcp__news_submit_brief"
+    ]);
     await checkAgentTools("noi-dung.md", [
       "mcp__vanphongai-mcp__content_context",
       "mcp__vanphongai-mcp__content_submit_matrix",
@@ -3191,5 +3197,211 @@ describe("Claude Code 100% Brain — Floor 1 -> Text Post -> Meta Ads (Mandatory
       await client.close();
       await mcpServer.close();
     }
+  });
+
+  // ==========================================================================
+  // ĐẶT LỊCH VPS (Mục 2 — Mandatory Tests 5..7): Subagent tin-tuc, news_submit_brief, content_context & UTC+07:00
+  // ==========================================================================
+  it("37. [VPS Mục 2] validates news_submit_brief (quote mismatch, >7d age, >300 chars, sensitive -> usableForContent=false, non-official medical -> usableForNumbers=false), content_context filtering, and UTC+07:00 news_brief_due", async () => {
+    await setupCompiledTestBrand(tmpRoot, "derma-news-daily");
+
+    const newsPages: Record<string, string> = {
+      "thoibao-da.vn":
+        "<html><body><h1>Xu hướng dưỡng ẩm mùa hanh khô</h1><p>Nhu cầu tìm kiếm kem phục hồi hàng rào ẩm tăng mạnh trong tuần đầu mùa lạnh tại các đô thị lớn.</p></body></html>",
+      "tin-thoi-su.vn":
+        "<html><body><h1>Cảnh báo bão lũ miền Trung</h1><p>Mưa lớn kéo dài gây bão lũ nghiêm trọng tại nhiều địa phương ven biển trong ba ngày qua.</p></body></html>",
+      "trang-suc-khoe-tu-nhan.vn":
+        "<html><body><h1>Thống kê da liễu mùa khô</h1><p>Khảo sát cho thấy 68% bệnh nhân viêm da kích ứng do dùng sai hoạt chất tẩy tế bào chết nồng độ cao.</p></body></html>",
+      "moh.gov.vn":
+        "<html><body><h1>Khuyến cáo chăm sóc da mùa lạnh</h1><p>Bộ Y tế ghi nhận 42% trường hợp viêm da tiếp xúc cải thiện rõ khi dưỡng ẩm đúng cách mỗi ngày.</p></body></html>",
+      "nguon-bi-gach.vn":
+        "<html><body><h1>Tin khuyến mãi tổng hợp</h1><p>Nhiều cửa hàng mỹ phẩm đồng loạt treo biển xả kho cuối năm thu hút người mua.</p></body></html>"
+    };
+
+    setMcpPageReaderOptionsForTests({
+      lookupFn: async () => [{ address: "93.184.216.34", family: 4 }],
+      fetchFn: (async (inputUrl: string | URL | Request) => {
+        const u = new URL(String(inputUrl));
+        if (u.pathname === "/robots.txt") {
+          return new Response("User-agent: *\nAllow: /\n", {
+            status: 200,
+            headers: { "content-type": "text/plain" }
+          });
+        }
+        const host = u.hostname.replace(/^www\./, "");
+        const html = newsPages[host];
+        if (!html) {
+          return new Response("Not found", { status: 404, headers: { "content-type": "text/plain" } });
+        }
+        return new Response(html, { status: 200, headers: { "content-type": "text/html" } });
+      }) as unknown as typeof fetch
+    });
+
+    const {
+      checkNewsBriefDue,
+      excludeNewsSourceByOwner,
+      submitDailyNewsBrief,
+      todayYmdUtc7
+    } = await import("../src/brain/news-briefs.js");
+    const { handleContentContext } = await import("../src/mcp/claude-brain-tools.js");
+
+    // Mandatory Test 7: `news_brief_due` strictly follows `UTC+07:00`!
+    // At 2026-11-26T18:30:00Z, UTC date is still 2026-11-26, but UTC+07:00 is ALREADY 2026-11-27 (01:30 AM)!
+    const utcLateNight = new Date("2026-11-26T18:30:00.000Z");
+    expect(todayYmdUtc7(utcLateNight)).toBe("2026-11-27");
+    const dueBefore = await checkNewsBriefDue(tmpRoot, "derma-news-daily", utcLateNight);
+    expect(dueBefore.due).toBe(true);
+    expect(dueBefore.dateYmd).toBe("2026-11-27");
+
+    // Owner excludes `nguon-bi-gach.vn` (simulating `/bonguon nguon-bi-gach.vn`)
+    await excludeNewsSourceByOwner(tmpRoot, "derma-news-daily", "nguon-bi-gach.vn", "TELEGRAM_OWNER");
+
+    const over300Text = "A".repeat(305);
+
+    // Mandatory Test 5: Submit mixed news items at `2026-11-26T18:30:00Z` (date in UTC+07:00 = `2026-11-27`)
+    const briefRes = await submitDailyNewsBrief(
+      tmpRoot,
+      "derma-news-daily",
+      {
+        items: [
+          // 1) Quote mismatch -> rejected (`QUOTE_NOT_VERBATIM`)
+          {
+            url: "https://thoibao-da.vn/sai-quote",
+            title: "Sai trích dẫn",
+            publishedAt: "2026-11-25",
+            quote: "Câu trích dẫn này không hề tồn tại trong bài viết gốc trên trang",
+            summary: "Tóm tắt ngắn gọn hợp lệ.",
+            angle: "Góc dưỡng ẩm mùa hanh khô."
+          },
+          // 2) Older than 7 days -> rejected (`PUBLISHED_OLDER_THAN_7_DAYS`)
+          {
+            url: "https://thoibao-da.vn/tin-cu",
+            title: "Tin quá 7 ngày",
+            publishedAt: "2026-11-10",
+            quote: "Nhu cầu tìm kiếm kem phục hồi hàng rào ẩm tăng mạnh trong tuần đầu mùa lạnh",
+            summary: "Tin đã cũ hơn 7 ngày.",
+            angle: "Góc dưỡng ẩm."
+          },
+          // 3) Summary > 300 chars -> rejected (`SUMMARY_EXCEEDS_300_CHARS`)
+          {
+            url: "https://thoibao-da.vn/summary-dai",
+            title: "Tóm tắt quá dài",
+            publishedAt: "2026-11-25",
+            quote: "Nhu cầu tìm kiếm kem phục hồi hàng rào ẩm tăng mạnh trong tuần đầu mùa lạnh",
+            summary: over300Text,
+            angle: "Góc dưỡng ẩm."
+          },
+          // 4) Quote > 300 chars -> rejected (`QUOTE_EXCEEDS_300_CHARS`)
+          {
+            url: "https://thoibao-da.vn/quote-dai",
+            title: "Trích dẫn quá dài",
+            publishedAt: "2026-11-25",
+            quote: over300Text,
+            summary: "Tóm tắt hợp lệ.",
+            angle: "Góc dưỡng ẩm."
+          },
+          // 5) Excluded news source -> rejected (`EXCLUDED_NEWS_SOURCE`)
+          {
+            url: "https://nguon-bi-gach.vn/xa-kho",
+            title: "Nguồn bị gạch",
+            publishedAt: "2026-11-25",
+            quote: "Nhiều cửa hàng mỹ phẩm đồng loạt treo biển xả kho cuối năm thu hút người mua.",
+            summary: "Tin từ nguồn chủ đã gạch.",
+            angle: "Góc mua sắm."
+          },
+          // 6) Valid normal industry trend -> `usableForContent: true`, `usableForNumbers: true`
+          {
+            url: "https://thoibao-da.vn/xu-huong",
+            title: "Xu hướng dưỡng ẩm mùa hanh khô",
+            publishedAt: "2026-11-25",
+            quote: "Nhu cầu tìm kiếm kem phục hồi hàng rào ẩm tăng mạnh trong tuần đầu mùa lạnh tại các đô thị lớn.",
+            summary: "Người đi làm văn phòng tìm kiếm sản phẩm dưỡng ẩm phục hồi nhiều hơn khi thời tiết chuyển hanh khô.",
+            angle: "Nhắc chu trình dưỡng ẩm tối giản 2 bước cho dân công sở."
+          },
+          // 7) Sensitive keyword ("bão lũ") -> accepted into archive, `usableForContent: false`!
+          {
+            url: "https://tin-thoi-su.vn/bao-lu",
+            title: "Cảnh báo bão lũ miền Trung",
+            publishedAt: "2026-11-25",
+            quote: "Mưa lớn kéo dài gây bão lũ nghiêm trọng tại nhiều địa phương ven biển trong ba ngày qua.",
+            summary: "Thời tiết mưa lớn kéo dài tại miền Trung trong tuần qua.",
+            angle: "Không khai thác nội dung bán hàng."
+          },
+          // 8) Medical stats from non-official source (`trang-suc-khoe-tu-nhan.vn`) -> `usableForContent: true`, `usableForNumbers: false`!
+          {
+            url: "https://trang-suc-khoe-tu-nhan.vn/thong-ke-da-lieu",
+            title: "Thống kê da liễu mùa khô",
+            publishedAt: "2026-11-25",
+            quote: "Khảo sát cho thấy 68% bệnh nhân viêm da kích ứng do dùng sai hoạt chất tẩy tế bào chết nồng độ cao.",
+            summary: "Nhiều trường hợp kích ứng da xuất phát từ thói quen lạm dụng tẩy tế bào chết mạnh vào mùa khô.",
+            angle: "Khuyên khách ưu tiên phục hồi hàng rào ẩm dịu nhẹ, không dẫn số liệu phần trăm."
+          },
+          // 9) Medical stats from official `*.gov.vn` (`moh.gov.vn`) -> `usableForContent: true`, `usableForNumbers: true`!
+          {
+            url: "https://moh.gov.vn/khuyen-cao-da",
+            title: "Khuyến cáo chăm sóc da mùa lạnh",
+            publishedAt: "2026-11-26",
+            quote: "Bộ Y tế ghi nhận 42% trường hợp viêm da tiếp xúc cải thiện rõ khi dưỡng ẩm đúng cách mỗi ngày.",
+            summary: "Khuyến cáo chính thống về việc duy trì dưỡng ẩm đều đặn giúp giảm kích ứng mùa lạnh.",
+            angle: "Hướng dẫn bôi dưỡng ẩm ngay sau khi rửa mặt."
+          }
+        ]
+      },
+      {
+        nowDateFn: () => utcLateNight,
+        pageReaderOptions: {
+          lookupFn: async () => [{ address: "93.184.216.34", family: 4 }],
+          fetchFn: (async (inputUrl: string | URL | Request) => {
+            const u = new URL(String(inputUrl));
+            if (u.pathname === "/robots.txt") {
+              return new Response("User-agent: *\nAllow: /\n", { status: 200 });
+            }
+            const html = newsPages[u.hostname.replace(/^www\./, "")];
+            return html ? new Response(html, { status: 200, headers: { "content-type": "text/html" } }) : new Response("404", { status: 404 });
+          }) as unknown as typeof fetch
+        }
+      }
+    );
+
+    expect(briefRes.date).toBe("2026-11-27");
+    expect(briefRes.acceptedCount).toBe(4);
+    expect(briefRes.usableForContentCount).toBe(3);
+
+    const rejMap = new Map(briefRes.rejected.map((r) => [r.url, r.reasonCode]));
+    expect(rejMap.get("https://thoibao-da.vn/sai-quote")).toBe("QUOTE_NOT_VERBATIM");
+    expect(rejMap.get("https://thoibao-da.vn/tin-cu")).toBe("PUBLISHED_OLDER_THAN_7_DAYS");
+    expect(rejMap.get("https://thoibao-da.vn/summary-dai")).toBe("SUMMARY_EXCEEDS_300_CHARS");
+    expect(rejMap.get("https://thoibao-da.vn/quote-dai")).toBe("QUOTE_EXCEEDS_300_CHARS");
+    expect(rejMap.get("https://nguon-bi-gach.vn/xa-kho")).toBe("EXCLUDED_NEWS_SOURCE");
+
+    const sensitiveItem = briefRes.items.find((i) => i.domain === "tin-thoi-su.vn");
+    expect(sensitiveItem?.usableForContent).toBe(false);
+
+    const privateMedItem = briefRes.items.find((i) => i.domain === "trang-suc-khoe-tu-nhan.vn");
+    expect(privateMedItem?.usableForContent).toBe(true);
+    expect(privateMedItem?.usableForNumbers).toBe(false);
+
+    const govMedItem = briefRes.items.find((i) => i.domain === "moh.gov.vn");
+    expect(govMedItem?.usableForContent).toBe(true);
+    expect(govMedItem?.usableForNumbers).toBe(true);
+
+    // Mandatory Test 7 (part 2): `news_brief_due` is now `false` for `2026-11-27` (UTC+07:00),
+    // and still `true` if checked on `2026-11-26T16:00:00Z` (= `2026-11-26 23:00` UTC+07:00)!
+    expect((await checkNewsBriefDue(tmpRoot, "derma-news-daily", utcLateNight)).due).toBe(false);
+    expect(
+      (await checkNewsBriefDue(tmpRoot, "derma-news-daily", new Date("2026-11-26T16:00:00.000Z"))).due
+    ).toBe(true);
+
+    // Mandatory Test 6: `content_context` ONLY returns items with `usableForContent === true`!
+    const ctx = await handleContentContext(tmpRoot);
+    expect(ctx.latestNewsBrief).toBeTruthy();
+    expect(ctx.latestNewsBrief!.items).toHaveLength(3);
+    expect(ctx.latestNewsBrief!.items.every((i) => i.usableForContent === true)).toBe(true);
+    expect(ctx.latestNewsBrief!.items.some((i) => i.domain === "tin-thoi-su.vn")).toBe(false);
+    const ctxPrivateMed = ctx.latestNewsBrief!.items.find(
+      (i) => i.domain === "trang-suc-khoe-tu-nhan.vn"
+    );
+    expect(ctxPrivateMed?.usableForNumbers).toBe(false);
+    expect(ctxPrivateMed?.numbersPolicyNote).toContain("KHÔNG ĐƯỢC trích dẫn số liệu");
   });
 });
