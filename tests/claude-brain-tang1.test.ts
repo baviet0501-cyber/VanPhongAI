@@ -1970,14 +1970,14 @@ describe("Claude Code 100% Brain — Floor 1 -> Text Post -> Meta Ads (Mandatory
     expect(ps1).not.toContain("/tang1-chay-chuoi");
     expect(ps1).toContain("--strict-mcp-config");
     expect(ps1).toContain("--mcp-config");
-    expect(ps1).toContain('"--tools", "Agent,Skill"');
+    expect(ps1).toContain('"--tools", "Agent,Skill,WebSearch"');
     expect(ps1).toContain("mcp__vanphongai-mcp__*");
     expect(ps1).toContain("claudeCliPath");
 
     const toolsFlagMatch = /"--tools",\s*"([^"]+)"/.exec(ps1);
     expect(toolsFlagMatch).toBeTruthy();
     const enabledBuiltInTools = toolsFlagMatch![1]!.split(",").map((s) => s.trim());
-    expect(enabledBuiltInTools).toEqual(["Agent", "Skill"]);
+    expect(enabledBuiltInTools).toEqual(["Agent", "Skill", "WebSearch"]);
     for (const forbiddenTool of ["Bash", "PowerShell", "Read", "Write", "Edit", "WebFetch", "Glob", "Grep"]) {
       expect(enabledBuiltInTools).not.toContain(forbiddenTool);
     }
@@ -1994,6 +1994,8 @@ describe("Claude Code 100% Brain — Floor 1 -> Text Post -> Meta Ads (Mandatory
       "workspace/**/autonomy.json",
       "workspace/**/ads-ledger.json",
       "workspace/**/trust-ladder.json",
+      "workspace/**/competitors.json",
+      "workspace/**/news-sources.json",
       "workspace/**/drafts/**",
       "workspace/autopilot.config.json",
       "workspace/.office-session.token",
@@ -3403,5 +3405,54 @@ describe("Claude Code 100% Brain — Floor 1 -> Text Post -> Meta Ads (Mandatory
     );
     expect(ctxPrivateMed?.usableForNumbers).toBe(false);
     expect(ctxPrivateMed?.numbersPolicyNote).toContain("KHÔNG ĐƯỢC trích dẫn số liệu");
+  });
+
+  // ==========================================================================
+  // ĐẶT LỊCH VPS (Mục 3 — Mandatory Tests 8..9): Scoped WebSearch in Subagents, /vp-chay & run-tang1.ps1
+  // ==========================================================================
+  it("38. [VPS Mục 3] scopes WebSearch strictly to doi-thu and tin-tuc frontmatter (blocking noi-dung, dang-bai, quang-cao, and /vp-chay orchestrator) and enforces run-tang1.ps1 --tools without WebFetch/Bash/Read/Write/Edit", async () => {
+    const repoRoot = process.cwd();
+
+    const readFrontmatterTools = async (relPath: string, key: "tools" | "allowed-tools") => {
+      const raw = await fs.readFile(path.join(repoRoot, relPath), "utf8");
+      const m = new RegExp(`^${key}:\\s*(.+)$`, "m").exec(raw);
+      expect(m).toBeTruthy();
+      return m![1]!.split(",").map((s) => s.trim()).filter(Boolean);
+    };
+
+    // Mandatory Test 8: ONLY `doi-thu` and `tin-tuc` have `WebSearch`; `noi-dung`, `dang-bai`, `quang-cao` do NOT!
+    expect(await readFrontmatterTools(".claude/agents/doi-thu.md", "tools")).toContain("WebSearch");
+    expect(await readFrontmatterTools(".claude/agents/tin-tuc.md", "tools")).toContain("WebSearch");
+
+    for (const noSearchAgent of ["noi-dung.md", "dang-bai.md", "quang-cao.md"]) {
+      const agentTools = await readFrontmatterTools(`.claude/agents/${noSearchAgent}`, "tools");
+      expect(agentTools).not.toContain("WebSearch");
+      expect(agentTools).not.toContain("WebFetch");
+    }
+
+    // Verify per-run query limits <= 6 in doi-thu.md & tin-tuc.md
+    const doiThuMd = await fs.readFile(path.join(repoRoot, ".claude/agents/doi-thu.md"), "utf8");
+    const tinTucMd = await fs.readFile(path.join(repoRoot, ".claude/agents/tin-tuc.md"), "utf8");
+    expect(doiThuMd).toMatch(/tối đa 6/i);
+    expect(tinTucMd).toMatch(/tối đa 5/i);
+
+    // Orchestrator `/vp-chay` does NOT self-call WebSearch and orders `doi-thu -> tin-tuc -> noi-dung -> dang-bai -> quang-cao`
+    const vpChayAllowed = await readFrontmatterTools(".claude/commands/vp-chay.md", "allowed-tools");
+    expect(vpChayAllowed).not.toContain("WebSearch");
+    const vpChayMd = await fs.readFile(path.join(repoRoot, ".claude/commands/vp-chay.md"), "utf8");
+    expect(vpChayMd).toContain("`doi-thu` → `tin-tuc` → `noi-dung` → `dang-bai` → `quang-cao`");
+    expect(vpChayMd).toContain("KHÔNG tự tìm kiếm");
+
+    // Mandatory Test 9: `scripts/run-tang1.ps1` has `WebSearch` in `--tools`, NO `WebFetch`, `Bash`, `Read`, `Write`, `Edit`, and keeps `--strict-mcp-config`
+    const ps1 = await fs.readFile(path.join(repoRoot, "scripts", "run-tang1.ps1"), "utf8");
+    expect(ps1).toContain("--strict-mcp-config");
+    const toolsMatch = /"--tools",\s*"([^"]+)"/.exec(ps1);
+    expect(toolsMatch).toBeTruthy();
+    const toolsList = toolsMatch![1]!.split(",").map((s) => s.trim());
+    expect(toolsList).toContain("WebSearch");
+    for (const denied of ["WebFetch", "Bash", "PowerShell", "Read", "Write", "Edit"]) {
+      expect(toolsList).not.toContain(denied);
+      expect(ps1).not.toContain(`"${denied}"`);
+    }
   });
 });

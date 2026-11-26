@@ -18,6 +18,12 @@
       "Read(workspace/**/trust-ladder.json)",
       "Edit(workspace/**/trust-ladder.json)",
       "Write(workspace/**/trust-ladder.json)",
+      "Read(workspace/**/competitors.json)",
+      "Edit(workspace/**/competitors.json)",
+      "Write(workspace/**/competitors.json)",
+      "Read(workspace/**/news-sources.json)",
+      "Edit(workspace/**/news-sources.json)",
+      "Write(workspace/**/news-sources.json)",
       "Read(workspace/**/drafts/**)",
       "Edit(workspace/**/drafts/**)",
       "Write(workspace/**/drafts/**)",
@@ -42,7 +48,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node -e \"let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{let s=d;try{const j=JSON.parse(d);if(j&&j.tool_input&&typeof j.tool_input.command==='string')s=j.tool_input.command}catch{}s=s.toLowerCase();for(const k of['47860','4173','graph.facebook.com','access_token','integrations.local','autonomy.json','ads-ledger','office-session','trust-ladder']){if(s.includes(k)){console.error('BLOCKED: direct call or access to '+k+' is forbidden; use vanphongai-mcp.');process.exit(2)}}})\""
+            "command": "node -e \"let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{let s=d;try{const j=JSON.parse(d);if(j&&j.tool_input&&typeof j.tool_input.command==='string')s=j.tool_input.command}catch{}s=s.toLowerCase();for(const k of['47860','4173','graph.facebook.com','access_token','integrations.local','autonomy.json','ads-ledger','office-session','trust-ladder','competitors.json','news-sources.json']){if(s.includes(k)){console.error('BLOCKED: direct call or access to '+k+' is forbidden; use vanphongai-mcp.');process.exit(2)}}})\""
           }
         ]
       }

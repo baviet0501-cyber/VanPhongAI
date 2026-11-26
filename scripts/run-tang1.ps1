@@ -90,14 +90,14 @@ try {
   }
 
   # 3. Strict Headless Invocation:
-  #    - ONLY built-in subagent/command tools ("Agent,Skill") + vanphongai-mcp tools
-  #    - ZERO file/shell/network built-in tools (NO Read, Write, Edit, Bash, PowerShell, Glob, Grep, WebFetch)
+  #    - ONLY built-in subagent/command/search tools ("Agent,Skill,WebSearch") + vanphongai-mcp tools
+  #    - ZERO file/shell/fetch built-in tools (NO Read, Write, Edit, Bash, PowerShell, Glob, Grep, WebFetch)
   $CliArgs = @(
     "-p", $SlashPrompt,
     "--strict-mcp-config",
     "--mcp-config", $McpConfigFile,
-    "--tools", "Agent,Skill",
-    "--allowedTools", "mcp__vanphongai-mcp__*", "Agent", "Skill",
+    "--tools", "Agent,Skill,WebSearch",
+    "--allowedTools", "mcp__vanphongai-mcp__*", "Agent", "Skill", "WebSearch",
     "--permission-prompts", "none",
     "--no-session-persistence"
   )
