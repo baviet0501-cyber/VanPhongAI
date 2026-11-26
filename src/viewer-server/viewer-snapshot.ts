@@ -57,7 +57,6 @@ export interface ViewerPostsSummary {
 }
 
 export interface ViewerAdsSummary {
-  spendTodayVnd: number;
   totalSpendVnd: number;
   dailyCapVnd: number | null;
   totalCapVnd: number | null;
@@ -274,7 +273,6 @@ export async function buildViewerSnapshot(
   let latestReviewerAt: string | null = null;
   let latestPublishedAt: string | null = null;
   let adsSummary: ViewerAdsSummary = {
-    spendTodayVnd: 0,
     totalSpendVnd: 0,
     dailyCapVnd: null,
     totalCapVnd: null,
@@ -438,13 +436,8 @@ export async function buildViewerSnapshot(
         : null;
 
     const entries = Array.isArray(adsLedger?.entries) ? adsLedger.entries : [];
-    let spendTodayVnd = 0;
     let totalSpendVnd = 0;
     let activeCampaignsCount = 0;
-    const ledgerUpdatedToday =
-      entries.length > 0 &&
-      typeof adsLedger?.updatedAt === "string" &&
-      todayYmdUtc7(new Date(adsLedger.updatedAt)) === todayUtc7;
 
     for (const e of entries) {
       const spend = Math.max(0, Number(e.actualSpendVnd || 0));
@@ -452,15 +445,11 @@ export async function buildViewerSnapshot(
       if (e.status === "ACTIVE") {
         activeCampaignsCount++;
       }
-      const createdYmd =
-        typeof e.createdAt === "string" && !Number.isNaN(Date.parse(e.createdAt))
-          ? todayYmdUtc7(new Date(e.createdAt))
-          : "";
-      if (createdYmd === todayUtc7 || (ledgerUpdatedToday && e.status === "ACTIVE")) {
-        spendTodayVnd += spend;
-      }
       if (typeof e.createdAt === "string" && (!latestAdsAt || e.createdAt > latestAdsAt)) {
         latestAdsAt = e.createdAt;
+      }
+      if (typeof e.pausedAt === "string" && (!latestAdsAt || e.pausedAt > latestAdsAt)) {
+        latestAdsAt = e.pausedAt;
       }
     }
     if (!latestAdsAt && entries.length > 0 && typeof adsLedger?.updatedAt === "string") {
@@ -468,7 +457,6 @@ export async function buildViewerSnapshot(
     }
 
     adsSummary = {
-      spendTodayVnd,
       totalSpendVnd,
       dailyCapVnd,
       totalCapVnd,

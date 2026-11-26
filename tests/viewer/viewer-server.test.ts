@@ -492,12 +492,13 @@ describe("Remote Read-Only Viewer Server, Auth, Snapshot & Tunnel Guards", () =>
       expect(Object.keys(evt).sort()).toEqual(["timestamp", "title"]);
     }
     expect(snapshot.ads).toEqual({
-      spendTodayVnd: 145_000,
       totalSpendVnd: 145_000,
       dailyCapVnd: 300_000,
       totalCapVnd: 2_100_000,
       activeCampaignsCount: 1
     });
+    expect(snapshot.ads).not.toHaveProperty("spendTodayVnd");
+    expect(jsonText).not.toContain("spendTodayVnd");
     expect(snapshot.competitors).toEqual(["nhakhoabenchmark.vn"]);
     expect(jsonText).not.toContain("wrong-campaigns-path-decoy.vn");
     await expect(fs.access(path.join(brandRoot, "competitors.json"))).resolves.toBeUndefined();
@@ -766,6 +767,11 @@ describe("Remote Read-Only Viewer Server, Auth, Snapshot & Tunnel Guards", () =>
     expect(jsText).toContain("textContent");
     expect(jsText).toContain("/office-ui/scene-architecture.js");
     expect(jsText).toContain("/office-ui/robots-and-motion.js");
+    expect(jsText).not.toContain("spendTodayVnd");
+    expect(jsText).not.toContain("ads-spend-today");
+    expect(htmlText).toContain("Đã chi tích lũy");
+    expect(htmlText).not.toContain("ads-spend-today");
+    expect(htmlText).not.toContain("Chi hôm nay");
     expect(htmlText).not.toContain("/api/");
   });
 

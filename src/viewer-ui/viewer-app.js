@@ -257,7 +257,7 @@ function renderSnapshot(snapshot) {
   } else {
     cardAds.classList.remove('hidden');
     document.getElementById('ads-active-pill').textContent = `${snapshot.ads.activeCampaignsCount} đang chạy`;
-    document.getElementById('ads-spend-today').textContent = formatVnd(snapshot.ads.spendTodayVnd);
+    document.getElementById('ads-active-count').textContent = String(snapshot.ads.activeCampaignsCount);
     document.getElementById('ads-spend-total').textContent = formatVnd(snapshot.ads.totalSpendVnd);
     document.getElementById('ads-daily-cap').textContent = formatVnd(snapshot.ads.dailyCapVnd);
     document.getElementById('ads-total-cap').textContent = formatVnd(snapshot.ads.totalCapVnd);
