@@ -36,7 +36,7 @@ export interface AutopilotCandidateInput {
   cellId: string;
   content: string;
   firstCommentFaq: string;
-  crossReviewScore: number;
+  crossReviewScore: number | null;
 }
 
 export interface AutopilotGateVerdict {
@@ -206,14 +206,21 @@ export async function evaluateAutopilotPublishGate(
     approvedProofSnippets: brandContext.approvedProofSnippets
   });
 
-  if (!copyLint.passed || candidate.crossReviewScore < 8.0) {
+  const scoreMissingOrLow =
+    candidate.crossReviewScore === null ||
+    !Number.isFinite(candidate.crossReviewScore) ||
+    candidate.crossReviewScore < 8.0;
+
+  if (!copyLint.passed || scoreMissingOrLow) {
     const reasons: string[] = [];
     if (!copyLint.passed) {
       reasons.push(
         `Vi phạm cổng cơ học: ${copyLint.floorViolations.map((v) => v.code).join(", ")}`
       );
     }
-    if (candidate.crossReviewScore < 8.0) {
+    if (candidate.crossReviewScore === null || !Number.isFinite(candidate.crossReviewScore)) {
+      reasons.push("Reviewer độc lập chưa chấm được điểm (independentScore = null — đóng an toàn)");
+    } else if (candidate.crossReviewScore < 8.0) {
       reasons.push(`Điểm chấm chéo ${candidate.crossReviewScore}/10 < 8.0`);
     }
 
@@ -239,6 +246,7 @@ export async function evaluateAutopilotPublishGate(
     return { autoApproved: false, receipt: null, escalation: esc, failureReasons: reasons };
   }
 
+  const verifiedNumericScore = candidate.crossReviewScore as number;
   const issuedAtMs = opts?.issuedAtMs ?? Date.now();
   const boundedTtlMs = Math.min(
     MAX_AUTOPILOT_RECEIPT_TTL_MS,
@@ -257,7 +265,7 @@ export async function evaluateAutopilotPublishGate(
     contentHash,
     issuedAt,
     expiresAt,
-    crossReviewScore: candidate.crossReviewScore
+    crossReviewScore: verifiedNumericScore
   });
 
   return {
@@ -270,7 +278,7 @@ export async function evaluateAutopilotPublishGate(
       issuedAt,
       expiresAt,
       verifiedAt: issuedAt,
-      crossReviewScore: candidate.crossReviewScore,
+      crossReviewScore: verifiedNumericScore,
       brainLintClean: true,
       floorViolationsCount: 0,
       hmacSignature

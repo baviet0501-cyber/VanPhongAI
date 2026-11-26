@@ -7,6 +7,10 @@ import type { HookVariant } from "../schemas/workflow-and-chat.schema.js";
 import { lintMarketingCopy } from "../engines/compliance-gates.js";
 import { recordOwnerTasteSample } from "../brain/evolution.js";
 import type { NineRouterClient } from "./llm-9router-client.js";
+import {
+  ClaudeCliProvider,
+  type StructuredLlmProvider
+} from "../llm/claude-cli-provider.js";
 
 export type DraftStatus =
   | "READY_FOR_BROWSER_PUBLISH"
@@ -37,7 +41,7 @@ export interface DraftQueueItem {
   factCheckFlags: string[];
   contentHash: string;
   approvedContentHash: string | null;
-  crossReviewScore: number;
+  crossReviewScore: number | null;
   reviewerCritique: string;
   gatePassed: boolean;
   gateFailureReasons: string[];
@@ -402,10 +406,19 @@ const IndependentReviewerSchema = z.object({
   critique: z.string().min(1)
 });
 
+const ClaudeIndependentReviewerSchema = z.object({
+  score: z.number().min(0).max(10),
+  factCheckFlags: z.array(z.string()),
+  critique: z.string().min(1)
+});
+
 /**
- * Independent Cross-Reviewer (P0-4):
- * Never trusts the writer model's self-reported score alone.
- * Combines deterministic SSOT price/hook/compliance rubric + optional 2nd independent Reviewer LLM call.
+ * Independent Cross-Reviewer (P0-4 & Part 1.3):
+ * Accepts common StructuredLlmProvider (`ClaudeCliProvider` or `NineRouterClient`).
+ * - When `ClaudeCliProvider` is used: sends SSOT, product pricing table, and candidate copy,
+ *   expecting `{ score, factCheckFlags, critique }`. If `ClaudeCliProvider` fails for ANY reason,
+ *   returns `independentScore = null` (fail-closed — draft CANNOT be auto-approved!).
+ * - When `NineRouterClient` or offline deterministic rubric is used: preserves legacy behavior.
  */
 export async function evaluateIndependentReviewerScore(
   brandContext: BrandContext,
@@ -413,10 +426,11 @@ export async function evaluateIndependentReviewerScore(
     postCaption: string;
     firstCommentFaq: string;
     hookVariants: HookVariant[];
+    ssotSummary?: string;
   },
-  router?: NineRouterClient
+  reviewer?: StructuredLlmProvider | NineRouterClient
 ): Promise<{
-  independentScore: number;
+  independentScore: number | null;
   factCheckFlags: string[];
   critique: string;
 }> {
@@ -454,7 +468,7 @@ export async function evaluateIndependentReviewerScore(
   }
 
   const distinctTactics = new Set(candidate.hookVariants.map((h) => h.tactic.trim().toUpperCase()));
-  if (distinctTactics.size < Math.min(4, candidate.hookVariants.length)) {
+  if (candidate.hookVariants.length > 0 && distinctTactics.size < Math.min(4, candidate.hookVariants.length)) {
     score -= 1.0;
     critiques.push("Các biến thể Hook còn trùng lặp chiến thuật mở đầu.");
   }
@@ -464,19 +478,75 @@ export async function evaluateIndependentReviewerScore(
     critiques.push("Nội dung bài đăng quá ngắn, thiếu chi tiết giá trị thực tế.");
   }
 
-  // Attempt 2nd independent LLM call if router is supplied (gracefully falls back if mock only implements writer schema)
-  if (router) {
+  const isClaudeReviewer =
+    reviewer instanceof ClaudeCliProvider ||
+    (reviewer !== undefined &&
+      "providerKind" in reviewer &&
+      reviewer.providerKind === "CLAUDE_CODE");
+
+  if (isClaudeReviewer && reviewer) {
     try {
-      const singleAttemptRouter = new (router.constructor as new (opts: {
+      const claudeRev = await reviewer.completeStructured({
+        purpose: "independent-reviewer",
+        systemInstruction:
+          "[INDEPENDENT_REVIEWER] Bạn là Giám khảo Độc lập (không có bất kỳ tool nào) kiểm tra chéo bản nháp Marketing đối chiếu hồ sơ SSOT và bảng giá gốc. Chấm điểm khắt khe 0-10 vào trường `score`, liệt kê mọi chi tiết chưa có bằng chứng vào `factCheckFlags`, và nêu nhận xét cụ thể vào `critique`.",
+        userPrompt: JSON.stringify({
+          ssot: {
+            brandName: brandContext.brandName,
+            uspStatement: brandContext.uspStatement,
+            complianceLevel: brandContext.complianceLevel,
+            bannedWords: brandContext.voiceAndVisuals.bannedWords,
+            approvedLegalExceptions: brandContext.voiceAndVisuals.approvedLegalExceptions,
+            approvedProofSnippets: brandContext.approvedProofSnippets,
+            ...(candidate.ssotSummary ? { rawSsotSummary: candidate.ssotSummary } : {})
+          },
+          pricingTable: brandContext.products,
+          candidateToReview: {
+            postCaption: candidate.postCaption,
+            firstCommentFaq: candidate.firstCommentFaq,
+            hookVariants: candidate.hookVariants
+          }
+        }),
+        outputSchema: ClaudeIndependentReviewerSchema
+      });
+
+      score = Math.min(score, claudeRev.score);
+      for (const f of claudeRev.factCheckFlags) {
+        if (!flags.includes(f)) flags.push(f);
+      }
+      if (claudeRev.critique) critiques.push(claudeRev.critique);
+
+      const finalScore = Math.max(0, Math.min(10, Number(score.toFixed(1))));
+      return {
+        independentScore: finalScore,
+        factCheckFlags: flags,
+        critique: critiques.join(" | ") || "Đạt chuẩn đối chiếu SSOT & chống văn mẫu."
+      };
+    } catch (err) {
+      // Fail-closed rule: Reviewer failure -> independentScore = null -> NEVER auto-approved!
+      const errMsg = err instanceof Error ? err.message : String(err);
+      flags.push(`REVIEWER_FAILED: ${errMsg}`);
+      critiques.push(`Không chấm được qua Claude Reviewer độc lập (${errMsg})`);
+      return {
+        independentScore: null,
+        factCheckFlags: flags,
+        critique: critiques.join(" | ")
+      };
+    }
+  }
+
+  // Legacy NineRouter / offline rubric path
+  if (reviewer) {
+    try {
+      const singleAttemptRouter = new (reviewer.constructor as new (opts: {
         baseUrl?: string;
         apiKey?: string;
         model?: string;
         maxRetries?: number;
       }) => NineRouterClient)({
-        // Reuse same endpoint with maxRetries=0 so unit-test writer mocks don't retry-loop
-        baseUrl: (router as unknown as { baseUrl: string }).baseUrl,
-        apiKey: (router as unknown as { apiKey: string }).apiKey,
-        model: (router as unknown as { model: string }).model,
+        baseUrl: (reviewer as unknown as { baseUrl: string }).baseUrl,
+        apiKey: (reviewer as unknown as { apiKey: string }).apiKey,
+        model: (reviewer as unknown as { model: string }).model,
         maxRetries: 0
       });
       const llmRev = await singleAttemptRouter.completeStructured({

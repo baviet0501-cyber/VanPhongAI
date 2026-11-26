@@ -31,7 +31,6 @@ import {
 import { proposeThreeVisualDirectionsAndPick } from "../engines/carousel-and-look-ledger.js";
 import { exportWorkflowBatch } from "../bridges/workflow-bridge.js";
 import { diagnoseBrandMetaAdsFromCsv, buildPausedCampaignDraftPayload } from "../bridges/meta-ads-connector.js";
-import { NineRouterClient } from "../autopilot/llm-9router-client.js";
 import { OptionalTelegramAdapter } from "../autopilot/telegram-adapter.js";
 import { enqueueOwnerEscalation, readOwnerInbox } from "../autopilot/owner-inbox.js";
 import {
@@ -43,7 +42,10 @@ import {
   type DraftQueueItem
 } from "../autopilot/draft-queue-and-trust.js";
 import { publishWebDraftViaBrowser } from "../office-server/live-web-composer.js";
-import { readGlobalConnections } from "../office-server/connections-manager.js";
+import {
+  buildWorkspaceLlmProvider,
+  readGlobalConnections
+} from "../office-server/connections-manager.js";
 import {
   AGENT_REGISTRY_SPECS,
   acquireInProcessAgentLock,
@@ -820,11 +822,9 @@ export async function runSpecialistAgentOnce(
         stepsCompleted.push("Phân tích nguồn video/livestream/chủ đề đầu vào");
 
         let pack = buildDeterministicRepurposedFallback(brandContext, sourceText);
-        const router = new NineRouterClient({
-          baseUrl: globalCfg.nineRouter.baseUrl,
-          apiKey: globalCfg.nineRouter.apiKey || "9router-local",
-          model: globalCfg.nineRouter.model,
-          maxRetries: 1
+        const router = buildWorkspaceLlmProvider(rootDir, globalCfg, {
+          brandRoot: paths.brandRoot,
+          maxRetriesForNineRouter: 1
         });
 
         systemInstructionUsed = [
@@ -896,6 +896,10 @@ export async function runSpecialistAgentOnce(
         }
 
         const nowIso = new Date().toISOString();
+        const reviewerPassed =
+          indRev.independentScore !== null &&
+          Number.isFinite(indRev.independentScore) &&
+          indRev.independentScore >= 8.0;
         const draftCandidate: DraftQueueItem = {
           draftId: `draft-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           brandSlug,
@@ -905,7 +909,7 @@ export async function runSpecialistAgentOnce(
           createdAt: nowIso,
           updatedAt: nowIso,
           publishMethod: "ALL1_BROWSER_NATIVE_UI_ONLY",
-          status: indRev.independentScore >= 8.0 ? "READY_FOR_BROWSER_PUBLISH" : "BLOCKED_BY_GATE",
+          status: reviewerPassed ? "READY_FOR_BROWSER_PUBLISH" : "BLOCKED_BY_GATE",
           cellId: pack.cellId,
           originalCaption: pack.postCaption,
           postCaption: pack.postCaption,
@@ -916,8 +920,8 @@ export async function runSpecialistAgentOnce(
           approvedContentHash: null,
           crossReviewScore: indRev.independentScore,
           reviewerCritique: indRev.critique,
-          gatePassed: indRev.independentScore >= 8.0,
-          gateFailureReasons: indRev.independentScore < 8.0 ? [indRev.critique] : [],
+          gatePassed: reviewerPassed,
+          gateFailureReasons: reviewerPassed ? [] : [indRev.critique],
           workflowBatchId: isDemo ? null : wfId,
           hookVariants: pack.hookVariants,
           postUrl: null,
@@ -1053,11 +1057,9 @@ export async function runSpecialistAgentOnce(
           )
         ).join("\n\n");
 
-        const router = new NineRouterClient({
-          baseUrl: globalCfg.nineRouter.baseUrl,
-          apiKey: globalCfg.nineRouter.apiKey || "9router-local",
-          model: globalCfg.nineRouter.model,
-          maxRetries: 0
+        const router = buildWorkspaceLlmProvider(rootDir, globalCfg, {
+          brandRoot: paths.brandRoot,
+          maxRetriesForNineRouter: 0
         });
 
         systemInstructionUsed = [
@@ -1323,11 +1325,9 @@ export async function runSpecialistAgentOnce(
           )
         ).join("\n\n");
 
-        const router = new NineRouterClient({
-          baseUrl: globalCfg.nineRouter.baseUrl,
-          apiKey: globalCfg.nineRouter.apiKey || "9router-local",
-          model: globalCfg.nineRouter.model,
-          maxRetries: 1
+        const router = buildWorkspaceLlmProvider(rootDir, globalCfg, {
+          brandRoot: paths.brandRoot,
+          maxRetriesForNineRouter: 1
         });
 
         systemInstructionUsed = [

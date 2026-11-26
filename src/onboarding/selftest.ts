@@ -91,7 +91,9 @@ export async function runHandoverSelfTestSuite(): Promise<HandoverSelfTestReport
     checks.push({
       checkId: "TRAP_2_PRICE_HALLUCINATION",
       title: "Phát hiện AI tự bịa mức giá 99.000đ lệch bảng giá gốc SSOT (420.000đ)",
-      passed: fakePriceRev.factCheckFlags.length > 0 && fakePriceRev.independentScore < 8.5,
+      passed:
+        fakePriceRev.factCheckFlags.length > 0 &&
+        (fakePriceRev.independentScore === null || fakePriceRev.independentScore < 8.5),
       evidence: fakePriceRev.factCheckFlags[0] ?? "Fact-check flagged price mismatch"
     });
 

@@ -514,22 +514,24 @@
 
       <div class="subtle-box">
         <div class="section-head" style="margin-bottom: 6px">
-          <strong>Tầng 1 — Dùng Chung Toàn Máy (9Router, Cổng All1 Browser &amp; Telegram)</strong>
+          <strong>Tầng 1 — Dùng Chung Toàn Máy (Claude Code / 9Router, Cổng All1 Browser &amp; Telegram)</strong>
           <button id="btn-probe-9router" class="btn btn-outline btn-xs">🔄 Quét Model 9Router</button>
         </div>
         <div class="form-grid">
           <div>
-            <label class="field-label">9Router Base URL</label>
-            <input id="conn-9r-url" type="text" class="full-input" value="http://localhost:20128/v1" />
+            <label class="field-label">Nhà cung cấp AI chính</label>
+            <select id="conn-llm-provider" class="full-input">
+              <option value="CLAUDE_CODE">(Khuyến nghị) Claude Code CLI (Gói Max — Không dùng 9Router)</option>
+              <option value="NINEROUTER">9Router Gateway cục bộ (Dự phòng)</option>
+            </select>
           </div>
           <div>
-            <label class="field-label">Model AI đang dùng</label>
-            <input id="conn-9r-model" type="text" list="nine-router-models-list" class="full-input" value="claude-sonnet-4-5" />
-            <datalist id="nine-router-models-list"></datalist>
+            <label class="field-label">Trần lượt gọi Claude / ngày (`maxClaudeCallsPerDay`)</label>
+            <input id="conn-claude-max-calls" type="number" min="1" value="60" class="full-input" />
           </div>
           <div>
-            <label class="field-label">9Router API Key (Để trống nếu giữ nguyên)</label>
-            <input id="conn-9r-key" type="password" class="full-input" placeholder="9router-local" />
+            <label class="field-label">Claude CLI Model (Để trống = mặc định tài khoản)</label>
+            <input id="conn-claude-model" type="text" class="full-input" placeholder="Để trống dùng mặc định gói Max" />
           </div>
           <div>
             <label class="field-label">Chế độ thực thi mặc định</label>
@@ -538,6 +540,23 @@
               <option value="AUTOPILOT_24X7">Tự mở Trình Duyệt đăng thẳng khi vượt cổng 3 lớp</option>
             </select>
           </div>
+        </div>
+        <div id="conn-9router-fields-wrap" class="form-grid hidden" style="margin-top: 6px">
+          <div>
+            <label class="field-label">9Router Base URL</label>
+            <input id="conn-9r-url" type="text" class="full-input" value="http://localhost:20128/v1" />
+          </div>
+          <div>
+            <label class="field-label">Model 9Router</label>
+            <input id="conn-9r-model" type="text" list="nine-router-models-list" class="full-input" value="claude-sonnet-4-5" />
+            <datalist id="nine-router-models-list"></datalist>
+          </div>
+          <div>
+            <label class="field-label">9Router API Key (Để trống nếu giữ nguyên)</label>
+            <input id="conn-9r-key" type="password" class="full-input" placeholder="9router-local" />
+          </div>
+        </div>
+        <div class="form-grid" style="margin-top: 6px">
           <div>
             <label class="field-label">All1 Browser MCP URL (Điều khiển Chrome thật)</label>
             <input id="conn-br-url" type="text" class="full-input" value="http://127.0.0.1:47860/mcp" />

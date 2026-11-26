@@ -1,0 +1,435 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs/promises";
+import path from "node:path";
+import type { z } from "zod";
+import { zodToJsonSchema } from "zod-to-json-schema";
+import { getActiveBrand, getBrandPaths } from "../brain/vault.js";
+import { enqueueOwnerEscalation } from "../autopilot/owner-inbox.js";
+
+export type LlmProviderKind = "CLAUDE_CODE" | "NINEROUTER";
+
+export type ClaudeCliErrorCode =
+  | "CLAUDE_DAILY_LIMIT_EXCEEDED"
+  | "CLAUDE_MAX_QUOTA_EXCEEDED"
+  | "CLAUDE_CLI_TIMEOUT"
+  | "CLAUDE_CLI_EXEC_ERROR"
+  | "CLAUDE_INVALID_JSON_OUTPUT"
+  | "CLAUDE_SCHEMA_VALIDATION_ERROR";
+
+export class ClaudeCliProviderError extends Error {
+  public readonly code: ClaudeCliErrorCode;
+
+  constructor(code: ClaudeCliErrorCode, message: string) {
+    super(`${code}: ${message}`);
+    this.name = "ClaudeCliProviderError";
+    this.code = code;
+  }
+}
+
+export interface StructuredLlmProvider {
+  readonly providerKind?: LlmProviderKind;
+  completeStructured<T>(params: {
+    systemInstruction: string;
+    userPrompt: string;
+    outputSchema: z.ZodType<T>;
+    purpose?: string;
+  }): Promise<T>;
+}
+
+export interface ClaudeCliRunRequest {
+  command: string;
+  args: string[];
+  stdinPrompt: string;
+  timeoutMs: number;
+  cwd?: string;
+}
+
+export interface ClaudeCliRunResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  timedOut?: boolean;
+}
+
+export type ClaudeCliRunner = (req: ClaudeCliRunRequest) => Promise<ClaudeCliRunResult>;
+
+export interface ClaudeDailyUsageRecord {
+  date: string;
+  count: number;
+  maxCallsPerDay: number;
+  updatedAt: string;
+  calls: Array<{
+    at: string;
+    purpose: string;
+  }>;
+}
+
+export const DEFAULT_MAX_CLAUDE_CALLS_PER_DAY = 60;
+export const DEFAULT_CLAUDE_TIMEOUT_MS = 120_000;
+
+let defaultRunnerOverrideForTests: ClaudeCliRunner | null = null;
+
+export function setDefaultClaudeCliRunnerForTests(runner: ClaudeCliRunner | null): void {
+  defaultRunnerOverrideForTests = runner;
+}
+
+/**
+ * Spawns `claude` directly WITHOUT a shell (`shell: false`) and pipes the prompt via `stdin`
+ * so Windows command-line length limits (8191 chars) are never hit and shell metacharacters are inert.
+ */
+export const spawnClaudeCliRunner: ClaudeCliRunner = async (
+  req: ClaudeCliRunRequest
+): Promise<ClaudeCliRunResult> => {
+  return new Promise<ClaudeCliRunResult>((resolve, reject) => {
+    let settled = false;
+    let timedOut = false;
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+
+    const child = spawn(req.command, req.args, {
+      cwd: req.cwd,
+      shell: false,
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "pipe"]
+    });
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // Ignore kill race
+      }
+    }, req.timeoutMs);
+
+    child.stdout.on("data", (chunk: Buffer | string) => {
+      stdoutChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    });
+
+    child.stderr.on("data", (chunk: Buffer | string) => {
+      stderrChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    });
+
+    child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+
+    child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({
+        exitCode: typeof code === "number" ? code : 1,
+        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+        stderr: Buffer.concat(stderrChunks).toString("utf8"),
+        timedOut
+      });
+    });
+
+    child.stdin.on("error", () => {
+      // Child may exit early before consuming stdin; handled in close/error
+    });
+    child.stdin.write(req.stdinPrompt, "utf8");
+    child.stdin.end();
+  });
+};
+
+function usageFilePathForDate(rootDir: string, ymd: string): string {
+  return path.resolve(rootDir, "workspace", ".claude-usage", `${ymd}.json`);
+}
+
+export async function readClaudeDailyUsage(
+  rootDir: string,
+  dateYmd = new Date().toISOString().slice(0, 10),
+  maxCallsPerDay = DEFAULT_MAX_CLAUDE_CALLS_PER_DAY
+): Promise<ClaudeDailyUsageRecord> {
+  const filePath = usageFilePathForDate(rootDir, dateYmd);
+  try {
+    const raw = JSON.parse(await fs.readFile(filePath, "utf8")) as Partial<ClaudeDailyUsageRecord>;
+    return {
+      date: dateYmd,
+      count: Math.max(0, Number(raw.count ?? 0)),
+      maxCallsPerDay: Math.max(1, Number(raw.maxCallsPerDay ?? maxCallsPerDay)),
+      updatedAt: raw.updatedAt ?? new Date().toISOString(),
+      calls: Array.isArray(raw.calls) ? raw.calls : []
+    };
+  } catch {
+    return {
+      date: dateYmd,
+      count: 0,
+      maxCallsPerDay,
+      updatedAt: new Date().toISOString(),
+      calls: []
+    };
+  }
+}
+
+async function resolveEscalationBrandRoot(
+  rootDir: string,
+  explicitBrandRoot?: string
+): Promise<string | null> {
+  if (explicitBrandRoot) return explicitBrandRoot;
+  try {
+    const active = await getActiveBrand(rootDir);
+    return getBrandPaths(rootDir, active).brandRoot;
+  } catch {
+    return null;
+  }
+}
+
+const QUOTA_EXHAUSTED_REGEX =
+  /(rate[_\s-]?limit|usage\s+limit|max\s+plan|quota|limit\s+reached|hit\s+your\s+limit|out\s+of\s+credits|429)/i;
+
+function extractJsonFromText(raw: string): unknown {
+  const trimmed = raw.trim();
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
+  const candidate = fenced?.[1]?.trim() ?? trimmed;
+  return JSON.parse(candidate);
+}
+
+function unwrapClaudeCliJsonOutput(rawStdout: string): {
+  isErrorEnvelope: boolean;
+  envelopeErrorMessage?: string;
+  structuredCandidate: unknown;
+} {
+  const parsed = extractJsonFromText(rawStdout);
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return { isErrorEnvelope: false, structuredCandidate: parsed };
+  }
+
+  const rec = parsed as Record<string, unknown>;
+  if (rec.is_error === true || rec.subtype === "error" || rec.type === "error") {
+    const msg =
+      typeof rec.result === "string"
+        ? rec.result
+        : typeof rec.error === "string"
+          ? rec.error
+          : JSON.stringify(rec);
+    return {
+      isErrorEnvelope: true,
+      envelopeErrorMessage: msg,
+      structuredCandidate: null
+    };
+  }
+
+  if (rec.structured_output !== undefined && rec.structured_output !== null) {
+    return {
+      isErrorEnvelope: false,
+      structuredCandidate: rec.structured_output
+    };
+  }
+
+  if (typeof rec.result === "string" && rec.type === "result") {
+    return {
+      isErrorEnvelope: false,
+      structuredCandidate: extractJsonFromText(rec.result)
+    };
+  }
+
+  return {
+    isErrorEnvelope: false,
+    structuredCandidate: parsed
+  };
+}
+
+export interface ClaudeCliProviderOptions {
+  rootDir?: string;
+  brandRoot?: string;
+  command?: string;
+  model?: string;
+  timeoutMs?: number;
+  maxClaudeCallsPerDay?: number;
+  nowDateFn?: () => Date;
+  runner?: ClaudeCliRunner;
+}
+
+export class ClaudeCliProvider implements StructuredLlmProvider {
+  public readonly providerKind: LlmProviderKind = "CLAUDE_CODE";
+  private readonly rootDir: string;
+  private readonly brandRoot?: string;
+  private readonly command: string;
+  private readonly model: string;
+  private readonly timeoutMs: number;
+  private readonly maxClaudeCallsPerDay: number;
+  private readonly nowDateFn: () => Date;
+  private readonly runner?: ClaudeCliRunner;
+
+  constructor(opts?: ClaudeCliProviderOptions) {
+    this.rootDir = path.resolve(opts?.rootDir ?? process.cwd());
+    this.brandRoot = opts?.brandRoot;
+    this.command = (opts?.command ?? process.env.CLAUDE_CLI_PATH ?? "claude").trim() || "claude";
+    this.model = (opts?.model ?? process.env.CLAUDE_MODEL ?? "").trim();
+    this.timeoutMs = Math.max(50, opts?.timeoutMs ?? DEFAULT_CLAUDE_TIMEOUT_MS);
+    this.maxClaudeCallsPerDay = Math.max(
+      1,
+      Math.floor(opts?.maxClaudeCallsPerDay ?? DEFAULT_MAX_CLAUDE_CALLS_PER_DAY)
+    );
+    this.nowDateFn = opts?.nowDateFn ?? (() => new Date());
+    this.runner = opts?.runner;
+  }
+
+  private async checkAndConsumeDailyBudget(purpose: string): Promise<void> {
+    const now = this.nowDateFn();
+    const ymd = now.toISOString().slice(0, 10);
+    const filePath = usageFilePathForDate(this.rootDir, ymd);
+    const current = await readClaudeDailyUsage(this.rootDir, ymd, this.maxClaudeCallsPerDay);
+
+    if (current.count >= this.maxClaudeCallsPerDay) {
+      const targetBrandRoot = await resolveEscalationBrandRoot(this.rootDir, this.brandRoot);
+      if (targetBrandRoot) {
+        await enqueueOwnerEscalation(targetBrandRoot, {
+          type: "CLAUDE_QUOTA_LIMIT_REACHED",
+          title: `Đã chạm trần ${this.maxClaudeCallsPerDay} lượt gọi Claude Code trong ngày ${ymd}`,
+          summary: `Hệ thống từ chối gọi thêm Claude CLI (mục đích: ${purpose}) để bảo vệ hạn mức gói Claude Max. Chủ có thể nâng maxClaudeCallsPerDay trong cấu hình nếu cần.`,
+          dedupeKey: `CLAUDE_DAILY_CAP:${ymd}`
+        });
+      }
+      throw new ClaudeCliProviderError(
+        "CLAUDE_DAILY_LIMIT_EXCEEDED",
+        `Đã vượt giới hạn ${this.maxClaudeCallsPerDay} lượt gọi Claude trong ngày ${ymd}.`
+      );
+    }
+
+    const updated: ClaudeDailyUsageRecord = {
+      date: ymd,
+      count: current.count + 1,
+      maxCallsPerDay: this.maxClaudeCallsPerDay,
+      updatedAt: now.toISOString(),
+      calls: [
+        ...current.calls.slice(-199),
+        {
+          at: now.toISOString(),
+          purpose
+        }
+      ]
+    };
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    await fs.writeFile(filePath, JSON.stringify(updated, null, 2) + "\n", "utf8");
+  }
+
+  async completeStructured<T>(params: {
+    systemInstruction: string;
+    userPrompt: string;
+    outputSchema: z.ZodType<T>;
+    purpose?: string;
+  }): Promise<T> {
+    const purpose = params.purpose ?? "structured-call";
+    await this.checkAndConsumeDailyBudget(purpose);
+
+    const rawSchema = zodToJsonSchema(params.outputSchema, {
+      $refStrategy: "none"
+    }) as Record<string, unknown>;
+    const { $schema: _ignoredSchemaMeta, ...cleanJsonSchema } = rawSchema;
+
+    const args: string[] = [
+      "-p",
+      "--output-format",
+      "json",
+      "--json-schema",
+      JSON.stringify(cleanJsonSchema),
+      "--tools",
+      "",
+      "--strict-mcp-config",
+      "--no-session-persistence"
+    ];
+    if (this.model.length > 0) {
+      args.push("--model", this.model);
+    }
+
+    const stdinPrompt = [
+      "[SYSTEM_INSTRUCTION]",
+      params.systemInstruction.trim(),
+      "",
+      "[USER_INPUT]",
+      params.userPrompt.trim(),
+      "",
+      "Trả về duy nhất kết quả JSON hợp lệ theo đúng JSON Schema đã khai báo."
+    ].join("\n");
+
+    const activeRunner = this.runner ?? defaultRunnerOverrideForTests ?? spawnClaudeCliRunner;
+    let execRes: ClaudeCliRunResult;
+    try {
+      execRes = await activeRunner({
+        command: this.command,
+        args,
+        stdinPrompt,
+        timeoutMs: this.timeoutMs,
+        cwd: this.rootDir
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new ClaudeCliProviderError(
+        "CLAUDE_CLI_EXEC_ERROR",
+        `Không thể khởi chạy tiến trình '${this.command}': ${msg}`
+      );
+    }
+
+    if (execRes.timedOut) {
+      throw new ClaudeCliProviderError(
+        "CLAUDE_CLI_TIMEOUT",
+        `Lệnh '${this.command}' quá hạn chờ ${this.timeoutMs}ms.`
+      );
+    }
+
+    const combinedDiagnostics = `${execRes.stderr}\n${execRes.stdout}`.trim();
+    if (execRes.exitCode !== 0) {
+      if (QUOTA_EXHAUSTED_REGEX.test(combinedDiagnostics)) {
+        throw new ClaudeCliProviderError(
+          "CLAUDE_MAX_QUOTA_EXCEEDED",
+          `Tài khoản Claude hết lượt sử dụng hoặc chạm giới hạn tốc độ: ${combinedDiagnostics.slice(0, 300)}`
+        );
+      }
+      throw new ClaudeCliProviderError(
+        "CLAUDE_CLI_EXEC_ERROR",
+        `Tiến trình '${this.command}' kết thúc với mã lỗi ${execRes.exitCode}: ${(execRes.stderr || execRes.stdout || "unknown error").trim().slice(0, 300)}`
+      );
+    }
+
+    if (!execRes.stdout.trim()) {
+      throw new ClaudeCliProviderError(
+        "CLAUDE_INVALID_JSON_OUTPUT",
+        "Tiến trình Claude CLI trả về stdout rỗng."
+      );
+    }
+
+    let unwrapped: ReturnType<typeof unwrapClaudeCliJsonOutput>;
+    try {
+      unwrapped = unwrapClaudeCliJsonOutput(execRes.stdout);
+    } catch (err) {
+      if (QUOTA_EXHAUSTED_REGEX.test(combinedDiagnostics)) {
+        throw new ClaudeCliProviderError(
+          "CLAUDE_MAX_QUOTA_EXCEEDED",
+          `Tài khoản Claude chạm giới hạn sử dụng: ${combinedDiagnostics.slice(0, 300)}`
+        );
+      }
+      throw new ClaudeCliProviderError(
+        "CLAUDE_INVALID_JSON_OUTPUT",
+        `Không phân tích được JSON từ Claude CLI: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+
+    if (unwrapped.isErrorEnvelope) {
+      const errMsg = unwrapped.envelopeErrorMessage ?? "Claude CLI returned is_error=true";
+      if (QUOTA_EXHAUSTED_REGEX.test(errMsg)) {
+        throw new ClaudeCliProviderError("CLAUDE_MAX_QUOTA_EXCEEDED", errMsg);
+      }
+      throw new ClaudeCliProviderError("CLAUDE_CLI_EXEC_ERROR", errMsg);
+    }
+
+    const parsed = params.outputSchema.safeParse(unwrapped.structuredCandidate);
+    if (!parsed.success) {
+      const issues = parsed.error.issues
+        .map((i) => `${i.path.join(".") || "<root>"}: ${i.message}`)
+        .join("; ");
+      throw new ClaudeCliProviderError(
+        "CLAUDE_SCHEMA_VALIDATION_ERROR",
+        `Đầu ra Claude CLI không khớp schema Zod (${issues}).`
+      );
+    }
+
+    return parsed.data;
+  }
+}

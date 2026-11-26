@@ -137,6 +137,9 @@ export interface RecallMemoryResult {
   brandSlug: string;
   memoryMarkdown: string;
   lessons: string[];
+  winningPriors: Record<string, unknown>;
+  vocBank: Record<string, unknown>;
+  lessonsAndChecksMarkdown: string;
   promptBlock: string;
 }
 
@@ -1119,6 +1122,40 @@ export async function recallMemory(
     }
   }
 
+  const [winningPriorsRaw, vocBankRaw, lessonsAndChecksMarkdown] = await Promise.all([
+    fs.readFile(safeBrandPath(ref, "memory/winning-priors.json"), "utf8").catch(() => ""),
+    fs.readFile(safeBrandPath(ref, "memory/voc-bank.json"), "utf8").catch(() => ""),
+    fs.readFile(safeBrandPath(ref, "memory/lessons-and-checks.md"), "utf8").catch(() => "")
+  ]);
+
+  let winningPriors: Record<string, unknown> = {
+    brandSlug: ref.brandSlug,
+    exploitRatio: 0.7,
+    exploreRatio: 0.3,
+    blockedAngles: [],
+    blockedAngleEntries: [],
+    rules: []
+  };
+  if (winningPriorsRaw.trim()) {
+    try {
+      winningPriors = JSON.parse(winningPriorsRaw) as Record<string, unknown>;
+    } catch {
+      // Keep safe default structure if file is malformed
+    }
+  }
+
+  let vocBank: Record<string, unknown> = {
+    brandSlug: ref.brandSlug,
+    entries: []
+  };
+  if (vocBankRaw.trim()) {
+    try {
+      vocBank = JSON.parse(vocBankRaw) as Record<string, unknown>;
+    } catch {
+      // Keep safe default structure if file is malformed
+    }
+  }
+
   const promptParts = [
     `[SHARED_BRAND_MEMORY — ${ref.brandSlug}]`,
     memoryMarkdown.trim()
@@ -1134,6 +1171,9 @@ export async function recallMemory(
     brandSlug: ref.brandSlug,
     memoryMarkdown,
     lessons,
+    winningPriors,
+    vocBank,
+    lessonsAndChecksMarkdown,
     promptBlock: promptParts.join("\n\n")
   };
 }

@@ -6,6 +6,7 @@ export type OwnerEscalationType =
   | "SSOT_PRICE_OR_POLICY_CHANGE"
   | "BROWSER_SECURITY_CHECKPOINT"
   | "BROWSER_PUBLISH_UNCONFIRMED"
+  | "CLAUDE_QUOTA_LIMIT_REACHED"
   | "QUALITY_GATE_FAILED_TWICE";
 
 export interface OwnerEscalationItem {

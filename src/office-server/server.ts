@@ -417,10 +417,12 @@ export async function startOfficeServer(
         const nodeMajor = Number(process.versions.node.split(".")[0] ?? "0");
         const globalCfg = await readGlobalConnections(rootDir);
         const [nineRouterProbe, browserProbe] = await Promise.all([
-          probeNineRouterModels({
-            baseUrl: globalCfg.nineRouter.baseUrl,
-            apiKey: globalCfg.nineRouter.apiKey
-          }),
+          globalCfg.llmProvider === "NINEROUTER"
+            ? probeNineRouterModels({
+                baseUrl: globalCfg.nineRouter.baseUrl,
+                apiKey: globalCfg.nineRouter.apiKey
+              })
+            : Promise.resolve({ reachable: false, models: [] as string[] }),
           probeAll1BrowserProfiles({
             endpointUrl: globalCfg.all1Browser.endpointUrl,
             apiKey: globalCfg.all1Browser.apiKey
@@ -431,10 +433,13 @@ export async function startOfficeServer(
           nodeVersion: process.version,
           nodeOk: nodeMajor >= 22,
           workspaceWritable: true,
+          llmProvider: globalCfg.llmProvider,
+          maxClaudeCallsPerDay: globalCfg.maxClaudeCallsPerDay,
           nineRouter: {
             baseUrl: globalCfg.nineRouter.baseUrl,
             reachable: nineRouterProbe.reachable,
-            models: nineRouterProbe.models
+            models: nineRouterProbe.models,
+            skippedForClaudeCode: globalCfg.llmProvider === "CLAUDE_CODE"
           },
           all1Browser: {
             endpointUrl: globalCfg.all1Browser.endpointUrl,

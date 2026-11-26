@@ -161,19 +161,46 @@ export async function runCli(argv: string[], rootDir = process.cwd()): Promise<v
       let enableTelegram = tgFlag ? tgFlag.toLowerCase() === "true" || tgFlag === "1" : false;
       let telegramBotToken = getFlag(rest, "--bot-token");
       let telegramOwnerChatId = getFlag(rest, "--chat-id");
-      const nineRouterBaseUrl = getFlag(rest, "--9router-url");
+      const rawProviderFlag = getFlag(rest, "--provider")?.trim().toUpperCase();
+      let nineRouterBaseUrl = getFlag(rest, "--9router-url");
+      let llmProvider: "CLAUDE_CODE" | "NINEROUTER" =
+        rawProviderFlag === "NINEROUTER"
+          ? "NINEROUTER"
+          : rawProviderFlag === "CLAUDE_CODE"
+            ? "CLAUDE_CODE"
+            : nineRouterBaseUrl
+              ? "NINEROUTER"
+              : "CLAUDE_CODE";
+      const claudeModel = getFlag(rest, "--claude-model");
+      const maxClaudeCallsPerDay = getFlag(rest, "--max-claude-calls")
+        ? Number(getFlag(rest, "--max-claude-calls"))
+        : undefined;
 
       if (tgFlag === undefined && process.stdin.isTTY) {
         const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
         try {
+          if (!rawProviderFlag && !nineRouterBaseUrl) {
+            const provAns = (
+              await rl.question(
+                "Chọn nhà cung cấp AI: [1] (Khuyến nghị) Claude Code gói Max — trực tiếp không cần 9Router | [2] 9Router cục bộ (1/2 - mặc định 1): "
+              )
+            ).trim();
+            if (provAns === "2") {
+              llmProvider = "NINEROUTER";
+              const urlAns = (
+                await rl.question("Nhập 9Router Base URL (mặc định http://localhost:20128/v1): ")
+              ).trim();
+              nineRouterBaseUrl = urlAns || "http://localhost:20128/v1";
+            }
+          }
           const ans = (
             await rl.question(
-              "Bạn có muốn bật nhận cảnh báo & điều khiển từ xa qua Telegram Bot không? (y/N - mặc định Không): "
+              "Nhận cảnh báo & điều khiển từ xa qua Telegram Bot? [1] (Khuyến nghị) Chưa bật, dùng Web Office cục bộ | [2] Bật Telegram Bot (1/2 hoặc y/N - mặc định Không): "
             )
           )
             .trim()
             .toLowerCase();
-          enableTelegram = ans === "y" || ans === "yes" || ans === "co";
+          enableTelegram = ans === "2" || ans === "y" || ans === "yes" || ans === "co";
           if (enableTelegram) {
             telegramBotToken = (await rl.question("Nhập TELEGRAM_BOT_TOKEN: ")).trim();
             telegramOwnerChatId = (await rl.question("Nhập TELEGRAM_OWNER_CHAT_ID: ")).trim();
@@ -184,10 +211,13 @@ export async function runCli(argv: string[], rootDir = process.cwd()): Promise<v
       }
 
       const out = await runOnSiteSetupWizard(rootDir, {
+        llmProvider,
+        claudeModel,
+        maxClaudeCallsPerDay,
         enableTelegram,
         telegramBotToken,
         telegramOwnerChatId,
-        nineRouterBaseUrl
+        nineRouterBaseUrl: llmProvider === "NINEROUTER" ? nineRouterBaseUrl : undefined
       });
       console.log(JSON.stringify({ status: "SETUP_READY", ...out }, null, 2));
       return;

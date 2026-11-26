@@ -1397,12 +1397,32 @@ document.getElementById('btn-open-connections').addEventListener('click', async 
   await openConnectionsModal();
 });
 
+function syncLlmProviderVisibility() {
+  const provider = document.getElementById('conn-llm-provider')?.value || 'CLAUDE_CODE';
+  const isNineRouter = provider === 'NINEROUTER';
+  document.getElementById('conn-9router-fields-wrap')?.classList.toggle('hidden', !isNineRouter);
+  document.getElementById('btn-probe-9router')?.classList.toggle('hidden', !isNineRouter);
+}
+document.getElementById('conn-llm-provider')?.addEventListener('change', syncLlmProviderVisibility);
+
 async function openConnectionsModal() {
   const view = await apiFetch('/api/connections');
   document.getElementById('conn-active-brand-slug').textContent =
     view.activeBrand || '(Chưa tạo Brand — Chỉ lưu Tầng 1 Toàn Máy)';
   document.getElementById('btn-delete-brand').disabled = !view.activeBrand;
+  if (document.getElementById('conn-llm-provider')) {
+    document.getElementById('conn-llm-provider').value = view.global.llmProvider || 'CLAUDE_CODE';
+  }
+  if (document.getElementById('conn-claude-max-calls')) {
+    document.getElementById('conn-claude-max-calls').value = String(
+      view.global.maxClaudeCallsPerDay || 60
+    );
+  }
+  if (document.getElementById('conn-claude-model')) {
+    document.getElementById('conn-claude-model').value = view.global.claudeCli?.model || '';
+  }
   document.getElementById('conn-9r-url').value = view.global.nineRouter.baseUrl;
+  syncLlmProviderVisibility();
   document.getElementById('conn-9r-model').value = view.global.nineRouter.model;
   document.getElementById('conn-9r-key').value = '';
   document.getElementById('conn-9r-key').placeholder =
@@ -1497,16 +1517,29 @@ document.getElementById('btn-save-connections').addEventListener('click', async 
   const browserProfileName =
     selectedOpt?.dataset?.name || (browserProfileId ? selectedOpt.textContent : '');
 
+  const llmProvider = document.getElementById('conn-llm-provider')?.value || 'CLAUDE_CODE';
+  const maxClaudeCallsPerDay = Number(document.getElementById('conn-claude-max-calls')?.value || 60);
+  const claudeModel = document.getElementById('conn-claude-model')?.value || '';
+
   const res = await apiFetch('/api/connections/save', {
     method: 'POST',
     body: JSON.stringify({
       global: {
-        executionMode: document.getElementById('conn-exec-mode').value,
-        nineRouter: {
-          baseUrl: document.getElementById('conn-9r-url').value,
-          model: document.getElementById('conn-9r-model').value,
-          apiKey: document.getElementById('conn-9r-key').value
+        llmProvider,
+        maxClaudeCallsPerDay,
+        claudeCli: {
+          model: claudeModel
         },
+        executionMode: document.getElementById('conn-exec-mode').value,
+        ...(llmProvider === 'NINEROUTER'
+          ? {
+              nineRouter: {
+                baseUrl: document.getElementById('conn-9r-url').value,
+                model: document.getElementById('conn-9r-model').value,
+                apiKey: document.getElementById('conn-9r-key').value
+              }
+            }
+          : {}),
         all1Browser: {
           endpointUrl: document.getElementById('conn-br-url').value,
           apiKey: document.getElementById('conn-br-key').value
@@ -1676,7 +1709,8 @@ async function loadPreflightStatus() {
   box.innerHTML = `<div class="subtle-box">Đang dò sức khỏe máy, 9Router và các cửa sổ Chrome trên All1 Browser...</div>`;
   try {
     const pf = await apiFetch('/api/system/preflight');
-    const nrOk = pf.nineRouter.reachable;
+    const isClaudeMode = pf.llmProvider !== 'NINEROUTER';
+    const nrOk = isClaudeMode ? true : pf.nineRouter.reachable;
     const brOk = pf.all1Browser.reachable;
     const liveCount = pf.all1Browser.liveChromeProfiles?.length || 0;
 
@@ -1690,14 +1724,16 @@ async function loadPreflightStatus() {
       </div>
       <div class="preflight-card ${nrOk ? 'ok' : 'warn'}">
         <div>
-          <strong>2. Bộ não ngôn ngữ 9Router (AI Gateway)</strong>
+          <strong>2. Bộ não ngôn ngữ (${isClaudeMode ? 'Claude Code CLI — Gói Max' : '9Router AI Gateway'})</strong>
           <div class="helper-note">${
-            nrOk
-              ? `Đã thông cổng <code>${escapeHtml(pf.nineRouter.baseUrl)}</code> (${pf.nineRouter.models.length} model sẵn sàng)`
-              : `Chưa thấy 9Router tại <code>${escapeHtml(pf.nineRouter.baseUrl)}</code> — Vẫn tạo Bộ Não SSOT bình thường, bật 9Router khi cần viết bài AI tự động.`
+            isClaudeMode
+              ? `Đang dùng trực tiếp <strong>Claude Code (Gói Max)</strong> — Không cần cài hay bật 9Router (Trần an toàn: <code>${pf.maxClaudeCallsPerDay || 60}</code> lượt/ngày).`
+              : nrOk
+                ? `Đã thông cổng <code>${escapeHtml(pf.nineRouter.baseUrl)}</code> (${pf.nineRouter.models.length} model sẵn sàng)`
+                : `Chưa thấy 9Router tại <code>${escapeHtml(pf.nineRouter.baseUrl)}</code> — Vẫn tạo Bộ Não SSOT bình thường, bật 9Router khi cần viết bài AI tự động.`
           }</div>
         </div>
-        <span class="tag-pill ${nrOk ? 'tag-safe' : ''}">${nrOk ? 'Đã kết nối' : 'Chưa bật'}</span>
+        <span class="tag-pill ${nrOk ? 'tag-safe' : ''}">${isClaudeMode ? 'Claude Code' : nrOk ? 'Đã kết nối' : 'Chưa bật'}</span>
       </div>
       <div class="preflight-card ${brOk && liveCount > 0 ? 'ok' : 'warn'}">
         <div>

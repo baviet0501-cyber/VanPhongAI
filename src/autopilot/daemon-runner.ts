@@ -27,6 +27,7 @@ import { diagnoseBrandMetaAdsFromCsv } from "../bridges/meta-ads-connector.js";
 import { formatCompactPriorsForPrompt } from "../brain/evolution.js";
 import { loadVoiceProfilePromptBlock } from "../brain/voice-profile.js";
 import {
+  buildWorkspaceLlmProvider,
   readBrandConnections,
   readGlobalConnections
 } from "../office-server/connections-manager.js";
@@ -121,12 +122,8 @@ export async function runAutopilotCycleOnce(
     readTrustLadder(brandRoot)
   ]);
 
-  // 3. Call 9Router writer model (without self-graded crossReviewScore)
-  const router = new NineRouterClient({
-    baseUrl: globalCfg.nineRouter.baseUrl,
-    apiKey: globalCfg.nineRouter.apiKey || "9router-local",
-    model: globalCfg.nineRouter.model
-  });
+  // 3. Call configured LLM provider (ClaudeCliProvider when CLAUDE_CODE, NineRouterClient when NINEROUTER)
+  const router = buildWorkspaceLlmProvider(rootDir, globalCfg, { brandRoot });
   const directiveText = ownerDirectives || "Vận hành chu kỳ chuẩn 24/7";
   const pkg = await router.completeStructured({
     systemInstruction: [

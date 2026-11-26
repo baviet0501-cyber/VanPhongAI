@@ -2,8 +2,20 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { TelegramConfig } from "../autopilot/telegram-adapter.js";
 import { DEFAULT_NINE_ROUTER_MODEL } from "../autopilot/llm-9router-client.js";
+import {
+  DEFAULT_MAX_CLAUDE_CALLS_PER_DAY,
+  type LlmProviderKind
+} from "../llm/claude-cli-provider.js";
 
 export interface AutopilotWorkspaceConfig {
+  llmProvider: LlmProviderKind;
+  maxClaudeCallsPerDay: number;
+  claudeCli?: {
+    command: string;
+    model: string;
+  };
+  metaMarketingApiVersion?: string;
+  metaGraphApiVersion?: string;
   executionMode: "AUTOPILOT_24X7" | "MANUAL_REVIEW";
   daemon?: {
     enabled: boolean;
@@ -18,6 +30,9 @@ export interface AutopilotWorkspaceConfig {
 }
 
 export interface SetupWizardOptions {
+  llmProvider?: LlmProviderKind;
+  claudeModel?: string;
+  maxClaudeCallsPerDay?: number;
   enableTelegram?: boolean;
   telegramBotToken?: string;
   telegramOwnerChatId?: string;
@@ -32,10 +47,30 @@ function autopilotConfigPath(rootDir: string): string {
 
 export async function readAutopilotConfig(rootDir: string): Promise<AutopilotWorkspaceConfig> {
   try {
-    const raw = await fs.readFile(autopilotConfigPath(rootDir), "utf8");
-    return JSON.parse(raw) as AutopilotWorkspaceConfig;
+    const raw = JSON.parse(
+      await fs.readFile(autopilotConfigPath(rootDir), "utf8")
+    ) as AutopilotWorkspaceConfig;
+    const llmProvider: LlmProviderKind =
+      raw.llmProvider === "CLAUDE_CODE" || raw.llmProvider === "NINEROUTER"
+        ? raw.llmProvider
+        : raw.nineRouter?.baseUrl
+          ? "NINEROUTER"
+          : "CLAUDE_CODE";
+    return {
+      ...raw,
+      llmProvider,
+      maxClaudeCallsPerDay: raw.maxClaudeCallsPerDay ?? DEFAULT_MAX_CLAUDE_CALLS_PER_DAY
+    };
   } catch {
     return {
+      llmProvider: "CLAUDE_CODE",
+      maxClaudeCallsPerDay: DEFAULT_MAX_CLAUDE_CALLS_PER_DAY,
+      claudeCli: {
+        command: "claude",
+        model: ""
+      },
+      metaMarketingApiVersion: "v25.0",
+      metaGraphApiVersion: "v21.0",
       executionMode: "AUTOPILOT_24X7",
       nineRouter: {
         baseUrl: process.env.ALL1_AI_GATEWAY_BASE_URL ?? "http://localhost:20128/v1",
@@ -54,11 +89,16 @@ export async function readAutopilotConfig(rootDir: string): Promise<AutopilotWor
 export async function runOnSiteSetupWizard(
   rootDir: string,
   opts?: SetupWizardOptions
-): Promise<{ mcpConfigPath: string; autopilotConfigPath: string; telegramEnabled: boolean }> {
+): Promise<{
+  mcpConfigPath: string;
+  autopilotConfigPath: string;
+  llmProvider: LlmProviderKind;
+  telegramEnabled: boolean;
+}> {
   const mcpConfigPath = path.join(rootDir, ".mcp.json");
   const mcpConfig = {
     mcpServers: {
-      "vanphongai-brain": {
+      "vanphongai-mcp": {
         command: "npx",
         args: ["tsx", "src/mcp/server.ts"],
         cwd: rootDir
@@ -66,14 +106,28 @@ export async function runOnSiteSetupWizard(
     }
   };
 
-  // Telegram is strictly OPT-IN during setup (defaults to false so standalone mode works out-of-the-box)
+  // Default provider is CLAUDE_CODE (does NOT ask or configure 9Router unless NINEROUTER is explicitly chosen)
+  const llmProvider: LlmProviderKind =
+    opts?.llmProvider ?? (opts?.nineRouterBaseUrl ? "NINEROUTER" : "CLAUDE_CODE");
+
   const existingCfg = await readAutopilotConfig(rootDir).catch(() => null);
   const telegramEnabled = Boolean(opts?.enableTelegram);
   const workspaceCfg: AutopilotWorkspaceConfig = {
+    llmProvider,
+    maxClaudeCallsPerDay: Math.max(
+      1,
+      Math.floor(opts?.maxClaudeCallsPerDay ?? existingCfg?.maxClaudeCallsPerDay ?? DEFAULT_MAX_CLAUDE_CALLS_PER_DAY)
+    ),
+    claudeCli: {
+      command: existingCfg?.claudeCli?.command ?? "claude",
+      model: opts?.claudeModel ?? existingCfg?.claudeCli?.model ?? ""
+    },
+    metaMarketingApiVersion: existingCfg?.metaMarketingApiVersion ?? "v25.0",
+    metaGraphApiVersion: existingCfg?.metaGraphApiVersion ?? "v21.0",
     executionMode: "AUTOPILOT_24X7",
     daemon: existingCfg?.daemon ?? { enabled: false, intervalMinutes: 60 },
     nineRouter: {
-      baseUrl: opts?.nineRouterBaseUrl ?? "http://localhost:20128/v1",
+      baseUrl: opts?.nineRouterBaseUrl ?? existingCfg?.nineRouter?.baseUrl ?? "http://localhost:20128/v1",
       apiKey: opts?.nineRouterApiKey ?? process.env.NINE_ROUTER_API_KEY ?? "9router-local",
       model: opts?.nineRouterModel ?? DEFAULT_NINE_ROUTER_MODEL
     },
@@ -95,6 +149,7 @@ export async function runOnSiteSetupWizard(
   return {
     mcpConfigPath,
     autopilotConfigPath: cfgPath,
+    llmProvider,
     telegramEnabled
   };
 }

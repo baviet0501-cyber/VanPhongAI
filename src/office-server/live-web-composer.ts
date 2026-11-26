@@ -37,6 +37,7 @@ import {
 } from "../autopilot/draft-queue-and-trust.js";
 import { loadVoiceProfilePromptBlock } from "../brain/voice-profile.js";
 import {
+  buildWorkspaceLlmProvider,
   readBrandConnections,
   readGlobalConnections
 } from "./connections-manager.js";
@@ -90,10 +91,8 @@ export async function composeBrandDraftVia9Router(
     readTrustLadder(paths.brandRoot)
   ]);
 
-  const router = new NineRouterClient({
-    baseUrl: globalCfg.nineRouter.baseUrl,
-    apiKey: globalCfg.nineRouter.apiKey || "9router-local",
-    model: globalCfg.nineRouter.model
+  const router = buildWorkspaceLlmProvider(rootDir, globalCfg, {
+    brandRoot: paths.brandRoot
   });
 
   const baseSystemInstruction = [

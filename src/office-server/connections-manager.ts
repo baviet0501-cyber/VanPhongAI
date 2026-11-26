@@ -3,9 +3,23 @@ import path from "node:path";
 import { getBrandPaths } from "../brain/vault.js";
 import { All1BrowserClient, type All1Profile } from "../bridges/all1-browser-client.js";
 import type { TelegramConfig } from "../autopilot/telegram-adapter.js";
-import { DEFAULT_NINE_ROUTER_MODEL } from "../autopilot/llm-9router-client.js";
+import { DEFAULT_NINE_ROUTER_MODEL, NineRouterClient } from "../autopilot/llm-9router-client.js";
+import {
+  ClaudeCliProvider,
+  DEFAULT_MAX_CLAUDE_CALLS_PER_DAY,
+  type LlmProviderKind,
+  type StructuredLlmProvider
+} from "../llm/claude-cli-provider.js";
 
 export interface GlobalMachineConnections {
+  llmProvider: LlmProviderKind;
+  maxClaudeCallsPerDay: number;
+  claudeCli: {
+    command: string;
+    model: string;
+  };
+  metaMarketingApiVersion: string;
+  metaGraphApiVersion: string;
   executionMode: "MANUAL_REVIEW" | "AUTOPILOT_24X7";
   daemon: {
     enabled: boolean;
@@ -27,6 +41,7 @@ export interface PerBrandConnections {
   browserProfileId: string;
   browserProfileName: string;
   targetPageUrl: string;
+  pageId?: string;
   metaAdsReadOnly: {
     adAccountId: string;
     accessToken: string;
@@ -36,6 +51,14 @@ export interface PerBrandConnections {
 export interface MaskedConnectionsView {
   activeBrand: string;
   global: {
+    llmProvider: LlmProviderKind;
+    maxClaudeCallsPerDay: number;
+    claudeCli: {
+      command: string;
+      model: string;
+    };
+    metaMarketingApiVersion: string;
+    metaGraphApiVersion: string;
     executionMode: "MANUAL_REVIEW" | "AUTOPILOT_24X7";
     nineRouter: {
       baseUrl: string;
@@ -59,6 +82,7 @@ export interface MaskedConnectionsView {
     browserProfileId: string;
     browserProfileName: string;
     targetPageUrl: string;
+    pageId: string;
     metaAdsReadOnly: {
       adAccountId: string;
       hasAccessToken: boolean;
@@ -90,6 +114,14 @@ function brandIntegrationsFilePath(brandRoot: string): string {
 
 export async function readGlobalConnections(rootDir: string): Promise<GlobalMachineConnections> {
   const defaults: GlobalMachineConnections = {
+    llmProvider: "CLAUDE_CODE",
+    maxClaudeCallsPerDay: DEFAULT_MAX_CLAUDE_CALLS_PER_DAY,
+    claudeCli: {
+      command: process.env.CLAUDE_CLI_PATH ?? "claude",
+      model: process.env.CLAUDE_MODEL ?? ""
+    },
+    metaMarketingApiVersion: process.env.META_MARKETING_API_VERSION ?? "v25.0",
+    metaGraphApiVersion: process.env.META_GRAPH_API_VERSION ?? "v21.0",
     executionMode: "MANUAL_REVIEW",
     daemon: {
       enabled: false,
@@ -114,11 +146,35 @@ export async function readGlobalConnections(rootDir: string): Promise<GlobalMach
   try {
     const raw = JSON.parse(await fs.readFile(globalConfigFilePath(rootDir), "utf8")) as Partial<
       GlobalMachineConnections
-    >;
+    > & { claudeModel?: string };
     const parsedInterval = Number(raw.daemon?.intervalMinutes ?? defaults.daemon.intervalMinutes);
+    const parsedCap = Number(raw.maxClaudeCallsPerDay ?? defaults.maxClaudeCallsPerDay);
+
+    // If llmProvider was explicitly persisted, honor it; if legacy config saved nineRouter without llmProvider, preserve NINEROUTER; otherwise default CLAUDE_CODE.
+    const resolvedProvider: LlmProviderKind =
+      raw.llmProvider === "CLAUDE_CODE" || raw.llmProvider === "NINEROUTER"
+        ? raw.llmProvider
+        : raw.nineRouter?.baseUrl
+          ? "NINEROUTER"
+          : "CLAUDE_CODE";
+
     return {
+      llmProvider: resolvedProvider,
+      maxClaudeCallsPerDay:
+        Number.isFinite(parsedCap) && parsedCap >= 1
+          ? Math.floor(parsedCap)
+          : DEFAULT_MAX_CLAUDE_CALLS_PER_DAY,
+      claudeCli: {
+        command: raw.claudeCli?.command?.trim() || defaults.claudeCli.command,
+        model: (raw.claudeCli?.model ?? raw.claudeModel ?? defaults.claudeCli.model).trim()
+      },
+      metaMarketingApiVersion:
+        raw.metaMarketingApiVersion?.trim() || defaults.metaMarketingApiVersion,
+      metaGraphApiVersion: raw.metaGraphApiVersion?.trim() || defaults.metaGraphApiVersion,
       executionMode:
-        raw.executionMode === "AUTOPILOT_24X7" ? "AUTOPILOT_24X7" : (raw.executionMode ?? defaults.executionMode),
+        raw.executionMode === "AUTOPILOT_24X7"
+          ? "AUTOPILOT_24X7"
+          : (raw.executionMode ?? defaults.executionMode),
       daemon: {
         enabled: Boolean(raw.daemon?.enabled),
         intervalMinutes: Number.isFinite(parsedInterval) && parsedInterval >= 1 ? parsedInterval : 60
@@ -141,6 +197,33 @@ export async function readGlobalConnections(rootDir: string): Promise<GlobalMach
   } catch {
     return defaults;
   }
+}
+
+export function buildWorkspaceLlmProvider(
+  rootDir: string,
+  globalCfg: GlobalMachineConnections,
+  opts?: {
+    brandRoot?: string;
+    maxRetriesForNineRouter?: number;
+  }
+): StructuredLlmProvider {
+  if (globalCfg.llmProvider === "CLAUDE_CODE") {
+    return new ClaudeCliProvider({
+      rootDir,
+      brandRoot: opts?.brandRoot,
+      command: globalCfg.claudeCli.command,
+      model: globalCfg.claudeCli.model,
+      maxClaudeCallsPerDay: globalCfg.maxClaudeCallsPerDay
+    });
+  }
+  return new NineRouterClient({
+    baseUrl: globalCfg.nineRouter.baseUrl,
+    apiKey: globalCfg.nineRouter.apiKey || "9router-local",
+    model: globalCfg.nineRouter.model,
+    ...(opts?.maxRetriesForNineRouter !== undefined
+      ? { maxRetries: opts.maxRetriesForNineRouter }
+      : {})
+  });
 }
 
 export async function saveDaemonPersistenceConfig(
@@ -167,6 +250,7 @@ export async function readBrandConnections(
     browserProfileId: "",
     browserProfileName: "",
     targetPageUrl: "",
+    pageId: "",
     metaAdsReadOnly: {
       adAccountId: "",
       accessToken: ""
@@ -181,6 +265,7 @@ export async function readBrandConnections(
       browserProfileId: raw.browserProfileId ?? "",
       browserProfileName: raw.browserProfileName ?? "",
       targetPageUrl: raw.targetPageUrl ?? "",
+      pageId: raw.pageId ?? "",
       metaAdsReadOnly: {
         adAccountId: raw.metaAdsReadOnly?.adAccountId ?? "",
         accessToken: raw.metaAdsReadOnly?.accessToken ?? ""
@@ -206,11 +291,45 @@ export async function saveTwoTierConnections(
         browserProfileId: "",
         browserProfileName: "",
         targetPageUrl: "",
+        pageId: "",
         metaAdsReadOnly: { adAccountId: "", accessToken: "" }
       };
 
   if (incoming.global) {
     const g = incoming.global;
+    if (g.llmProvider === "CLAUDE_CODE" || g.llmProvider === "NINEROUTER") {
+      currentGlobal.llmProvider = g.llmProvider;
+    } else if (g.nineRouter && typeof g.nineRouter === "object") {
+      const nrCheck = g.nineRouter as Record<string, unknown>;
+      if (typeof nrCheck.baseUrl === "string" && nrCheck.baseUrl.trim()) {
+        currentGlobal.llmProvider = "NINEROUTER";
+      }
+    }
+
+    if (g.maxClaudeCallsPerDay !== undefined && Number(g.maxClaudeCallsPerDay) >= 1) {
+      currentGlobal.maxClaudeCallsPerDay = Math.floor(Number(g.maxClaudeCallsPerDay));
+    }
+
+    const cc = g.claudeCli as Record<string, unknown> | undefined;
+    if (cc) {
+      if (typeof cc.command === "string" && cc.command.trim()) {
+        currentGlobal.claudeCli.command = cc.command.trim();
+      }
+      if (typeof cc.model === "string") {
+        currentGlobal.claudeCli.model = cc.model.trim();
+      }
+    }
+    if (typeof g.claudeModel === "string") {
+      currentGlobal.claudeCli.model = g.claudeModel.trim();
+    }
+
+    if (typeof g.metaMarketingApiVersion === "string" && g.metaMarketingApiVersion.trim()) {
+      currentGlobal.metaMarketingApiVersion = g.metaMarketingApiVersion.trim();
+    }
+    if (typeof g.metaGraphApiVersion === "string" && g.metaGraphApiVersion.trim()) {
+      currentGlobal.metaGraphApiVersion = g.metaGraphApiVersion.trim();
+    }
+
     if (g.executionMode === "AUTOPILOT_24X7" || g.executionMode === "MANUAL_REVIEW") {
       currentGlobal.executionMode = g.executionMode;
     }
@@ -266,6 +385,9 @@ export async function saveTwoTierConnections(
     if (typeof b.targetPageUrl === "string") {
       currentBrand.targetPageUrl = b.targetPageUrl.trim();
     }
+    if (typeof b.pageId === "string") {
+      currentBrand.pageId = b.pageId.trim();
+    }
     const meta = b.metaAdsReadOnly as Record<string, unknown> | undefined;
     if (meta) {
       if (typeof meta.adAccountId === "string") {
@@ -293,6 +415,7 @@ export async function getMaskedConnectionsView(
     browserProfileId: "",
     browserProfileName: "",
     targetPageUrl: "",
+    pageId: "",
     metaAdsReadOnly: { adAccountId: "", accessToken: "" }
   };
   const [g, b] = await Promise.all([
@@ -303,6 +426,14 @@ export async function getMaskedConnectionsView(
   return {
     activeBrand: brandSlug ?? "",
     global: {
+      llmProvider: g.llmProvider,
+      maxClaudeCallsPerDay: g.maxClaudeCallsPerDay,
+      claudeCli: {
+        command: g.claudeCli.command,
+        model: g.claudeCli.model
+      },
+      metaMarketingApiVersion: g.metaMarketingApiVersion,
+      metaGraphApiVersion: g.metaGraphApiVersion,
       executionMode: g.executionMode,
       nineRouter: {
         baseUrl: g.nineRouter.baseUrl,
@@ -326,6 +457,7 @@ export async function getMaskedConnectionsView(
       browserProfileId: b.browserProfileId,
       browserProfileName: b.browserProfileName,
       targetPageUrl: b.targetPageUrl,
+      pageId: b.pageId ?? "",
       metaAdsReadOnly: {
         adAccountId: b.metaAdsReadOnly.adAccountId,
         hasAccessToken: Boolean(b.metaAdsReadOnly.accessToken),
