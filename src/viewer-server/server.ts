@@ -14,6 +14,7 @@ import {
   type PasswordAuthManagerOptions
 } from "./viewer-auth.js";
 import {
+  OFFICE_DEFAULT_PORT,
   VIEWER_DEFAULT_HOST,
   VIEWER_DEFAULT_PORT,
   isLoopbackHost,
@@ -224,6 +225,11 @@ export async function startViewerServer(
   }
 
   const requestedPort = opts.port ?? viewerCfg.port ?? VIEWER_DEFAULT_PORT;
+  if (requestedPort === OFFICE_DEFAULT_PORT) {
+    throw new Error(
+      `VIEWER_PORT_FORBIDDEN: Cổng trang xem không được trùng cổng mặc định của máy chủ văn phòng (${OFFICE_DEFAULT_PORT}).`
+    );
+  }
   const authMode: ViewerAuthMode = opts.authMode ?? viewerCfg.authMode ?? "PASSWORD";
   const uiDir = opts.uiDir ?? DEFAULT_VIEWER_UI_DIR;
   const officeUiDir = opts.officeUiDir ?? DEFAULT_OFFICE_UI_DIR;

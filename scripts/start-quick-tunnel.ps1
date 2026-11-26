@@ -14,11 +14,12 @@ $EffectiveWorkspace = if ($WorkspaceDir.Trim().Length -gt 0) {
 $ViewerConfigPath = Join-Path $EffectiveWorkspace "viewer.json"
 $ViewerAuthPath = Join-Path $EffectiveWorkspace "viewer-auth.json"
 
-# 1. Read viewer.json, enforce exact viewer port (default 4186), and refuse incomplete authentication
+# 1. Read viewer.json, enforce exact viewer port (default 4186, NEVER office port 4173), and refuse incomplete authentication
 $AuthMode = "PASSWORD"
 $CfTeamDomain = ""
 $CfAud = ""
 $ConfiguredViewerPort = 4186
+$OfficeDefaultPort = 4173
 $ViewerCfg = $null
 
 if (Test-Path -LiteralPath $ViewerConfigPath) {
@@ -45,7 +46,16 @@ if (Test-Path -LiteralPath $ViewerConfigPath) {
   }
 }
 
+if ($ConfiguredViewerPort -eq $OfficeDefaultPort) {
+  Write-Error "VIEWER_PORT_FORBIDDEN: Cổng cấu hình trong $ViewerConfigPath ($ConfiguredViewerPort) trùng cổng mặc định của máy chủ văn phòng ($OfficeDefaultPort). Từ chối mở Quick Tunnel."
+  exit 1
+}
+
 if ($PSBoundParameters.ContainsKey("Port")) {
+  if ($Port -eq $OfficeDefaultPort) {
+    Write-Error "VIEWER_PORT_FORBIDDEN: Không được mở Quick Tunnel vào cổng mặc định của máy chủ văn phòng ($OfficeDefaultPort)."
+    exit 1
+  }
   if ($Port -ne $ConfiguredViewerPort) {
     Write-Error "VIEWER_PORT_FORBIDDEN: Cổng -Port $Port không khớp cổng trang xem đã cấu hình ($ConfiguredViewerPort). Chỉ chấp nhận đúng cổng trang xem để tránh trỏ nhầm vào máy chủ văn phòng."
     exit 1

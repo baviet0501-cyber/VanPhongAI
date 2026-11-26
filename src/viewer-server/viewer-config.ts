@@ -4,6 +4,7 @@ import { z } from "zod";
 
 export const VIEWER_DEFAULT_HOST = "127.0.0.1";
 export const VIEWER_DEFAULT_PORT = 4186;
+export const OFFICE_DEFAULT_PORT = 4173;
 export const MAX_VIEWER_USERS = 5;
 
 export const ViewerAuthModeSchema = z.enum(["PASSWORD", "CLOUDFLARE_ACCESS"]);
@@ -36,7 +37,15 @@ export const ViewerConfigSchema = z.object({
   enabled: z.boolean().default(true),
   authMode: ViewerAuthModeSchema.default("PASSWORD"),
   host: z.string().default(VIEWER_DEFAULT_HOST),
-  port: z.number().int().min(1).max(65535).default(VIEWER_DEFAULT_PORT),
+  port: z
+    .number()
+    .int()
+    .min(1)
+    .max(65535)
+    .refine((val) => val !== OFFICE_DEFAULT_PORT, {
+      message: `VIEWER_PORT_FORBIDDEN: Cổng trang xem không được trùng cổng mặc định của máy chủ văn phòng (${OFFICE_DEFAULT_PORT}).`
+    })
+    .default(VIEWER_DEFAULT_PORT),
   tunnelMode: ViewerTunnelModeSchema.default("NONE"),
   cloudflareAccess: CloudflareAccessConfigSchema.optional(),
   hiddenSections: ViewerHiddenSectionsSchema

@@ -22,6 +22,7 @@ import { runCli } from "../../src/cli/index.js";
 import { runVpDoctor } from "../../src/onboarding/vp-doctor.js";
 import { startViewerServer, type RunningViewerServer } from "../../src/viewer-server/server.js";
 import { addViewerUser, removeViewerUser } from "../../src/viewer-server/viewer-auth.js";
+import { OFFICE_DEFAULT_PORT, readViewerConfig } from "../../src/viewer-server/viewer-config.js";
 import { buildViewerSnapshot } from "../../src/viewer-server/viewer-snapshot.js";
 
 const execFileAsync = promisify(execFile);
@@ -1019,6 +1020,55 @@ describe("Remote Read-Only Viewer Server, Auth, Snapshot & Tunnel Guards", () =>
       expect(errSpy).toHaveBeenCalled();
     } finally {
       errSpy.mockRestore();
+    }
+  });
+
+  it("16. rejects OFFICE_DEFAULT_PORT (4173) in readViewerConfig, startViewerServer, and start-quick-tunnel.ps1 even if set in viewer.json", async () => {
+    expect(OFFICE_DEFAULT_PORT).toBe(4173);
+
+    const wsDir = path.join(tmpRoot, "workspace");
+    await fs.mkdir(wsDir, { recursive: true });
+    await addViewerUser(tmpRoot, "port-guard-user", "PortGuardPass123!");
+
+    // 1. Passing port: 4173 directly to startViewerServer (when viewer.json is absent) -> VIEWER_PORT_FORBIDDEN
+    await expect(
+      startViewerServer({ rootDir: tmpRoot, host: "127.0.0.1", port: OFFICE_DEFAULT_PORT })
+    ).rejects.toThrow(/VIEWER_PORT_FORBIDDEN/);
+
+    // 2. Writing port: 4173 into workspace/viewer.json -> readViewerConfig, startViewerServer, and start-quick-tunnel.ps1 ALL reject
+    await fs.writeFile(
+      path.join(wsDir, "viewer.json"),
+      JSON.stringify({ version: 1, port: OFFICE_DEFAULT_PORT, authMode: "PASSWORD" }),
+      "utf8"
+    );
+
+    await expect(readViewerConfig(tmpRoot)).rejects.toThrow(/VIEWER_PORT_FORBIDDEN/);
+    await expect(startViewerServer({ rootDir: tmpRoot, host: "127.0.0.1" })).rejects.toThrow(
+      /VIEWER_PORT_FORBIDDEN/
+    );
+
+    const repoRoot = path.resolve(import.meta.dirname, "..", "..");
+    const quickTunnelPath = path.join(repoRoot, "scripts", "start-quick-tunnel.ps1");
+
+    for (const extraArgs of [[], ["-Port", String(OFFICE_DEFAULT_PORT)]]) {
+      let tunnelExitedWithError = false;
+      try {
+        await execFileAsync("powershell.exe", [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          quickTunnelPath,
+          "-WorkspaceDir",
+          wsDir,
+          ...extraArgs
+        ]);
+      } catch (err) {
+        tunnelExitedWithError = true;
+        const stderr = String((err as { stderr?: string }).stderr ?? "");
+        expect(stderr).toContain("VIEWER_PORT_FORBIDDEN");
+      }
+      expect(tunnelExitedWithError).toBe(true);
     }
   });
 });
