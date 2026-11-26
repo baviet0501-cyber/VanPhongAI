@@ -8,7 +8,9 @@ import { runBrandAutoRecon } from "../../src/onboarding/auto-recon.js";
 import { compileBrandBrain } from "../../src/onboarding/brand-compiler.js";
 import { runOnSiteSetupWizard } from "../../src/cli/setup-wizard.js";
 import { enqueueRemoteOwnerCommand, readOwnerInbox } from "../../src/autopilot/owner-inbox.js";
+import { saveTrustLadder } from "../../src/autopilot/draft-queue-and-trust.js";
 import { runAutopilotCycleOnce } from "../../src/autopilot/daemon-runner.js";
+import { saveTwoTierConnections } from "../../src/office-server/connections-manager.js";
 
 describe("24/7 Autonomous Autopilot Cycle Engine (9Router + WorkFlow + Browser + Meta Ads Escalation)", () => {
   let tempRoot: string;
@@ -145,6 +147,23 @@ describe("24/7 Autonomous Autopilot Cycle Engine (9Router + WorkFlow + Browser +
     await runOnSiteSetupWizard(tempRoot, {
       enableTelegram: false,
       nineRouterBaseUrl: routerUrl
+    });
+    await saveTrustLadder(brandRoot, {
+      brandSlug: "serum-acne",
+      consecutiveCleanApprovals: 10,
+      trustThreshold: 10,
+      totalApprovedClean: 10,
+      totalEdited: 0,
+      totalRejected: 0,
+      autoPublishUnlocked: true,
+      updatedAt: new Date().toISOString()
+    });
+    await saveTwoTierConnections(tempRoot, "serum-acne", {
+      brand: {
+        browserProfileId: "prof-main-1",
+        browserProfileName: "DermaCalm Page",
+        targetPageUrl: "https://www.facebook.com/dermacalm"
+      }
     });
   });
 

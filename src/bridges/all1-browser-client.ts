@@ -25,6 +25,7 @@ export interface All1Profile {
 export interface PublishPageRequest {
   humanApproved?: boolean;
   autopilotGateReceipt?: AutopilotGateReceipt;
+  draftId?: string;
   profileId: string;
   targetUrl: string;
   cellId: string;
@@ -119,7 +120,12 @@ export class All1BrowserClient {
     req: PublishPageRequest
   ): Promise<PublishPageResult> {
     const authorized =
-      req.humanApproved === true || isValidAutopilotReceipt(req.autopilotGateReceipt);
+      req.humanApproved === true ||
+      isValidAutopilotReceipt(req.autopilotGateReceipt, {
+        content: req.content,
+        firstCommentFaq: req.firstCommentFaq,
+        draftId: req.draftId
+      });
     if (!authorized) {
       throw new RedLineSecurityError(
         "WAITING_HUMAN_APPROVAL: Cấm đăng bài công khai lên Fanpage khi chưa bấm duyệt tay hoặc chưa có chứng nhận Autopilot 3 Lớp hợp lệ."

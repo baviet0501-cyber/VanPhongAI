@@ -7,6 +7,10 @@ import { DEFAULT_NINE_ROUTER_MODEL } from "../autopilot/llm-9router-client.js";
 
 export interface GlobalMachineConnections {
   executionMode: "MANUAL_REVIEW" | "AUTOPILOT_24X7";
+  daemon: {
+    enabled: boolean;
+    intervalMinutes: number;
+  };
   nineRouter: {
     baseUrl: string;
     apiKey: string;
@@ -87,6 +91,10 @@ function brandIntegrationsFilePath(brandRoot: string): string {
 export async function readGlobalConnections(rootDir: string): Promise<GlobalMachineConnections> {
   const defaults: GlobalMachineConnections = {
     executionMode: "MANUAL_REVIEW",
+    daemon: {
+      enabled: false,
+      intervalMinutes: 60
+    },
     nineRouter: {
       baseUrl: process.env.ALL1_AI_GATEWAY_BASE_URL ?? "http://localhost:20128/v1",
       apiKey: process.env.NINE_ROUTER_API_KEY ?? "",
@@ -107,9 +115,14 @@ export async function readGlobalConnections(rootDir: string): Promise<GlobalMach
     const raw = JSON.parse(await fs.readFile(globalConfigFilePath(rootDir), "utf8")) as Partial<
       GlobalMachineConnections
     >;
+    const parsedInterval = Number(raw.daemon?.intervalMinutes ?? defaults.daemon.intervalMinutes);
     return {
       executionMode:
         raw.executionMode === "AUTOPILOT_24X7" ? "AUTOPILOT_24X7" : (raw.executionMode ?? defaults.executionMode),
+      daemon: {
+        enabled: Boolean(raw.daemon?.enabled),
+        intervalMinutes: Number.isFinite(parsedInterval) && parsedInterval >= 1 ? parsedInterval : 60
+      },
       nineRouter: {
         baseUrl: raw.nineRouter?.baseUrl ?? defaults.nineRouter.baseUrl,
         apiKey: raw.nineRouter?.apiKey ?? defaults.nineRouter.apiKey,
@@ -128,6 +141,21 @@ export async function readGlobalConnections(rootDir: string): Promise<GlobalMach
   } catch {
     return defaults;
   }
+}
+
+export async function saveDaemonPersistenceConfig(
+  rootDir: string,
+  daemon: { enabled: boolean; intervalMinutes: number }
+): Promise<GlobalMachineConnections> {
+  const currentGlobal = await readGlobalConnections(rootDir);
+  currentGlobal.daemon = {
+    enabled: Boolean(daemon.enabled),
+    intervalMinutes: Math.max(1, Math.floor(Number(daemon.intervalMinutes) || 60))
+  };
+  const gPath = globalConfigFilePath(rootDir);
+  await fs.mkdir(path.dirname(gPath), { recursive: true });
+  await fs.writeFile(gPath, JSON.stringify(currentGlobal, null, 2) + "\n", "utf8");
+  return currentGlobal;
 }
 
 export async function readBrandConnections(

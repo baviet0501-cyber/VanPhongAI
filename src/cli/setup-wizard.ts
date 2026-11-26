@@ -5,6 +5,10 @@ import { DEFAULT_NINE_ROUTER_MODEL } from "../autopilot/llm-9router-client.js";
 
 export interface AutopilotWorkspaceConfig {
   executionMode: "AUTOPILOT_24X7" | "MANUAL_REVIEW";
+  daemon?: {
+    enabled: boolean;
+    intervalMinutes: number;
+  };
   nineRouter: {
     baseUrl: string;
     apiKey: string;
@@ -63,9 +67,11 @@ export async function runOnSiteSetupWizard(
   };
 
   // Telegram is strictly OPT-IN during setup (defaults to false so standalone mode works out-of-the-box)
+  const existingCfg = await readAutopilotConfig(rootDir).catch(() => null);
   const telegramEnabled = Boolean(opts?.enableTelegram);
   const workspaceCfg: AutopilotWorkspaceConfig = {
     executionMode: "AUTOPILOT_24X7",
+    daemon: existingCfg?.daemon ?? { enabled: false, intervalMinutes: 60 },
     nineRouter: {
       baseUrl: opts?.nineRouterBaseUrl ?? "http://localhost:20128/v1",
       apiKey: opts?.nineRouterApiKey ?? process.env.NINE_ROUTER_API_KEY ?? "9router-local",

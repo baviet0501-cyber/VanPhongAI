@@ -161,14 +161,20 @@ describe("Phase 4.5 — 2-Tier Web Connections, Live 9Router Composer & 100% Bro
     officeServer = await startOfficeServer({ rootDir: tmpRoot, port: 0 });
     await fetch(`${officeServer.baseUrl}/api/demo/bootstrap`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": officeServer.sessionToken
+      },
       body: "{}"
     });
 
     // 1. Probe live 9Router models & All1 Browser Chrome profiles from Web API
     const modelsRes = await fetch(`${officeServer.baseUrl}/api/connections/probe-9router`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": officeServer.sessionToken
+      },
       body: JSON.stringify({ baseUrl: `${mockBaseUrl}/v1`, apiKey: "sk-9router-secret-7788" })
     });
     expect(modelsRes.status).toBe(200);
@@ -178,7 +184,10 @@ describe("Phase 4.5 — 2-Tier Web Connections, Live 9Router Composer & 100% Bro
 
     const profRes = await fetch(`${officeServer.baseUrl}/api/connections/probe-browser`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": officeServer.sessionToken
+      },
       body: JSON.stringify({ endpointUrl: `${mockBaseUrl}/mcp`, apiKey: "br-key-9900" })
     });
     expect(profRes.status).toBe(200);
@@ -193,7 +202,10 @@ describe("Phase 4.5 — 2-Tier Web Connections, Live 9Router Composer & 100% Bro
     // 2. Save Global + Active Brand (all1-flagship-demo) connections
     const saveRes = await fetch(`${officeServer.baseUrl}/api/connections/save`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": officeServer.sessionToken
+      },
       body: JSON.stringify({
         global: {
           executionMode: "MANUAL_REVIEW",
@@ -238,7 +250,10 @@ describe("Phase 4.5 — 2-Tier Web Connections, Live 9Router Composer & 100% Bro
     // 3. Create a second Brand B and verify Brand A's Fanpage & Meta Ad Account DO NOT leak into Brand B!
     await fetch(`${officeServer.baseUrl}/api/brands/compile`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": officeServer.sessionToken
+      },
       body: JSON.stringify({
         brandSlug: "brand-b-isolated",
         brandNameOverride: "Brand B Isolated"
@@ -259,13 +274,19 @@ describe("Phase 4.5 — 2-Tier Web Connections, Live 9Router Composer & 100% Bro
     officeServer = await startOfficeServer({ rootDir: tmpRoot, port: 0 });
     await fetch(`${officeServer.baseUrl}/api/demo/bootstrap`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": officeServer.sessionToken
+      },
       body: "{}"
     });
 
     await fetch(`${officeServer.baseUrl}/api/connections/save`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": officeServer.sessionToken
+      },
       body: JSON.stringify({
         global: {
           executionMode: "MANUAL_REVIEW",
@@ -290,7 +311,10 @@ describe("Phase 4.5 — 2-Tier Web Connections, Live 9Router Composer & 100% Bro
     // Step 1: Compose live draft via 9Router from Web CAO command
     const composeRes = await fetch(`${officeServer.baseUrl}/api/cao/compose-live`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": officeServer.sessionToken
+      },
       body: JSON.stringify({
         directive: "Viết bài đăng giới thiệu gói khởi động tiết kiệm thời gian phối hợp",
         autoPublishIfPassed: false
@@ -316,7 +340,10 @@ describe("Phase 4.5 — 2-Tier Web Connections, Live 9Router Composer & 100% Bro
     );
     const pubRes = await fetch(`${officeServer.baseUrl}/api/browser/publish-draft`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": officeServer.sessionToken
+      },
       body: JSON.stringify({
         mediaFiles: [{ fileName: "product-shot.png", dataBase64: tinyPngBase64 }]
       })

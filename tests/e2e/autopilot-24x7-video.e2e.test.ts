@@ -6,7 +6,9 @@ import os from "node:os";
 import { runCli } from "../../src/cli/index.js";
 import { getBrandPaths } from "../../src/brain/vault.js";
 import { runAutopilotCycleOnce } from "../../src/autopilot/daemon-runner.js";
+import { saveTrustLadder } from "../../src/autopilot/draft-queue-and-trust.js";
 import { readOwnerInbox } from "../../src/autopilot/owner-inbox.js";
+import { saveTwoTierConnections } from "../../src/office-server/connections-manager.js";
 
 describe("Phase 2 E2E: Hands-Free 24/7 Autopilot Over 9Router + MP4 Video Reels + Native First-Comment", () => {
   let tempRoot: string;
@@ -168,6 +170,23 @@ describe("Phase 2 E2E: Hands-Free 24/7 Autopilot Over 9Router + MP4 Video Reels 
       path.join(paths.inputDir, "product-brief.md")
     );
     await runCli(["compile", "--cogs", "0.28", "--cod-return", "0.15", "--replenish-days", "30"], tempRoot);
+    await saveTrustLadder(paths.brandRoot, {
+      brandSlug: "anthao-derma",
+      consecutiveCleanApprovals: 10,
+      trustThreshold: 10,
+      totalApprovedClean: 10,
+      totalEdited: 0,
+      totalRejected: 0,
+      autoPublishUnlocked: true,
+      updatedAt: new Date().toISOString()
+    });
+    await saveTwoTierConnections(tempRoot, "anthao-derma", {
+      brand: {
+        browserProfileId: "prof-chrome-1",
+        browserProfileName: "AnThao Page",
+        targetPageUrl: "https://www.facebook.com/anthao"
+      }
+    });
 
     // Create a valid ISO-BMFF MP4 file (ftyp mp42 header) representing ALL1 WorkFlow rendered video
     const sampleMp4Path = path.join(tempRoot, "rendered-reel.mp4");

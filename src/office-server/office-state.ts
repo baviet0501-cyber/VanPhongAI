@@ -53,6 +53,7 @@ export interface OfficeLiveEvent {
     | "ssot_updated"
     | "ads_diagnosed"
     | "autopilot_cycle"
+    | "daemon_restored"
     | "demo_step"
     | "demo_completed";
   timestamp: string;

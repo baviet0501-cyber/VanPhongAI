@@ -55,7 +55,10 @@ describe("Phase 4 — Office HTTP + SSE Web Command Center Server", () => {
     // 3. Explicit Demo Bootstrap button loads all1-flagship-demo when desired
     const demoBootRes = await fetch(`${server.baseUrl}/api/demo/bootstrap`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": server.sessionToken
+      },
       body: "{}"
     });
     expect(demoBootRes.status).toBe(200);
@@ -120,14 +123,20 @@ describe("Phase 4 — Office HTTP + SSE Web Command Center Server", () => {
     // 4. Delete Brand / Reset Clean returns PC back to Clean First-Run Setup Mode
     const badDel = await fetch(`${server.baseUrl}/api/brands/delete`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": server.sessionToken
+      },
       body: JSON.stringify({ brandSlug: "../evil" })
     });
     expect(badDel.status).toBe(400);
 
     const delRes = await fetch(`${server.baseUrl}/api/brands/delete`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": server.sessionToken
+      },
       body: JSON.stringify({ brandSlug: "all1-flagship-demo" })
     });
     expect(delRes.status).toBe(200);
@@ -139,13 +148,19 @@ describe("Phase 4 — Office HTTP + SSE Web Command Center Server", () => {
     server = await startOfficeServer({ rootDir: tmpRoot, port: 0 });
     await fetch(`${server.baseUrl}/api/demo/bootstrap`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": server.sessionToken
+      },
       body: "{}"
     });
 
     const reconRes = await fetch(`${server.baseUrl}/api/brands/recon-preview`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": server.sessionToken
+      },
       body: JSON.stringify({
         brandSlug: "serum-aha-lab",
         uspText: "Phục hồi da nhạy cảm dịu nhẹ chuẩn phòng lab, đổi trả 14 ngày",
@@ -170,7 +185,10 @@ describe("Phase 4 — Office HTTP + SSE Web Command Center Server", () => {
 
     const compileRes = await fetch(`${server.baseUrl}/api/brands/compile`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": server.sessionToken
+      },
       body: JSON.stringify({
         brandSlug: "serum-aha-lab",
         brandNameOverride: "Serum AHA Lab",
@@ -202,7 +220,10 @@ describe("Phase 4 — Office HTTP + SSE Web Command Center Server", () => {
     // Switch back to all1-flagship-demo
     const switchRes = await fetch(`${server.baseUrl}/api/brands/switch`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": server.sessionToken
+      },
       body: JSON.stringify({ brandSlug: "all1-flagship-demo" })
     });
     expect(switchRes.status).toBe(200);
@@ -210,7 +231,10 @@ describe("Phase 4 — Office HTTP + SSE Web Command Center Server", () => {
     // Block malicious brand slug
     const badSwitch = await fetch(`${server.baseUrl}/api/brands/switch`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": server.sessionToken
+      },
       body: JSON.stringify({ brandSlug: "../escape" })
     });
     expect(badSwitch.status).toBe(400);
@@ -220,7 +244,10 @@ describe("Phase 4 — Office HTTP + SSE Web Command Center Server", () => {
     server = await startOfficeServer({ rootDir: tmpRoot, port: 0 });
     await fetch(`${server.baseUrl}/api/demo/bootstrap`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": server.sessionToken
+      },
       body: "{}"
     });
 
@@ -232,7 +259,10 @@ describe("Phase 4 — Office HTTP + SSE Web Command Center Server", () => {
     // 1. Approve Owner Inbox item
     const resolveRes = await fetch(`${server.baseUrl}/api/inbox/resolve`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": server.sessionToken
+      },
       body: JSON.stringify({
         escalationId: escId,
         decision: "APPROVED",
@@ -246,7 +276,10 @@ describe("Phase 4 — Office HTTP + SSE Web Command Center Server", () => {
     // 2. Dispatch CAO natural-language command from Web Office
     const cmdRes = await fetch(`${server.baseUrl}/api/inbox/command`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": server.sessionToken
+      },
       body: JSON.stringify({
         text: "Đẩy mạnh loạt kịch bản bóc tách nỗi đau hoàn đơn cho chiến dịch tuần này",
         budgetVnd: 6_000_000
@@ -264,7 +297,10 @@ describe("Phase 4 — Office HTTP + SSE Web Command Center Server", () => {
     // 3. Edit SSOT file safely with automatic .history backup
     const ssotRes = await fetch(`${server.baseUrl}/api/ssot/update`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": server.sessionToken
+      },
       body: JSON.stringify({
         fileName: "01-business-and-usp.md",
         content: "# 01. Định Vị Thương Hiệu Đã Cập Nhật Trên Web\n- USP: Chuẩn hóa toàn trình.\n"
@@ -278,7 +314,10 @@ describe("Phase 4 — Office HTTP + SSE Web Command Center Server", () => {
     // Block SSOT path traversal
     const badSsot = await fetch(`${server.baseUrl}/api/ssot/update`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": server.sessionToken
+      },
       body: JSON.stringify({
         fileName: "../manifest.json",
         content: "{}"
@@ -295,7 +334,10 @@ describe("Phase 4 — Office HTTP + SSE Web Command Center Server", () => {
 
     const adsRes = await fetch(`${server.baseUrl}/api/ads/diagnose-csv`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": server.sessionToken
+      },
       body: JSON.stringify({ csvContent: csvSample, tcplOverride: 80_000 })
     });
     expect(adsRes.status).toBe(200);
@@ -313,7 +355,10 @@ describe("Phase 4 — Office HTTP + SSE Web Command Center Server", () => {
     server = await startOfficeServer({ rootDir: tmpRoot, port: 0 });
     await fetch(`${server.baseUrl}/api/demo/bootstrap`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": server.sessionToken
+      },
       body: "{}"
     });
 
@@ -330,7 +375,10 @@ describe("Phase 4 — Office HTTP + SSE Web Command Center Server", () => {
 
     const simRes = await fetch(`${server.baseUrl}/api/demo/simulate-cycle`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": server.sessionToken
+      },
       body: JSON.stringify({ stepDelayMs: 10 })
     });
     expect(simRes.status).toBe(200);

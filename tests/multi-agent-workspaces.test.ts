@@ -13,7 +13,10 @@ describe("Phase 5 — Multi-Agent Isolated Workspaces, Playbook Diff Approval, 4
     server = await startOfficeServer({ rootDir: tmpRoot, port: 0 });
     await fetch(`${server.baseUrl}/api/demo/bootstrap`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": server!.sessionToken
+      },
       body: "{}"
     });
   });
@@ -30,7 +33,10 @@ describe("Phase 5 — Multi-Agent Isolated Workspaces, Playbook Diff Approval, 4
     // 1. Add authentic owner voice samples -> builds memory/voice-profile.md
     const voiceRes = await fetch(`${server!.baseUrl}/api/voice/samples`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": server!.sessionToken
+      },
       body: JSON.stringify({
         title: "bai-viet-that-cua-chu",
         content:
@@ -47,7 +53,10 @@ describe("Phase 5 — Multi-Agent Isolated Workspaces, Playbook Diff Approval, 4
     // 2. Propose a Playbook rule -> Playbook is NOT mutated until Owner clicks ACCEPT!
     const propRes = await fetch(`${server!.baseUrl}/api/agents/playbook/propose`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": server!.sessionToken
+      },
       body: JSON.stringify({
         agentId: "agent_03_content_matrix",
         feedbackText: "Luôn đính kèm đường dẫn đặt lịch tư vấn 15 phút ở cuối bản tin Zalo OA."
@@ -65,7 +74,10 @@ describe("Phase 5 — Multi-Agent Isolated Workspaces, Playbook Diff Approval, 4
     // Owner accepts Playbook Diff -> snapshots .history/ and updates playbook.md!
     const acceptRes = await fetch(`${server!.baseUrl}/api/agents/playbook/resolve`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": server!.sessionToken
+      },
       body: JSON.stringify({
         agentId: "agent_03_content_matrix",
         proposalId: propJson.proposal.proposalId,
@@ -83,7 +95,10 @@ describe("Phase 5 — Multi-Agent Isolated Workspaces, Playbook Diff Approval, 4
     // 3. Run Agent 03 (Content Strategist & Repurposer) -> pushes multi-channel pack into Draft Queue!
     const runRes = await fetch(`${server!.baseUrl}/api/agents/run`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": server!.sessionToken
+      },
       body: JSON.stringify({
         agentId: "agent_03_content_matrix",
         promptOrUrl: "Livestream hướng dẫn tối ưu quy trình phối hợp 3 phòng ban không sót tin khách"
@@ -110,7 +125,10 @@ describe("Phase 5 — Multi-Agent Isolated Workspaces, Playbook Diff Approval, 4
     // First run classifies all 3 messages into exact buckets & flags refund as NEEDS_HUMAN
     const pass1 = await fetch(`${server!.baseUrl}/api/agents/run`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": server!.sessionToken
+      },
       body: JSON.stringify({
         agentId: "agent_08_care_bowtie",
         sampleMessages
@@ -131,7 +149,10 @@ describe("Phase 5 — Multi-Agent Isolated Workspaces, Playbook Diff Approval, 4
     // Second run with exact same message IDs -> Step-0 Dedupe skips all 3!
     const pass2 = await fetch(`${server!.baseUrl}/api/agents/run`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": server!.sessionToken
+      },
       body: JSON.stringify({
         agentId: "agent_08_care_bowtie",
         sampleMessages
@@ -143,7 +164,10 @@ describe("Phase 5 — Multi-Agent Isolated Workspaces, Playbook Diff Approval, 4
     // Run Agent 06 (Ads Doctor & Weekly Value Reporter)
     const roiRes = await fetch(`${server!.baseUrl}/api/agents/run`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": server!.sessionToken
+      },
       body: JSON.stringify({ agentId: "agent_06_ads_performance" })
     });
     expect(roiRes.status).toBe(200);
@@ -155,7 +179,10 @@ describe("Phase 5 — Multi-Agent Isolated Workspaces, Playbook Diff Approval, 4
     // Run Handover Dry-Run Self-Test Suite (6/6 traps)
     const selfTestRes = await fetch(`${server!.baseUrl}/api/system/selftest`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": server!.sessionToken
+      },
       body: "{}"
     });
     expect(selfTestRes.status).toBe(200);

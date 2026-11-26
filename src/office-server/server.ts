@@ -1,7 +1,9 @@
+import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -54,6 +56,7 @@ import {
   probeAll1BrowserProfiles,
   probeNineRouterModels,
   readGlobalConnections,
+  saveDaemonPersistenceConfig,
   saveTwoTierConnections
 } from "./connections-manager.js";
 import {
@@ -102,11 +105,44 @@ export interface RunningOfficeServer {
   host: string;
   baseUrl: string;
   sessionToken: string;
+  sessionTokenFilePath: string;
   eventBus: OfficeEventBus;
   close: () => Promise<void>;
 }
 
 const LOOPBACK_HOST_REGEX = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
+
+export function getSessionTokenFilePath(rootDir: string): string {
+  return path.resolve(rootDir, "workspace", ".office-session.token");
+}
+
+async function writeUserOnlySessionTokenFile(rootDir: string, token: string): Promise<string> {
+  const tokenPath = getSessionTokenFilePath(rootDir);
+  await fs.mkdir(path.dirname(tokenPath), { recursive: true });
+  await fs.writeFile(tokenPath, `${token}\n`, { encoding: "utf8", mode: 0o600 });
+  await fs.chmod(tokenPath, 0o600).catch(() => undefined);
+
+  if (process.platform === "win32") {
+    try {
+      const username = os.userInfo().username;
+      await new Promise<void>((resolve) => {
+        execFile(
+          "icacls",
+          [tokenPath, "/inheritance:r", "/grant:r", `${username}:(R,W)`],
+          () => resolve()
+        );
+      });
+    } catch {
+      // Fallback gracefully if OS user lookup is restricted
+    }
+  }
+  return tokenPath;
+}
+
+export async function readLocalCliSessionToken(rootDir: string): Promise<string> {
+  const raw = await fs.readFile(getSessionTokenFilePath(rootDir), "utf8");
+  return raw.trim();
+}
 
 function normalizeHttpEndpoint(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, "");
@@ -173,9 +209,12 @@ function verifyLocalApiSecurity(
     const incomingToken = req.headers["x-vp-session-token"]
       ? String(req.headers["x-vp-session-token"]).trim()
       : "";
-    // Real browsers always attach Origin on mutating requests; Node undici sets sec-fetch-mode without Origin
-    const isBrowserContext = Boolean(originHeader);
-    if ((isBrowserContext || incomingToken) && incomingToken !== sessionToken) {
+    const incomingBuf = Buffer.from(incomingToken, "utf8");
+    const expectedBuf = Buffer.from(sessionToken, "utf8");
+    if (
+      incomingBuf.length !== expectedBuf.length ||
+      !crypto.timingSafeEqual(incomingBuf, expectedBuf)
+    ) {
       return {
         allowed: false,
         statusCode: 403,
@@ -275,9 +314,41 @@ export async function startOfficeServer(
   let daemonTimer: NodeJS.Timeout | null = null;
   let daemonCycleInFlight = false;
   let daemonIntervalMinutes = 60;
+  let daemonRestoredEvent: ReturnType<OfficeEventBus["emitEvent"]> | null = null;
   let boundPort = requestedPort;
   const sessionToken = crypto.randomBytes(24).toString("hex");
+  const sessionTokenFilePath = await writeUserOnlySessionTokenFile(rootDir, sessionToken);
   const activeSseResponses = new Set<http.ServerResponse>();
+
+  function armDaemonInterval(intervalMinutes: number, fallbackBrand: string): void {
+    if (daemonTimer) {
+      clearInterval(daemonTimer);
+      daemonTimer = null;
+    }
+    daemonIntervalMinutes = Math.max(1, Math.floor(Number(intervalMinutes) || 60));
+    daemonTimer = setInterval(() => {
+      if (daemonCycleInFlight) return;
+      daemonCycleInFlight = true;
+      runAutopilotCycleOnce(rootDir)
+        .then((summary) => {
+          eventBus.emitEvent("autopilot_cycle", summary.activeBrand, {
+            phase: "COMPLETED",
+            summary
+          });
+        })
+        .catch(async (err) => {
+          const currentBrand = (await resolveActiveBrandOrNull(rootDir)) ?? fallbackBrand;
+          eventBus.emitEvent("autopilot_cycle", currentBrand, {
+            phase: "ERROR",
+            error: err instanceof Error ? err.message : String(err)
+          });
+        })
+        .finally(() => {
+          daemonCycleInFlight = false;
+        });
+    }, daemonIntervalMinutes * 60_000);
+    daemonTimer.unref?.();
+  }
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -307,9 +378,16 @@ export async function startOfficeServer(
           type: "connected",
           timestamp: new Date().toISOString(),
           brandSlug: activeBrand,
-          payload: { recentEvents: eventBus.getRecentEvents().slice(0, 10) }
+          payload: {
+            autopilotDaemonRunning: daemonTimer !== null,
+            autopilotIntervalMinutes: daemonIntervalMinutes,
+            recentEvents: eventBus.getRecentEvents().slice(0, 10)
+          }
         };
         res.write(`data: ${JSON.stringify(initialEvt)}\n\n`);
+        if (daemonTimer !== null && daemonRestoredEvent) {
+          res.write(`data: ${JSON.stringify(daemonRestoredEvent)}\n\n`);
+        }
 
         const unsubscribe = eventBus.subscribe((evt) => {
           res.write(`data: ${JSON.stringify(evt)}\n\n`);
@@ -1130,36 +1208,33 @@ export async function startOfficeServer(
 
       if (method === "POST" && pathname === "/api/autopilot/daemon") {
         const body = await readJsonBody(req);
-        const activeBrand = await getActiveBrand(rootDir);
+        const activeBrand = (await resolveActiveBrandOrNull(rootDir)) ?? "uninitialized";
         const enable = Boolean(body.enabled);
-        daemonIntervalMinutes = Math.max(1, Number(body.intervalMinutes ?? 60));
+        daemonIntervalMinutes = Math.max(
+          1,
+          Math.floor(Number(body.intervalMinutes ?? daemonIntervalMinutes ?? 60))
+        );
 
-        if (daemonTimer) {
-          clearInterval(daemonTimer);
-          daemonTimer = null;
-        }
+        await saveDaemonPersistenceConfig(rootDir, {
+          enabled: enable,
+          intervalMinutes: daemonIntervalMinutes
+        });
+
         if (enable) {
-          daemonTimer = setInterval(() => {
-            if (daemonCycleInFlight) return;
-            daemonCycleInFlight = true;
-            runAutopilotCycleOnce(rootDir)
-              .then((summary) => {
-                eventBus.emitEvent("autopilot_cycle", summary.activeBrand, {
-                  phase: "COMPLETED",
-                  summary
-                });
-              })
-              .catch((err) => {
-                eventBus.emitEvent("autopilot_cycle", activeBrand, {
-                  phase: "ERROR",
-                  error: err instanceof Error ? err.message : String(err)
-                });
-              })
-              .finally(() => {
-                daemonCycleInFlight = false;
-              });
-          }, daemonIntervalMinutes * 60_000);
+          armDaemonInterval(daemonIntervalMinutes, activeBrand);
+        } else {
+          if (daemonTimer) {
+            clearInterval(daemonTimer);
+            daemonTimer = null;
+          }
+          daemonRestoredEvent = null;
         }
+
+        eventBus.emitEvent("autopilot_cycle", activeBrand, {
+          phase: enable ? "DAEMON_ENABLED" : "DAEMON_STOPPED",
+          autopilotDaemonRunning: daemonTimer !== null,
+          intervalMinutes: daemonIntervalMinutes
+        });
 
         sendJson(res, 200, {
           autopilotDaemonRunning: daemonTimer !== null,
@@ -1287,14 +1362,30 @@ export async function startOfficeServer(
   boundPort = actualPort;
   const baseUrl = `http://${host}:${actualPort}`;
 
+  // Restore persisted Autopilot 24/7 Daemon state on server restart & emit SSE daemon_restored event
+  const persistedGlobal = await readGlobalConnections(rootDir);
+  daemonIntervalMinutes = Math.max(1, persistedGlobal.daemon.intervalMinutes);
+  if (persistedGlobal.daemon.enabled) {
+    const restoredBrand = (await resolveActiveBrandOrNull(rootDir)) ?? "uninitialized";
+    armDaemonInterval(daemonIntervalMinutes, restoredBrand);
+    daemonRestoredEvent = eventBus.emitEvent("daemon_restored", restoredBrand, {
+      autopilotDaemonRunning: true,
+      intervalMinutes: daemonIntervalMinutes,
+      restoredOnBoot: true
+    });
+  }
+
   // Boot-time catch-up & 60s per-agent independent scheduler tick (P1-6 & P1-8)
-  resolveActiveBrandOrNull(rootDir)
-    .then((b) => (b ? runDueAgentSchedules(rootDir, b, "CATCH_UP_ON_BOOT") : null))
+  let serverClosing = false;
+  let inFlightSchedulerWork: Promise<unknown> = resolveActiveBrandOrNull(rootDir)
+    .then((b) => (!serverClosing && b ? runDueAgentSchedules(rootDir, b, "CATCH_UP_ON_BOOT") : null))
     .catch(() => undefined);
 
   const agentSchedulerTimer = setInterval(() => {
-    resolveActiveBrandOrNull(rootDir)
-      .then((b) => (b ? runDueAgentSchedules(rootDir, b, "SCHEDULER_TICK") : null))
+    if (serverClosing) return;
+    inFlightSchedulerWork = inFlightSchedulerWork
+      .then(() => resolveActiveBrandOrNull(rootDir))
+      .then((b) => (!serverClosing && b ? runDueAgentSchedules(rootDir, b, "SCHEDULER_TICK") : null))
       .catch(() => undefined);
   }, 60_000);
   agentSchedulerTimer.unref?.();
@@ -1304,8 +1395,10 @@ export async function startOfficeServer(
     host,
     baseUrl,
     sessionToken,
+    sessionTokenFilePath,
     eventBus,
     close: async () => {
+      serverClosing = true;
       clearInterval(agentSchedulerTimer);
       if (daemonTimer) {
         clearInterval(daemonTimer);
@@ -1315,6 +1408,8 @@ export async function startOfficeServer(
         sseRes.end();
       }
       activeSseResponses.clear();
+      await inFlightSchedulerWork;
+      await fs.rm(sessionTokenFilePath, { force: true }).catch(() => undefined);
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   };

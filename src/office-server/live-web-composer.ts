@@ -44,7 +44,6 @@ const LiveSynthesizedPackageSchema = z.object({
   cellId: z.string().regex(/^MA-H[1-5]-[A-D]$/),
   postCaption: z.string().min(1),
   firstCommentFaq: z.string().min(1),
-  crossReviewScore: z.number().min(0).max(10),
   hookVariants: z.array(HookVariantSchema).min(5),
   bodyVisualAction: z.string().min(1),
   bodyTtsLine: z.string().min(1),
@@ -128,10 +127,42 @@ export async function composeBrandDraftVia9Router(
     router
   );
 
+  const nowIso = new Date().toISOString();
+  const draftId = `draft-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const draft: DraftQueueItem = {
+    draftId,
+    brandSlug,
+    agentId: "agent_03_content_matrix",
+    directive: input.directive,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    publishMethod: "ALL1_BROWSER_NATIVE_UI_ONLY",
+    status: "READY_FOR_BROWSER_PUBLISH",
+    cellId: pkg.cellId,
+    originalCaption: pkg.postCaption,
+    postCaption: pkg.postCaption,
+    firstCommentFaq: pkg.firstCommentFaq,
+    factCheckFlags: indRev.factCheckFlags,
+    contentHash: computeDraftContentHash(pkg.postCaption, pkg.firstCommentFaq),
+    approvedContentHash: null,
+    crossReviewScore: indRev.independentScore,
+    reviewerCritique: indRev.critique,
+    gatePassed: false,
+    gateFailureReasons: [],
+    workflowBatchId: null,
+    hookVariants: pkg.hookVariants,
+    postUrl: null,
+    rejectionReason: null,
+    boundBrowserProfileName: brandCfg.browserProfileName,
+    boundTargetPageUrl: brandCfg.targetPageUrl
+  };
+  await saveDraftToQueue(paths.brandRoot, draft);
+
   const telegram = new OptionalTelegramAdapter(globalCfg.telegram);
   let verdict = await evaluateAutopilotPublishGate(
     paths.brandRoot,
     {
+      draftId: draft.draftId,
       cellId: pkg.cellId,
       content: pkg.postCaption,
       firstCommentFaq: pkg.firstCommentFaq,
@@ -166,12 +197,21 @@ export async function composeBrandDraftVia9Router(
         },
         router
       );
+      draft.cellId = pkg.cellId;
+      draft.originalCaption = pkg.postCaption;
+      draft.postCaption = pkg.postCaption;
+      draft.firstCommentFaq = pkg.firstCommentFaq;
+      draft.factCheckFlags = indRev.factCheckFlags;
+      draft.crossReviewScore = indRev.independentScore;
+      draft.reviewerCritique = indRev.critique;
+      draft.hookVariants = pkg.hookVariants;
     } catch {
       // Proceed to final gate evaluation below if retry network call failed
     }
     verdict = await evaluateAutopilotPublishGate(
       paths.brandRoot,
       {
+        draftId: draft.draftId,
         cellId: pkg.cellId,
         content: pkg.postCaption,
         firstCommentFaq: pkg.firstCommentFaq,
@@ -215,35 +255,10 @@ export async function composeBrandDraftVia9Router(
     });
   }
 
-  const nowIso = new Date().toISOString();
-  const draftId = `draft-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-  const draft: DraftQueueItem = {
-    draftId,
-    brandSlug,
-    agentId: "agent_03_content_matrix",
-    directive: input.directive,
-    createdAt: nowIso,
-    updatedAt: nowIso,
-    publishMethod: "ALL1_BROWSER_NATIVE_UI_ONLY",
-    status: verdict.autoApproved ? "READY_FOR_BROWSER_PUBLISH" : "BLOCKED_BY_GATE",
-    cellId: pkg.cellId,
-    originalCaption: pkg.postCaption,
-    postCaption: pkg.postCaption,
-    firstCommentFaq: pkg.firstCommentFaq,
-    factCheckFlags: indRev.factCheckFlags,
-    contentHash: computeDraftContentHash(pkg.postCaption, pkg.firstCommentFaq),
-    approvedContentHash: null,
-    crossReviewScore: indRev.independentScore,
-    reviewerCritique: indRev.critique,
-    gatePassed: verdict.autoApproved,
-    gateFailureReasons: verdict.failureReasons,
-    workflowBatchId,
-    hookVariants: pkg.hookVariants,
-    postUrl: null,
-    rejectionReason: null,
-    boundBrowserProfileName: brandCfg.browserProfileName,
-    boundTargetPageUrl: brandCfg.targetPageUrl
-  };
+  draft.status = verdict.autoApproved ? "READY_FOR_BROWSER_PUBLISH" : "BLOCKED_BY_GATE";
+  draft.gatePassed = verdict.autoApproved;
+  draft.gateFailureReasons = verdict.failureReasons;
+  draft.workflowBatchId = workflowBatchId;
 
   await saveDraftToQueue(paths.brandRoot, draft);
 
@@ -290,6 +305,13 @@ export async function publishWebDraftViaBrowser(
     captionOverride?: string;
     firstCommentOverride?: string;
     mediaFiles?: StagedMediaUpload[];
+    mediaPaths?: string[];
+    browserMcpUrlOverride?: string;
+    browserApiKeyOverride?: string;
+    browserProfileIdOverride?: string;
+    browserProfileNameOverride?: string;
+    targetPageUrlOverride?: string;
+    telegramApiBaseUrlOverride?: string;
     autopilotReceiptOverride?: Parameters<All1BrowserClient["publishApprovedPagePost"]>[1]["autopilotGateReceipt"];
   }
 ): Promise<{
@@ -302,7 +324,12 @@ export async function publishWebDraftViaBrowser(
     readBrandConnections(rootDir, brandSlug)
   ]);
 
-  if (!brandCfg.browserProfileId || !brandCfg.targetPageUrl) {
+  const effectiveProfileId = (input?.browserProfileIdOverride ?? brandCfg.browserProfileId).trim();
+  const effectiveProfileName =
+    input?.browserProfileNameOverride ?? brandCfg.browserProfileName;
+  const effectiveTargetPageUrl = (input?.targetPageUrlOverride ?? brandCfg.targetPageUrl).trim();
+
+  if (!effectiveProfileId || !effectiveTargetPageUrl) {
     throw new Error(
       `Thương hiệu "${brandSlug}" chưa gắn Profile Chrome và Link Fanpage trong mục 🔌 Kết Nối.`
     );
@@ -317,7 +344,7 @@ export async function publishWebDraftViaBrowser(
   });
 
   // Stage any browser-uploaded images / MP4 Reels into isolated brand folder so All1BrowserClient reads & encodes safely
-  const stagedMediaPaths: string[] = [];
+  const stagedMediaPaths: string[] = [...(input?.mediaPaths ?? [])];
   if (Array.isArray(input?.mediaFiles) && input.mediaFiles.length > 0) {
     const stageDir = path.join(paths.campaignsDir, "staged-media");
     await fs.mkdir(stageDir, { recursive: true });
@@ -333,8 +360,8 @@ export async function publishWebDraftViaBrowser(
   }
 
   const browserClient = new All1BrowserClient({
-    endpointUrl: globalCfg.all1Browser.endpointUrl,
-    apiKey: globalCfg.all1Browser.apiKey
+    endpointUrl: input?.browserMcpUrlOverride ?? globalCfg.all1Browser.endpointUrl,
+    apiKey: input?.browserApiKeyOverride ?? globalCfg.all1Browser.apiKey
   });
 
   let publishResult: PublishPageResult;
@@ -342,8 +369,9 @@ export async function publishWebDraftViaBrowser(
     publishResult = await browserClient.publishApprovedPagePost(paths.brandRoot, {
       humanApproved: input?.autopilotReceiptOverride ? undefined : true,
       autopilotGateReceipt: input?.autopilotReceiptOverride,
-      profileId: brandCfg.browserProfileId,
-      targetUrl: brandCfg.targetPageUrl,
+      draftId: lockedDraft.draftId,
+      profileId: effectiveProfileId,
+      targetUrl: effectiveTargetPageUrl,
       cellId: lockedDraft.cellId,
       content: lockedDraft.postCaption,
       imagePaths: stagedMediaPaths,
@@ -355,17 +383,23 @@ export async function publishWebDraftViaBrowser(
     throw err;
   }
 
-  lockedDraft.boundBrowserProfileName = brandCfg.browserProfileName;
-  lockedDraft.boundTargetPageUrl = brandCfg.targetPageUrl;
+  lockedDraft.boundBrowserProfileName = effectiveProfileName;
+  lockedDraft.boundTargetPageUrl = effectiveTargetPageUrl;
 
   if (publishResult.status === "HALTED_SECURITY_CHECKPOINT") {
     lockedDraft.status = "HALTED_SECURITY_CHECKPOINT";
-    await enqueueOwnerEscalation(paths.brandRoot, {
+    const esc = await enqueueOwnerEscalation(paths.brandRoot, {
       type: "BROWSER_SECURITY_CHECKPOINT",
-      title: `Cửa sổ All1 Browser (${brandCfg.browserProfileName || brandCfg.browserProfileId}) gặp cổng bảo mật`,
+      title: `Cửa sổ All1 Browser (${effectiveProfileName || effectiveProfileId}) gặp cổng bảo mật`,
       summary: publishResult.haltReason ?? "Cần mở trực tiếp All1 Browser để xác minh.",
-      dedupeKey: `BROWSER_SECURITY_CHECKPOINT:${brandCfg.browserProfileId}:${new Date().toISOString().slice(0, 10)}`
+      dedupeKey: `BROWSER_SECURITY_CHECKPOINT:${effectiveProfileId}:${new Date().toISOString().slice(0, 10)}`
     });
+    if (!esc.wasDeduplicated) {
+      const telegram = new OptionalTelegramAdapter(globalCfg.telegram, {
+        apiBaseUrl: input?.telegramApiBaseUrlOverride
+      });
+      await telegram.notifyEscalationIfEnabled(esc);
+    }
   } else {
     lockedDraft.status = "PUBLISHED_ON_BROWSER";
     lockedDraft.postUrl = publishResult.postUrl;
