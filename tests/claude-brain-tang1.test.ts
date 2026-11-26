@@ -1603,8 +1603,13 @@ describe("Claude Code 100% Brain — Floor 1 -> Text Post -> Meta Ads (Mandatory
     };
 
     await checkAgentTools("doi-thu.md", [
+      "WebSearch",
       "mcp__vanphongai-mcp__competitor_fetch_page",
       "mcp__vanphongai-mcp__competitor_submit_findings",
+      "mcp__vanphongai-mcp__competitors_discovery_due",
+      "mcp__vanphongai-mcp__competitors_discovery_submit",
+      "mcp__vanphongai-mcp__competitors_list",
+      "mcp__vanphongai-mcp__content_context",
       "mcp__vanphongai-mcp__memory_recall"
     ]);
     await checkAgentTools("noi-dung.md", [
@@ -2877,6 +2882,314 @@ describe("Claude Code 100% Brain — Floor 1 -> Text Post -> Meta Ads (Mandatory
       await client.close();
       await mcpServer.close();
       await office.close();
+    }
+  });
+
+  // ==========================================================================
+  // ĐẶT LỊCH VPS (Mục 1 — Mandatory Tests 1..4): Auto-Discovery Competitors & Owner Exclusion
+  // ==========================================================================
+  it("36. [VPS Mục 1] validates competitors_discovery_submit (SSRF, verbatim quote, own/excluded/marketplace domains, 1/domain, <=5 AUTO_DISCOVERY), EXCLUDED_BY_OWNER, competitors_discovery_due, and zero MCP exclude tools", async () => {
+    const { paths } = await setupCompiledTestBrand(tmpRoot, "derma-comp-auto");
+
+    // Write brand's own website into SSOT so OWN_BRAND_DOMAIN filter catches it
+    const ssotFiles = (await fs.readdir(paths.ssotDir)).filter((f) => f.endsWith(".md")).sort();
+    expect(ssotFiles.length).toBeGreaterThan(0);
+    const ssot01Path = path.join(paths.ssotDir, ssotFiles[0]!);
+    const prevSsot01 = await fs.readFile(ssot01Path, "utf8");
+    await fs.writeFile(ssot01Path, `${prevSsot01}\n- Website: https://dermacalm.vn\n`, "utf8");
+
+    const mockPages: Record<string, string> = {
+      "rival1.vn":
+        "<html><body><h1>Phòng khám Da liễu Rival 1 Quận 3</h1><p>Liệu trình phục hồi hàng rào ẩm chuyên sâu bảo hành 14 ngày tại Quận 3.</p></body></html>",
+      "rival2.vn":
+        "<html><body><h1>Viện Chăm Sóc Da Rival 2 TP.HCM</h1><p>Tinh chất dưỡng ẩm dịu nhẹ cho da nhạy cảm công sở niêm yết công khai.</p></body></html>",
+      "rival3.vn":
+        "<html><body><h1>Derma Lab Rival 3 Bình Thạnh</h1><p>Phác đồ tối giản hai bước buổi tối dành riêng cho dân văn phòng ngồi máy lạnh.</p></body></html>",
+      "rival4.vn":
+        "<html><body><h1>Clinic Rival 4 Phú Nhuận</h1><p>Cam kết bảng giá minh bạch niêm yết trên website và đổi trả trong bảy ngày.</p></body></html>",
+      "rival5.vn":
+        "<html><body><h1>Skin Studio Rival 5 Quận 1</h1><p>Chăm sóc phục hồi da yếu sau mụn với quy trình chuẩn y khoa dịu nhẹ.</p></body></html>",
+      "rival6.vn":
+        "<html><body><h1>Rival 6 Thủ Đức</h1><p>Dịch vụ soi da miễn phí và tư vấn chu trình dưỡng ẩm chuyên biệt tại Thủ Đức.</p></body></html>"
+    };
+
+    setMcpPageReaderOptionsForTests({
+      lookupFn: async (hostname) => {
+        if (hostname === "127.0.0.1" || hostname === "localhost") {
+          return [{ address: "127.0.0.1", family: 4 }];
+        }
+        return [{ address: "93.184.216.34", family: 4 }];
+      },
+      fetchFn: (async (inputUrl: string | URL | Request) => {
+        const u = new URL(String(inputUrl));
+        if (u.pathname === "/robots.txt") {
+          return new Response("User-agent: *\nAllow: /\n", {
+            status: 200,
+            headers: { "content-type": "text/plain" }
+          });
+        }
+        const host = u.hostname.replace(/^www\./, "");
+        const html = mockPages[host];
+        if (!html) {
+          return new Response("Not found", { status: 404, headers: { "content-type": "text/plain" } });
+        }
+        return new Response(html, { status: 200, headers: { "content-type": "text/html" } });
+      }) as unknown as typeof fetch
+    });
+
+    const { excludeCompetitorByOwner, checkCompetitorsDiscoveryDue, readBrandCompetitors } =
+      await import("../src/brain/competitors-registry.js");
+
+    // Pre-exclude `rival4.vn` by Owner -> submitting it MUST fail with `EXCLUDED_BY_OWNER`
+    await excludeCompetitorByOwner(tmpRoot, "derma-comp-auto", "rival4.vn", "OWNER_UI");
+
+    const mcpServer = createVanPhongMcpServer(tmpRoot);
+    const client = new Client({ name: "mcp-comp-auto", version: "1.0.0" });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([mcpServer.connect(st), client.connect(ct)]);
+
+    try {
+      // Mandatory Test 4: Scan registered MCP tools -> NO tool to exclude or un-exclude competitors!
+      const { tools } = await client.listTools();
+      for (const t of tools) {
+        expect(/(competitors?_exclude|competitors?_remove|competitors?_unexclude|bodoithu)/i.test(t.name)).toBe(
+          false
+        );
+      }
+
+      // Mandatory Test 3 (part 1): Before first discovery -> `due === true`
+      const dueInitialRes = await client.callTool({
+        name: "competitors_discovery_due",
+        arguments: {}
+      });
+      const dueInitial = JSON.parse(
+        ((dueInitialRes.content as Array<{ text: string }>)[0]?.text ?? "{}")
+      ) as { due: boolean; reasons: string[] };
+      expect(dueInitial.due).toBe(true);
+      expect(dueInitial.reasons).toContain("NEVER_DISCOVERED");
+
+      // Mandatory Tests 1 & 2: Submit mixed batch of bad + valid candidates
+      const submitRes = await client.callTool({
+        name: "competitors_discovery_submit",
+        arguments: {
+          candidates: [
+            // Internal IP / file:// / weird port -> SSRF_BLOCKED
+            {
+              url: "file:///C:/Windows/win.ini",
+              label: "Local file",
+              query: " skincare q3",
+              reason: "Test",
+              quote: "Liệu trình phục hồi hàng rào ẩm chuyên sâu bảo hành 14 ngày"
+            },
+            {
+              url: "http://127.0.0.1/secret",
+              label: "Loopback",
+              query: "skincare q3",
+              reason: "Test",
+              quote: "Liệu trình phục hồi hàng rào ẩm chuyên sâu bảo hành 14 ngày"
+            },
+            {
+              url: "https://rival1.vn:8443/dich-vu",
+              label: "Bad port",
+              query: "skincare q3",
+              reason: "Test",
+              quote: "Liệu trình phục hồi hàng rào ẩm chuyên sâu bảo hành 14 ngày"
+            },
+            // Own brand domain -> OWN_BRAND_DOMAIN
+            {
+              url: "https://www.dermacalm.vn/san-pham",
+              label: "Own brand",
+              query: "skincare q3",
+              reason: "Test",
+              quote: "Liệu trình phục hồi hàng rào ẩm chuyên sâu bảo hành 14 ngày"
+            },
+            // Excluded by owner -> EXCLUDED_BY_OWNER
+            {
+              url: "https://rival4.vn/bang-gia",
+              label: "Excluded rival",
+              query: "skincare phu nhuan",
+              reason: "Test",
+              quote: "Cam kết bảng giá minh bạch niêm yết trên website và đổi trả trong bảy ngày."
+            },
+            // Marketplace & Social -> EXCLUDED_PLATFORM_OR_MEDIA_DOMAIN
+            {
+              url: "https://shopee.vn/shop-my-pham",
+              label: "Shopee",
+              query: "serum b5",
+              reason: "Test",
+              quote: "Liệu trình phục hồi hàng rào ẩm chuyên sâu bảo hành 14 ngày"
+            },
+            {
+              url: "https://www.facebook.com/fanpage-doi-thu",
+              label: "FB Page",
+              query: "serum b5",
+              reason: "Test",
+              quote: "Liệu trình phục hồi hàng rào ẩm chuyên sâu bảo hành 14 ngày"
+            },
+            // Quote NOT verbatim in rival1.vn -> QUOTE_NOT_VERBATIM
+            {
+              url: "https://rival1.vn/sai-quote",
+              label: "Rival 1 bad quote",
+              query: "da lieu q3",
+              reason: "Cùng khu vực",
+              quote: "Câu trích dẫn này hoàn toàn bịa đặt không có trên trang web"
+            },
+            // Valid #1: rival1.vn
+            {
+              url: "https://rival1.vn/lieu-trinh",
+              label: "Rival 1 Quận 3",
+              query: "phòng khám da liễu quận 3",
+              reason: "Cùng phân khúc phục hồi da Quận 3",
+              quote: "Liệu trình phục hồi hàng rào ẩm chuyên sâu bảo hành 14 ngày tại Quận 3."
+            },
+            // Duplicate domain rival1.vn -> DUPLICATE_DOMAIN
+            {
+              url: "https://www.rival1.vn/trang-khac",
+              label: "Rival 1 Dup",
+              query: "phòng khám da liễu quận 3",
+              reason: "Trùng domain",
+              quote: "Liệu trình phục hồi hàng rào ẩm chuyên sâu bảo hành 14 ngày tại Quận 3."
+            },
+            // Valid #2: rival2.vn
+            {
+              url: "https://rival2.vn/",
+              label: "Rival 2 TP.HCM",
+              query: "chăm sóc da nhạy cảm tphcm",
+              reason: "Cùng tệp da nhạy cảm công sở",
+              quote: "Tinh chất dưỡng ẩm dịu nhẹ cho da nhạy cảm công sở niêm yết công khai."
+            },
+            // Valid #3: rival3.vn
+            {
+              url: "https://rival3.vn/",
+              label: "Rival 3 Bình Thạnh",
+              query: "serum phục hồi bình thạnh",
+              reason: "Cùng tệp văn phòng máy lạnh",
+              quote: "Phác đồ tối giản hai bước buổi tối dành riêng cho dân văn phòng ngồi máy lạnh."
+            }
+          ]
+        }
+      });
+
+      const subJson = JSON.parse(
+        ((submitRes.content as Array<{ text: string }>)[0]?.text ?? "{}")
+      ) as {
+        acceptedCount: number;
+        rejected: Array<{ url: string; reasonCode: string }>;
+        accepted: Array<{ domain: string; addedVia: string }>;
+      };
+
+      expect(subJson.acceptedCount).toBe(3);
+      expect(subJson.accepted.every((a) => a.addedVia === "AUTO_DISCOVERY")).toBe(true);
+
+      const reasonByUrl = new Map(subJson.rejected.map((r) => [r.url, r.reasonCode]));
+      expect(reasonByUrl.get("file:///C:/Windows/win.ini")).toBe("SSRF_BLOCKED");
+      expect(reasonByUrl.get("http://127.0.0.1/secret")).toBe("SSRF_BLOCKED");
+      expect(reasonByUrl.get("https://rival1.vn:8443/dich-vu")).toBe("SSRF_BLOCKED");
+      expect(reasonByUrl.get("https://www.dermacalm.vn/san-pham")).toBe("OWN_BRAND_DOMAIN");
+      expect(reasonByUrl.get("https://rival4.vn/bang-gia")).toBe("EXCLUDED_BY_OWNER");
+      expect(reasonByUrl.get("https://shopee.vn/shop-my-pham")).toBe(
+        "EXCLUDED_PLATFORM_OR_MEDIA_DOMAIN"
+      );
+      expect(reasonByUrl.get("https://www.facebook.com/fanpage-doi-thu")).toBe(
+        "EXCLUDED_PLATFORM_OR_MEDIA_DOMAIN"
+      );
+      expect(reasonByUrl.get("https://rival1.vn/sai-quote")).toBe("QUOTE_NOT_VERBATIM");
+      expect(reasonByUrl.get("https://www.rival1.vn/trang-khac")).toBe("DUPLICATE_DOMAIN");
+
+      // Mandatory Test 3 (part 2): Now 3 valid targets & fresh lastDiscoveryAt -> `due === false`!
+      const dueAfter3Res = await client.callTool({
+        name: "competitors_discovery_due",
+        arguments: {}
+      });
+      const dueAfter3 = JSON.parse(
+        ((dueAfter3Res.content as Array<{ text: string }>)[0]?.text ?? "{}")
+      ) as { due: boolean };
+      expect(dueAfter3.due).toBe(false);
+
+      // Over 7 days later -> `due === true`
+      const storedAfter3 = (await readBrandCompetitors(tmpRoot, "derma-comp-auto")).data;
+      const eightDaysLater = new Date(Date.parse(storedAfter3.lastDiscoveryAt!) + 8 * 86_400_000);
+      expect(checkCompetitorsDiscoveryDue(storedAfter3, eightDaysLater).due).toBe(true);
+
+      // Add rival5 + rival6 (only rival5 fits max 5, rival6 rejected with MAX_TARGETS_REACHED!)
+      // Make rival4 un-excluded? NO — test rival5 + rival6 + another new domain rival7:
+      mockPages["rival7.vn"] =
+        "<html><body><p>Trung tâm phục hồi da nhạy cảm Rival 7 Quận 7 uy tín.</p></body></html>";
+      const capSubmitRes = await client.callTool({
+        name: "competitors_discovery_submit",
+        arguments: {
+          candidates: [
+            {
+              url: "https://rival5.vn/",
+              label: "Rival 5",
+              query: "da liễu q1",
+              reason: "Đối thủ Q1",
+              quote: "Chăm sóc phục hồi da yếu sau mụn với quy trình chuẩn y khoa dịu nhẹ."
+            },
+            {
+              url: "https://rival6.vn/",
+              label: "Rival 6",
+              query: "da liễu thủ đức",
+              reason: "Đối thủ Thủ Đức",
+              quote: "Dịch vụ soi da miễn phí và tư vấn chu trình dưỡng ẩm chuyên biệt tại Thủ Đức."
+            },
+            {
+              url: "https://rival7.vn/",
+              label: "Rival 7",
+              query: "da liễu q7",
+              reason: "Thừa quá 5",
+              quote: "Trung tâm phục hồi da nhạy cảm Rival 7 Quận 7 uy tín."
+            }
+          ]
+        }
+      });
+      const capJson = JSON.parse(
+        ((capSubmitRes.content as Array<{ text: string }>)[0]?.text ?? "{}")
+      ) as {
+        totalTargetsCount: number;
+        rejected: Array<{ url: string; reasonCode: string }>;
+      };
+      expect(capJson.totalTargetsCount).toBe(5);
+      expect(capJson.rejected.find((r) => r.url === "https://rival7.vn/")?.reasonCode).toBe(
+        "MAX_TARGETS_REACHED"
+      );
+
+      // Owner excludes 3 rivals so valid count drops to 2 (< 3) -> `due` becomes `true` again,
+      // and re-submitting an excluded rival returns `EXCLUDED_BY_OWNER`!
+      await excludeCompetitorByOwner(tmpRoot, "derma-comp-auto", "rival5.vn", "TELEGRAM_OWNER");
+      await excludeCompetitorByOwner(tmpRoot, "derma-comp-auto", "rival6.vn", "TELEGRAM_OWNER");
+      await excludeCompetitorByOwner(tmpRoot, "derma-comp-auto", "rival3.vn", "OWNER_UI");
+
+      const dueWhenUnder3 = JSON.parse(
+        (((await client.callTool({ name: "competitors_discovery_due", arguments: {} }))
+          .content as Array<{ text: string }>)[0]?.text ?? "{}")
+      ) as { due: boolean };
+      expect(dueWhenUnder3.due).toBe(true);
+
+      const resubmitExcluded = JSON.parse(
+        (((
+          await client.callTool({
+            name: "competitors_discovery_submit",
+            arguments: {
+              candidates: [
+                {
+                  url: "https://rival5.vn/",
+                  label: "Rival 5 retry",
+                  query: "da liễu q1",
+                  reason: "Retry",
+                  quote: "Chăm sóc phục hồi da yếu sau mụn với quy trình chuẩn y khoa dịu nhẹ."
+                }
+              ]
+            }
+          })
+        ).content as Array<{ text: string }>)[0]?.text ?? "{}")
+      ) as { acceptedCount: number; rejected: Array<{ reasonCode: string }> };
+      expect(resubmitExcluded.acceptedCount).toBe(0);
+      expect(resubmitExcluded.rejected[0]?.reasonCode).toBe("EXCLUDED_BY_OWNER");
+    } finally {
+      setMcpPageReaderOptionsForTests(undefined);
+      await client.close();
+      await mcpServer.close();
     }
   });
 });

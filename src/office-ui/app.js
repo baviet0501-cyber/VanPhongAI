@@ -475,7 +475,83 @@ function renderAllFromState() {
 
   renderRobotInspector();
   renderApprovalDeskFromState();
+  loadCompetitorsPanel().catch(() => undefined);
 }
+
+async function loadCompetitorsPanel() {
+  const box = document.getElementById('competitors-list-box');
+  const pill = document.getElementById('competitors-count-pill');
+  if (!box || !pill || !appState?.activeBrand) return;
+  try {
+    const res = await apiFetch('/api/competitors');
+    const targets = Array.isArray(res.targets) ? res.targets : [];
+    const excluded = Array.isArray(res.excluded) ? res.excluded : [];
+    pill.textContent = `${targets.length}/5`;
+    if (targets.length === 0) {
+      box.innerHTML = `<div class="helper-note">Chưa có đối thủ nào. Agent <code>doi-thu</code> sẽ tự tìm 3–5 website cùng ngành ở lượt chạy tới.${
+        excluded.length > 0
+          ? `<br/>Đã gạch (${excluded.length}): <code>${excluded.map((e) => escapeHtml(e.domain)).join(', ')}</code>`
+          : ''
+      }</div>`;
+      return;
+    }
+    box.innerHTML =
+      targets
+        .map(
+          (t) => `
+          <div class="item-card" style="padding:6px 8px">
+            <div class="section-head">
+              <strong>${escapeHtml(t.label)} (<code>${escapeHtml(t.domain)}</code>)</strong>
+              <button type="button" class="btn btn-reject btn-xs" data-comp-exclude="${escapeHtml(t.domain)}">✕ Gạch</button>
+            </div>
+            <small class="helper-note"><a href="${escapeHtml(t.url)}" target="_blank">${escapeHtml(t.url)}</a> · ${escapeHtml(t.addedVia)}</small>
+          </div>`
+        )
+        .join('') +
+      (excluded.length > 0
+        ? `<div class="helper-note">Đã gạch (${excluded.length}): <code>${excluded.map((e) => escapeHtml(e.domain)).join(', ')}</code></div>`
+        : '');
+  } catch {
+    // Ignore transient load error
+  }
+}
+
+document.getElementById('competitors-list-box')?.addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-comp-exclude]');
+  if (!btn) return;
+  const domain = btn.getAttribute('data-comp-exclude');
+  if (!domain) return;
+  try {
+    await apiFetch('/api/competitors/exclude', {
+      method: 'POST',
+      body: JSON.stringify({ domain })
+    });
+    await loadCompetitorsPanel();
+    setBanner(`Đã gạch bỏ đối thủ "${domain}" — agent doi-thu sẽ không bao giờ tự thêm lại.`);
+  } catch (err) {
+    setBanner(`Lỗi gạch đối thủ: ${err.message}`);
+  }
+});
+
+document.getElementById('btn-exclude-competitor')?.addEventListener('click', async () => {
+  const inp = document.getElementById('competitor-exclude-input');
+  const domain = inp?.value?.trim() || '';
+  if (!domain) {
+    setBanner('Vui lòng nhập tên miền đối thủ cần gạch bỏ.');
+    return;
+  }
+  try {
+    await apiFetch('/api/competitors/exclude', {
+      method: 'POST',
+      body: JSON.stringify({ domain })
+    });
+    if (inp) inp.value = '';
+    await loadCompetitorsPanel();
+    setBanner(`Đã gạch bỏ đối thủ "${domain}" khỏi danh sách theo dõi.`);
+  } catch (err) {
+    setBanner(`Lỗi gạch đối thủ: ${err.message}`);
+  }
+});
 
 let currentAgentWorkspace = null;
 

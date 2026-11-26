@@ -26,6 +26,7 @@ import { exportWorkflowBatch } from "../bridges/workflow-bridge.js";
 import { All1BrowserClient } from "../bridges/all1-browser-client.js";
 import { diagnoseBrandMetaAdsFromCsv } from "../bridges/meta-ads-connector.js";
 import { checkAndEnforceMetaAdsStatus } from "../bridges/meta-ads-writer.js";
+import "../brain/competitors-registry.js";
 import { formatCompactPriorsForPrompt } from "../brain/evolution.js";
 import { loadVoiceProfilePromptBlock } from "../brain/voice-profile.js";
 import {

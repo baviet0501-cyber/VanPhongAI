@@ -116,6 +116,25 @@
 
       <div class="pane-block">
         <div class="section-head">
+          <h3>Đối Thủ Đang Theo Dõi (`competitors.json` — Tối đa 5)</h3>
+          <span id="competitors-count-pill" class="tag-pill">0/5</span>
+        </div>
+        <div id="competitors-list-box" class="stack-list"></div>
+        <div class="inline-row" style="margin-top: 6px">
+          <input
+            id="competitor-exclude-input"
+            type="text"
+            class="full-input"
+            placeholder="Nhập domain cần gạch bỏ (VD: doithusai.vn)..."
+          />
+          <button id="btn-exclude-competitor" type="button" class="btn btn-reject btn-xs">
+            ✕ Gạch đối thủ
+          </button>
+        </div>
+      </div>
+
+      <div class="pane-block">
+        <div class="section-head">
           <h3>Giao Việc Cho Tổng Quản CAO</h3>
           <span class="tag-pill">9Router + All1 Browser</span>
         </div>

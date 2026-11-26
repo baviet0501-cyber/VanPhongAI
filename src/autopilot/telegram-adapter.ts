@@ -1,3 +1,4 @@
+import path from "node:path";
 import {
   enqueueRemoteOwnerCommand,
   readOwnerInbox,
@@ -9,6 +10,23 @@ import {
   executeEmergencyStopForBrand,
   updateAutonomyByOwner
 } from "./brand-autonomy.js";
+
+export type OwnerDomainExcludeHook = (
+  rootDir: string,
+  brandSlug: string,
+  rawDomainOrUrl: string
+) => Promise<{ removedCount?: number; excludedDomain: string }>;
+
+let registeredCompetitorExcludeHook: OwnerDomainExcludeHook | null = null;
+let registeredNewsSourceExcludeHook: OwnerDomainExcludeHook | null = null;
+
+export function registerTelegramCompetitorExcludeHook(hook: OwnerDomainExcludeHook | null): void {
+  registeredCompetitorExcludeHook = hook;
+}
+
+export function registerTelegramNewsSourceExcludeHook(hook: OwnerDomainExcludeHook | null): void {
+  registeredNewsSourceExcludeHook = hook;
+}
 
 export interface TelegramConfig {
   enabled: boolean;
@@ -225,6 +243,54 @@ export class OptionalTelegramAdapter {
             `✅ Đã bật quyền Tự chạy Ads (trần ngày ${dailyCapVnd.toLocaleString("vi-VN")}đ, trần tổng ${totalCapVnd.toLocaleString("vi-VN")}đ, tới ngày ${endDate}).`
           ).catch(() => undefined);
           commandsAdded++;
+          continue;
+        }
+
+        if (/^\/bodoithu(?:\s|$)/i.test(trimmedText)) {
+          const targetArg = trimmedText.replace(/^\/bodoithu\s*/i, "").trim();
+          if (!targetArg || !registeredCompetitorExcludeHook) {
+            await this.sendPlainDigestIfEnabled(
+              "⚠️ Cú pháp đúng: /bodoithu <ten-mien-doi-thu.vn>"
+            ).catch(() => undefined);
+            continue;
+          }
+          const brandSlug = path.basename(brandRoot);
+          const rootDir = path.resolve(brandRoot, "..", "..", "..");
+          try {
+            const ex = await registeredCompetitorExcludeHook(rootDir, brandSlug, targetArg);
+            await this.sendPlainDigestIfEnabled(
+              `🚫 Đã gạch đối thủ "${ex.excludedDomain}" khỏi danh sách theo dõi (agent sẽ không bao giờ tự thêm lại).`
+            ).catch(() => undefined);
+            commandsAdded++;
+          } catch (err) {
+            await this.sendPlainDigestIfEnabled(
+              `⚠️ Không thể gạch đối thủ: ${err instanceof Error ? err.message : String(err)}`
+            ).catch(() => undefined);
+          }
+          continue;
+        }
+
+        if (/^\/bonguon(?:\s|$)/i.test(trimmedText)) {
+          const targetArg = trimmedText.replace(/^\/bonguon\s*/i, "").trim();
+          if (!targetArg || !registeredNewsSourceExcludeHook) {
+            await this.sendPlainDigestIfEnabled(
+              "⚠️ Cú pháp đúng: /bonguon <ten-mien-nguon-tin.vn>"
+            ).catch(() => undefined);
+            continue;
+          }
+          const brandSlug = path.basename(brandRoot);
+          const rootDir = path.resolve(brandRoot, "..", "..", "..");
+          try {
+            const ex = await registeredNewsSourceExcludeHook(rootDir, brandSlug, targetArg);
+            await this.sendPlainDigestIfEnabled(
+              `🚫 Đã gạch nguồn tin "${ex.excludedDomain}" (agent tin-tuc sẽ không lấy tin từ nguồn này nữa).`
+            ).catch(() => undefined);
+            commandsAdded++;
+          } catch (err) {
+            await this.sendPlainDigestIfEnabled(
+              `⚠️ Không thể gạch nguồn tin: ${err instanceof Error ? err.message : String(err)}`
+            ).catch(() => undefined);
+          }
           continue;
         }
 

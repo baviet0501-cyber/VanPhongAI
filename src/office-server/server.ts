@@ -31,6 +31,10 @@ import {
   updateAutonomyByOwner
 } from "../autopilot/brand-autonomy.js";
 import {
+  excludeCompetitorByOwner,
+  readBrandCompetitors
+} from "../brain/competitors-registry.js";
+import {
   listMemoryReviewQueue,
   resolveMemoryQueueItem,
   undoLastLearn
@@ -1097,6 +1101,26 @@ export async function startOfficeServer(
       }
 
       // 10I. Per-Agent Isolated Workspace, Playbook Diff, Schedule, Draft Queue Review, Voice & Self-Test
+      if (method === "GET" && pathname === "/api/competitors") {
+        const activeBrand = await getActiveBrand(rootDir);
+        const { exists, data } = await readBrandCompetitors(rootDir, activeBrand);
+        sendJson(res, 200, { activeBrand, exists, ...data });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/competitors/exclude") {
+        const body = await readJsonBody(req);
+        const activeBrand = await getActiveBrand(rootDir);
+        const domainOrUrl = String(body.domain ?? body.url ?? "").trim();
+        if (!domainOrUrl) {
+          sendJson(res, 400, { error: "MISSING_DOMAIN: Bắt buộc truyền domain hoặc url đối thủ cần gạch." });
+          return;
+        }
+        const resEx = await excludeCompetitorByOwner(rootDir, activeBrand, domainOrUrl, "OWNER_UI");
+        sendJson(res, 200, { activeBrand, ...resEx });
+        return;
+      }
+
       if (method === "GET" && pathname === "/api/agents/workspace") {
         const activeBrand = await getActiveBrand(rootDir);
         const { brandRoot } = getBrandPaths(rootDir, activeBrand);

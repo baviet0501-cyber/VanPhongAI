@@ -50,6 +50,10 @@ import {
   handleBrandSetupSubmit,
   handleCompetitorFetchPage,
   handleCompetitorSubmitFindings,
+  handleCompetitorsAdd,
+  handleCompetitorsDiscoveryDue,
+  handleCompetitorsDiscoverySubmit,
+  handleCompetitorsList,
   handleContentContext,
   handleContentSubmitMatrix,
   handleEmergencyStop,
@@ -281,6 +285,41 @@ export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
             autoPublish: { type: "object" },
             autoAds: { type: "object" }
           }
+        }
+      },
+      {
+        name: "competitors_list",
+        description: "Read-only list of tracked competitor targets (<=5), Owner-excluded domains, and lastDiscoveryAt for the active brand.",
+        inputSchema: { type: "object", properties: {} }
+      },
+      {
+        name: "competitors_discovery_due",
+        description: "Return due=true if competitor auto-discovery has never run, is older than 7 days, or valid targets < 3.",
+        inputSchema: { type: "object", properties: {} }
+      },
+      {
+        name: "competitors_discovery_submit",
+        description: "Validate auto-discovered competitor candidates (SSRF, readPublicPage, verbatim quote>=20, not own domain, not excluded, not marketplace/social/news, 1/domain, <=5 total) and save with addedVia='AUTO_DISCOVERY'.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            candidates: { type: "array", items: { type: "object" } }
+          },
+          required: ["candidates"]
+        }
+      },
+      {
+        name: "competitors_add",
+        description: "Manually add a verified competitor URL (used by /vp-doithu <url> --luu) with addedVia='MANUAL_CMD'.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            url: { type: "string" },
+            label: { type: "string" },
+            reason: { type: "string" },
+            quote: { type: "string" }
+          },
+          required: ["url"]
         }
       },
       {
@@ -668,6 +707,26 @@ export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
 
     if (name === "autonomy_setup_submit") {
       const res = await handleAutonomySetupSubmit(rootDir, args);
+      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+    }
+
+    if (name === "competitors_list") {
+      const res = await handleCompetitorsList(rootDir);
+      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+    }
+
+    if (name === "competitors_discovery_due") {
+      const res = await handleCompetitorsDiscoveryDue(rootDir);
+      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+    }
+
+    if (name === "competitors_discovery_submit") {
+      const res = await handleCompetitorsDiscoverySubmit(rootDir, args);
+      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+    }
+
+    if (name === "competitors_add") {
+      const res = await handleCompetitorsAdd(rootDir, args);
       return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
     }
 

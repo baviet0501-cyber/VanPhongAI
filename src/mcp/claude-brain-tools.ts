@@ -50,10 +50,19 @@ import {
 import { readAdsLedger } from "../bridges/meta-ads-writer.js";
 import { readClaudeDailyUsage } from "../llm/claude-cli-provider.js";
 import {
+  addManualCompetitorTarget,
+  checkCompetitorsDiscoveryDue,
+  excludeCompetitorByOwner,
+  readBrandCompetitors,
+  submitCompetitorDiscoveryCandidates
+} from "../brain/competitors-registry.js";
+import {
   AGENT_REGISTRY_SPECS,
   type AgentScheduleState,
   type SpecialistAgentId
 } from "../agents/agent-workspace.js";
+
+void excludeCompetitorByOwner; // Loaded to ensure Telegram /bodoithu hook is registered
 import {
   buildWorkspaceLlmProvider,
   getMaskedConnectionsView,
@@ -420,6 +429,42 @@ export async function handleAutonomySetupSubmit(rootDir: string, rawArgs: unknow
     activeBrand,
     ...result
   };
+}
+
+export async function handleCompetitorsList(rootDir: string) {
+  const activeBrand = await getActiveBrand(rootDir);
+  const { exists, data } = await readBrandCompetitors(rootDir, activeBrand);
+  return {
+    activeBrand,
+    exists,
+    validCount: data.targets.length,
+    targets: data.targets,
+    excluded: data.excluded,
+    lastDiscoveryAt: data.lastDiscoveryAt
+  };
+}
+
+export async function handleCompetitorsDiscoveryDue(rootDir: string, now?: Date) {
+  const activeBrand = await getActiveBrand(rootDir);
+  const { data } = await readBrandCompetitors(rootDir, activeBrand);
+  return {
+    activeBrand,
+    ...checkCompetitorsDiscoveryDue(data, now)
+  };
+}
+
+export async function handleCompetitorsDiscoverySubmit(rootDir: string, rawArgs: unknown) {
+  const activeBrand = await getActiveBrand(rootDir);
+  return submitCompetitorDiscoveryCandidates(rootDir, activeBrand, rawArgs, {
+    pageReaderOptions: pageReaderOptionsForTests
+  });
+}
+
+export async function handleCompetitorsAdd(rootDir: string, rawArgs: unknown) {
+  const activeBrand = await getActiveBrand(rootDir);
+  return addManualCompetitorTarget(rootDir, activeBrand, rawArgs, {
+    pageReaderOptions: pageReaderOptionsForTests
+  });
 }
 
 export async function handleCompetitorFetchPage(rootDir: string, rawArgs: unknown) {
@@ -1047,6 +1092,7 @@ export async function handleReportSummary(rootDir: string, rawArgs?: unknown) {
     globalCfg,
     brandCfg,
     autonomyState,
+    competitorsState,
     drafts,
     adsLedger,
     inboxRaw,
@@ -1057,6 +1103,7 @@ export async function handleReportSummary(rootDir: string, rawArgs?: unknown) {
     readGlobalConnections(rootDir),
     readBrandConnections(rootDir, activeBrand),
     readBrandAutonomy(paths.brandRoot),
+    readBrandCompetitors(rootDir, activeBrand),
     listBrandDraftQueue(paths.brandRoot, 200),
     readAdsLedger(paths.brandRoot),
     fs.readFile(path.join(paths.brandRoot, "campaigns", "owner-inbox.json"), "utf8").catch(() => null),
@@ -1256,6 +1303,17 @@ export async function handleReportSummary(rootDir: string, rawArgs?: unknown) {
     posts: {
       publishedToday,
       publishedLast7Days
+    },
+    competitors: {
+      validCount: competitorsState.data.targets.length,
+      targets: competitorsState.data.targets.map((t) => ({
+        domain: t.domain,
+        url: t.url,
+        label: t.label,
+        addedVia: t.addedVia
+      })),
+      excludedDomains: competitorsState.data.excluded.map((e) => e.domain),
+      lastDiscoveryAt: competitorsState.data.lastDiscoveryAt
     },
     autonomy: {
       exists: autonomyState.exists,

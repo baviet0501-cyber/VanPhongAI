@@ -23,6 +23,9 @@ export interface GlobalMachineConnections {
   metaMarketingApiVersion: string;
   metaGraphApiVersion: string;
   minCampaignSpendCapVnd?: number;
+  competitorExcludedDomains?: string[];
+  newsSensitiveKeywords?: string[];
+  newsTrustedMedicalDomains?: string[];
   executionMode: "MANUAL_REVIEW" | "AUTOPILOT_24X7";
   daemonContentEnabled: boolean;
   daemon: {
@@ -186,6 +189,15 @@ export async function readGlobalConnections(rootDir: string): Promise<GlobalMach
       metaGraphApiVersion: raw.metaGraphApiVersion?.trim() || defaults.metaGraphApiVersion,
       ...(typeof raw.minCampaignSpendCapVnd === "number" && raw.minCampaignSpendCapVnd > 0
         ? { minCampaignSpendCapVnd: raw.minCampaignSpendCapVnd }
+        : {}),
+      ...(Array.isArray(raw.competitorExcludedDomains)
+        ? { competitorExcludedDomains: raw.competitorExcludedDomains.map(String) }
+        : {}),
+      ...(Array.isArray(raw.newsSensitiveKeywords)
+        ? { newsSensitiveKeywords: raw.newsSensitiveKeywords.map(String) }
+        : {}),
+      ...(Array.isArray(raw.newsTrustedMedicalDomains)
+        ? { newsTrustedMedicalDomains: raw.newsTrustedMedicalDomains.map(String) }
         : {}),
       executionMode:
         raw.executionMode === "AUTOPILOT_24X7"
