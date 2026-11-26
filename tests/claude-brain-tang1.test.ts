@@ -17,7 +17,9 @@ import { readBrandAutonomy, updateAutonomyByOwner } from "../src/autopilot/brand
 import {
   computeDraftContentHash,
   evaluateIndependentReviewerScore,
-  saveDraftToQueue
+  readTrustLadder,
+  saveDraftToQueue,
+  saveTrustLadder
 } from "../src/autopilot/draft-queue-and-trust.js";
 import {
   readAdsLedger,
@@ -2194,6 +2196,148 @@ describe("Claude Code 100% Brain — Floor 1 -> Text Post -> Meta Ads (Mandatory
       expect(claudeCallsCount).toBe(0);
     } finally {
       await new Promise<void>((resolve) => tgServer.close(() => resolve()));
+    }
+  });
+
+  // ==========================================================================
+  // REVIEW FIX 5: Turning OFF autoPublish via UI resets Trust Ladder & blocks MCP post_publish_draft
+  // ==========================================================================
+  it("32. [Review Fix 5] resets unlocked trustLadder when Owner disables autoPublish via UI and forces MCP post_publish_draft to return WAITING_OWNER_APPROVAL", async () => {
+    const { paths } = await setupCompiledTestBrand(tmpRoot, "derma-ui-disable-pub");
+    let all1BrowserHits = 0;
+    const trapAll1 = http.createServer((_req, res) => {
+      all1BrowserHits++;
+      res.writeHead(500).end("All1 Browser MUST NOT be called when autoPublish is disabled!");
+    });
+    await new Promise<void>((resolve) => trapAll1.listen(0, "127.0.0.1", () => resolve()));
+    const trapAll1Port = (trapAll1.address() as AddressInfo).port;
+
+    await saveTwoTierConnections(tmpRoot, "derma-ui-disable-pub", {
+      global: {
+        llmProvider: "CLAUDE_CODE",
+        all1Browser: { endpointUrl: `http://127.0.0.1:${trapAll1Port}/mcp`, apiKey: "" }
+      },
+      brand: {
+        browserProfileId: "prof-live-1",
+        browserProfileName: "Derma Chrome",
+        targetPageUrl: "https://www.facebook.com/dermacalm"
+      }
+    });
+
+    // 1. Start with `autoPublish.enabled = true` AND unlocked Trust Ladder (12 >= 10)
+    await updateAutonomyByOwner(paths.brandRoot, "SETUP", {
+      autoPublish: { enabled: true, maxPostsPerDay: 3 }
+    });
+    await saveTrustLadder(paths.brandRoot, {
+      brandSlug: "derma-ui-disable-pub",
+      consecutiveCleanApprovals: 12,
+      trustThreshold: 10,
+      totalApprovedClean: 12,
+      totalEdited: 0,
+      totalRejected: 0,
+      autoPublishUnlocked: true,
+      updatedAt: new Date().toISOString()
+    });
+    expect((await readTrustLadder(paths.brandRoot)).autoPublishUnlocked).toBe(true);
+
+    // 2. Owner turns OFF `autoPublish` on the Web UI (`POST /api/autonomy/update`)
+    const { startOfficeServer } = await import("../src/office-server/server.js");
+    const office = await startOfficeServer({ rootDir: tmpRoot, port: 0 });
+
+    const mcpServer = createVanPhongMcpServer(tmpRoot);
+    const client = new Client({ name: "mcp-fix5", version: "1.0.0" });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([mcpServer.connect(st), client.connect(ct)]);
+
+    try {
+      const uiRes = await fetch(`${office.baseUrl}/api/autonomy/update`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-VP-Session-Token": office.sessionToken
+        },
+        body: JSON.stringify({
+          autoPublish: { enabled: false, maxPostsPerDay: 3 }
+        })
+      });
+      expect(uiRes.status).toBe(200);
+
+      // Verify Trust Ladder was reset immediately when Owner disabled autoPublish
+      const ladderAfterUi = await readTrustLadder(paths.brandRoot);
+      expect(ladderAfterUi.consecutiveCleanApprovals).toBe(0);
+      expect(ladderAfterUi.autoPublishUnlocked).toBe(false);
+
+      // Seed a clean, 9.4-scored draft
+      const cap =
+        "Chu trình tối giản buổi tối cùng Serum Phục Hồi B5 30ml niêm yết 420.000 đồng hỗ trợ cấp ẩm.";
+      const faq = "Đổi trả minh bạch 7 ngày.";
+      const hash = computeDraftContentHash(cap, faq);
+      await saveDraftToQueue(paths.brandRoot, {
+        draftId: "draft-fix5-1",
+        brandSlug: "derma-ui-disable-pub",
+        agentId: "agent_03_content_matrix",
+        dataMode: "REAL",
+        directive: "Fix 5 test",
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        publishMethod: "ALL1_BROWSER_NATIVE_UI_ONLY",
+        status: "READY_FOR_BROWSER_PUBLISH",
+        cellId: "MA-H1-A",
+        originalCaption: cap,
+        postCaption: cap,
+        firstCommentFaq: faq,
+        factCheckFlags: [],
+        contentHash: hash,
+        approvedContentHash: null,
+        crossReviewScore: 9.4,
+        reviewerCritique: "OK",
+        gatePassed: true,
+        gateFailureReasons: [],
+        workflowBatchId: null,
+        hookVariants: CLEAN_5_HOOKS,
+        postUrl: null,
+        rejectionReason: null,
+        boundBrowserProfileName: "Derma Chrome",
+        boundTargetPageUrl: "https://www.facebook.com/dermacalm"
+      });
+
+      // 3. Call MCP `post_publish_draft` -> MUST return `WAITING_OWNER_APPROVAL` and make 0 calls to All1!
+      const pubRes1 = await client.callTool({
+        name: "post_publish_draft",
+        arguments: { draftId: "draft-fix5-1" }
+      });
+      const pubJson1 = JSON.parse(
+        ((pubRes1.content as Array<{ text: string }>)[0]?.text ?? "{}")
+      ) as { status: string; reasons: string[] };
+      expect(pubJson1.status).toBe("WAITING_OWNER_APPROVAL");
+      expect(pubJson1.reasons).toContain("AUTONOMY_AUTO_PUBLISH_DISABLED");
+      expect(all1BrowserHits).toBe(0);
+
+      // 4. Even if Trust Ladder becomes unlocked again later (10 manual approvals), MCP STILL checks `autonomy.autoPublish.enabled` exclusively!
+      await saveTrustLadder(paths.brandRoot, {
+        brandSlug: "derma-ui-disable-pub",
+        consecutiveCleanApprovals: 15,
+        trustThreshold: 10,
+        totalApprovedClean: 15,
+        totalEdited: 0,
+        totalRejected: 0,
+        autoPublishUnlocked: true,
+        updatedAt: new Date().toISOString()
+      });
+      const pubRes2 = await client.callTool({
+        name: "post_publish_draft",
+        arguments: { draftId: "draft-fix5-1" }
+      });
+      const pubJson2 = JSON.parse(
+        ((pubRes2.content as Array<{ text: string }>)[0]?.text ?? "{}")
+      ) as { status: string };
+      expect(pubJson2.status).toBe("WAITING_OWNER_APPROVAL");
+      expect(all1BrowserHits).toBe(0);
+    } finally {
+      await client.close();
+      await mcpServer.close();
+      await office.close();
+      await new Promise<void>((resolve) => trapAll1.close(() => resolve()));
     }
   });
 });

@@ -36,7 +36,6 @@ import {
   evaluateIndependentReviewerScore,
   getDraftByIdOrLatest,
   listBrandDraftQueue,
-  readTrustLadder,
   saveDraftToQueue,
   type DraftQueueItem
 } from "../autopilot/draft-queue-and-trust.js";
@@ -884,13 +883,11 @@ export async function handlePostPublishDraft(rootDir: string, rawArgs: unknown) 
     throw new Error(`DEMO_DRAFT_NOT_PUBLISHABLE: Bản nháp "${draftId}" là dữ liệu mẫu DEMO.`);
   }
 
-  const [globalCfg, brandCfg, autonomyState, ladder] = await Promise.all([
+  const [globalCfg, brandCfg, autonomyState] = await Promise.all([
     readGlobalConnections(rootDir),
     readBrandConnections(rootDir, activeBrand),
-    readBrandAutonomy(paths.brandRoot),
-    readTrustLadder(paths.brandRoot)
+    readBrandAutonomy(paths.brandRoot)
   ]);
-  void ladder; // Trust ladder is combined in daemon/composer; MCP `post_publish_draft` strictly requires autonomy.autoPublish.enabled!
 
   if (isDryRunEnabled()) {
     return {
@@ -912,10 +909,10 @@ export async function handlePostPublishDraft(rootDir: string, rawArgs: unknown) 
 
   const telegram = new OptionalTelegramAdapter(globalCfg.telegram);
 
-  // 1. Check `autoPublishUnlocked = ladder.autoPublishUnlocked || autonomy.autoPublish.enabled`
-  const effectiveAutoPublishUnlocked =
-    ladder.autoPublishUnlocked || (autonomyState.exists && autonomyState.autonomy.autoPublish.enabled);
-  if (!effectiveAutoPublishUnlocked) {
+  // 1. For MCP `post_publish_draft`, `autonomy.autoPublish.enabled` is the SOLE authority (trustLadder NEVER overrides Owner disabling autoPublish!)
+  const mcpAutoPublishAllowed =
+    autonomyState.exists && autonomyState.autonomy.autoPublish.enabled === true;
+  if (!mcpAutoPublishAllowed) {
     const esc = await enqueueOwnerEscalation(paths.brandRoot, {
       type: "QUALITY_GATE_FAILED_TWICE",
       title: `Nháp [${draft.draftId}] chờ Chủ duyệt đăng trên Web Office / Telegram`,

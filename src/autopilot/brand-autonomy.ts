@@ -183,9 +183,19 @@ export async function readBrandAutonomy(brandRoot: string): Promise<{
   }
 }
 
+async function resetTrustLadderWhenAutoPublishDisabled(brandRoot: string): Promise<void> {
+  const ladder = await readTrustLadder(brandRoot);
+  if (ladder.consecutiveCleanApprovals > 0 || ladder.autoPublishUnlocked) {
+    ladder.consecutiveCleanApprovals = 0;
+    ladder.autoPublishUnlocked = false;
+    await saveTrustLadder(brandRoot, ladder);
+  }
+}
+
 /**
  * Owner-authorized update (ONLY callable from Setup Wizard, Session-Authenticated Web UI, or Verified Owner Telegram).
  * Records full audit trail in `autonomy.history`.
+ * Disabling `autoPublish` via ANY path resets `trustLadder` streak to 0, identical to `/dung`.
  */
 export async function updateAutonomyByOwner(
   brandRoot: string,
@@ -236,6 +246,11 @@ export async function updateAutonomyByOwner(
 
   await fs.mkdir(brandRoot, { recursive: true });
   await fs.writeFile(autonomyFilePath(brandRoot), JSON.stringify(candidate, null, 2) + "\n", "utf8");
+
+  if (input.autoPublish?.enabled === false || !candidate.autoPublish.enabled) {
+    await resetTrustLadderWhenAutoPublishDisabled(brandRoot);
+  }
+
   return candidate;
 }
 
@@ -392,6 +407,9 @@ export async function submitAutonomyViaMcp(
 
     await fs.mkdir(brandRoot, { recursive: true });
     await fs.writeFile(autonomyFilePath(brandRoot), JSON.stringify(candidate, null, 2) + "\n", "utf8");
+    if (!candidate.autoPublish.enabled) {
+      await resetTrustLadderWhenAutoPublishDisabled(brandRoot);
+    }
     return { createdFirstTime: true, autonomy: candidate };
   }
 
@@ -405,9 +423,12 @@ export async function submitAutonomyViaMcp(
   const { autonomy: current } = await readBrandAutonomy(brandRoot);
   const changes: string[] = [];
 
-  if (input.autoPublish?.enabled === false && current.autoPublish.enabled) {
-    current.autoPublish.enabled = false;
-    changes.push("autoPublish -> false");
+  if (input.autoPublish?.enabled === false) {
+    if (current.autoPublish.enabled) {
+      current.autoPublish.enabled = false;
+      changes.push("autoPublish -> false");
+    }
+    await resetTrustLadderWhenAutoPublishDisabled(brandRoot);
   }
   if (input.autoAds?.enabled === false && current.autoAds.enabled) {
     current.autoAds.enabled = false;
