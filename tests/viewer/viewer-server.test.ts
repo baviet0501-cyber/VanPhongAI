@@ -849,4 +849,53 @@ describe("Remote Read-Only Viewer Server, Auth, Snapshot & Tunnel Guards", () =>
       timestamp: createdCmd.receivedAt
     });
   });
+
+  it("12. derives role currentStep strictly from structured state (never raw log lines) while keeping log filenames in timeline", async () => {
+    const slug = "structured-roles-brand";
+    const brandRoot = path.join(tmpRoot, "workspace", "brands", slug);
+    await fs.mkdir(path.join(brandRoot, "dist"), { recursive: true });
+    await fs.mkdir(path.join(tmpRoot, "workspace", ".runs"), { recursive: true });
+    await fs.mkdir(path.join(tmpRoot, "workspace", "logs"), { recursive: true });
+    await setActiveBrand(tmpRoot, slug);
+
+    const rawJsonLogLine = JSON.stringify({
+      type: "result",
+      subtype: "success",
+      rolesMentioned: "orchestrator doi-thu tin-tuc noi-dung dang-bai quang-cao reviewer",
+      rawLogMarker: "RAW_CLAUDE_JSON_LOG_NEVER_EXPOSED_8822"
+    });
+    const logFileName = "vp-chay-20261126-120000.log";
+    await fs.writeFile(
+      path.join(tmpRoot, "workspace", "logs", logFileName),
+      `${rawJsonLogLine}\n`,
+      "utf8"
+    );
+
+    const lockStartedIso = new Date().toISOString();
+    await fs.writeFile(
+      path.join(tmpRoot, "workspace", ".runs", "vp-chay.lock"),
+      JSON.stringify({ pid: 12345, startedAt: lockStartedIso }),
+      "utf8"
+    );
+
+    const snapshot = await buildViewerSnapshot(tmpRoot);
+    const serialized = JSON.stringify(snapshot);
+
+    expect(serialized).not.toContain("RAW_CLAUDE_JSON_LOG_NEVER_EXPOSED_8822");
+    expect(serialized).not.toContain("rolesMentioned");
+    expect(
+      snapshot.timeline?.some((evt) => evt.title === `Nhật ký chạy ${logFileName}`)
+    ).toBe(true);
+
+    const orchestratorRole = snapshot.roles?.find((r) => r.roleId === "orchestrator");
+    expect(orchestratorRole?.status).toBe("RUNNING");
+    expect(orchestratorRole?.currentStep).toBe("Đang điều phối chuỗi /vp-chay");
+
+    const repoRoot = path.resolve(import.meta.dirname, "..", "..");
+    const snapSource = await fs.readFile(
+      path.join(repoRoot, "src", "viewer-server", "viewer-snapshot.ts"),
+      "utf8"
+    );
+    expect(snapSource).not.toContain("inferRoleStepFromLog");
+  });
 });

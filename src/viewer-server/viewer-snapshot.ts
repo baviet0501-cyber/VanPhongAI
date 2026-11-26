@@ -152,10 +152,10 @@ async function resolveActiveBrandReadOnly(rootDir: string): Promise<string | nul
   }
 }
 
-async function readLatestVpChayLogs(
+async function listLatestVpChayLogMeta(
   rootDir: string,
   limit = 5
-): Promise<Array<{ name: string; mtimeIso: string; redactedText: string }>> {
+): Promise<Array<{ name: string; mtimeIso: string }>> {
   const logsDir = path.resolve(rootDir, "workspace", "logs");
   let entries: string[];
   try {
@@ -168,46 +168,14 @@ async function readLatestVpChayLogs(
     logFiles.map(async (name) => {
       const fullPath = path.join(logsDir, name);
       const st = await fs.stat(fullPath).catch(() => null);
-      return { name, fullPath, mtimeMs: st?.mtimeMs ?? 0 };
+      return { name, mtimeMs: st?.mtimeMs ?? 0 };
     })
   );
   withStats.sort((a, b) => b.name.localeCompare(a.name) || b.mtimeMs - a.mtimeMs);
-  const selected = withStats.slice(0, limit);
-
-  const results: Array<{ name: string; mtimeIso: string; redactedText: string }> = [];
-  for (const item of selected) {
-    try {
-      const raw = await fs.readFile(item.fullPath, "utf8");
-      results.push({
-        name: item.name,
-        mtimeIso: new Date(item.mtimeMs || Date.now()).toISOString(),
-        redactedText: redactVpChayLogSecrets(raw.slice(-24_000))
-      });
-    } catch {
-      // Skip unreadable log
-    }
-  }
-  return results;
-}
-
-function inferRoleStepFromLog(
-  roleId: ViewerRoleId,
-  latestLogText: string,
-  isOrchestratorRunning: boolean
-): { mentioned: boolean; stepText: string } {
-  if (!latestLogText) return { mentioned: false, stepText: "" };
-  const lines = latestLogText
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-  const matching = lines.filter((l) => l.toLowerCase().includes(roleId));
-  if (matching.length === 0) return { mentioned: false, stepText: "" };
-  const lastLine = matching[matching.length - 1] ?? "";
-  const clean = redactVpChayLogSecrets(lastLine).slice(0, 140);
-  return {
-    mentioned: true,
-    stepText: isOrchestratorRunning ? clean : clean
-  };
+  return withStats.slice(0, limit).map((item) => ({
+    name: item.name,
+    mtimeIso: new Date(item.mtimeMs || Date.now()).toISOString()
+  }));
 }
 
 /**
@@ -231,7 +199,7 @@ export async function buildViewerSnapshot(
       path.join(absRoot, "workspace", ".runs", "vp-chay.lock")
     ),
     readJsonSafe<unknown>(path.join(absRoot, "workspace", ".runs", "last-vp-chay.json")),
-    readLatestVpChayLogs(absRoot, 5)
+    listLatestVpChayLogMeta(absRoot, 5)
   ]);
 
   let isOrchestratorRunning = false;
@@ -239,7 +207,7 @@ export async function buildViewerSnapshot(
   try {
     const lockStat = await fs.stat(path.join(absRoot, "workspace", ".runs", "vp-chay.lock"));
     const ageMs = now.getTime() - lockStat.mtimeMs;
-    if (ageMs >= 0 && ageMs <= VP_CHAY_LOCK_STALE_MS) {
+    if (ageMs >= -60_000 && ageMs <= VP_CHAY_LOCK_STALE_MS) {
       isOrchestratorRunning = true;
       runningStartedAt =
         typeof lockRaw?.startedAt === "string"
@@ -258,8 +226,6 @@ export async function buildViewerSnapshot(
     }
   }
 
-  const latestLog = recentLogs[0] ?? null;
-
   // Brand-scoped read-only reads
   let activeBrandSummary: ViewerBrandSummary | null = null;
   let competitorsList: string[] = [];
@@ -268,9 +234,12 @@ export async function buildViewerSnapshot(
   let newsGeneratedAt: string | null = null;
   let publishedPosts: ViewerPublishedPost[] = [];
   let pendingDraftsCount = 0;
+  let realDraftsCount = 0;
+  let hasPublishingDraft = false;
   let latestDraftAt: string | null = null;
   let latestReviewerAt: string | null = null;
   let latestPublishedAt: string | null = null;
+  let runtimeLastVpChayAt: string | null = null;
   let adsSummary: ViewerAdsSummary = {
     totalSpendVnd: 0,
     dailyCapVnd: null,
@@ -382,10 +351,14 @@ export async function buildViewerSnapshot(
     ]);
 
     const realDrafts = draftQueue.filter((d) => Boolean(d && d.dataMode !== "DEMO"));
+    realDraftsCount = realDrafts.length;
     for (const d of realDrafts) {
       const createdAt = typeof d.createdAt === "string" ? d.createdAt : "";
       const updatedAt = typeof d.updatedAt === "string" ? d.updatedAt : createdAt;
 
+      if (d.status === "PUBLISHING") {
+        hasPublishingDraft = true;
+      }
       if (createdAt && (!latestDraftAt || createdAt > latestDraftAt)) {
         latestDraftAt = createdAt;
       }
@@ -489,9 +462,12 @@ export async function buildViewerSnapshot(
         timestamp: runtimeRaw.lastGuardRunAt
       });
     }
+    if (typeof runtimeRaw?.lastVpChayRunAt === "string") {
+      runtimeLastVpChayAt = runtimeRaw.lastVpChayRunAt;
+    }
   }
 
-  // Timeline events from vp-chay runs & logs (never expose logPath!)
+  // Timeline events from vp-chay runs & log filenames (NEVER expose logPath or log contents!)
   if (isOrchestratorRunning && runningStartedAt) {
     timelineEvents.push({
       title: "Đang chạy chuỗi tự động /vp-chay",
@@ -517,18 +493,15 @@ export async function buildViewerSnapshot(
   timelineEvents.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
   const boundedTimeline = timelineEvents.slice(0, MAX_TIMELINE_EVENTS);
 
-  // Build 7 role statuses
-  const latestLogText = latestLog?.redactedText ?? "";
+  // Build 7 role statuses strictly from structured data (NEVER from raw log text!)
   const rolesList: ViewerRoleItem[] = ROLE_META.map(({ roleId, label }) => {
-    const logHint = inferRoleStepFromLog(roleId, latestLogText, isOrchestratorRunning);
-
     if (roleId === "orchestrator") {
       if (isOrchestratorRunning) {
         return {
           roleId,
           label,
           status: "RUNNING",
-          currentStep: logHint.stepText || "Đang điều phối chuỗi /vp-chay",
+          currentStep: "Đang điều phối chuỗi /vp-chay",
           lastRunAt: runningStartedAt
         };
       }
@@ -544,6 +517,15 @@ export async function buildViewerSnapshot(
           lastRunAt: lastVpChayRun.finishedAt
         };
       }
+      if (runtimeLastVpChayAt) {
+        return {
+          roleId,
+          label,
+          status: "COMPLETED",
+          currentStep: "Đã ghi nhận lượt chạy /vp-chay",
+          lastRunAt: runtimeLastVpChayAt
+        };
+      }
       return {
         roleId,
         label,
@@ -554,86 +536,80 @@ export async function buildViewerSnapshot(
     }
 
     if (roleId === "doi-thu") {
-      const lastRunAt = competitorsLastAt ?? (logHint.mentioned ? latestLog?.mtimeIso ?? null : null);
       return {
         roleId,
         label,
-        status: isOrchestratorRunning && logHint.mentioned ? "RUNNING" : lastRunAt ? "COMPLETED" : "IDLE",
+        status: competitorsLastAt ? "COMPLETED" : "IDLE",
         currentStep:
-          logHint.stepText ||
-          (competitorsList.length > 0
+          competitorsList.length > 0
             ? `Theo dõi ${competitorsList.length} đối thủ`
-            : "Chưa quét đối thủ"),
-        lastRunAt
+            : "Chưa quét đối thủ",
+        lastRunAt: competitorsLastAt
       };
     }
 
     if (roleId === "tin-tuc") {
-      const lastRunAt = newsGeneratedAt ?? (logHint.mentioned ? latestLog?.mtimeIso ?? null : null);
       return {
         roleId,
         label,
-        status: isOrchestratorRunning && logHint.mentioned ? "RUNNING" : lastRunAt ? "COMPLETED" : "IDLE",
+        status: newsGeneratedAt ? "COMPLETED" : "IDLE",
         currentStep:
-          logHint.stepText ||
-          (newsItems.length > 0
+          newsItems.length > 0
             ? `Đã tổng hợp ${newsItems.length} tin ngày ${todayUtc7}`
-            : "Chưa có bản tin hôm nay"),
-        lastRunAt
+            : "Chưa có bản tin hôm nay",
+        lastRunAt: newsGeneratedAt
       };
     }
 
     if (roleId === "noi-dung") {
-      const lastRunAt = latestDraftAt ?? (logHint.mentioned ? latestLog?.mtimeIso ?? null : null);
       return {
         roleId,
         label,
-        status: isOrchestratorRunning && logHint.mentioned ? "RUNNING" : lastRunAt ? "COMPLETED" : "IDLE",
+        status: latestDraftAt ? "COMPLETED" : "IDLE",
         currentStep:
-          logHint.stepText ||
-          (pendingDraftsCount > 0 ? `${pendingDraftsCount} bài nháp đang chờ` : "Sẵn sàng soạn bài"),
-        lastRunAt
+          pendingDraftsCount > 0
+            ? `${pendingDraftsCount} bài nháp đang chờ`
+            : realDraftsCount > 0
+              ? `Đã soạn ${realDraftsCount} bản nháp`
+              : "Sẵn sàng soạn bài",
+        lastRunAt: latestDraftAt
       };
     }
 
     if (roleId === "dang-bai") {
-      const lastRunAt = latestPublishedAt ?? (logHint.mentioned ? latestLog?.mtimeIso ?? null : null);
       return {
         roleId,
         label,
-        status: isOrchestratorRunning && logHint.mentioned ? "RUNNING" : lastRunAt ? "COMPLETED" : "IDLE",
-        currentStep:
-          logHint.stepText ||
-          (publishedPosts.length > 0
+        status: hasPublishingDraft ? "RUNNING" : latestPublishedAt ? "COMPLETED" : "IDLE",
+        currentStep: hasPublishingDraft
+          ? "Đang đăng bài lên Fanpage"
+          : publishedPosts.length > 0
             ? `Đã đăng ${publishedPosts.length} bài`
-            : `${pendingDraftsCount} nháp chờ duyệt`),
-        lastRunAt
+            : `${pendingDraftsCount} nháp chờ duyệt`,
+        lastRunAt: latestPublishedAt
       };
     }
 
     if (roleId === "quang-cao") {
-      const lastRunAt = latestAdsAt ?? (logHint.mentioned ? latestLog?.mtimeIso ?? null : null);
       return {
         roleId,
         label,
-        status: isOrchestratorRunning && logHint.mentioned ? "RUNNING" : lastRunAt ? "COMPLETED" : "IDLE",
+        status: adsSummary.activeCampaignsCount > 0 || latestAdsAt ? "COMPLETED" : "IDLE",
         currentStep:
-          logHint.stepText ||
-          (adsSummary.activeCampaignsCount > 0
+          adsSummary.activeCampaignsCount > 0
             ? `${adsSummary.activeCampaignsCount} chiến dịch đang chạy`
-            : "Chưa có chiến dịch đang chạy"),
-        lastRunAt
+            : "Chưa có chiến dịch đang chạy",
+        lastRunAt: latestAdsAt
       };
     }
 
     // reviewer
-    const lastRunAt = latestReviewerAt ?? (logHint.mentioned ? latestLog?.mtimeIso ?? null : null);
     return {
       roleId,
       label,
-      status: isOrchestratorRunning && logHint.mentioned ? "RUNNING" : lastRunAt ? "COMPLETED" : "IDLE",
-      currentStep: logHint.stepText || (lastRunAt ? "Đã chấm điểm bài gần nhất" : "Chờ bài cần chấm"),
-      lastRunAt
+      status: latestReviewerAt ? "COMPLETED" : "IDLE",
+      currentStep: latestReviewerAt ? "Đã chấm điểm bài gần nhất" : "Chờ bài cần chấm",
+      lastRunAt: latestReviewerAt
     };
   });
 
