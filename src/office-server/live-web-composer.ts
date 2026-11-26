@@ -58,7 +58,8 @@ export async function readLatestWebDraft(brandRoot: string): Promise<WebCampaign
 }
 
 export async function readBrandDraftQueue(brandRoot: string): Promise<WebCampaignDraft[]> {
-  return listBrandDraftQueue(brandRoot, 30);
+  const all = await listBrandDraftQueue(brandRoot, 50);
+  return all.filter((d) => d.dataMode !== "DEMO").slice(0, 30);
 }
 
 export async function composeBrandDraftVia9Router(
@@ -133,6 +134,7 @@ export async function composeBrandDraftVia9Router(
     draftId,
     brandSlug,
     agentId: "agent_03_content_matrix",
+    dataMode: "REAL",
     directive: input.directive,
     createdAt: nowIso,
     updatedAt: nowIso,
@@ -335,9 +337,14 @@ export async function publishWebDraftViaBrowser(
     );
   }
 
-  // P0-5: Atomic lock by draftId + contentHash (blocks duplicate clicks & wrong-draft race conditions!)
+  const explicitDraftId = input?.draftId?.trim() ?? "";
+  if (!explicitDraftId) {
+    throw new Error("MISSING_DRAFT_ID: Bắt buộc truyền draftId khi xuất bản bản nháp.");
+  }
+
+  // P0-5: Atomic lock by draftId + contentHash (blocks duplicate clicks, DEMO leaks & wrong-draft race conditions!)
   const lockedDraft = await acquireDraftPublishLock(paths.brandRoot, {
-    draftId: input?.draftId,
+    draftId: explicitDraftId,
     expectedContentHash: input?.expectedContentHash,
     captionOverride: input?.captionOverride,
     firstCommentOverride: input?.firstCommentOverride

@@ -101,7 +101,7 @@ describe("Phase 5 — Multi-Agent Isolated Workspaces, Playbook Diff Approval, 4
       },
       body: JSON.stringify({
         agentId: "agent_03_content_matrix",
-        dataMode: "DEMO",
+        dataMode: "REAL",
         promptOrUrl: "Livestream hướng dẫn tối ưu quy trình phối hợp 3 phòng ban không sót tin khách"
       })
     });

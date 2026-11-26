@@ -231,7 +231,7 @@ export function verifyInboxDraftAgainstSsotAndLint(
 
 const CompetitorFindingItemSchema = z.object({
   insight: z.string().min(5),
-  quote: z.string().min(3),
+  quote: z.string().min(1),
   counterDraft: z.string().min(5)
 });
 
@@ -247,7 +247,36 @@ export function isQuoteVerbatimInPage(pageText: string, candidateQuote: string):
   const normPage = normalizeWhitespaceForQuote(pageText);
   const normQuote = normalizeWhitespaceForQuote(candidateQuote);
   if (!normPage || !normQuote) return false;
+  // Post-review requirement: quote MUST be >= 20 chars and >= 4 words, and verbatim in page!
+  if (normQuote.length < 20) return false;
+  const wordCount = normQuote.split(/\s+/).filter(Boolean).length;
+  if (wordCount < 4) return false;
   return normPage.includes(normQuote);
+}
+
+function extractSnapshotFrontmatter(raw: string): {
+  url: string;
+  fetchedAt: string;
+  sha256: string;
+} | null {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(raw);
+  if (!m?.[1]) return null;
+  const block = m[1];
+  const readStr = (key: string): string => {
+    const lineMatch = new RegExp(`^${key}:\\s*(.+)$`, "m").exec(block);
+    if (!lineMatch?.[1]) return "";
+    const val = lineMatch[1].trim();
+    try {
+      return String(JSON.parse(val));
+    } catch {
+      return val.replace(/^['"]|['"]$/g, "");
+    }
+  };
+  return {
+    url: readStr("url"),
+    fetchedAt: readStr("fetchedAt"),
+    sha256: readStr("sha256")
+  };
 }
 
 async function saveImmutableCompetitorPageSnapshot(
@@ -264,7 +293,36 @@ async function saveImmutableCompetitorPageSnapshot(
   const dateStr = page.fetchedAt.slice(0, 10);
   const safeDomain = page.domain.replace(/[^a-z0-9.-]+/gi, "-").toLowerCase() || "external-host";
   const dirRel = `sources/competitors/${safeDomain}`;
-  await fs.mkdir(resolveBrandPath(rootDir, brandSlug, dirRel), { recursive: true });
+  const dirAbs = resolveBrandPath(rootDir, brandSlug, dirRel);
+  await fs.mkdir(dirAbs, { recursive: true });
+
+  // Post-review requirement 4: If the latest snapshot of this URL has the exact same sha256,
+  // do NOT write another duplicate snapshot file (even when 9Router is off across multiple runs/days)!
+  const existingFiles = (await fs.readdir(dirAbs).catch(() => [] as string[])).filter((f) =>
+    f.endsWith(".md")
+  );
+  const urlSnapshots: Array<{ relPath: string; fetchedAt: string; sha256: string }> = [];
+  for (const f of existingFiles) {
+    try {
+      const raw = await fs.readFile(path.join(dirAbs, f), "utf8");
+      const fm = extractSnapshotFrontmatter(raw);
+      if (fm && fm.url === page.finalUrl) {
+        urlSnapshots.push({
+          relPath: `${dirRel}/${f}`,
+          fetchedAt: fm.fetchedAt,
+          sha256: fm.sha256
+        });
+      }
+    } catch {
+      // Ignore unreadable file
+    }
+  }
+  urlSnapshots.sort(
+    (a, b) => b.fetchedAt.localeCompare(a.fetchedAt) || b.relPath.localeCompare(a.relPath)
+  );
+  if (urlSnapshots[0] && urlSnapshots[0].sha256 === page.sha256) {
+    return urlSnapshots[0].relPath;
+  }
 
   const buildDoc = () =>
     [
@@ -835,7 +893,7 @@ export async function runSpecialistAgentOnce(
         }
 
         const nowIso = new Date().toISOString();
-        createdDraft = await saveDraftToQueue(paths.brandRoot, {
+        const draftCandidate: DraftQueueItem = {
           draftId: `draft-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           brandSlug,
           agentId: "agent_03_content_matrix",
@@ -863,8 +921,25 @@ export async function runSpecialistAgentOnce(
           rejectionReason: null,
           boundBrowserProfileName: "",
           boundTargetPageUrl: ""
-        });
-        stepsCompleted.push(`Đẩy bản nháp [${createdDraft.draftId}] vào Hàng chờ duyệt (Draft-First)`);
+        };
+
+        if (isDemo) {
+          // Post-review requirement 1: DEMO runs NEVER call saveDraftToQueue!
+          // Save demo draft JSON strictly inside `agents/<id>/outputs/demo/`
+          await fs.mkdir(wsPaths.demoOutputsDir, { recursive: true });
+          await fs.writeFile(
+            path.join(wsPaths.demoOutputsDir, `${draftCandidate.draftId}.json`),
+            JSON.stringify(draftCandidate, null, 2) + "\n",
+            "utf8"
+          );
+          createdDraft = draftCandidate;
+          stepsCompleted.push(
+            `Lưu bản nháp mẫu [${createdDraft.draftId}] riêng vào outputs/demo/ (0 mục vào hàng nháp thật)`
+          );
+        } else {
+          createdDraft = await saveDraftToQueue(paths.brandRoot, draftCandidate);
+          stepsCompleted.push(`Đẩy bản nháp [${createdDraft.draftId}] vào Hàng chờ duyệt (Draft-First)`);
+        }
 
         outputMd = [
           `# Gói Nhân Bản Đa Kênh Từ 1 Nguồn — \`${createdDraft.draftId}\``,
@@ -1269,13 +1344,11 @@ export async function runSpecialistAgentOnce(
           targetLabel: string;
           dedupeKey: string;
           sourceRelPath: string;
-          factSourceValue: string;
-          evidenceKind: "VERIFIED" | "OWNER_STATED";
           pageText: string;
         }
         const docsToAnalyze: AnalyzableDoc[] = [];
 
-        // 1. Optional manual paste from owner (`sources/competitors/manual/` with `source: "owner"`)
+        // 1. Optional manual paste from owner (`sources/competitors/manual/` with `source: "owner"` in file frontmatter)
         if (manualPasteText) {
           const savedManual = await saveImmutableManualCompetitorNote(
             rootDir,
@@ -1291,8 +1364,6 @@ export async function runSpecialistAgentOnce(
               targetLabel: `Nội dung dán tay (${path.basename(savedManual.relativePath)})`,
               dedupeKey: manualKey,
               sourceRelPath: savedManual.relativePath,
-              factSourceValue: "owner",
-              evidenceKind: "OWNER_STATED",
               pageText: savedManual.text
             });
           }
@@ -1328,8 +1399,6 @@ export async function runSpecialistAgentOnce(
             targetLabel: readRes.finalUrl,
             dedupeKey,
             sourceRelPath: savedRel,
-            factSourceValue: savedRel,
-            evidenceKind: "VERIFIED",
             pageText: readRes.text
           });
         }
@@ -1383,14 +1452,18 @@ export async function runSpecialistAgentOnce(
             });
 
             for (const vf of docVerified) {
+              // Post-review requirement 2: LLM-generated findings ALWAYS use `evidence: "INFERRED"`,
+              // `origin: "AGENT"`, `quote`, and `source` pointing to the archived file in `sources/`!
               postRunProposals.push({
                 kind: "fact",
+                origin: "AGENT",
                 type: "business",
                 title: `Đối thủ (${doc.targetLabel.slice(0, 48)}): ${vf.insight.slice(0, 40)}`,
                 description: vf.insight.slice(0, 100),
                 body: `Nhận định: ${vf.insight}\nTrích nguyên văn: "${vf.quote}"\nGóc phản biện nháp: ${vf.counterDraft}`,
-                source: doc.factSourceValue,
-                evidence: doc.evidenceKind,
+                quote: vf.quote,
+                source: doc.sourceRelPath,
+                evidence: "INFERRED",
                 agentId
               });
             }

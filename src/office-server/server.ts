@@ -983,12 +983,20 @@ export async function startOfficeServer(
       // 10G. Execute 100% Browser-Native UI Post via All1 Browser (Supports <=150MB MP4 + Images)
       if (method === "POST" && pathname === "/api/browser/publish-draft") {
         const body = await readJsonBody(req, 220 * 1024 * 1024);
+        const draftId = typeof body.draftId === "string" ? body.draftId.trim() : "";
+        if (!draftId) {
+          sendJson(res, 400, {
+            error:
+              "MISSING_DRAFT_ID: Bắt buộc truyền trường draftId khi gọi /api/browser/publish-draft (không tự chọn nháp mới nhất)."
+          });
+          return;
+        }
         const activeBrand = await getActiveBrand(rootDir);
         const mediaFiles = Array.isArray(body.mediaFiles)
           ? (body.mediaFiles as StagedMediaUpload[])
           : [];
         const result = await publishWebDraftViaBrowser(rootDir, activeBrand, {
-          draftId: typeof body.draftId === "string" ? body.draftId : undefined,
+          draftId,
           expectedContentHash:
             typeof body.expectedContentHash === "string" ? body.expectedContentHash : undefined,
           captionOverride: typeof body.captionOverride === "string" ? body.captionOverride : undefined,

@@ -45,6 +45,7 @@ export interface ResolvedBrandRef {
 export interface MemoryProposalInput {
   proposalId?: string;
   kind?: "fact" | "wiki" | "lesson";
+  origin?: "OWNER" | "AGENT";
   targetPath?: string;
   slug?: string;
   subject?: string;
@@ -52,6 +53,7 @@ export interface MemoryProposalInput {
   title: string;
   description: string;
   body: string;
+  quote?: string;
   source: string;
   evidence: FactEvidence;
   effectiveFrom?: string;
@@ -72,6 +74,7 @@ export type MemoryProposalStatus =
 export interface StoredMemoryProposal {
   proposalId: string;
   kind: "fact" | "wiki" | "lesson";
+  origin?: "OWNER" | "AGENT";
   targetPath?: string;
   slug?: string;
   subject?: string;
@@ -79,6 +82,7 @@ export interface StoredMemoryProposal {
   title: string;
   description: string;
   body: string;
+  quote?: string;
   source: string;
   evidence: FactEvidence;
   effectiveFrom?: string;
@@ -307,6 +311,7 @@ export async function proposeMemoryUpdates(
     const stored: StoredMemoryProposal = {
       proposalId,
       kind: item.kind ?? "fact",
+      ...(item.origin !== undefined ? { origin: item.origin } : {}),
       ...(item.targetPath !== undefined ? { targetPath: item.targetPath } : {}),
       ...(item.slug !== undefined ? { slug: item.slug } : {}),
       ...(item.subject !== undefined ? { subject: item.subject } : {}),
@@ -314,6 +319,7 @@ export async function proposeMemoryUpdates(
       title: String(item.title ?? "").trim(),
       description: String(item.description ?? "").trim().slice(0, 100),
       body: String(item.body ?? "").trim(),
+      ...(item.quote !== undefined ? { quote: String(item.quote).trim() } : {}),
       source: String(item.source ?? "owner").trim(),
       evidence: item.evidence,
       ...(item.effectiveFrom ? { effectiveFrom: item.effectiveFrom.trim() } : {}),
@@ -636,7 +642,8 @@ export async function curateMemory(brand: BrandMemoryRef): Promise<CurateMemoryS
           ref,
           [
             `## Câu hỏi chờ xác minh [${questionId}] — ${proposal.title}`,
-            `- **Nguồn suy luận:** \`${proposal.source}\``,
+            `- **Nguồn suy luận:** \`${proposal.source}\`${proposal.origin ? ` (origin: \`${proposal.origin}\`)` : ""}`,
+            ...(proposal.quote ? [`- **Trích nguyên văn:** "${proposal.quote}"`] : []),
             `- **Tóm tắt:** ${proposal.description}`,
             `- **Chi tiết cần Chủ kiểm chứng:** ${proposal.body}`
           ].join("\n")
@@ -870,9 +877,18 @@ function truncateDesc(text: string, maxLen: number): string {
   return `${clean.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
 }
 
+function createdAtSecondKey(iso: string): string {
+  const ms = Date.parse(iso);
+  if (Number.isFinite(ms)) {
+    return new Date(Math.floor(ms / 1000) * 1000).toISOString().slice(0, 19);
+  }
+  return String(iso ?? "").slice(0, 19);
+}
+
 /**
  * Step 2.4 — `rebuildMemoryIndex(brand)`
  * Generates `memory/MEMORY.md` (1 line per active non-superseded, non-revoked fact).
+ * Deterministic sort: `createdAt` truncated to seconds, then `fileName`.
  * Hard ceiling: 20,000 characters. Steps down to <=60-char description, then title+link only,
  * NEVER deleting any fact file in `memory/facts/`.
  */
@@ -890,8 +906,9 @@ export async function rebuildMemoryIndex(brand: BrandMemoryRef): Promise<{
     .filter((f) => !f.doc.frontmatter.supersededBy && f.doc.frontmatter.revoked !== true)
     .sort(
       (a, b) =>
-        a.doc.frontmatter.createdAt.localeCompare(b.doc.frontmatter.createdAt) ||
-        a.fileName.localeCompare(b.fileName)
+        createdAtSecondKey(a.doc.frontmatter.createdAt).localeCompare(
+          createdAtSecondKey(b.doc.frontmatter.createdAt)
+        ) || a.fileName.localeCompare(b.fileName)
     );
 
   const header = `# MEMORY INDEX — ${ref.brandSlug}\n`;

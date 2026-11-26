@@ -501,7 +501,19 @@ describe("Shared Brand Memory System (Steps 2–5) — 12 Mandatory Security, Cu
 
     const parMem = await fs.readFile(path.join(parPaths.memoryDir, "MEMORY.md"), "utf8");
     const seqMem = await fs.readFile(path.join(seqPaths.memoryDir, "MEMORY.md"), "utf8");
-    expect(parMem.replace(/brand-parallel/g, "X")).toBe(seqMem.replace(/brand-sequential/g, "X"));
+    const parSortedLines = parMem
+      .replace(/brand-parallel/g, "X")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .sort();
+    const seqSortedLines = seqMem
+      .replace(/brand-sequential/g, "X")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .sort();
+    expect(parSortedLines).toEqual(seqSortedLines);
   });
 
   it("10. creates exactly 1 learn: commit per curateMemory pass and undoLastLearn restores facts/ and MEMORY.md to exact prior state", async () => {

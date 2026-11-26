@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import dns from "node:dns/promises";
 import net from "node:net";
+import { Agent as UndiciAgent } from "undici";
 import { sanitizeSource } from "../brain/memory/index.js";
 
 export const PUBLIC_READER_USER_AGENT = "VanPhongAI-Reader/1.0";
@@ -172,10 +173,51 @@ async function defaultLookupFn(hostname: string): Promise<DnsResolvedAddress[]> 
   return dns.lookup(hostname, { all: true, verbatim: true });
 }
 
+export function createPinnedIpAgent(
+  expectedHostname: string,
+  pinnedAddress: string,
+  pinnedFamily: 4 | 6
+): UndiciAgent {
+  const normalizedExpected = expectedHostname.replace(/^\[|\]$/g, "").toLowerCase().replace(/\.$/, "");
+  return new UndiciAgent({
+    connect: {
+      lookup: (hostname, opts, callback) => {
+        const normHost = String(hostname ?? "")
+          .replace(/^\[|\]$/g, "")
+          .toLowerCase()
+          .replace(/\.$/, "");
+        if (normHost !== normalizedExpected) {
+          callback(
+            new Error(`SSRF_HOST_MISMATCH: Unexpected lookup host "${hostname}".`),
+            "",
+            4
+          );
+          return;
+        }
+        const wantsAll =
+          typeof opts === "object" && opts !== null && "all" in opts && Boolean(opts.all);
+        if (wantsAll) {
+          (
+            callback as unknown as (
+              err: Error | null,
+              addresses: Array<{ address: string; family: number }>
+            ) => void
+          )(null, [{ address: pinnedAddress, family: pinnedFamily }]);
+          return;
+        }
+        callback(null, pinnedAddress, pinnedFamily);
+      }
+    }
+  });
+}
+
 async function validateUrlAgainstSsrf(
   targetUrl: URL,
   lookupFn: (hostname: string) => Promise<DnsResolvedAddress[]>
-): Promise<{ ok: true } | { ok: false; status: PublicPageReadErrorCode; reason: string }> {
+): Promise<
+  | { ok: true; pinnedIp: string; pinnedFamily: 4 | 6 }
+  | { ok: false; status: PublicPageReadErrorCode; reason: string }
+> {
   if (targetUrl.protocol !== "http:" && targetUrl.protocol !== "https:") {
     return {
       ok: false,
@@ -223,7 +265,8 @@ async function validateUrlAgainstSsrf(
     };
   }
 
-  if (net.isIP(rawHost) !== 0) {
+  const literalFamily = net.isIP(rawHost);
+  if (literalFamily !== 0) {
     if (isForbiddenIpAddress(rawHost)) {
       return {
         ok: false,
@@ -231,7 +274,11 @@ async function validateUrlAgainstSsrf(
         reason: `SSRF_BLOCKED: Địa chỉ IP nội bộ/đặc biệt "${rawHost}" bị từ chối.`
       };
     }
-    return { ok: true };
+    return {
+      ok: true,
+      pinnedIp: rawHost,
+      pinnedFamily: (literalFamily === 6 ? 6 : 4) as 4 | 6
+    };
   }
 
   let addresses: DnsResolvedAddress[];
@@ -263,7 +310,11 @@ async function validateUrlAgainstSsrf(
     }
   }
 
-  return { ok: true };
+  const chosen = addresses[0]!;
+  const chosenFamily: 4 | 6 =
+    chosen.family === 6 || net.isIP(chosen.address) === 6 ? 6 : 4;
+
+  return { ok: true, pinnedIp: chosen.address, pinnedFamily: chosenFamily };
 }
 
 function matchesRobotsPattern(pathAndQuery: string, pattern: string): boolean {
@@ -442,6 +493,7 @@ async function fetchRobotsTxtForOrigin(
   opts: {
     lookupFn: (hostname: string) => Promise<DnsResolvedAddress[]>;
     fetchFn: typeof fetch;
+    usePinnedUndiciAgent: boolean;
     signal: AbortSignal;
     maxRedirects: number;
   }
@@ -452,28 +504,41 @@ async function fetchRobotsTxtForOrigin(
     if (!ssrf.ok) {
       throw new Error(ssrf.reason);
     }
-    const res = await opts.fetchFn(currentUrl.toString(), {
-      method: "GET",
-      redirect: "manual",
-      signal: opts.signal,
-      headers: {
-        "User-Agent": PUBLIC_READER_USER_AGENT,
-        Accept: "text/plain, */*;q=0.1"
+    const pinnedAgent = opts.usePinnedUndiciAgent
+      ? createPinnedIpAgent(currentUrl.hostname, ssrf.pinnedIp, ssrf.pinnedFamily)
+      : null;
+
+    try {
+      const res = await opts.fetchFn(currentUrl.toString(), {
+        method: "GET",
+        redirect: "manual",
+        signal: opts.signal,
+        headers: {
+          "User-Agent": PUBLIC_READER_USER_AGENT,
+          Accept: "text/plain, */*;q=0.1"
+        },
+        ...(pinnedAgent ? { dispatcher: pinnedAgent } : {})
+      } as RequestInit);
+
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get("location");
+        await res.body?.cancel().catch(() => undefined);
+        if (!loc) return null;
+        currentUrl = new URL(loc, currentUrl);
+        continue;
       }
-    });
 
-    if (res.status >= 300 && res.status < 400) {
-      const loc = res.headers.get("location");
-      if (!loc) return null;
-      currentUrl = new URL(loc, currentUrl);
-      continue;
+      if (res.status >= 200 && res.status < 300) {
+        return await readBodyWithByteLimit(res, 512 * 1024);
+      }
+
+      await res.body?.cancel().catch(() => undefined);
+      return null;
+    } finally {
+      if (pinnedAgent) {
+        await pinnedAgent.close().catch(() => undefined);
+      }
     }
-
-    if (res.status >= 200 && res.status < 300) {
-      return await readBodyWithByteLimit(res, 512 * 1024);
-    }
-
-    return null;
   }
   return null;
 }
@@ -497,6 +562,7 @@ export async function readPublicPage(
   const maxRedirects = options?.maxRedirects ?? PUBLIC_READER_MAX_REDIRECTS;
   const lookupFn = options?.lookupFn ?? defaultLookupFn;
   const fetchFn = options?.fetchFn ?? globalThis.fetch;
+  const usePinnedUndiciAgent = !options?.fetchFn;
 
   let currentUrl: URL;
   try {
@@ -533,6 +599,7 @@ export async function readPublicPage(
           const robotsContent = await fetchRobotsTxtForOrigin(currentUrl, {
             lookupFn,
             fetchFn,
+            usePinnedUndiciAgent,
             signal: controller.signal,
             maxRedirects
           });
@@ -562,62 +629,78 @@ export async function readPublicPage(
         };
       }
 
-      const res = await fetchFn(currentUrl.toString(), {
-        method: "GET",
-        redirect: "manual",
-        signal: controller.signal,
-        headers: {
-          "User-Agent": PUBLIC_READER_USER_AGENT,
-          Accept: "text/html, text/plain;q=0.9"
-        }
-      });
+      const pinnedAgent = usePinnedUndiciAgent
+        ? createPinnedIpAgent(currentUrl.hostname, ssrfCheck.pinnedIp, ssrfCheck.pinnedFamily)
+        : null;
 
-      if (res.status >= 300 && res.status < 400) {
-        if (redirectHop >= maxRedirects) {
-          return {
-            ok: false,
-            status: "TOO_MANY_REDIRECTS",
-            requestedUrl,
-            httpStatus: res.status,
-            reason: `TOO_MANY_REDIRECTS: Vượt quá giới hạn ${maxRedirects} lần chuyển hướng.`
-          };
+      let res: Response;
+      let rawBody = "";
+      let rawContentType = "";
+      try {
+        res = await fetchFn(currentUrl.toString(), {
+          method: "GET",
+          redirect: "manual",
+          signal: controller.signal,
+          headers: {
+            "User-Agent": PUBLIC_READER_USER_AGENT,
+            Accept: "text/html, text/plain;q=0.9"
+          },
+          ...(pinnedAgent ? { dispatcher: pinnedAgent } : {})
+        } as RequestInit);
+
+        if (res.status >= 300 && res.status < 400) {
+          await res.body?.cancel().catch(() => undefined);
+          if (redirectHop >= maxRedirects) {
+            return {
+              ok: false,
+              status: "TOO_MANY_REDIRECTS",
+              requestedUrl,
+              httpStatus: res.status,
+              reason: `TOO_MANY_REDIRECTS: Vượt quá giới hạn ${maxRedirects} lần chuyển hướng.`
+            };
+          }
+          const locationHeader = res.headers.get("location");
+          if (!locationHeader) {
+            return {
+              ok: false,
+              status: "HTTP_ERROR",
+              requestedUrl,
+              httpStatus: res.status,
+              reason: `HTTP_ERROR: Phản hồi chuyển hướng ${res.status} thiếu trường Location.`
+            };
+          }
+          currentUrl = new URL(locationHeader, currentUrl);
+          continue;
         }
-        const locationHeader = res.headers.get("location");
-        if (!locationHeader) {
+
+        if (!res.ok) {
+          await res.body?.cancel().catch(() => undefined);
           return {
             ok: false,
             status: "HTTP_ERROR",
             requestedUrl,
             httpStatus: res.status,
-            reason: `HTTP_ERROR: Phản hồi chuyển hướng ${res.status} thiếu trường Location.`
+            reason: `HTTP_${res.status}: Trang đích từ chối hoặc báo lỗi HTTP ${res.status}.`
           };
         }
-        currentUrl = new URL(locationHeader, currentUrl);
-        continue;
-      }
 
-      if (!res.ok) {
-        return {
-          ok: false,
-          status: "HTTP_ERROR",
-          requestedUrl,
-          httpStatus: res.status,
-          reason: `HTTP_${res.status}: Trang đích từ chối hoặc báo lỗi HTTP ${res.status}.`
-        };
-      }
+        rawContentType = (res.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
+        if (rawContentType !== "text/html" && rawContentType !== "text/plain") {
+          await res.body?.cancel().catch(() => undefined);
+          return {
+            ok: false,
+            status: "UNSUPPORTED_CONTENT_TYPE",
+            requestedUrl,
+            reason: `UNSUPPORTED_CONTENT_TYPE: Định dạng "${rawContentType || "unknown"}" không được hỗ trợ (chỉ nhận text/html hoặc text/plain).`
+          };
+        }
 
-      const rawContentType = (res.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
-      if (rawContentType !== "text/html" && rawContentType !== "text/plain") {
-        await res.body?.cancel().catch(() => undefined);
-        return {
-          ok: false,
-          status: "UNSUPPORTED_CONTENT_TYPE",
-          requestedUrl,
-          reason: `UNSUPPORTED_CONTENT_TYPE: Định dạng "${rawContentType || "unknown"}" không được hỗ trợ (chỉ nhận text/html hoặc text/plain).`
-        };
+        rawBody = await readBodyWithByteLimit(res, maxBytes);
+      } finally {
+        if (pinnedAgent) {
+          await pinnedAgent.close().catch(() => undefined);
+        }
       }
-
-      const rawBody = await readBodyWithByteLimit(res, maxBytes);
       const extractedText =
         rawContentType === "text/html"
           ? extractMainTextFromHtml(rawBody)

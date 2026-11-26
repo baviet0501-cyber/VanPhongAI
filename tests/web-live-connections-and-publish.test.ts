@@ -323,6 +323,7 @@ describe("Phase 4.5 — 2-Tier Web Connections, Live 9Router Composer & 100% Bro
     expect(composeRes.status).toBe(200);
     const composeJson = (await composeRes.json()) as {
       draft: {
+        draftId: string;
         status: string;
         publishMethod: string;
         postCaption: string;
@@ -334,7 +335,7 @@ describe("Phase 4.5 — 2-Tier Web Connections, Live 9Router Composer & 100% Bro
     expect(composeJson.draft.gatePassed).toBe(true);
     expect(recordedBrowserRpcCalls).toHaveLength(0); // Not published yet in MANUAL_REVIEW mode!
 
-    // Step 2: User clicks "🚀 Mở Trình Duyệt Đăng Ngay" with an attached PNG image
+    // Step 2: User clicks "🚀 Mở Trình Duyệt Đăng Ngay" with explicit draftId and an attached PNG image
     const tinyPngBase64 = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]).toString(
       "base64"
     );
@@ -345,6 +346,7 @@ describe("Phase 4.5 — 2-Tier Web Connections, Live 9Router Composer & 100% Bro
         "X-VP-Session-Token": officeServer.sessionToken
       },
       body: JSON.stringify({
+        draftId: composeJson.draft.draftId,
         mediaFiles: [{ fileName: "product-shot.png", dataBase64: tinyPngBase64 }]
       })
     });

@@ -131,8 +131,10 @@ export async function saveDraftToQueue(
 
   const itemPath = path.join(dir, `${draft.draftId}.json`);
   await fs.writeFile(itemPath, JSON.stringify(draft, null, 2) + "\n", "utf8");
-  // Keep latest-web-draft.json synced for UI compatibility while preserving every draft in campaigns/drafts/
-  await fs.writeFile(legacyLatestDraftPath(brandRoot), JSON.stringify(draft, null, 2) + "\n", "utf8");
+  // Keep latest-web-draft.json synced ONLY for REAL drafts (DEMO drafts never enter live latest pointer)
+  if (draft.dataMode !== "DEMO") {
+    await fs.writeFile(legacyLatestDraftPath(brandRoot), JSON.stringify(draft, null, 2) + "\n", "utf8");
+  }
   return draft;
 }
 
@@ -182,21 +184,26 @@ export async function getDraftByIdOrLatest(
   brandRoot: string,
   draftId?: string
 ): Promise<DraftQueueItem | null> {
-  if (draftId && /^[a-zA-Z0-9._-]+$/.test(draftId)) {
-    try {
-      const raw = await fs.readFile(path.join(draftsDirFor(brandRoot), `${draftId}.json`), "utf8");
-      return JSON.parse(raw) as DraftQueueItem;
-    } catch {
+  if (draftId !== undefined) {
+    const cleanId = draftId.trim();
+    if (!cleanId || !/^[a-zA-Z0-9._-]+$/.test(cleanId)) {
       throw new Error(`Không tìm thấy bản nháp có mã draftId="${draftId}".`);
     }
+    try {
+      const raw = await fs.readFile(path.join(draftsDirFor(brandRoot), `${cleanId}.json`), "utf8");
+      return JSON.parse(raw) as DraftQueueItem;
+    } catch {
+      throw new Error(`Không tìm thấy bản nháp có mã draftId="${cleanId}".`);
+    }
   }
-  const queue = await listBrandDraftQueue(brandRoot, 5);
-  return queue[0] ?? null;
+  // Without explicit draftId, ALWAYS skip DEMO drafts!
+  const queue = await listBrandDraftQueue(brandRoot, 50);
+  return queue.find((d) => d.dataMode !== "DEMO") ?? null;
 }
 
 /**
  * Atomic Publish Guard (P0-5):
- * Prevents double-click duplicate publishing, wrong-draft race conditions, and duplicate content hashes.
+ * Prevents double-click duplicate publishing, wrong-draft race conditions, DEMO leaks, and duplicate content hashes.
  */
 export async function acquireDraftPublishLock(
   brandRoot: string,
@@ -210,6 +217,12 @@ export async function acquireDraftPublishLock(
   const target = await getDraftByIdOrLatest(brandRoot, opts?.draftId);
   if (!target) {
     throw new Error("Chưa có bản nháp nào để đăng. Hãy tạo bản nháp trước.");
+  }
+
+  if (target.dataMode === "DEMO") {
+    throw new Error(
+      `DEMO_DRAFT_NOT_PUBLISHABLE: Bản nháp "${target.draftId}" là dữ liệu mẫu (DEMO), cấm xuất bản ra kênh thật.`
+    );
   }
 
   if (target.status === "PUBLISHED_ON_BROWSER" || target.status === "PUBLISHING") {
@@ -276,6 +289,24 @@ export async function reviewDraftInQueue(
     throw new Error(`Không tìm thấy bản nháp "${input.draftId}".`);
   }
   const ladder = await readTrustLadder(brandRoot);
+
+  // Defense-in-depth: legacy DEMO drafts in queue NEVER mutate Trust Ladder or Owner Taste memory!
+  if (draft.dataMode === "DEMO") {
+    if (input.decision === "REJECT") {
+      draft.status = "REJECTED";
+      draft.rejectionReason = input.rejectionReason?.trim() || "Từ chối bản nháp mẫu DEMO.";
+    } else {
+      const afterCaption = input.editedCaption?.trim() || draft.postCaption;
+      const afterComment = input.editedFirstComment?.trim() ?? draft.firstCommentFaq;
+      draft.postCaption = afterCaption;
+      draft.firstCommentFaq = afterComment;
+      draft.contentHash = computeDraftContentHash(afterCaption, afterComment);
+      draft.status = "APPROVED";
+      draft.approvedContentHash = draft.contentHash;
+    }
+    const savedDemoDraft = await saveDraftToQueue(brandRoot, draft);
+    return { draft: savedDemoDraft, trustLadder: ladder };
+  }
 
   if (input.decision === "APPROVE") {
     draft.status = "APPROVED";

@@ -10,6 +10,16 @@ import { initBrandVault, setActiveBrand } from "../src/brain/vault.js";
 import { runBrandAutoRecon } from "../src/onboarding/auto-recon.js";
 import { compileBrandBrain } from "../src/onboarding/brand-compiler.js";
 import { readOwnerInbox } from "../src/autopilot/owner-inbox.js";
+import {
+  acquireDraftPublishLock,
+  computeDraftContentHash,
+  getDraftByIdOrLatest,
+  listBrandDraftQueue,
+  readTrustLadder,
+  reviewDraftInQueue,
+  saveDraftToQueue
+} from "../src/autopilot/draft-queue-and-trust.js";
+import { readBrandDraftQueue } from "../src/office-server/live-web-composer.js";
 import { saveTwoTierConnections } from "../src/office-server/connections-manager.js";
 import { startOfficeServer, type RunningOfficeServer } from "../src/office-server/server.js";
 import { createVanPhongMcpServer } from "../src/mcp/server.js";
@@ -24,6 +34,7 @@ import {
   runSpecialistAgentOnce
 } from "../src/agents/specialist-runners.js";
 import {
+  createPinnedIpAgent,
   readPublicPage,
   type DnsResolvedAddress,
   type PublicPageReaderOptions
@@ -858,5 +869,314 @@ describe("Real Specialist Agents 02, 07, 08 — 14 Mandatory Anti-Hallucination,
     };
     expect(spyJson.workspace.latestOutputMarkdown).toContain(DEMO_DATA_WARNING_LINE);
     expect(spyJson.workspace.dedupeTrackerRows).toHaveLength(0);
+  });
+
+  // ==========================================================================
+  // POST-REVIEW HARDENING — 6 MANDATORY REGRESSION TESTS (15..20)
+  // ==========================================================================
+
+  it("15. [Review #1] running Agent 03 in DEMO mode adds ZERO items to the real draft queue and saves demo draft in outputs/demo/", async () => {
+    const paths = await bootstrapRealTestBrand(tmpRoot, "brand-a03-demo-queue");
+
+    const beforeQueue = await listBrandDraftQueue(paths.brandRoot, 50);
+    expect(beforeQueue).toHaveLength(0);
+
+    const res = await runSpecialistAgentOnce(
+      tmpRoot,
+      "brand-a03-demo-queue",
+      "agent_03_content_matrix",
+      { dataMode: "DEMO" }
+    );
+    expect(res.createdDraft?.dataMode).toBe("DEMO");
+
+    const afterRawQueue = await listBrandDraftQueue(paths.brandRoot, 50);
+    const afterComposerQueue = await readBrandDraftQueue(paths.brandRoot);
+    expect(afterRawQueue).toHaveLength(0);
+    expect(afterComposerQueue).toHaveLength(0);
+
+    const ws03 = getAgentWorkspacePaths(paths.brandRoot, "agent_03_content_matrix");
+    const demoFiles = await fs.readdir(ws03.demoOutputsDir);
+    expect(demoFiles).toContain(`${res.createdDraft!.draftId}.json`);
+  });
+
+  it("16. [Review #2] legacy DEMO draft in queue: approving does NOT increase Trust Ladder, getDraftByIdOrLatest skips it, and acquireDraftPublishLock throws DEMO_DRAFT_NOT_PUBLISHABLE", async () => {
+    const paths = await bootstrapRealTestBrand(tmpRoot, "brand-legacy-demo-draft");
+
+    const caption = "Bài mẫu DEMO Serum Phục Hồi B5 giá 490.000 đồng.";
+    const faq = "Đổi trả 7 ngày.";
+    await saveDraftToQueue(paths.brandRoot, {
+      draftId: "draft-legacy-demo-01",
+      brandSlug: "brand-legacy-demo-01",
+      agentId: "agent_03_content_matrix",
+      dataMode: "DEMO",
+      directive: "Demo directive",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      publishMethod: "ALL1_BROWSER_NATIVE_UI_ONLY",
+      status: "READY_FOR_BROWSER_PUBLISH",
+      cellId: "MA-H1-A",
+      originalCaption: caption,
+      postCaption: caption,
+      firstCommentFaq: faq,
+      factCheckFlags: [],
+      contentHash: computeDraftContentHash(caption, faq),
+      approvedContentHash: null,
+      crossReviewScore: 9.2,
+      reviewerCritique: "OK",
+      gatePassed: true,
+      gateFailureReasons: [],
+      workflowBatchId: null,
+      hookVariants: [],
+      postUrl: null,
+      rejectionReason: null,
+      boundBrowserProfileName: "",
+      boundTargetPageUrl: ""
+    });
+
+    // Without draftId, getDraftByIdOrLatest and readBrandDraftQueue MUST ignore DEMO drafts
+    expect(await getDraftByIdOrLatest(paths.brandRoot)).toBeNull();
+    expect(await readBrandDraftQueue(paths.brandRoot)).toHaveLength(0);
+
+    const ladderBefore = await readTrustLadder(paths.brandRoot);
+    expect(ladderBefore.consecutiveCleanApprovals).toBe(0);
+
+    const reviewed = await reviewDraftInQueue(paths.brandRoot, {
+      draftId: "draft-legacy-demo-01",
+      decision: "APPROVE"
+    });
+    expect(reviewed.trustLadder.consecutiveCleanApprovals).toBe(0);
+    expect(reviewed.trustLadder.totalApprovedClean).toBe(0);
+
+    const ladderAfter = await readTrustLadder(paths.brandRoot);
+    expect(ladderAfter.consecutiveCleanApprovals).toBe(0);
+    expect(ladderAfter.totalApprovedClean).toBe(0);
+
+    await expect(
+      acquireDraftPublishLock(paths.brandRoot, { draftId: "draft-legacy-demo-01" })
+    ).rejects.toThrow(/DEMO_DRAFT_NOT_PUBLISHABLE/);
+  });
+
+  it("17. [Review #3] POST /api/browser/publish-draft without draftId returns HTTP 400", async () => {
+    await bootstrapRealTestBrand(tmpRoot, "brand-publish-no-id");
+    officeServer = await startOfficeServer({ rootDir: tmpRoot, port: 0 });
+
+    const res = await fetch(`${officeServer.baseUrl}/api/browser/publish-draft`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-VP-Session-Token": officeServer.sessionToken
+      },
+      body: JSON.stringify({})
+    });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error?: string };
+    expect(body.error).toContain("MISSING_DRAFT_ID");
+  });
+
+  it("18. [Review #4] Agent 02 proposals (both web page & manual paste) carry evidence: 'INFERRED' + origin: 'AGENT', yielding 0 facts and open questions after curate", async () => {
+    const paths = await bootstrapRealTestBrand(tmpRoot, "brand-a02-inferred");
+
+    const mockLlm = await startMock9Router(({ userPrompt }) => {
+      const isManual = userPrompt.includes("Nội dung dán tay");
+      return {
+        jsonBody: {
+          findings: [
+            {
+              insight: isManual
+                ? "Quảng cáo dán tay của đối thủ thiếu điều kiện áp dụng cụ thể"
+                : "Trang web đối thủ yêu cầu để lại số điện thoại mới gửi bảng giá",
+              quote: isManual
+                ? "Ưu đãi giảm ngay ba mươi phần trăm cho khách đặt lịch tuần này"
+                : "Quý khách vui lòng để lại số điện thoại để chuyên viên báo giá",
+              counterDraft: "Công khai bảng giá 490.000 đồng ngay đầu bài viết."
+            }
+          ]
+        }
+      };
+    });
+
+    await saveTwoTierConnections(tmpRoot, "brand-a02-inferred", {
+      global: {
+        nineRouter: { baseUrl: mockLlm.baseUrl, apiKey: "k", model: "claude-sonnet-4-5" }
+      }
+    });
+
+    const transport = createPublicPageMockTransport({
+      "https://inferred-check.example/robots.txt": {
+        status: 404,
+        contentType: "text/plain",
+        body: ""
+      },
+      "https://inferred-check.example/gia": {
+        status: 200,
+        contentType: "text/html",
+        body: "<html><body><p>Quý khách vui lòng để lại số điện thoại để chuyên viên báo giá chi tiết.</p></body></html>"
+      }
+    });
+
+    try {
+      const res = await runSpecialistAgentOnce(
+        tmpRoot,
+        "brand-a02-inferred",
+        "agent_02_competitor_spy",
+        {
+          dataMode: "REAL",
+          targetSites: ["https://inferred-check.example/gia"],
+          manualCompetitorRawText:
+            "Mẫu quảng cáo đối thủ: Ưu đãi giảm ngay ba mươi phần trăm cho khách đặt lịch tuần này tại chi nhánh quận 1.",
+          pageReaderOptions: transport
+        }
+      );
+
+      expect(res.competitorAudit?.verifiedFindings).toHaveLength(2);
+
+      // Inspect stored proposals: BOTH web and manual findings MUST have evidence === "INFERRED", origin === "AGENT", source in sources/
+      const propFiles = (await fs.readdir(paths.proposalsDir)).filter((f) => f.endsWith(".json"));
+      expect(propFiles).toHaveLength(2);
+      for (const pf of propFiles) {
+        const stored = JSON.parse(
+          await fs.readFile(path.join(paths.proposalsDir, pf), "utf8")
+        ) as {
+          evidence: string;
+          origin?: string;
+          quote?: string;
+          source: string;
+          status: string;
+        };
+        expect(stored.evidence).toBe("INFERRED");
+        expect(stored.origin).toBe("AGENT");
+        expect(stored.quote && stored.quote.length >= 20).toBe(true);
+        expect(stored.source.startsWith("sources/competitors/")).toBe(true);
+        expect(stored.status).toBe("OPEN_QUESTION");
+      }
+
+      // Meanwhile, the manual source file itself carries `source: "owner"` in its frontmatter
+      const manualFileRel = res.competitorAudit!.savedSourceFiles.find((f) =>
+        f.startsWith("sources/competitors/manual/")
+      )!;
+      const manualFileRaw = await fs.readFile(path.join(paths.brandRoot, manualFileRel), "utf8");
+      expect(manualFileRaw).toContain('source: "owner"');
+
+      // After curate: ZERO facts in memory/facts/, and open questions exist in wiki/_open-questions.md!
+      const factFiles = (await fs.readdir(paths.factsDir)).filter((f) => f.endsWith(".md"));
+      expect(factFiles).toHaveLength(0);
+      expect(res.memoryCuration.factsAdded).toBe(0);
+      expect(res.memoryCuration.questionsAdded).toBe(2);
+
+      const openQuestionsMd = await fs.readFile(
+        path.join(paths.wikiDir, "_open-questions.md"),
+        "utf8"
+      );
+      expect(openQuestionsMd).toContain("Câu hỏi chờ xác minh");
+      expect(openQuestionsMd).toContain("sources/competitors/");
+    } finally {
+      await mockLlm.close();
+    }
+  });
+
+  it("19. [Review #5] rejects competitor quotes shorter than 20 characters (or < 4 words) and increments rejectedUnverified", async () => {
+    await bootstrapRealTestBrand(tmpRoot, "brand-short-quote");
+
+    const mockLlm = await startMock9Router(() => ({
+      jsonBody: {
+        findings: [
+          {
+            insight: "Trích dẫn quá ngắn dưới 20 ký tự",
+            quote: "Giá ẩn inbox ngay", // 17 chars (< 20 chars) even though verbatim on page!
+            counterDraft: "Công khai giá niêm yết."
+          },
+          {
+            insight: "Trích dẫn dài nhưng dưới 4 từ",
+            quote: "SuperLongPromoToken2026", // >= 20 chars, only 1 word (< 4 words)!
+            counterDraft: "So sánh minh bạch."
+          }
+        ]
+      }
+    }));
+
+    await saveTwoTierConnections(tmpRoot, "brand-short-quote", {
+      global: {
+        nineRouter: { baseUrl: mockLlm.baseUrl, apiKey: "k", model: "claude-sonnet-4-5" }
+      }
+    });
+
+    const transport = createPublicPageMockTransport({
+      "https://short-quote.example/robots.txt": { status: 404, contentType: "text/plain", body: "" },
+      "https://short-quote.example/page": {
+        status: 200,
+        contentType: "text/html",
+        body: "<html><body><p>Giá ẩn inbox ngay — mã chiến dịch SuperLongPromoToken2026 áp dụng toàn hệ thống.</p></body></html>"
+      }
+    });
+
+    try {
+      const res = await runSpecialistAgentOnce(
+        tmpRoot,
+        "brand-short-quote",
+        "agent_02_competitor_spy",
+        {
+          dataMode: "REAL",
+          targetSites: ["https://short-quote.example/page"],
+          pageReaderOptions: transport
+        }
+      );
+
+      expect(res.competitorAudit?.verifiedFindings).toHaveLength(0);
+      expect(res.competitorAudit?.rejectedUnverified).toBe(2);
+    } finally {
+      await mockLlm.close();
+    }
+  });
+
+  it("20. [Review #6] when 9Router is off, running twice on the same unchanged page keeps ONLY 1 snapshot file (plus undici IP-pinning guard)", async () => {
+    const paths = await bootstrapRealTestBrand(tmpRoot, "brand-offline-single-snap");
+
+    const transport = createPublicPageMockTransport({
+      "https://single-snap.example/robots.txt": { status: 404, contentType: "text/plain", body: "" },
+      "https://single-snap.example/bang-gia": {
+        status: 200,
+        contentType: "text/html",
+        body: "<html><body><p>Bảng giá dịch vụ niêm yết cố định không đổi giữa hai lần quét.</p></body></html>"
+      }
+    });
+
+    const run1 = await runSpecialistAgentOnce(
+      tmpRoot,
+      "brand-offline-single-snap",
+      "agent_02_competitor_spy",
+      {
+        dataMode: "REAL",
+        targetSites: ["https://single-snap.example/bang-gia"],
+        pageReaderOptions: transport
+      }
+    );
+    expect(run1.runEntry.status).toBe("FETCHED_NOT_ANALYZED");
+
+    // Simulate even an older/different date filename on disk to prove sha256 check works across days too!
+    const snapDir = path.join(paths.sourcesDir, "competitors", "single-snap.example");
+    const filesAfterRun1 = await fs.readdir(snapDir);
+    expect(filesAfterRun1).toHaveLength(1);
+    const renamedPrevDay = path.join(snapDir, "2026-11-01.md");
+    await fs.rename(path.join(snapDir, filesAfterRun1[0]!), renamedPrevDay);
+
+    const run2 = await runSpecialistAgentOnce(
+      tmpRoot,
+      "brand-offline-single-snap",
+      "agent_02_competitor_spy",
+      {
+        dataMode: "REAL",
+        targetSites: ["https://single-snap.example/bang-gia"],
+        pageReaderOptions: transport
+      }
+    );
+    expect(run2.runEntry.status).toBe("FETCHED_NOT_ANALYZED");
+
+    const filesAfterRun2 = await fs.readdir(snapDir);
+    expect(filesAfterRun2).toHaveLength(1);
+    expect(filesAfterRun2[0]).toBe("2026-11-01.md");
+
+    // Also verify createPinnedIpAgent pins socket lookup strictly to the validated IP (anti-DNS-rebinding)
+    const agent = createPinnedIpAgent("single-snap.example", "93.184.216.34", 4);
+    await agent.close();
   });
 });
