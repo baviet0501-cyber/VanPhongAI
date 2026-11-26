@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { initBrandVault } from "../brain/vault.js";
+import { initBrandVault, setActiveBrand } from "../brain/vault.js";
 import { runBrandAutoRecon } from "./auto-recon.js";
 import { compileBrandBrain } from "./brand-compiler.js";
 import { lintMarketingCopy } from "../engines/compliance-gates.js";
@@ -41,6 +41,7 @@ export async function runHandoverSelfTestSuite(): Promise<HandoverSelfTestReport
   try {
     const slug = "selftest-sandbox";
     const paths = await initBrandVault(tmpRoot, slug);
+    await setActiveBrand(tmpRoot, slug);
     await fs.writeFile(
       path.join(paths.inputDir, "00-selftest.md"),
       [

@@ -501,6 +501,16 @@ export async function curateMemory(brand: BrandMemoryRef): Promise<CurateMemoryS
     const activeFacts = allFacts.filter(
       (f) => !f.doc.frontmatter.supersededBy && f.doc.frontmatter.revoked !== true
     );
+    const revokedLedger = await readRevokedLedger(ref);
+    const revokedCandidates: string[] = [];
+    for (const rev of revokedLedger) {
+      revokedCandidates.push(rev.text, `${rev.title} ${rev.text}`);
+    }
+    for (const f of allFacts) {
+      if (f.doc.frontmatter.revoked === true) {
+        revokedCandidates.push(f.doc.body, `${f.doc.frontmatter.title} ${f.doc.body}`);
+      }
+    }
 
     const saveProposalState = async (fileName: string, prop: StoredMemoryProposal) => {
       prop.updatedAt = new Date().toISOString();
@@ -604,10 +614,12 @@ export async function curateMemory(brand: BrandMemoryRef): Promise<CurateMemoryS
 
       // 4. Revoked / Rejected check (`RELEARN_BLOCKED`)
       const candidateForRevokeCheck = `${proposal.title} ${proposal.body}`.trim();
-      if (
-        (await isTextBlockedByRevokedMemory(ref, candidateForRevokeCheck)) ||
-        (await isTextBlockedByRevokedMemory(ref, proposal.body))
-      ) {
+      const hitsRevoked = revokedCandidates.some(
+        (revText) =>
+          isSimilarToRevokedText(candidateForRevokeCheck, revText) ||
+          isSimilarToRevokedText(proposal.body, revText)
+      );
+      if (hitsRevoked) {
         const reason =
           "RELEARN_BLOCKED: Nội dung trùng hoặc tương tự với mục/bài học đã bị Chủ bác bỏ (revoked: true).";
         proposal.status = "BLOCKED";

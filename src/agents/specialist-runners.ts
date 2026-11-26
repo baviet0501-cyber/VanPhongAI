@@ -7,6 +7,15 @@ import { HookVariantSchema } from "../schemas/workflow-and-chat.schema.js";
 import { runBrainLint } from "../brain/brain-lint.js";
 import { syncVoiceProfileFromGoldSamples, loadVoiceProfilePromptBlock } from "../brain/voice-profile.js";
 import { formatCompactPriorsForPrompt } from "../brain/evolution.js";
+import {
+  curateMemory,
+  proposeMemoryUpdates,
+  recallMemory,
+  saveRawSourceDocument,
+  type CurateMemorySummary,
+  type MemoryProposalInput,
+  type RecallMemoryResult
+} from "../brain/memory/index.js";
 import { sanitizeUntrustedAdExportText } from "../engines/ads-audit-evidence.js";
 import {
   generateBrandMotionPromoHtml,
@@ -71,6 +80,7 @@ export interface RunSpecialistInput {
   promptOrUrl?: string;
   sampleMessages?: Array<{ id?: string; sender: string; text: string }>;
   targetSites?: string[];
+  memoryProposals?: MemoryProposalInput[];
   trigger?: "MANUAL" | "SCHEDULED" | "CATCH_UP_ON_BOOT";
 }
 
@@ -367,6 +377,12 @@ export async function runSpecialistAgentOnce(
   createdDraft?: DraftQueueItem;
   triagedItems?: TriagedInboxItem[];
   weeklyReport?: WeeklyValueReport;
+  promptContext: {
+    systemInstruction: string;
+    userPrompt: string;
+    recalledMemory: RecallMemoryResult;
+  };
+  memoryCuration: CurateMemorySummary;
 }> {
   if (!AGENT_REGISTRY_SPECS[agentId]) {
     throw new Error(`Không tồn tại nhân sự AI mã "${agentId}".`);
@@ -384,14 +400,44 @@ export async function runSpecialistAgentOnce(
   const stepsCompleted: string[] = [];
 
   try {
-    const [brandContextRaw, playbookMd, voiceProfileMd, globalCfg] = await Promise.all([
-      fs.readFile(path.join(paths.distDir, "brand_context.json"), "utf8"),
-      fs.readFile(wsPaths.playbookPath, "utf8"),
-      loadVoiceProfilePromptBlock(paths.brandRoot),
-      readGlobalConnections(rootDir)
-    ]);
+    // Step 5.1 — Recall Shared Memory (MEMORY.md + <=12 scoped lessons) BEFORE running, verified against active.json!
+    const recalledMemory = await recallMemory({ rootDir, brandSlug }, agentId);
+    const [brandContextRaw, playbookMd, voiceProfileMd, globalCfg, vocRaw, lessonsChecksMd] =
+      await Promise.all([
+        fs.readFile(path.join(paths.distDir, "brand_context.json"), "utf8"),
+        fs.readFile(wsPaths.playbookPath, "utf8"),
+        loadVoiceProfilePromptBlock(paths.brandRoot),
+        readGlobalConnections(rootDir),
+        fs.readFile(path.join(paths.memoryDir, "voc-bank.json"), "utf8").catch(() => "{}"),
+        fs
+          .readFile(path.join(paths.memoryDir, "lessons-and-checks.md"), "utf8")
+          .catch(() => "")
+      ]);
     const brandContext = BrandContextSchema.parse(JSON.parse(brandContextRaw));
-    stepsCompleted.push("Đọc SSOT, Playbook riêng & Hồ sơ giọng văn thật");
+    stepsCompleted.push(
+      `Recall MEMORY.md + ${recalledMemory.lessons.length} bài học riêng (<=12) & hồ sơ SSOT`
+    );
+
+    const spec = AGENT_REGISTRY_SPECS[agentId];
+    // System instruction remains static per role (NEVER mutated with MEMORY.md!)
+    const staticPlaybookWithoutLessons = playbookMd.split(/^##\s+Bài học\b/im)[0]?.trim() ?? playbookMd;
+    let systemInstructionUsed = [
+      `Bạn là ${spec.shortTitle} (1 Agent = 1 Việc): ${spec.singleResponsibility}`,
+      staticPlaybookWithoutLessons,
+      voiceProfileMd
+    ].join("\n\n");
+
+    const priorsText = await formatCompactPriorsForPrompt(paths.brandRoot);
+    let userPromptUsed = JSON.stringify({
+      sharedBrandMemory: recalledMemory.memoryMarkdown,
+      agentScopedLessons: recalledMemory.lessons,
+      winningPriors: priorsText,
+      vocBankExcerpt: vocRaw.slice(0, 600),
+      lessonsAndChecksExcerpt: lessonsChecksMd.slice(0, 600),
+      taskInput: input?.promptOrUrl ?? ""
+    });
+
+    const postRunProposals: MemoryProposalInput[] = [...(input?.memoryProposals ?? [])];
 
     let summary = "";
     let outputMd = "";
@@ -415,23 +461,30 @@ export async function runSpecialistAgentOnce(
         model: globalCfg.nineRouter.model,
         maxRetries: 1
       });
-      const priorsText = await formatCompactPriorsForPrompt(paths.brandRoot);
+
+      systemInstructionUsed = [
+        "Bạn là Content Strategist chuyên trách (1 Agent = 1 Việc): biến 1 video/livestream/chủ đề thành gói nội dung cả tuần.",
+        staticPlaybookWithoutLessons,
+        voiceProfileMd
+      ].join("\n\n");
+
+      userPromptUsed = JSON.stringify({
+        sharedBrandMemory: recalledMemory.memoryMarkdown,
+        agentScopedLessons: recalledMemory.lessons,
+        sourceVideoOrTopic: sourceText,
+        brandName: brandContext.brandName,
+        usp: brandContext.uspStatement,
+        products: brandContext.products,
+        bannedWords: brandContext.voiceAndVisuals.bannedWords,
+        winningPriors: priorsText,
+        vocBankExcerpt: vocRaw.slice(0, 600),
+        lessonsAndChecksExcerpt: lessonsChecksMd.slice(0, 600)
+      });
 
       try {
         pack = await router.completeStructured({
-          systemInstruction: [
-            "Bạn là Content Strategist chuyên trách (1 Agent = 1 Việc): biến 1 video/livestream/chủ đề thành gói nội dung cả tuần.",
-            playbookMd,
-            voiceProfileMd
-          ].join("\n\n"),
-          userPrompt: JSON.stringify({
-            sourceVideoOrTopic: sourceText,
-            brandName: brandContext.brandName,
-            usp: brandContext.uspStatement,
-            products: brandContext.products,
-            bannedWords: brandContext.voiceAndVisuals.bannedWords,
-            winningPriors: priorsText
-          }),
+          systemInstruction: systemInstructionUsed,
+          userPrompt: userPromptUsed,
           outputSchema: RepurposedPackSchema
         });
         stepsCompleted.push("Gọi 9Router nhân bản gói đa kênh (Reels + Fanpage + Zalo OA)");
@@ -668,6 +721,21 @@ export async function runSpecialistAgentOnce(
           findingSummary: finding,
           draftStatus: "DRAFT_SAVED"
         });
+        const archivedSource = await saveRawSourceDocument(
+          { rootDir, brandSlug },
+          `competitor-${site}`,
+          finding
+        );
+        postRunProposals.push({
+          kind: "fact",
+          type: "business",
+          title: `Ghi nhận đối thủ ${site}`.slice(0, 80),
+          description: `Phát hiện điểm yếu trang ${site}`.slice(0, 100),
+          body: finding,
+          source: archivedSource.relativePath,
+          evidence: "INFERRED",
+          agentId
+        });
         newFindings.push(`- **${site}:** ${finding}`);
       }
 
@@ -791,6 +859,17 @@ export async function runSpecialistAgentOnce(
       summary = `SSOT ${lint.clean ? "Sạch" : "Lệch"} · Trust Ladder ${ladder.consecutiveCleanApprovals}/${ladder.trustThreshold} · Inbox chờ: ${pendingCount}.`;
     }
 
+    // Step 5.2 — Immediately propose any post-run memory updates & run curateMemory (no 15-minute delay!)
+    if (postRunProposals.length > 0) {
+      await proposeMemoryUpdates({ rootDir, brandSlug }, postRunProposals);
+    }
+    const memoryCuration = await curateMemory({ rootDir, brandSlug });
+    if (memoryCuration.processedCount > 0) {
+      stepsCompleted.push(
+        `Curate Memory tức thì: +${memoryCuration.factsAdded} fact, +${memoryCuration.questionsAdded} câu hỏi/mâu thuẫn`
+      );
+    }
+
     const runEntry: AgentRunLogEntry = {
       runId: `run-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       agentId,
@@ -803,7 +882,19 @@ export async function runSpecialistAgentOnce(
     };
     await appendAgentRunLog(paths.brandRoot, runEntry, outputMd);
     const workspace = await readAgentWorkspaceSnapshot(paths.brandRoot, agentId);
-    return { runEntry, workspace, createdDraft, triagedItems, weeklyReport };
+    return {
+      runEntry,
+      workspace,
+      createdDraft,
+      triagedItems,
+      weeklyReport,
+      promptContext: {
+        systemInstruction: systemInstructionUsed,
+        userPrompt: userPromptUsed,
+        recalledMemory
+      },
+      memoryCuration
+    };
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
     const failedEntry: AgentRunLogEntry = {

@@ -1,5 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import {
+  MAX_AGENT_LESSONS_IN_PROMPT,
+  isTextBlockedByRevokedMemory,
+  recordRevokedMemoryEntry
+} from "../brain/memory/index.js";
 
 export type SpecialistAgentId =
   | "cao"
@@ -454,8 +459,42 @@ function buildDefaultPlaybookMarkdown(
     ...spec.hardRules.map((r) => `- ${r}`),
     "",
     `## 5. Quy tắc rút kinh nghiệm từ góp ý của Chủ doanh nghiệp`,
-    `*(Mọi góp ý được Chủ bấm Chấp nhận sẽ tự động ghi bổ sung tại đây và sao lưu bản cũ vào .history/)*`
+    `*(Mọi góp ý được Chủ bấm Chấp nhận sẽ tự động ghi bổ sung vào mục Bài học bên dưới và sao lưu bản cũ vào .history/)*`,
+    "",
+    `## Bài học`
   ].join("\n");
+}
+
+function appendLessonWithCap12(markdown: string, newBulletLine: string): string {
+  const lines = markdown.trimEnd().split(/\r?\n/);
+  const headerIdx = lines.findIndex((ln) => /^##\s+Bài học\s*$/i.test(ln.trim()));
+  if (headerIdx < 0) {
+    return `${lines.join("\n").trimEnd()}\n\n## Bài học\n${newBulletLine}\n`;
+  }
+
+  let endIdx = lines.length;
+  for (let i = headerIdx + 1; i < lines.length; i++) {
+    if (/^##\s+/.test(lines[i]!.trim())) {
+      endIdx = i;
+      break;
+    }
+  }
+
+  const before = lines.slice(0, headerIdx + 1);
+  const sectionLines = lines.slice(headerIdx + 1, endIdx);
+  const after = lines.slice(endIdx);
+
+  const existingBullets = sectionLines.filter((ln) => {
+    const t = ln.trim();
+    return t.startsWith("- ") || t.startsWith("* ");
+  });
+  if (!existingBullets.includes(newBulletLine)) {
+    existingBullets.push(newBulletLine);
+  }
+  const cappedBullets = existingBullets.slice(-MAX_AGENT_LESSONS_IN_PROMPT);
+
+  const rebuilt = [...before, ...cappedBullets, ...(after.length > 0 ? ["", ...after] : [])];
+  return `${rebuilt.join("\n").trimEnd()}\n`;
 }
 
 export function computeNextRunIso(
@@ -586,10 +625,16 @@ export async function proposeAgentPlaybookUpdate(
     throw new Error("Vui lòng nhập nội dung góp ý cho Agent.");
   }
 
+  if (await isTextBlockedByRevokedMemory(brandRoot, cleanFeedback)) {
+    throw new Error(
+      "RELEARN_BLOCKED: Bài học này trùng hoặc tương tự với bài học đã bị Chủ doanh nghiệp bác bỏ trước đó (revoked: true)."
+    );
+  }
+
   const beforeMarkdown = await fs.readFile(paths.playbookPath, "utf8");
   const dateTag = new Date().toISOString().slice(0, 10);
   const proposedRuleLine = `- [${dateTag}] Quy tắc từ góp ý của Chủ: ${cleanFeedback}`;
-  const afterMarkdown = `${beforeMarkdown.trim()}\n${proposedRuleLine}\n`;
+  const afterMarkdown = appendLessonWithCap12(beforeMarkdown, proposedRuleLine);
 
   let proposals: PlaybookDiffProposal[] = [];
   try {
@@ -639,11 +684,18 @@ export async function resolveAgentPlaybookProposal(
       currentPlaybook,
       "utf8"
     );
-    const updatedPlaybook = `${currentPlaybook.trim()}\n${target.proposedRuleLine}\n`;
+    const updatedPlaybook = appendLessonWithCap12(currentPlaybook, target.proposedRuleLine);
     await fs.writeFile(paths.playbookPath, updatedPlaybook, "utf8");
     target.status = "ACCEPTED";
   } else {
     target.status = "REJECTED";
+    await recordRevokedMemoryEntry(brandRoot, {
+      id: proposalId,
+      kind: "lesson",
+      title: `${agentId} lesson`,
+      text: target.feedbackText,
+      reason: "Chủ doanh nghiệp bác bỏ đề xuất bài học Playbook."
+    });
   }
 
   target.resolvedAt = new Date().toISOString();
