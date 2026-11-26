@@ -46,6 +46,7 @@ export function usageLedgerFilePath(rootDir: string, ymd: string): string {
 
 export function redactUsageSecrets(rawText: string, extraSecrets: Array<string | undefined> = []): string {
   let out = redactVpChayLogSecrets(rawText);
+  out = out.replace(/EAA[A-Za-z0-9_-]{10,}/g, "EAA[REDACTED]");
   out = out.replace(/Bearer\s+[A-Za-z0-9._-]{10,}/gi, "Bearer [REDACTED]");
   out = out.replace(/sk-proj-[A-Za-z0-9_-]{10,}/g, "sk-[REDACTED]");
   out = out.replace(/sk-ant-[A-Za-z0-9_-]{10,}/g, "sk-[REDACTED]");
