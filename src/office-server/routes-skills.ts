@@ -1,10 +1,16 @@
+import fsSync from "node:fs";
 import type http from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   AGENT_ROSTER,
   REAL_ROLE_IDS,
   TRANG_THAI_LABELS
 } from "../agents/agent-roster.js";
 import { readSkillCatalog } from "../agents/skill-catalog.js";
+
+const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT_FALLBACK = path.resolve(MODULE_DIR, "..", "..");
 
 function sendJson(res: http.ServerResponse, statusCode: number, data: unknown): void {
   res.writeHead(statusCode, {
@@ -37,7 +43,10 @@ export async function handleSkillsAndRosterGetRoute(
   }
 
   if (method === "GET" && pathname === "/api/skills/catalog") {
-    const catalog = await readSkillCatalog({ rootDir });
+    const effectiveRepoRoot = fsSync.existsSync(path.join(rootDir, "skills"))
+      ? rootDir
+      : REPO_ROOT_FALLBACK;
+    const catalog = await readSkillCatalog({ rootDir: effectiveRepoRoot });
     const sourceFilter = reqUrl.searchParams.get("source")?.trim() ?? "";
     const agentFilter = reqUrl.searchParams.get("agent")?.trim() ?? "";
     const loadedFilter = reqUrl.searchParams.get("loaded")?.trim() ?? "";
