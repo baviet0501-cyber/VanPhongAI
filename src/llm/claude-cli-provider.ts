@@ -104,6 +104,58 @@ export function setDefaultClaudeCliRunnerForTests(runner: ClaudeCliRunner | null
   defaultRunnerOverrideForTests = runner;
 }
 
+function expandWin32CmdShimPath(rawTarget: string, shimDir: string): string {
+  const cleanDir = shimDir.replace(/[\\/]+$/, "");
+  const expanded = rawTarget
+    .replace(/%~dp0/gi, `${cleanDir}\\`)
+    .replace(/%dp0%/gi, `${cleanDir}\\`)
+    .replace(/\$dp0/gi, `${cleanDir}\\`)
+    .replace(/\$basedir/gi, `${cleanDir}\\`)
+    .replace(/\//g, "\\");
+
+  if (/^[A-Za-z]:\\/.test(expanded) || expanded.startsWith("\\\\")) {
+    return path.win32.normalize(expanded);
+  }
+  return path.win32.resolve(cleanDir, expanded);
+}
+
+export type ParsedClaudeCmdShim =
+  | { kind: "exe"; exePath: string }
+  | { kind: "npm_js"; cmdShimPath: string; jsPath: string }
+  | { kind: "cmd_script"; cmdShimPath: string };
+
+export function inspectClaudeCmdShim(
+  cmdShimFilePath: string,
+  cmdShimContent: string
+): ParsedClaudeCmdShim {
+  const shimDir = path.win32.dirname(cmdShimFilePath);
+  const quotedExe = /"([^"\r\n]*?claude\.exe)"/i.exec(cmdShimContent);
+  const unquotedExe = !quotedExe ? /([^\s"\r\n]*?claude\.exe)/i.exec(cmdShimContent) : null;
+  const rawExe = (quotedExe?.[1] ?? unquotedExe?.[1] ?? "").trim();
+  if (rawExe) {
+    return {
+      kind: "exe",
+      exePath: expandWin32CmdShimPath(rawExe, shimDir)
+    };
+  }
+
+  const quotedJs = /"([^"\r\n]*?\.(?:m|c)?js)"/i.exec(cmdShimContent);
+  const unquotedJs = !quotedJs ? /([^\s"\r\n]*?\.(?:m|c)?js)/i.exec(cmdShimContent) : null;
+  const rawJs = (quotedJs?.[1] ?? unquotedJs?.[1] ?? "").trim();
+  if (rawJs) {
+    return {
+      kind: "npm_js",
+      cmdShimPath: cmdShimFilePath,
+      jsPath: expandWin32CmdShimPath(rawJs, shimDir)
+    };
+  }
+
+  return {
+    kind: "cmd_script",
+    cmdShimPath: cmdShimFilePath
+  };
+}
+
 /**
  * Parses an npm-generated `claude.cmd` shim on Windows to extract the underlying real
  * `...\@anthropic-ai\claude-code\bin\claude.exe` path so `spawn(..., { shell: false })` works natively.
@@ -112,35 +164,20 @@ export function parseClaudeCmdShimToExePath(
   cmdShimFilePath: string,
   cmdShimContent: string
 ): string | null {
-  const shimDir = path.win32.dirname(cmdShimFilePath).replace(/[\\/]+$/, "");
-  const quotedMatch = /"([^"\r\n]*?claude\.exe)"/i.exec(cmdShimContent);
-  const unquotedMatch = !quotedMatch ? /([^\s"\r\n]*?claude\.exe)/i.exec(cmdShimContent) : null;
-  const rawTarget = (quotedMatch?.[1] ?? unquotedMatch?.[1] ?? "").trim();
-  if (!rawTarget) {
-    return null;
-  }
-
-  const expanded = rawTarget
-    .replace(/%~dp0/gi, `${shimDir}\\`)
-    .replace(/%dp0%/gi, `${shimDir}\\`)
-    .replace(/\$dp0/gi, `${shimDir}\\`)
-    .replace(/\$basedir/gi, `${shimDir}\\`)
-    .replace(/\//g, "\\");
-
-  if (/^[A-Za-z]:\\/.test(expanded) || expanded.startsWith("\\\\")) {
-    return path.win32.normalize(expanded);
-  }
-  return path.win32.resolve(shimDir, expanded);
+  const inspected = inspectClaudeCmdShim(cmdShimFilePath, cmdShimContent);
+  return inspected.kind === "exe" ? inspected.exePath : null;
 }
 
 /**
- * Resolves the real Claude CLI executable path WITHOUT ever enabling `shell: true`:
+ * Resolves the real Claude CLI executable path across ALL candidates in `PATH`:
  * 1. `claudeCliPath` from config (highest priority — overrides `CLAUDE_CLI_PATH`).
  * 2. `CLAUDE_CLI_PATH` environment variable.
  * 3. On `win32`, searches in strict order:
- *    a) `claude.exe` in `PATH`;
+ *    a) ALL `claude.exe` entries in `PATH`;
  *    b) `%USERPROFILE%\.local\bin\claude.exe` (native installer);
- *    c) `claude.cmd` in `PATH` -> parses shim to `...\@anthropic-ai\claude-code\bin\claude.exe`.
+ *    c) ALL `claude.cmd` entries in `PATH`:
+ *       - if shim references `claude.exe` and it exists -> uses that `.exe` (if missing -> skips broken shim!);
+ *       - if shim is an npm `node ... cli.js` shim and `cli.js` exists -> uses the `.cmd` file itself.
  */
 export function resolveClaudeCliExecutable(opts?: {
   claudeCliPath?: string;
@@ -155,27 +192,43 @@ export function resolveClaudeCliExecutable(opts?: {
   const existsFn = opts?.pathExistsFn ?? ((p: string) => fsSync.existsSync(p));
   const readFn = opts?.readFileSyncFn ?? ((p: string) => fsSync.readFileSync(p, "utf8"));
 
-  const maybeUnwrapCmdShimOnWin32 = (candidatePath: string): string => {
-    if (platform === "win32" && /\.cmd$/i.test(candidatePath) && existsFn(candidatePath)) {
-      try {
-        const parsedExe = parseClaudeCmdShimToExePath(candidatePath, readFn(candidatePath));
-        if (parsedExe && existsFn(parsedExe)) {
-          return parsedExe;
-        }
-      } catch {
-        // Keep original path if unreadable
+  const resolveWin32CmdCandidate = (candidatePath: string): string | null => {
+    if (!existsFn(candidatePath)) return null;
+    try {
+      const inspected = inspectClaudeCmdShim(candidatePath, readFn(candidatePath));
+      if (inspected.kind === "exe") {
+        return existsFn(inspected.exePath) ? inspected.exePath : null;
       }
+      if (inspected.kind === "npm_js") {
+        return existsFn(inspected.jsPath) ? inspected.cmdShimPath : null;
+      }
+      return inspected.cmdShimPath;
+    } catch {
+      return candidatePath;
     }
-    return candidatePath;
+  };
+
+  const maybeUnwrapCmdShimOnWin32 = (candidatePath: string): { path: string; valid: boolean } => {
+    if (platform === "win32" && /\.cmd$/i.test(candidatePath)) {
+      if (!existsFn(candidatePath)) {
+        return { path: candidatePath, valid: false };
+      }
+      const resolved = resolveWin32CmdCandidate(candidatePath);
+      if (resolved) {
+        return { path: resolved, valid: true };
+      }
+      return { path: candidatePath, valid: false };
+    }
+    return { path: candidatePath, valid: existsFn(candidatePath) };
   };
 
   const explicitConfigPath = (opts?.claudeCliPath ?? "").trim();
   if (explicitConfigPath) {
     const resolved = maybeUnwrapCmdShimOnWin32(explicitConfigPath);
     return {
-      executablePath: resolved,
+      executablePath: resolved.path,
       source: "CONFIG",
-      found: existsFn(resolved)
+      found: resolved.valid
     };
   }
 
@@ -183,9 +236,9 @@ export function resolveClaudeCliExecutable(opts?: {
   if (legacyCmd && legacyCmd.toLowerCase() !== "claude") {
     const resolved = maybeUnwrapCmdShimOnWin32(legacyCmd);
     return {
-      executablePath: resolved,
+      executablePath: resolved.path,
       source: "CONFIG",
-      found: existsFn(resolved)
+      found: resolved.valid
     };
   }
 
@@ -193,9 +246,9 @@ export function resolveClaudeCliExecutable(opts?: {
   if (envPath) {
     const resolved = maybeUnwrapCmdShimOnWin32(envPath);
     return {
-      executablePath: resolved,
+      executablePath: resolved.path,
       source: "ENV",
-      found: existsFn(resolved)
+      found: resolved.valid
     };
   }
 
@@ -213,7 +266,7 @@ export function resolveClaudeCliExecutable(opts?: {
     .map((entry) => entry.trim().replace(/^"+|"+$/g, ""))
     .filter(Boolean);
 
-  // (a) `claude.exe` directly in PATH
+  // (a) ALL `claude.exe` candidates in PATH
   for (const dir of pathDirs) {
     const candidateExe = path.win32.join(dir, "claude.exe");
     if (existsFn(candidateExe)) {
@@ -238,23 +291,17 @@ export function resolveClaudeCliExecutable(opts?: {
     }
   }
 
-  // (c) `claude.cmd` in PATH -> parse shim to `...\@anthropic-ai\claude-code\bin\claude.exe`
+  // (c) ALL `claude.cmd` candidates in PATH (skips broken shims, supports both exe shims & npm cli.js shims)
   for (const dir of pathDirs) {
     const candidateShim = path.win32.join(dir, "claude.cmd");
-    if (existsFn(candidateShim)) {
-      try {
-        const shimContent = readFn(candidateShim);
-        const inferredExe = parseClaudeCmdShimToExePath(candidateShim, shimContent);
-        if (inferredExe && existsFn(inferredExe)) {
-          return {
-            executablePath: inferredExe,
-            source: "WIN32_CMD_SHIM",
-            found: true
-          };
-        }
-      } catch {
-        // Continue scanning remaining PATH entries
-      }
+    if (!existsFn(candidateShim)) continue;
+    const resolvedShim = resolveWin32CmdCandidate(candidateShim);
+    if (resolvedShim) {
+      return {
+        executablePath: resolvedShim,
+        source: "WIN32_CMD_SHIM",
+        found: true
+      };
     }
   }
 
@@ -265,9 +312,53 @@ export function resolveClaudeCliExecutable(opts?: {
   };
 }
 
+function quoteWin32CmdArg(arg: string): string {
+  if (arg.length === 0) return '""';
+  if (!/[\s"]/.test(arg)) return arg;
+  const escaped = arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1");
+  return `"${escaped}"`;
+}
+
+function prepareWin32SpawnTarget(
+  command: string,
+  args: string[]
+): { file: string; spawnArgs: string[]; windowsVerbatimArguments: boolean } {
+  if (process.platform === "win32" && /\.(cmd|bat)$/i.test(command)) {
+    try {
+      if (fsSync.existsSync(command)) {
+        const inspected = inspectClaudeCmdShim(command, fsSync.readFileSync(command, "utf8"));
+        if (inspected.kind === "exe" && fsSync.existsSync(inspected.exePath)) {
+          return { file: inspected.exePath, spawnArgs: args, windowsVerbatimArguments: false };
+        }
+        if (inspected.kind === "npm_js" && fsSync.existsSync(inspected.jsPath)) {
+          const shimDir = path.win32.dirname(command);
+          const localNode = path.win32.join(shimDir, "node.exe");
+          const nodeCmd = fsSync.existsSync(localNode) ? localNode : process.execPath;
+          return {
+            file: nodeCmd,
+            spawnArgs: [inspected.jsPath, ...args],
+            windowsVerbatimArguments: false
+          };
+        }
+      }
+    } catch {
+      // Fallback to cmd.exe /d /s /c below
+    }
+    const comspec = process.env.ComSpec || "cmd.exe";
+    const inner = [quoteWin32CmdArg(command), ...args.map(quoteWin32CmdArg)].join(" ");
+    return {
+      file: comspec,
+      spawnArgs: ["/d", "/s", "/c", `"${inner}"`],
+      windowsVerbatimArguments: true
+    };
+  }
+  return { file: command, spawnArgs: args, windowsVerbatimArguments: false };
+}
+
 /**
  * Spawns `claude` directly WITHOUT a shell (`shell: false`) and pipes the prompt via `stdin`
  * so Windows command-line length limits (8191 chars) are never hit and shell metacharacters are inert.
+ * Also supports Windows npm `.cmd` shims (`node ... cli.js` or `.cmd` wrappers) cleanly without `shell: true`.
  */
 export const spawnClaudeCliRunner: ClaudeCliRunner = async (
   req: ClaudeCliRunRequest
@@ -277,11 +368,13 @@ export const spawnClaudeCliRunner: ClaudeCliRunner = async (
     let timedOut = false;
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
+    const prepared = prepareWin32SpawnTarget(req.command, req.args);
 
-    const child = spawn(req.command, req.args, {
+    const child = spawn(prepared.file, prepared.spawnArgs, {
       cwd: req.cwd,
       shell: false,
       windowsHide: true,
+      windowsVerbatimArguments: prepared.windowsVerbatimArguments,
       stdio: ["pipe", "pipe", "pipe"]
     });
 

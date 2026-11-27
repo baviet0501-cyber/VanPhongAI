@@ -106,21 +106,53 @@ $RawClaudeStdout = ""
 $UsedOrchestratorModel = ""
 
 try {
-  # 1. Resolve claude.exe using exact priority from Mục 1:
+  function Resolve-ClaudeCmdShim([string]$ShimPath) {
+    if (-not $ShimPath -or -not (Test-Path -LiteralPath $ShimPath)) { return "" }
+    $ShimDir = Split-Path -Parent $ShimPath
+    $ShimText = try { Get-Content -LiteralPath $ShimPath -Raw } catch { return "" }
+    if ($ShimText -match '"([^"\r\n]*?claude\.exe)"' -or $ShimText -match '([^\s"\r\n]*?claude\.exe)') {
+      $Candidate = $Matches[1] -replace '%~dp0', "$ShimDir\" -replace '%dp0%', "$ShimDir\" -replace '\$dp0', "$ShimDir\" -replace '\$basedir', "$ShimDir\" -replace '/', '\'
+      $Candidate = [System.IO.Path]::GetFullPath($Candidate)
+      if (Test-Path -LiteralPath $Candidate) {
+        return $Candidate
+      }
+      # Broken shim pointing to a missing claude.exe -> skip!
+      return ""
+    }
+    if ($ShimText -match '"([^"\r\n]*?\.(?:m|c)?js)"' -or $ShimText -match '([^\s"\r\n]*?\.(?:m|c)?js)') {
+      $JsCandidate = $Matches[1] -replace '%~dp0', "$ShimDir\" -replace '%dp0%', "$ShimDir\" -replace '\$dp0', "$ShimDir\" -replace '\$basedir', "$ShimDir\" -replace '/', '\'
+      $JsCandidate = [System.IO.Path]::GetFullPath($JsCandidate)
+      if (-not (Test-Path -LiteralPath $JsCandidate)) {
+        return ""
+      }
+      return $ShimPath
+    }
+    return $ShimPath
+  }
+
+  function Normalize-ClaudeCandidate([string]$CandidatePath) {
+    if (-not $CandidatePath -or -not (Test-Path -LiteralPath $CandidatePath)) { return "" }
+    if ($CandidatePath -match '\.cmd$') {
+      return (Resolve-ClaudeCmdShim $CandidatePath)
+    }
+    return $CandidatePath
+  }
+
+  # 1. Resolve Claude CLI across ALL candidates in PATH:
   #    -ClaudeCliPath param -> autopilot.config.json claudeCliPath -> $env:CLAUDE_CLI_PATH
-  #    -> claude.exe in PATH -> %USERPROFILE%\.local\bin\claude.exe -> claude.cmd shim in PATH
+  #    -> ALL claude.exe in PATH -> %USERPROFILE%\.local\bin\claude.exe -> ALL claude.cmd in PATH
   $ResolvedExe = ""
 
-  if ($ClaudeCliPath -and (Test-Path -LiteralPath $ClaudeCliPath)) {
-    $ResolvedExe = $ClaudeCliPath
+  if ($ClaudeCliPath) {
+    $ResolvedExe = Normalize-ClaudeCandidate $ClaudeCliPath
   }
 
   $ConfiguredModel = ""
   if (Test-Path -LiteralPath $AutopilotCfgPath) {
     try {
       $CfgJson = Get-Content -LiteralPath $AutopilotCfgPath -Raw | ConvertFrom-Json
-      if ((-not $ResolvedExe) -and $CfgJson.claudeCliPath -and (Test-Path -LiteralPath $CfgJson.claudeCliPath)) {
-        $ResolvedExe = $CfgJson.claudeCliPath
+      if ((-not $ResolvedExe) -and $CfgJson.claudeCliPath) {
+        $ResolvedExe = Normalize-ClaudeCandidate ([string]$CfgJson.claudeCliPath)
       }
       if ($CfgJson.claudeCli -and $CfgJson.claudeCli.model) {
         $ConfiguredModel = [string]$CfgJson.claudeCli.model
@@ -130,14 +162,17 @@ try {
     }
   }
 
-  if ((-not $ResolvedExe) -and $env:CLAUDE_CLI_PATH -and (Test-Path -LiteralPath $env:CLAUDE_CLI_PATH)) {
-    $ResolvedExe = $env:CLAUDE_CLI_PATH
+  if ((-not $ResolvedExe) -and $env:CLAUDE_CLI_PATH) {
+    $ResolvedExe = Normalize-ClaudeCandidate $env:CLAUDE_CLI_PATH
   }
 
   if (-not $ResolvedExe) {
-    $PathExe = Get-Command "claude.exe" -ErrorAction SilentlyContinue
-    if ($PathExe -and (Test-Path -LiteralPath $PathExe.Source)) {
-      $ResolvedExe = $PathExe.Source
+    $PathExeList = @(Get-Command "claude.exe" -All -ErrorAction SilentlyContinue)
+    foreach ($PathExe in $PathExeList) {
+      if ($PathExe -and $PathExe.Source -and (Test-Path -LiteralPath $PathExe.Source)) {
+        $ResolvedExe = $PathExe.Source
+        break
+      }
     }
   }
 
@@ -149,25 +184,24 @@ try {
   }
 
   if (-not $ResolvedExe) {
-    $CmdShim = Get-Command "claude.cmd" -ErrorAction SilentlyContinue
-    if ($CmdShim -and (Test-Path -LiteralPath $CmdShim.Source)) {
-      $ShimDir = Split-Path -Parent $CmdShim.Source
-      $ShimText = Get-Content -LiteralPath $CmdShim.Source -Raw
-      if ($ShimText -match '"([^"]*?claude\.exe)"') {
-        $Candidate = $Matches[1] -replace '%~dp0', "$ShimDir\" -replace '%dp0%', "$ShimDir\" -replace '\$dp0', "$ShimDir\" -replace '\$basedir', "$ShimDir\" -replace '/', '\'
-        $Candidate = [System.IO.Path]::GetFullPath($Candidate)
-        if (Test-Path -LiteralPath $Candidate) {
-          $ResolvedExe = $Candidate
+    $CmdShimList = @(Get-Command "claude.cmd" -All -ErrorAction SilentlyContinue)
+    foreach ($CmdShim in $CmdShimList) {
+      if ($CmdShim -and $CmdShim.Source -and (Test-Path -LiteralPath $CmdShim.Source)) {
+        $CandidateResolved = Resolve-ClaudeCmdShim $CmdShim.Source
+        if ($CandidateResolved) {
+          $ResolvedExe = $CandidateResolved
+          break
         }
       }
     }
   }
 
   if (-not $ResolvedExe) {
-    $errMsg = "CLAUDE_CLI_NOT_FOUND: Không tìm thấy claude.exe. Vui lòng cài đặt Claude Code, chạy 'claude' rồi gõ '/login', hoặc cấu hình claudeCliPath trong workspace/autopilot.config.json."
+    $errMsg = "CLAUDE_CLI_NOT_FOUND: Không tìm thấy claude.exe / claude.cmd hợp lệ. Vui lòng cài đặt Claude Code, chạy 'claude' rồi gõ '/login', hoặc cấu hình claudeCliPath trong workspace/autopilot.config.json."
     [void]$CombinedLogBuffer.AppendLine($errMsg)
     $FinalExitCode = 2
   } else {
+    [void]$CombinedLogBuffer.AppendLine("CLAUDE_CLI_RESOLVED: $ResolvedExe")
     # 2. Ensure .mcp.json exists (copy from .mcp.json.example if first run)
     $McpConfigFile = Join-Path $RepoRoot ".mcp.json"
     if (-not (Test-Path -LiteralPath $McpConfigFile)) {

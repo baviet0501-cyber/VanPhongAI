@@ -25,7 +25,9 @@ import {
   validateTargetUrlMatchesType
 } from "../office-server/connections-manager.js";
 import {
+  resolveClaudeCliExecutable,
   runClaudeCliSelfTest,
+  spawnClaudeCliRunner,
   type ClaudeCliRunRequest,
   type ClaudeCliRunResult,
   type ClaudeCliRunner
@@ -111,41 +113,35 @@ function formatUtcOffsetLabel(offsetMinutes: number): string {
 }
 
 async function defaultSpawnClaudeRunner(req: ClaudeCliRunRequest): Promise<ClaudeCliRunResult> {
-  return new Promise<ClaudeCliRunResult>((resolve, reject) => {
-    const child = spawn(req.command, req.args, {
-      cwd: req.cwd,
-      shell: false,
-      windowsHide: true,
-      stdio: ["pipe", "pipe", "pipe"]
-    });
-    let stdout = "";
-    let stderr = "";
-    let timedOut = false;
+  return spawnClaudeCliRunner(req);
+}
 
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill("SIGKILL");
-    }, req.timeoutMs);
-
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (c: string) => {
-      stdout += c;
+async function probeClaudeVersionString(params: {
+  executablePath: string;
+  cwd: string;
+  runner?: ClaudeCliRunner;
+  versionOverride?: string;
+}): Promise<string> {
+  if (params.versionOverride !== undefined) {
+    return params.versionOverride.trim();
+  }
+  const runFn = params.runner ?? defaultSpawnClaudeRunner;
+  try {
+    const res = await runFn({
+      command: params.executablePath,
+      args: ["--version"],
+      stdinPrompt: "",
+      timeoutMs: 10_000,
+      cwd: params.cwd
     });
-    child.stderr.on("data", (c: string) => {
-      stderr += c;
-    });
-    child.on("error", (err) => {
-      clearTimeout(timer);
-      reject(err);
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      resolve({ exitCode: code ?? 1, stdout, stderr, timedOut });
-    });
-    child.stdin.write(req.stdinPrompt, "utf8");
-    child.stdin.end();
-  });
+    const firstLine = (res.stdout || res.stderr || "").trim().split(/\r?\n/)[0]?.trim() ?? "";
+    if (res.exitCode === 0 && firstLine && !firstLine.startsWith("{")) {
+      return firstLine.slice(0, 80);
+    }
+    return "";
+  } catch {
+    return "";
+  }
 }
 
 async function runLiveWebSearchProbe(params: {
@@ -358,14 +354,20 @@ export async function runVpDoctor(opts?: RunVpDoctorOptions): Promise<VpDoctorRe
   }
 
   // --------------------------------------------------------------------------
-  // 2. Claude CLI (`claude-selftest`) + 1 live `WebSearch` probe
+  // 2. Claude CLI (`claude-selftest`) + `--version` + 1 live `WebSearch` probe
   // --------------------------------------------------------------------------
   if (opts?.skipClaude) {
+    const resolvedOnly = resolveClaudeCliExecutable({
+      claudeCliPath: globalCfg.claudeCliPath,
+      legacyCommand: globalCfg.claudeCli.command
+    });
     rows.push({
       id: "2_CLAUDE_AND_WEBSEARCH",
       label: "2. Claude CLI & WebSearch",
       status: "BỎ QUA",
-      detail: "Đã bỏ qua kiểm tra Claude CLI và WebSearch theo cờ --skip-claude.",
+      detail: resolvedOnly.found
+        ? `Đã bỏ qua kiểm tra Claude CLI và WebSearch theo cờ --skip-claude (đường dẫn dự kiến: ${resolvedOnly.executablePath}).`
+        : "Đã bỏ qua kiểm tra Claude CLI và WebSearch theo cờ --skip-claude.",
       fix: ""
     });
   } else {
@@ -374,13 +376,20 @@ export async function runVpDoctor(opts?: RunVpDoctorOptions): Promise<VpDoctorRe
       runner: opts?.claudeRunner,
       timeoutMs: 30_000
     });
+    const versionText = await probeClaudeVersionString({
+      executablePath: selfTest.executablePath,
+      cwd: rootDir,
+      runner: opts?.claudeRunner,
+      versionOverride: opts?.claudeVersionOverride
+    });
+    const versionSuffix = versionText ? `, --version: ${versionText}` : "";
     if (!selfTest.ok) {
       rows.push({
         id: "2_CLAUDE_AND_WEBSEARCH",
         label: "2. Claude CLI & WebSearch",
         status: "LỖI",
-        detail: `${selfTest.errorCode ?? "CLAUDE_ERROR"}: ${selfTest.message}`,
-        fix: "Cài đặt Claude Code bản native (claude.exe), mở 'claude' rồi gõ '/login' bằng tài khoản gói Max."
+        detail: `${selfTest.errorCode ?? "CLAUDE_ERROR"} (${selfTest.executablePath}${versionSuffix}): ${selfTest.message}`,
+        fix: "Cài đặt Claude Code (claude.exe / npm), mở 'claude' rồi gõ '/login' bằng tài khoản gói Max."
       });
     } else {
       const wsProbe = await runLiveWebSearchProbe({
@@ -394,7 +403,7 @@ export async function runVpDoctor(opts?: RunVpDoctorOptions): Promise<VpDoctorRe
           id: "2_CLAUDE_AND_WEBSEARCH",
           label: "2. Claude CLI & WebSearch",
           status: "LỖI",
-          detail: `Claude đã đăng nhập nhưng WebSearch lỗi: ${wsProbe.detail}`,
+          detail: `Claude đã đăng nhập (${selfTest.executablePath}${versionSuffix}) nhưng WebSearch lỗi: ${wsProbe.detail}`,
           fix: "Kiểm tra gói Max / khu vực IP của VPS. Không tự chuyển sang công cụ khác; báo chủ dự án quyết định dịch vụ tìm kiếm thay thế nếu bị chặn khu vực."
         });
       } else {
@@ -402,7 +411,7 @@ export async function runVpDoctor(opts?: RunVpDoctorOptions): Promise<VpDoctorRe
           id: "2_CLAUDE_AND_WEBSEARCH",
           label: "2. Claude CLI & WebSearch",
           status: "ĐẠT",
-          detail: `Đã đăng nhập (${selfTest.executablePath}); ${wsProbe.detail}`,
+          detail: `Đã đăng nhập (${selfTest.executablePath}${versionSuffix}); ${wsProbe.detail}`,
           fix: ""
         });
       }
