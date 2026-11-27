@@ -1,5 +1,6 @@
 import path from "node:path";
 import fs from "node:fs/promises";
+import { ZodError } from "zod";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
@@ -69,6 +70,11 @@ import {
   launchMetaAdsForPublishedPost,
   pauseSystemMetaAds
 } from "../bridges/meta-ads-writer.js";
+import {
+  MemoryProposeMcpInputSchema,
+  applyZodInputSchemas,
+  formatMcpZodErrorVi
+} from "./tool-input-schemas.js";
 
 export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
   const server = new Server(
@@ -77,7 +83,7 @@ export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [
+    tools: applyZodInputSchemas([
       {
         name: "brand_init_and_switch",
         description: "Initialize an isolated brand brain folder in workspace/brands/<slug>/ and set it as activeBrand.",
@@ -242,7 +248,19 @@ export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
             dataMode: { type: "string", enum: ["REAL", "DEMO"] },
             promptOrUrl: { type: "string" },
             targetSites: { type: "array", items: { type: "string" } },
-            sampleMessages: { type: "array", items: { type: "object" } }
+            sampleMessages: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  id: { type: "string" },
+                  channel: { type: "string" },
+                  sender: { type: "string" },
+                  text: { type: "string" }
+                },
+                required: ["sender", "text"]
+              }
+            }
           },
           required: ["agentId", "dataMode"]
         }
@@ -455,12 +473,26 @@ export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
           }
         }
       }
-    ]
+    ])
   }));
 
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
     const name = req.params.name;
     const args = (req.params.arguments ?? {}) as Record<string, unknown>;
+    try {
+      return await dispatchMcpTool(name, args);
+    } catch (err) {
+      if (err instanceof ZodError) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: formatMcpZodErrorVi(name, err) }]
+        };
+      }
+      throw err;
+    }
+  });
+
+  async function dispatchMcpTool(name: string, args: Record<string, unknown>) {
 
     if (name === "brand_init_and_switch") {
       const slug = String(args.brandSlug ?? "");
@@ -607,10 +639,8 @@ export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
 
     if (name === "memory_propose") {
       const active = await getActiveBrand(rootDir);
-      const rawProposals = Array.isArray(args.proposals)
-        ? (args.proposals as Array<Record<string, unknown>>)
-        : [];
-      const mcpStampedProposals: MemoryProposalInput[] = rawProposals.map((p) => ({
+      const parsedPropose = MemoryProposeMcpInputSchema.parse(args);
+      const mcpStampedProposals: MemoryProposalInput[] = parsedPropose.proposals.map((p) => ({
         ...(p as unknown as MemoryProposalInput),
         origin: "MCP"
       }));
@@ -877,7 +907,7 @@ export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
     }
 
     throw new Error(`Unknown MCP tool: ${name}`);
-  });
+  }
 
   return server;
 }
