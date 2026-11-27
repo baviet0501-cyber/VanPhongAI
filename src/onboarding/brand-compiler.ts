@@ -10,10 +10,17 @@ import { calcOrderUnitEconomics } from "../engines/economics.js";
 import type { BrandAuditCard } from "./auto-recon.js";
 import { buildFunnelBlueprintForHint } from "./funnel-selector.js";
 
+export interface StructuredProductSetupItem {
+  sku?: string;
+  name: string;
+  priceVnd: number;
+}
+
 export interface QuizAnswers {
   brandSlug: string;
   brandNameOverride?: string;
   uspOverride?: string;
+  productsOverride?: StructuredProductSetupItem[];
   cogsRatio?: number;
   codReturnRate?: number;
   replenishmentCycleDays?: number | null;
@@ -21,6 +28,61 @@ export interface QuizAnswers {
   primaryConversionChannels?: Array<"ALL1_CHAT" | "SHOPEE_TIKTOK" | "WEB_CHECKOUT" | "B2B_PROPOSAL">;
   bannedWords?: string[];
   teamReviewerMode?: "SOLO_FOUNDER" | "SMALL_TEAM" | "FULL_TEAM";
+}
+
+export function detectProductNameWarnings(
+  products: ReadonlyArray<{ sku?: string; name?: string }>
+): string[] {
+  const warnings: string[] = [];
+  for (let i = 0; i < products.length; i++) {
+    const p = products[i]!;
+    const sku = String(p.sku ?? "").trim();
+    const name = String(p.name ?? "").trim();
+    const label = sku || `#${i + 1}`;
+    if (!name) {
+      warnings.push(`Sản phẩm "${label}" đang để trống tên (EMPTY_PRODUCT_NAME).`);
+    } else if (sku && name.toLowerCase() === sku.toLowerCase()) {
+      warnings.push(
+        `Sản phẩm "${sku}" có tên trùng hệt mã SKU ("${name}") — cần ghi tên đầy đủ để bài viết không bị gắn cờ kiểm chứng.`
+      );
+    }
+  }
+  return warnings;
+}
+
+export async function inspectBrandProductNameWarnings(brandRoot: string): Promise<string[]> {
+  try {
+    const rawJson = JSON.parse(
+      await fs.readFile(path.join(brandRoot, "dist", "brand_context.json"), "utf8")
+    ) as { products?: Array<{ sku?: string; name?: string }> };
+    if (Array.isArray(rawJson.products)) {
+      return detectProductNameWarnings(rawJson.products);
+    }
+  } catch {
+    // Fallback to scanning ssot/02-products-pricing-margins.md if dist/brand_context.json is unreadable
+  }
+
+  try {
+    const ssot02 = await fs.readFile(
+      path.join(brandRoot, "ssot", "02-products-pricing-margins.md"),
+      "utf8"
+    );
+    const items: Array<{ sku?: string; name?: string }> = [];
+    for (const line of ssot02.split(/\r?\n/)) {
+      if (!line.includes("SKU:")) continue;
+      const skuMatch = /SKU:\s*`?([^|`\n]+)`?/i.exec(line);
+      const nameMatch = /Tên:\s*([^|\n]*)/i.exec(line);
+      if (skuMatch) {
+        items.push({
+          sku: skuMatch[1]?.trim() ?? "",
+          name: nameMatch?.[1]?.trim() ?? ""
+        });
+      }
+    }
+    return detectProductNameWarnings(items);
+  } catch {
+    return [];
+  }
 }
 
 function buildAgentManifest(
@@ -139,9 +201,16 @@ export async function compileBrandBrain(
   const usesMarketplace = (answers.primaryConversionChannels ?? []).includes("SHOPEE_TIKTOK");
 
   const rawSkus =
-    audit.scannedSkus.length > 0
-      ? audit.scannedSkus
-      : [{ sku: "SKU-MAIN-01", name: "Sản phẩm chủ lực", priceVnd: 299_000, source: "input_file" as const }];
+    answers.productsOverride && answers.productsOverride.length > 0
+      ? answers.productsOverride.map((p, idx) => ({
+          sku: p.sku?.trim() || `SKU-${String(idx + 1).padStart(2, "0")}`,
+          name: p.name.trim(),
+          priceVnd: Math.round(p.priceVnd),
+          source: "input_file" as const
+        }))
+      : audit.scannedSkus.length > 0
+        ? audit.scannedSkus
+        : [{ sku: "SKU-MAIN-01", name: "Sản phẩm chủ lực", priceVnd: 299_000, source: "input_file" as const }];
 
   const products = rawSkus.map((item) => {
     const cogsVnd = Math.round(item.priceVnd * cogsRatio);

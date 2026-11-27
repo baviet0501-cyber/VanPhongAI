@@ -15,7 +15,10 @@ import {
   type StoryboardBatch
 } from "../schemas/workflow-and-chat.schema.js";
 import { runBrandAutoRecon } from "../onboarding/auto-recon.js";
-import { compileBrandBrain } from "../onboarding/brand-compiler.js";
+import {
+  compileBrandBrain,
+  inspectBrandProductNameWarnings
+} from "../onboarding/brand-compiler.js";
 import { exportAll1ChatKnowledgeBase } from "../bridges/chat-bridge.js";
 import { exportWorkflowBatch } from "../bridges/workflow-bridge.js";
 import {
@@ -293,9 +296,10 @@ export async function handleBrandSetupStatus(rootDir: string) {
     hasCompiledContext = false;
   }
 
-  const [autonomyState, maskedConn] = await Promise.all([
+  const [autonomyState, maskedConn, productWarnings] = await Promise.all([
     readBrandAutonomy(paths.brandRoot),
-    getMaskedConnectionsView(rootDir, activeBrand)
+    getMaskedConnectionsView(rootDir, activeBrand),
+    inspectBrandProductNameWarnings(paths.brandRoot)
   ]);
 
   const missingBrandBible: string[] = [];
@@ -314,6 +318,7 @@ export async function handleBrandSetupStatus(rootDir: string) {
     ssotFiles,
     hasCompiledContext,
     skuCount,
+    productWarnings,
     missingBrandBible,
     autonomyConfigured: autonomyState.exists,
     autonomy: autonomyState.autonomy,
@@ -401,6 +406,7 @@ export async function handleBrandSetupSubmit(rootDir: string, rawArgs: unknown) 
     brandSlug: activeBrand,
     brandNameOverride: input.brandName,
     uspOverride: input.uspStatement,
+    productsOverride: input.products,
     cogsRatio: input.cogsRatio,
     codReturnRate: input.codReturnRate,
     replenishmentCycleDays: input.replenishmentCycleDays,

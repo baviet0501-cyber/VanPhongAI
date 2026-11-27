@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { getActiveBrand, getBrandPaths } from "../brain/vault.js";
+import { inspectBrandProductNameWarnings } from "./brand-compiler.js";
 import { readBrandAutonomy } from "../autopilot/brand-autonomy.js";
 import { readBrandCompetitors, MIN_HEALTHY_COMPETITOR_TARGETS } from "../brain/competitors-registry.js";
 import { checkNewsBriefDue } from "../brain/news-briefs.js";
@@ -438,14 +439,15 @@ export async function runVpDoctor(opts?: RunVpDoctorOptions): Promise<VpDoctorRe
     });
   } else {
     const paths = getBrandPaths(rootDir, activeBrand);
-    const [ssotFiles, autonomyState, compState, newsDue] = await Promise.all([
+    const [ssotFiles, autonomyState, compState, newsDue, productWarnings] = await Promise.all([
       fs
         .readdir(paths.ssotDir)
         .then((list) => list.filter((f) => f.endsWith(".md")))
         .catch(() => [] as string[]),
       readBrandAutonomy(paths.brandRoot),
       readBrandCompetitors(rootDir, activeBrand),
-      checkNewsBriefDue(rootDir, activeBrand, now)
+      checkNewsBriefDue(rootDir, activeBrand, now),
+      inspectBrandProductNameWarnings(paths.brandRoot)
     ]);
 
     const missingParts: string[] = [];
@@ -459,6 +461,14 @@ export async function runVpDoctor(opts?: RunVpDoctorOptions): Promise<VpDoctorRe
         status: "LỖI",
         detail: `Brand "${activeBrand}": ${missingParts.join(", ")}.`,
         fix: "Mở 'claude' trong thư mục repo và gõ '/vp-setup' để thiết lập Brand Bible và chốt quyền tự động."
+      });
+    } else if (productWarnings.length > 0) {
+      rows.push({
+        id: "4_BRAND_SSOT_AUTONOMY",
+        label: "4. Hồ sơ Brand (ssot/ & autonomy.json)",
+        status: "CẢNH BÁO",
+        detail: `Brand "${activeBrand}" có ${ssotFiles.length} file SSOT & autonomy.json, nhưng phát hiện cảnh báo tên sản phẩm: ${productWarnings.join(" | ")}`,
+        fix: "Sửa tên sản phẩm đầy đủ trong ssot/02-products-pricing-margins.md rồi chạy: npm run vp -- compile"
       });
     } else {
       rows.push({

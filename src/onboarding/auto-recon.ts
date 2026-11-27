@@ -151,18 +151,40 @@ export function discoverPriorityBrandSubpages(baseUrl: string, rawHtml: string):
   return Array.from(found);
 }
 
-function extractSkusFromText(text: string, source: "input_file" | "website"): ScannedSkuCandidate[] {
+export function extractSkusFromText(
+  text: string,
+  source: "input_file" | "website"
+): ScannedSkuCandidate[] {
   const results: ScannedSkuCandidate[] = [];
-  const regex =
-    /SKU:\s*`?([A-Za-z0-9_-]+)`?(?:[^|\n]*?Tên:\s*([^|\n]+))?[^\n]*?(?:Giá bán|Price):\s*`?([\d.,]+)`?/gi;
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(text)) !== null) {
-    const sku = match[1]?.trim();
-    const name = match[2]?.trim() || sku || "Sản phẩm";
-    const priceRaw = match[3]?.replace(/[.,]/g, "") ?? "0";
-    const priceVnd = Number(priceRaw);
-    if (sku && !Number.isNaN(priceVnd) && priceVnd > 0) {
-      results.push({ sku, name, priceVnd, source });
+  const lines = text.split(/\r?\n/);
+  const withSkuRegex =
+    /SKU:\s*`?([A-Za-z0-9_-]+)`?(?:[^\n]*?(?:Tên|Name):\s*([^|\n]+))?[^\n]*?(?:Giá bán|Giá|Price):\s*`?([\d.,]+)`?/i;
+  const nameOnlyRegex =
+    /(?:^|[-*•|])\s*(?:Tên|Name):\s*(.+?)\s*(?:\||—|–|,|;)\s*(?:Giá bán|Giá|Price):\s*`?([\d.,]+)`?/i;
+
+  for (const line of lines) {
+    const skuMatch = withSkuRegex.exec(line);
+    if (skuMatch) {
+      const sku = skuMatch[1]?.trim();
+      const cleanedName = skuMatch[2]?.trim().replace(/^`+|`+$/g, "");
+      const name = cleanedName || sku || "Sản phẩm";
+      const priceRaw = skuMatch[3]?.replace(/[.,]/g, "") ?? "0";
+      const priceVnd = Number(priceRaw);
+      if (sku && !Number.isNaN(priceVnd) && priceVnd > 0) {
+        results.push({ sku, name, priceVnd, source });
+      }
+      continue;
+    }
+
+    const nameMatch = nameOnlyRegex.exec(line);
+    if (nameMatch) {
+      const cleanedName = nameMatch[1]?.trim().replace(/^`+|`+$/g, "");
+      const priceRaw = nameMatch[2]?.replace(/[.,]/g, "") ?? "0";
+      const priceVnd = Number(priceRaw);
+      if (cleanedName && !Number.isNaN(priceVnd) && priceVnd > 0) {
+        const autoSku = `SKU-${String(results.length + 1).padStart(2, "0")}`;
+        results.push({ sku: autoSku, name: cleanedName, priceVnd, source });
+      }
     }
   }
   return results;
