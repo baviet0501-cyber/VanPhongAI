@@ -1735,6 +1735,8 @@ export async function startOfficeServer(
       activeSseResponses.clear();
       await Promise.all([inFlightSchedulerWork, inFlightGuardWork]);
       await fs.rm(sessionTokenFilePath, { force: true }).catch(() => undefined);
+      server.closeIdleConnections?.();
+      server.closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   };
