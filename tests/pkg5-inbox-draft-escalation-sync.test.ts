@@ -9,7 +9,9 @@ import { runBrandAutoRecon } from "../src/onboarding/auto-recon.js";
 import { compileBrandBrain } from "../src/onboarding/brand-compiler.js";
 import {
   enqueueOwnerEscalation,
-  readOwnerInbox
+  extractEscalationDraftId,
+  readOwnerInbox,
+  resolveOwnerEscalation
 } from "../src/autopilot/owner-inbox.js";
 import {
   computeDraftContentHash,
@@ -261,5 +263,31 @@ describe("Package 5 — Auto-Close Settled Draft Escalations Across All Channels
 
     const afterRepeat = await readOwnerInbox(brandRoot);
     expect(afterRepeat.escalations.map((e) => e.resolvedAt)).toEqual(resolvedTimestamps);
+  });
+
+  it("4. [N2] only accepts draft-* tokens in extractEscalationDraftId so resolving one legacy [MA-H1-A] alert leaves another day's [MA-H1-A] alert PENDING", async () => {
+    const legacyDay1 = await enqueueOwnerEscalation(brandRoot, {
+      type: "QUALITY_GATE_FAILED_TWICE",
+      title: "Bài [MA-H1-A] chưa qua Cổng Tự Quyết 3 Lớp",
+      summary: "Lượt ngày 26/11 không đạt điểm Reviewer",
+      dedupeKey: "QUALITY_GATE_FAILED_TWICE:MA-H1-A:2026-11-26"
+    });
+    const legacyDay2 = await enqueueOwnerEscalation(brandRoot, {
+      type: "QUALITY_GATE_FAILED_TWICE",
+      title: "Bài [MA-H1-A] chưa qua Cổng Tự Quyết 3 Lớp",
+      summary: "Lượt ngày 27/11 không đạt điểm Reviewer",
+      dedupeKey: "QUALITY_GATE_FAILED_TWICE:MA-H1-A:2026-11-27"
+    });
+
+    expect(extractEscalationDraftId(legacyDay1)).toBeNull();
+    expect(extractEscalationDraftId(legacyDay2)).toBeNull();
+
+    await resolveOwnerEscalation(brandRoot, legacyDay1.id, "APPROVED", "Đã kiểm tra lượt ngày 26/11");
+
+    const inbox = await readOwnerInbox(brandRoot);
+    const updatedDay1 = inbox.escalations.find((e) => e.id === legacyDay1.id);
+    const updatedDay2 = inbox.escalations.find((e) => e.id === legacyDay2.id);
+    expect(updatedDay1?.status).toBe("APPROVED");
+    expect(updatedDay2?.status).toBe("PENDING");
   });
 });

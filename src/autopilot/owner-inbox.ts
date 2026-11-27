@@ -127,9 +127,6 @@ export function extractEscalationDraftId(e: OwnerEscalationItem): string | null 
     const bracketMatches = Array.from(e.title.matchAll(/\[([^\]]+)\]/g)).map((m) => m[1]!.trim());
     const draftBracket = bracketMatches.find((tok) => tok.startsWith("draft-"));
     if (draftBracket) return draftBracket;
-    if (bracketMatches.length === 1 && bracketMatches[0]) {
-      return bracketMatches[0];
-    }
   }
   return null;
 }
@@ -146,7 +143,8 @@ export function isDraftWaitingEscalationForId(e: OwnerEscalationItem, draftId: s
     (e.type === "QUALITY_GATE_FAILED_TWICE" ||
       Boolean(e.dedupeKey?.startsWith("WAITING_OWNER_PUBLISH:")) ||
       Boolean(e.dedupeKey?.startsWith("FACT_CHECK_HOLD:")));
-  const byTitle = e.type === "QUALITY_GATE_FAILED_TWICE" && e.title.includes(`[${id}]`);
+  const byTitle =
+    id.startsWith("draft-") && e.type === "QUALITY_GATE_FAILED_TWICE" && e.title.includes(`[${id}]`);
   return byKey || byDraftField || byTitle;
 }
 
