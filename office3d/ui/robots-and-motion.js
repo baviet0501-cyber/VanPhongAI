@@ -960,6 +960,7 @@ export function createOfficeRobotsController(scene, interactables) {
       ws,
       rig,
       activeInBrand: true,
+      currentMood: 'FOCUS',
       state: 'DESK_TYPING',
       currentZone: spec.roomZone,
       waypoints: [],
@@ -1157,30 +1158,59 @@ export function createOfficeRobotsController(scene, interactables) {
     });
   }
 
-  function walkToApprovalPillar(agentId = 'cao', label = 'Xác nhận quyết định Owner Inbox') {
+  function walkToApprovalPillar(agentId = 'cao', label = 'Chờ Chủ duyệt') {
     sendRobotTo(agentId, new THREE.Vector3(3.7, 0, -9.5), 'ATRIUM', Math.PI * 0.75, {
       briefcase: false,
       statusBubble: label,
       onArrive: (b) => {
         b.state = 'APPROVAL_WAIT';
-        b.rig.visor.draw('HAPPY');
-        setTimeout(() => {
-          sendRobotTo(agentId, b.spec.deskPos, b.spec.roomZone, b.spec.deskRotY, {
-            statusBubble: 'Đang điều phối toàn văn phòng',
-            onArrive: (back) => {
-              back.state = 'DESK_TYPING';
-              back.rig.visor.draw('FOCUS');
-            }
-          });
-        }, 1500);
+        b.currentMood = 'ALERT';
+        b.rig.visor.draw('ALERT');
       }
     });
   }
 
-  function syncActiveBrandRoster(manifest) {
-    const activeSet = new Set(manifest?.activeAgents || []);
-    for (const [, bot] of robots.entries()) {
-      const enabled = activeSet.has(bot.spec.manifestId);
+  const VALID_MOODS = new Set(['FOCUS', 'HAPPY', 'ALERT', 'STANDBY']);
+
+  function setAgentWorking(robotId, bubble, mood) {
+    const bot = robots.get(robotId);
+    if (!bot) return;
+    const safeMood = VALID_MOODS.has(mood) ? mood : 'FOCUS';
+    if (typeof bubble === 'string' && bubble.length > 0) {
+      bot.statusBubble = bubble;
+    }
+    bot.currentMood = safeMood;
+    bot.rig.visor.draw(safeMood);
+
+    if (bot.state === 'WALKING') {
+      return;
+    }
+
+    const distToDesk = Math.hypot(
+      bot.rig.root.position.x - bot.spec.deskPos.x,
+      bot.rig.root.position.z - bot.spec.deskPos.z
+    );
+
+    if (distToDesk > 0.35 && (safeMood === 'HAPPY' || safeMood === 'STANDBY' || safeMood === 'FOCUS')) {
+      sendRobotTo(robotId, bot.spec.deskPos, bot.spec.roomZone, bot.spec.deskRotY, {
+        briefcase: false,
+        statusBubble: bot.statusBubble,
+        onArrive: (b) => {
+          b.state = safeMood === 'STANDBY' ? 'STANDBY' : 'DESK_TYPING';
+          b.currentMood = safeMood;
+          b.rig.visor.draw(safeMood);
+        }
+      });
+      return;
+    }
+
+    bot.state = safeMood === 'STANDBY' ? 'STANDBY' : 'DESK_TYPING';
+  }
+
+  function setActiveRobots(robotIds) {
+    const activeSet = new Set(Array.isArray(robotIds) ? robotIds : []);
+    for (const [id, bot] of robots.entries()) {
+      const enabled = activeSet.has(id);
       bot.activeInBrand = enabled;
       if (!enabled) {
         bot.waypoints = [];
@@ -1188,20 +1218,33 @@ export function createOfficeRobotsController(scene, interactables) {
         bot.rig.root.rotation.y = bot.spec.deskRotY;
         bot.currentZone = bot.spec.roomZone;
         bot.state = 'STANDBY';
-        bot.statusBubble = 'Chế độ nghỉ (Theo cấu hình đội tinh gọn)';
+        bot.statusBubble = 'Chưa ghép bot';
+        bot.currentMood = 'STANDBY';
         bot.rig.accentMat.emissiveIntensity = 0.12;
         bot.ws.screenMat.emissiveIntensity = 0.05;
         bot.rig.visor.draw('STANDBY');
       } else {
         if (bot.state === 'STANDBY') {
           bot.state = 'DESK_TYPING';
-          bot.statusBubble = 'Đang trực tại trạm chuyên môn';
+          bot.statusBubble = 'Đang chờ việc';
+          bot.currentMood = 'FOCUS';
+          bot.rig.visor.draw('FOCUS');
         }
         bot.rig.accentMat.emissiveIntensity = 0.72;
         bot.ws.screenMat.emissiveIntensity = 0.42;
-        bot.rig.visor.draw('FOCUS');
       }
     }
+  }
+
+  function syncActiveBrandRoster(manifest) {
+    const activeSet = new Set(manifest?.activeAgents || []);
+    const matchedIds = [];
+    for (const [id, bot] of robots.entries()) {
+      if (activeSet.has(bot.spec.manifestId)) {
+        matchedIds.push(id);
+      }
+    }
+    setActiveRobots(matchedIds);
   }
 
   function updateRobots(deltaSec, elapsedSec) {
@@ -1244,7 +1287,7 @@ export function createOfficeRobotsController(scene, interactables) {
         if (bot.blinkTimer <= 0) {
           bot.rig.visor.draw('BLINK');
           if (bot.blinkTimer <= -0.14) {
-            bot.rig.visor.draw('FOCUS');
+            bot.rig.visor.draw(bot.currentMood || 'FOCUS');
             bot.blinkTimer = 2.8 + Math.random() * 3.5;
           }
         }
@@ -1264,6 +1307,8 @@ export function createOfficeRobotsController(scene, interactables) {
     handoffDataBriefcase,
     walkToSsotVault,
     walkToApprovalPillar,
+    setAgentWorking,
+    setActiveRobots,
     syncActiveBrandRoster,
     updateRobots
   };

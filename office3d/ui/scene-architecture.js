@@ -948,7 +948,7 @@ export function buildDaylightGlassOffice(scene, renderer) {
   );
   pillarPedestal.position.y = 0.575;
   pillarPedestal.castShadow = true;
-  pillarPedestal.userData.clickable = { kind: 'tab', tab: 'inbox', label: 'Cột Duyệt Hộp Thư Owner' };
+  pillarPedestal.userData.clickable = { kind: 'approval', label: 'Cột Chờ Chủ Duyệt' };
   inboxPillarGroup.add(pillarPedestal);
   interactables.push(pillarPedestal);
 
@@ -961,7 +961,7 @@ export function buildDaylightGlassOffice(scene, renderer) {
   });
   const inboxCrystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.42, 0), inboxCrystalMat);
   inboxCrystal.position.y = 1.72;
-  inboxCrystal.userData.clickable = { kind: 'tab', tab: 'inbox', label: 'Duyệt Hộp Thư Owner' };
+  inboxCrystal.userData.clickable = { kind: 'approval', label: 'Cột Chờ Chủ Duyệt' };
   inboxPillarGroup.add(inboxCrystal);
   interactables.push(inboxCrystal);
 
@@ -1212,10 +1212,78 @@ export function buildDaylightGlassOffice(scene, renderer) {
     { title: 'TẦNG 4 · ALL1 CHAT HÌNH NƠ', pos: new THREE.Vector3(-16.8, 3.85, 7.2) }
   ];
 
+  function drawDefaultSignage(statusText = 'Chạy cùng OpenMausBot · Cầu nối chỉ đọc') {
+    const primaryHex = '#2563EB';
+    {
+      const c = lobbyBoard.canvas;
+      const g = c.getContext('2d');
+      g.fillStyle = '#0b1120';
+      g.fillRect(0, 0, c.width, c.height);
+      g.fillStyle = primaryHex;
+      g.fillRect(0, 0, 28, c.height);
+      g.fillRect(0, c.height - 10, c.width, 10);
+
+      g.fillStyle = '#fbbf24';
+      g.font = 'bold 23px Inter, Segoe UI, sans-serif';
+      g.fillText('★ VĂN PHÒNG KÍNH AI 3D · 11 NHÂN SỰ ROBOT', 52, 50);
+
+      g.fillStyle = '#ffffff';
+      g.font = '800 54px Inter, Segoe UI, sans-serif';
+      g.fillText('VANPHONGAI v2', 52, 116);
+
+      g.fillStyle = '#38bdf8';
+      g.font = '600 24px Inter, Segoe UI, sans-serif';
+      g.fillText(statusText.slice(0, 56), 52, 160);
+      lobbyBoard.texture.needsUpdate = true;
+    }
+
+    const staticPanels = [
+      { board: tier1Board, accent: '#60a5fa', title: 'TẦNG 1 · AI BRAIN & CONTENT', sub: 'Nghiên cứu thị trường · Sản phẩm · Nội dung · Copywriter' },
+      { board: tier3Board, accent: '#34d399', title: 'TẦNG 3 · BROWSER & META ADS', sub: 'Xuất bản mạng xã hội · Tối ưu hiệu suất quảng cáo' },
+      { board: tier4Board, accent: '#22d3ee', title: 'TẦNG 4 · ALL1 CHAT HÌNH NƠ', sub: 'Tư vấn chốt đơn · Chăm sóc khách hàng & Kế toán' }
+    ];
+    for (const panel of staticPanels) {
+      const c = panel.board.canvas;
+      const g = c.getContext('2d');
+      g.fillStyle = '#0b1120';
+      g.fillRect(0, 0, c.width, c.height);
+      g.fillStyle = panel.accent;
+      g.fillRect(0, 0, c.width, 14);
+      g.fillStyle = panel.accent;
+      g.font = 'bold 28px Inter, Segoe UI, sans-serif';
+      g.fillText(panel.title, 36, 72);
+      g.fillStyle = '#e2e8f0';
+      g.font = '28px Inter, Segoe UI, sans-serif';
+      g.fillText(panel.sub, 36, 150);
+      panel.board.texture.needsUpdate = true;
+    }
+
+    hookScreens.forEach((mon, idx) => {
+      const c = mon.canvas;
+      const g = c.getContext('2d');
+      g.fillStyle = '#0f172a';
+      g.fillRect(0, 0, c.width, c.height);
+      g.fillStyle = '#8b5cf6';
+      g.beginPath();
+      g.roundRect(24, 24, c.width - 48, 122, 20);
+      g.fill();
+      g.fillStyle = '#ffffff';
+      g.font = '800 72px Inter, Segoe UI, sans-serif';
+      g.fillText(`9:16 H${idx + 1}`, 56, 108);
+      g.fillStyle = '#c4b5fd';
+      g.font = 'bold 46px Inter, Segoe UI, sans-serif';
+      g.fillText(`STUDIO #${idx + 1}`, 48, 280);
+      mon.texture.needsUpdate = true;
+    });
+  }
+
+  drawDefaultSignage();
+
   return {
     root,
     interactables,
     zoneLabels3D,
+    drawDefaultSignage,
     applyBrandThemeToOffice,
     animateArchitecture
   };
