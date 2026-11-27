@@ -342,7 +342,7 @@ export async function runVpDoctor(opts?: RunVpDoctorOptions): Promise<VpDoctorRe
       fixes.push("Cài Node.js LTS >= 22.12.0 (winget install -e --id OpenJS.NodeJS.LTS)");
     }
     if (!mcpCheckOk) {
-      fixes.push("Chạy: Copy-Item .mcp.json.example .mcp.json (chỉ giữ duy nhất vanphongai-mcp)");
+      fixes.push("Chạy: npm run vp -- setup --khong-hoi (tự tạo .mcp.json chỉ giữ duy nhất vanphongai-mcp)");
     }
     rows.push({
       id: "1_NODE_AND_MCP",

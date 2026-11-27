@@ -209,6 +209,7 @@ export async function runCli(argv: string[], rootDir = process.cwd()): Promise<v
     }
 
     case "setup": {
+      const nonInteractive = rest.includes("--khong-hoi");
       const tgFlag = getFlag(rest, "--telegram");
       let enableTelegram = tgFlag ? tgFlag.toLowerCase() === "true" || tgFlag === "1" : false;
       let telegramBotToken = getFlag(rest, "--bot-token");
@@ -227,6 +228,20 @@ export async function runCli(argv: string[], rootDir = process.cwd()): Promise<v
       const maxClaudeCallsPerDay = getFlag(rest, "--max-claude-calls")
         ? Number(getFlag(rest, "--max-claude-calls"))
         : undefined;
+
+      if (nonInteractive) {
+        const claudeCliPath = getFlag(rest, "--claude-cli-path");
+        const out = await runOnSiteSetupWizard(rootDir, {
+          llmProvider: "CLAUDE_CODE",
+          claudeCliPath,
+          claudeModel,
+          maxClaudeCallsPerDay,
+          runClaudeSelfTest: false,
+          preserveExistingConfig: true
+        });
+        console.log(JSON.stringify({ status: "SETUP_READY", nonInteractive: true, ...out }, null, 2));
+        return;
+      }
 
       if (tgFlag === undefined && process.stdin.isTTY) {
         const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -772,7 +787,7 @@ export async function runCli(argv: string[], rootDir = process.cwd()): Promise<v
           "  npm run vp -- doctor [--skip-claude]",
           "  npm run vp -- claude-selftest [--claude-cli-path <path-to-claude.exe>]",
           "  npm run vp -- guard [--once] [--interval-sec 120]",
-          "  npm run vp -- setup [--telegram true|false] [--claude-cli-path <path>] [--9router-url http://localhost:20128/v1]",
+          "  npm run vp -- setup [--khong-hoi] [--telegram true|false] [--claude-cli-path <path>] [--9router-url http://localhost:20128/v1]",
           "  npm run vp -- autopilot [--daemon --interval-min 60] [--page-url https://...]",
           "  npm run vp -- inbox [list | approve <id> | reject <id> | command \"<text>\"]",
           "  npm run vp -- models [show | set <role> <provider>:<model> | preset <tiet-kiem|can-bang|chat-luong> | compare --role reviewer --mau <n>]",

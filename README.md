@@ -63,7 +63,7 @@ npm run vp -- diagnose-ads --csv duong-dan-file-meta-ads.csv
 
 Hệ thống tự động chạy `Ads Doctor` + Cây quyết định `TCPL` 2 giai đoạn, xuất `campaigns/ad_diagnostics.json` và ghi nhớ các góc thắng/thua vào `memory/winning-priors.json` để đợt làm kịch bản kế tiếp tự động thông minh hơn!
 
-*(Để gắn trực tiếp làm MCP Server cho Claude Code / Cowork / Antigravity / Cursor: copy file `.mcp.json.example` thành `.mcp.json` ở thư mục gốc repo bằng `copy .mcp.json.example .mcp.json`, hoặc chạy `npm run vp -- setup` để thiết lập kèm cấu hình tùy chọn Telegram. File `.mcp.json` đã được `.gitignore` giữ riêng trên từng máy).*
+*(Để gắn trực tiếp làm MCP Server cho Claude Code / Cowork / Antigravity / Cursor mà không bị chặn quyền ghi `.mcp.json`: chạy `npm run vp -- setup --khong-hoi` để tự tạo `.mcp.json` chỉ gồm `vanphongai-mcp` cùng cấu hình mặc định không hỏi tương tác, hoặc chạy `npm run vp -- setup` nếu muốn thiết lập tương tác. File `.mcp.json` đã được `.gitignore` giữ riêng trên từng máy).*
 
 ### Bước 5: Treo Chế Độ Tự Hành 24/24 Không Cần Người Quản Lý (`Autopilot 24/7`)
 Sau khi cấu hình xong, hệ thống tự vận hành 24/24 (chỉ đánh thức Owner ở đúng 3 ca nhạy cảm: *tiền Ads thật / lỗ > `1.5x TCPL`*, *đề xuất đổi giá SSOT*, hoặc *nick dính Checkpoint*):
@@ -132,30 +132,42 @@ Xem trọn bộ hướng dẫn từng bước tại **[Sổ Tay Chạy Thử Tr�
   2. **Giới hạn khu vực & IP VPS:** Anthropic hỗ trợ Claude Code và tìm kiếm web tại các quốc gia/vùng lãnh thổ được hỗ trợ (bao gồm Việt Nam, trừ các vùng bị cấm vận); **tuy nhiên** mô tả schema nội bộ của built-in `WebSearch` từng gắn ghi chú *"Web search is only available in the US"* và một số dải IP datacenter/VPS có thể bị chặn theo vùng. Vì vậy `npm run vp -- doctor` chạy 1 lượt thử `claude -p --tools WebSearch` thật ngay trên VPS: nếu bị chặn hoặc báo lỗi thì `doctor` báo `LỖI` rõ ràng và `/vp-chay` ghi nguyên nhân vào báo cáo (hệ thống **không** tự ý chuyển sang dịch vụ tìm kiếm khác khi chưa có quyết định của chủ dự án).
   3. **Kế thừa quyền ở Subagent:** Theo tài liệu subagents của Claude Code, subagent kế thừa cấu hình quyền (`--allowedTools`) của phiên cha `claude -p`, đồng thời trường `tools:` trong frontmatter `.claude/agents/*.md` thu hẹp danh sách công cụ mà từng subagent được thấy — nhờ đó chỉ `doi-thu` và `tin-tuc` gọi được `WebSearch`, còn bộ điều phối `/vp-chay` và 3 subagent `noi-dung`, `dang-bai`, `quang-cao` không có `WebSearch`.
 
-### Chạy thử lần đầu (Quy trình an toàn trước khi vận hành thật trên VPS)
+### Chạy thử lần đầu (Cài đặt từ máy trắng chuẩn 8 bước)
 
-Trước khi bật tự hành trên thương hiệu thật, chạy lần lượt các bước kiểm tra an toàn sau:
+Khi cài đặt từ máy trắng cho một doanh nghiệp bất kỳ, thực hiện đúng thứ tự 8 bước sau để không bước nào bị chặn:
 
-0. **Kiểm tra đường dẫn `claude.exe` và trạng thái đăng nhập gói Max:**
+1. **Đăng nhập Claude CLI:** Mở terminal chạy `claude` rồi gõ `/login` bằng tài khoản gói Max (kiểm tra nhanh bằng `npm run vp -- claude-selftest` nếu cần).
+2. **Cài đặt gói phụ thuộc:**
    ```powershell
-   npm run vp -- claude-selftest
+   npm ci
    ```
-   *(Nếu máy chưa đăng nhập và trả `CLAUDE_CLI_NOT_LOGGED_IN`, mở terminal chạy `claude` rồi gõ `/login`).*
-1. **Chạy thử khô toàn chuỗi với `VP_DRY_RUN=1` (0 bài đăng thật, 0 gọi All1 / Meta):**
+   *(Kho mã đã khai báo sẵn `allowScripts` cho `esbuild` trong `package.json`; nếu một phiên bản npm khác hiện cảnh báo postinstall `allowScripts` của `esbuild` thì cảnh báo đó không ảnh hưởng vận hành).*
+3. **Khởi tạo `.mcp.json` và cấu hình mặc định không hỏi tương tác:**
    ```powershell
-   powershell -ExecutionPolicy Bypass -File .\scripts\run-tang1.ps1 -DryRun
+   npm run vp -- setup --khong-hoi
    ```
-   Đọc kỹ payload `"DRY_RUN"` trả về của `post_publish_draft` và `ads_launch_for_post` để đối chiếu nội dung bài, `profileId` và thông số ngân sách.
-2. **Kiểm tra kết nối & phiên bản Marketing API thật với `META_LIVE_CHECK=1`:**
+   *(Lệnh này không hỏi câu hỏi và không yêu cầu nhập khoá bí mật, để cả Chủ lẫn phiên agent cài đặt đều chạy được mà không chạm luật chặn ghi trực tiếp `.mcp.json`).*
+4. **Mở phiên Claude Code mới** tại thư mục repo và bấm đồng ý cho phép máy chủ MCP `vanphongai-mcp`.
+5. **Chạy `/vp-setup`** trong Claude Code để phỏng vấn lập bộ 5 file `ssot/`, chốt quyền tự động (`autonomy.json`) và tự tìm danh sách đối thủ đầu tiên.
+6. **Mở Văn Phòng Kính AI 3D & nhập kết nối:**
    ```powershell
-   $env:META_LIVE_CHECK = "1"
-   $env:META_LIVE_TOKEN = "<meta_access_token_thật>"
-   npx vitest run tests/claude-brain-tang1.test.ts
-   Remove-Item Env:\META_LIVE_CHECK, Env:\META_LIVE_TOKEN -ErrorAction SilentlyContinue
+   npm start
    ```
-3. **Launch thật 1 chiến dịch thử nghiệm với trần tổng nhỏ (ví dụ `100.000đ`):**
-   - Đặt `totalCapVnd = 100000` (ví dụ `100.000đ`) trong `autonomy.json` (qua `/vp-setup`, Web UI hoặc Telegram `/batads`), bật bộ trực gác `npm run vp -- guard` (hoặc mở sẵn Web Office `npm start`), rồi chạy thật 1 lượt `.\scripts\run-tang1.ps1`.
-   - Nếu Meta trả lỗi thiếu trường theo cấu hình tài khoản quảng cáo cụ thể (ví dụ `bid_strategy` / chiến lược giá thầu, hoặc cờ chia sẻ ngân sách adset `is_adset_budget_sharing_enabled`), sửa đúng theo thông báo lỗi trả về của Meta và **tài liệu chính thức Marketing API `v25.0`** — tuyệt đối không đoán mò tham số.
+   Bấm mục **🔌 Kết Nối** trên giao diện `http://127.0.0.1:4173` để nhập: Bearer Key của All1 Browser, chọn Profile Chrome đang mở (`live`), nhập Link & Loại trang đích (`Fanpage` / `Trang cá nhân` / `Nhóm`), và cấu hình Telegram (hoặc tích xác nhận vận hành không cần Telegram).
+7. **Chạy kiểm tra tổng thể (`doctor`):**
+   ```powershell
+   npm run vp -- doctor
+   ```
+   Đảm bảo kết luận `0 LỖI` (bao gồm kiểm tra đường dẫn `claude`, `--version` và lượt thử `WebSearch` thật).
+8. **Đặt lịch chạy tự động:**
+   ```powershell
+   # Đường chính khi Chủ điều hành qua Web UI (chưa bật Telegram):
+   powershell -ExecutionPolicy Bypass -File .\scripts\register-schedule.ps1 -Times "08:00","15:00" -ChapNhanKhongTelegram
+
+   # Hoặc đặt 1 lượt chạy thử duy nhất trong ngày (hay chạy khô bằng .\scripts\run-tang1.ps1 -DryRun):
+   powershell -ExecutionPolicy Bypass -File .\scripts\register-schedule.ps1 -ChayThuLuc "16:30" -ChapNhanKhongTelegram
+   ```
+   *(Nếu bật `autoAds` lần đầu, nên thử với trần tổng nhỏ như `100.000đ`; nếu tài khoản quảng cáo cụ thể yêu cầu thêm trường như `bid_strategy` thì đối chiếu đúng thông báo lỗi và tài liệu chính thức Meta Marketing API `v25.0`).*
 
 ---
 
