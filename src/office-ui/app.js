@@ -2320,6 +2320,9 @@ async function openConnectionsModal() {
     profSelect.innerHTML = `<option value="">-- Bấm 'Tải Profile Chrome Đang Mở' --</option>`;
   }
   document.getElementById('conn-brand-page').value = view.brand.targetPageUrl || '';
+  const targetTypeEl = document.getElementById('conn-brand-target-type');
+  if (targetTypeEl) targetTypeEl.value = view.brand.targetType || 'page';
+  syncPublishTargetTypeWarning();
   document.getElementById('conn-meta-acct').value = view.brand.metaAdsReadOnly.adAccountId || '';
   document.getElementById('conn-meta-token').value = '';
   document.getElementById('conn-meta-token').placeholder =
@@ -2328,6 +2331,15 @@ async function openConnectionsModal() {
   connProbeStatus.textContent = '';
   connModal.classList.remove('hidden');
 }
+
+function syncPublishTargetTypeWarning() {
+  const sel = document.getElementById('conn-brand-target-type');
+  const warn = document.getElementById('conn-target-profile-warning');
+  if (!sel || !warn) return;
+  warn.classList.toggle('hidden', (sel.value || 'page') === 'page');
+}
+
+document.getElementById('conn-brand-target-type')?.addEventListener('change', syncPublishTargetTypeWarning);
 
 document.getElementById('btn-close-connections').addEventListener('click', () => {
   connModal.classList.add('hidden');
@@ -2426,6 +2438,7 @@ document.getElementById('btn-save-connections').addEventListener('click', async 
         browserProfileId,
         browserProfileName,
         targetPageUrl: document.getElementById('conn-brand-page').value,
+        targetType: document.getElementById('conn-brand-target-type')?.value || 'page',
         metaAdsReadOnly: {
           adAccountId: document.getElementById('conn-meta-acct').value,
           accessToken: document.getElementById('conn-meta-token').value

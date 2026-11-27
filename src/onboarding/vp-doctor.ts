@@ -19,8 +19,10 @@ import {
   type SpecialistAgentId
 } from "../agents/agent-workspace.js";
 import {
+  normalizePublishTargetType,
   readBrandConnections,
-  readGlobalConnections
+  readGlobalConnections,
+  validateTargetUrlMatchesType
 } from "../office-server/connections-manager.js";
 import {
   runClaudeCliSelfTest,
@@ -598,13 +600,28 @@ export async function runVpDoctor(opts?: RunVpDoctorOptions): Promise<VpDoctorRe
             fix: "Đổi sang profile nhân Chrome và mở sẵn cửa sổ ở trạng thái live trên All1 Browser."
           });
         } else {
-          rows.push({
-            id: "5_ALL1_BROWSER",
-            label: "5. All1 Browser & Profile Chrome",
-            status: "ĐẠT",
-            detail: `All1 phản hồi tốt; profile "${boundId}" là browserType=chrome, health=live.`,
-            fix: ""
-          });
+          const targetType = normalizePublishTargetType(brandCfg?.targetType);
+          const targetUrlRaw = (brandCfg?.targetPageUrl ?? "").trim();
+          const urlShapeCheck = targetUrlRaw
+            ? validateTargetUrlMatchesType(targetUrlRaw, targetType)
+            : { valid: true };
+          if (!urlShapeCheck.valid) {
+            rows.push({
+              id: "5_ALL1_BROWSER",
+              label: "5. All1 Browser & Profile Chrome",
+              status: "LỖI",
+              detail: `Profile "${boundId}" là chrome + live, nhưng URL trang đích không khớp loại đích (${targetType}): ${urlShapeCheck.reason}`,
+              fix: "Mở http://127.0.0.1:4173 -> 🔌 Kết Nối -> chỉnh lại Link Trang Đích hoặc Loại trang đích (page / profile / group)."
+            });
+          } else {
+            rows.push({
+              id: "5_ALL1_BROWSER",
+              label: "5. All1 Browser & Profile Chrome",
+              status: "ĐẠT",
+              detail: `All1 phản hồi tốt; profile "${boundId}" là browserType=chrome, health=live (targetType=${targetType}).`,
+              fix: ""
+            });
+          }
         }
       }
     }

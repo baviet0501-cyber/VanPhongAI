@@ -25,6 +25,7 @@ Bạn chỉ được sử dụng 4 tool MCP:
      - Trần ngân sách tổng còn lại (`totalCapVnd - actualSpendVnd`);
      - Số chiến dịch đang hoạt động tối đa (`maxActiveCampaigns`).
    - Gọi `ads_launch_for_post({ draftId, dailyBudgetVnd, durationDays })`:
+     - Nếu công cụ trả `ADS_SKIPPED_NOT_A_PAGE` (do thương hiệu cấu hình đăng lên trang cá nhân `profile` hoặc nhóm `group`): ghi nhận bỏ qua tạo chiến dịch, không báo lỗi và không thử gọi lại.
      - Khi `autoAds.enabled = true`: chiến dịch được tạo ở trạng thái `ACTIVE`, kèm `spend_cap` bằng trần tổng còn lại trên Meta và `end_time = endDate`.
      - Khi `autoAds.enabled = false`: chiến dịch được tạo an toàn ở trạng thái `PAUSED` để Chủ tự kiểm tra và bật tay.
    - Mỗi `draftId` chỉ được phép launch tối đa **1 lần** (idempotent).

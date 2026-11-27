@@ -39,8 +39,10 @@ import {
 import { loadVoiceProfilePromptBlock } from "../brain/voice-profile.js";
 import {
   buildWorkspaceLlmProvider,
+  normalizePublishTargetType,
   readBrandConnections,
-  readGlobalConnections
+  readGlobalConnections,
+  type PublishTargetType
 } from "./connections-manager.js";
 
 const LiveSynthesizedPackageSchema = z.object({
@@ -319,6 +321,7 @@ export async function publishWebDraftViaBrowser(
     browserProfileIdOverride?: string;
     browserProfileNameOverride?: string;
     targetPageUrlOverride?: string;
+    targetTypeOverride?: PublishTargetType;
     telegramApiBaseUrlOverride?: string;
     autopilotReceiptOverride?: Parameters<All1BrowserClient["publishApprovedPagePost"]>[1]["autopilotGateReceipt"];
   }
@@ -387,6 +390,7 @@ export async function publishWebDraftViaBrowser(
       draftId: lockedDraft.draftId,
       profileId: effectiveProfileId,
       targetUrl: effectiveTargetPageUrl,
+      targetType: normalizePublishTargetType(input?.targetTypeOverride ?? brandCfg.targetType),
       cellId: lockedDraft.cellId,
       content: lockedDraft.postCaption,
       imagePaths: stagedMediaPaths,

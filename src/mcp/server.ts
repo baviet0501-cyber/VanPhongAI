@@ -71,6 +71,10 @@ import {
   pauseSystemMetaAds
 } from "../bridges/meta-ads-writer.js";
 import {
+  normalizePublishTargetType,
+  readBrandConnections
+} from "../office-server/connections-manager.js";
+import {
   MemoryProposeMcpInputSchema,
   applyZodInputSchemas,
   formatMcpZodErrorVi
@@ -821,6 +825,29 @@ export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
     if (name === "ads_launch_for_post") {
       const parsed = AdsLaunchForPostInputSchema.parse(args);
       const active = await getActiveBrand(rootDir);
+      const brandConn = await readBrandConnections(rootDir, active);
+      const targetType = normalizePublishTargetType(brandConn.targetType);
+      if (targetType !== "page") {
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  status: "ADS_SKIPPED_NOT_A_PAGE",
+                  code: "ADS_SKIPPED_NOT_A_PAGE",
+                  skipped: true,
+                  targetType,
+                  draftId: parsed.draftId,
+                  reason: `ADS_SKIPPED_NOT_A_PAGE: Trang đích của thương hiệu đang đặt là "${targetType}" (không phải Fanpage). Meta không hỗ trợ chạy quảng cáo cho bài đăng trang cá nhân / nhóm nên bỏ qua tạo chiến dịch.`
+                },
+                null,
+                2
+              )
+            }
+          ]
+        };
+      }
       if (isDryRunEnabled()) {
         return {
           content: [

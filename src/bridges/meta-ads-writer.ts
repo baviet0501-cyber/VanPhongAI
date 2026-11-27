@@ -12,6 +12,7 @@ import {
 import { enqueueOwnerEscalation } from "../autopilot/owner-inbox.js";
 import { OptionalTelegramAdapter } from "../autopilot/telegram-adapter.js";
 import {
+  normalizePublishTargetType,
   readBrandConnections,
   readGlobalConnections
 } from "../office-server/connections-manager.js";
@@ -349,6 +350,18 @@ export async function launchMetaAdsForPublishedPost(
     getDraftByIdOrLatest(brandRoot, input.draftId),
     readAdsLedger(brandRoot)
   ]);
+
+  const effectiveTargetType = normalizePublishTargetType(brandCfg.targetType);
+  if (effectiveTargetType !== "page") {
+    return {
+      status: "ADS_SKIPPED_NOT_A_PAGE" as const,
+      code: "ADS_SKIPPED_NOT_A_PAGE" as const,
+      skipped: true,
+      targetType: effectiveTargetType,
+      draftId: input.draftId,
+      reason: `ADS_SKIPPED_NOT_A_PAGE: Trang đích của thương hiệu đang đặt là "${effectiveTargetType}" (không phải Fanpage). Meta không hỗ trợ chạy quảng cáo cho bài đăng trang cá nhân / nhóm nên bỏ qua tạo chiến dịch.`
+    };
+  }
 
   if (!draft) {
     throw new Error(`DRAFT_NOT_FOUND: Không tìm thấy bản nháp "${input.draftId}".`);

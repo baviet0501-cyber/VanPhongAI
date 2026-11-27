@@ -1018,6 +1018,7 @@ export async function handlePostPublishDraft(rootDir: string, rawArgs: unknown) 
       wouldPublish: {
         profileId: brandCfg.browserProfileId,
         targetPageUrl: brandCfg.targetPageUrl,
+        targetType: brandCfg.targetType ?? "page",
         cellId: draft.cellId,
         content: draft.postCaption,
         firstCommentFaq: draft.firstCommentFaq,

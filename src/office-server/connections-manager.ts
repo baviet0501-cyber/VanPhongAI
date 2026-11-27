@@ -44,10 +44,101 @@ export interface GlobalMachineConnections {
   telegram: TelegramConfig;
 }
 
+export type PublishTargetType = "page" | "profile" | "group";
+
+export function normalizePublishTargetType(v: unknown): PublishTargetType {
+  return v === "profile" || v === "group" ? v : "page";
+}
+
+export function validateTargetUrlMatchesType(
+  rawUrl: string,
+  targetType: PublishTargetType
+): { valid: boolean; reason?: string } {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return { valid: false, reason: "Chưa cấu hình URL trang đích." };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { valid: false, reason: `URL trang đích "${trimmed}" không hợp lệ.` };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { valid: false, reason: `Giao thức "${parsed.protocol}" không hợp lệ (cần http/https).` };
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isFbHost =
+    host === "facebook.com" ||
+    host.endsWith(".facebook.com") ||
+    host === "fb.com" ||
+    host.endsWith(".fb.com");
+  if (!isFbHost) {
+    return { valid: false, reason: `Tên miền "${host}" không phải trang Facebook hợp lệ.` };
+  }
+
+  const pathname = parsed.pathname.replace(/\/+$/, "") || "/";
+  const isGroupPath = /^\/groups\/[^/?#]+/i.test(pathname);
+  const isProfilePhp = /^\/profile\.php$/i.test(pathname);
+  const hasProfileIdQuery = Boolean(parsed.searchParams.get("id")?.trim());
+  const isPeoplePath = /^\/people\/[^/?#]+/i.test(pathname);
+  const isPagesPath = /^\/pages\/[^/?#]+/i.test(pathname);
+  const isHandleSlug = /^\/[A-Za-z0-9._-]+$/i.test(pathname) && pathname !== "/";
+
+  if (targetType === "group") {
+    if (!isGroupPath) {
+      return {
+        valid: false,
+        reason: `Loại trang đích là "group" nhưng URL "${trimmed}" không có đường dẫn /groups/<nhóm>.`
+      };
+    }
+    return { valid: true };
+  }
+
+  if (isGroupPath) {
+    return {
+      valid: false,
+      reason: `URL "${trimmed}" là đường dẫn nhóm (/groups/...) nhưng loại trang đích đang đặt là "${targetType}".`
+    };
+  }
+
+  if (targetType === "profile") {
+    if (isPagesPath) {
+      return {
+        valid: false,
+        reason: `Loại trang đích là "profile" nhưng URL "${trimmed}" là đường dẫn Fanpage (/pages/...).`
+      };
+    }
+    if ((isProfilePhp && hasProfileIdQuery) || isPeoplePath || isHandleSlug) {
+      return { valid: true };
+    }
+    return {
+      valid: false,
+      reason: `URL trang cá nhân "${trimmed}" cần có dạng profile.php?id=... hoặc facebook.com/<tên-người-dùng>.`
+    };
+  }
+
+  // targetType === "page"
+  if (isProfilePhp || isPeoplePath) {
+    return {
+      valid: false,
+      reason: `URL "${trimmed}" có dạng trang cá nhân (profile.php?id= / people/...) nhưng loại trang đích đang đặt là "page". Hãy đổi loại trang đích sang "profile" nếu đăng lên trang cá nhân.`
+    };
+  }
+  if (isPagesPath || isHandleSlug) {
+    return { valid: true };
+  }
+  return {
+    valid: false,
+    reason: `URL Fanpage "${trimmed}" thiếu đường dẫn tên trang (ví dụ https://www.facebook.com/ten-fanpage).`
+  };
+}
+
 export interface PerBrandConnections {
   browserProfileId: string;
   browserProfileName: string;
   targetPageUrl: string;
+  targetType?: PublishTargetType;
   pageId?: string;
   metaAdsReadOnly: {
     adAccountId: string;
@@ -91,6 +182,7 @@ export interface MaskedConnectionsView {
     browserProfileId: string;
     browserProfileName: string;
     targetPageUrl: string;
+    targetType: PublishTargetType;
     pageId: string;
     metaAdsReadOnly: {
       adAccountId: string;
@@ -280,6 +372,7 @@ export async function readBrandConnections(
     browserProfileId: "",
     browserProfileName: "",
     targetPageUrl: "",
+    targetType: "page",
     pageId: "",
     metaAdsReadOnly: {
       adAccountId: "",
@@ -295,6 +388,7 @@ export async function readBrandConnections(
       browserProfileId: raw.browserProfileId ?? "",
       browserProfileName: raw.browserProfileName ?? "",
       targetPageUrl: raw.targetPageUrl ?? "",
+      targetType: normalizePublishTargetType(raw.targetType),
       pageId: raw.pageId ?? "",
       metaAdsReadOnly: {
         adAccountId: raw.metaAdsReadOnly?.adAccountId ?? "",
@@ -427,6 +521,9 @@ export async function saveTwoTierConnections(
     if (typeof b.targetPageUrl === "string") {
       currentBrand.targetPageUrl = b.targetPageUrl.trim();
     }
+    if (typeof b.targetType === "string") {
+      currentBrand.targetType = normalizePublishTargetType(b.targetType);
+    }
     if (typeof b.pageId === "string") {
       currentBrand.pageId = b.pageId.trim();
     }
@@ -501,6 +598,7 @@ export async function getMaskedConnectionsView(
       browserProfileId: b.browserProfileId,
       browserProfileName: b.browserProfileName,
       targetPageUrl: b.targetPageUrl,
+      targetType: normalizePublishTargetType(b.targetType),
       pageId: b.pageId ?? "",
       metaAdsReadOnly: {
         adAccountId: b.metaAdsReadOnly.adAccountId,
