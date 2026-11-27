@@ -142,4 +142,54 @@ describe("Package 3 — Business Model Cost Profiles (6 Models), Origin Labels (
     expect(parsedLegacy.businessModel).toBe("PHYSICAL_COD");
     expect(parsedLegacy.economicMetricOrigins).toBeUndefined();
   });
+
+  it("4. [S5] documents mandatory economicOrigins (GIA_DINH vs DU_KIEN) in /vp-setup and stamps [GIA_DINH] when cogsRatio=0.6 is submitted with economicOrigins.cogsRatio='GIA_DINH'", async () => {
+    const vpSetupMd = await fs.readFile(
+      path.resolve(process.cwd(), ".claude", "commands", "vp-setup.md"),
+      "utf8"
+    );
+    expect(vpSetupMd).toContain("economicOrigins");
+    expect(vpSetupMd).toContain("GIA_DINH");
+    expect(vpSetupMd).toContain("DU_KIEN");
+    // Preserves 6-question structure (Câu 1 .. Câu 6)
+    for (let q = 1; q <= 6; q++) {
+      expect(vpSetupMd).toContain(`**Câu ${q} —`);
+    }
+
+    const paths = await initBrandVault(tmpRoot, "sim3s-like-brand");
+    await setActiveBrand(tmpRoot, "sim3s-like-brand");
+
+    await handleBrandSetupSubmit(tmpRoot, {
+      brandName: "Thương Hiệu Gói Số",
+      uspStatement: "Kích hoạt mã dịch vụ ngay sau khi thanh toán",
+      businessModel: "DIGITAL_INSTANT",
+      products: [{ sku: "GOI-01", name: "Gói Dịch Vụ Tiêu Chuẩn", priceVnd: 300_000 }],
+      cogsRatio: 0.6,
+      economicOrigins: {
+        cogsRatio: "GIA_DINH"
+      }
+    });
+
+    await updateAutonomyByOwner(paths.brandRoot, "SETUP", {
+      autoPublish: { enabled: false, maxPostsPerDay: 1 },
+      autoAds: { enabled: false }
+    });
+
+    const ssot02 = await fs.readFile(
+      path.join(paths.ssotDir, "02-products-pricing-margins.md"),
+      "utf8"
+    );
+    expect(ssot02).toContain("[`GIA_DINH`]");
+    expect(ssot02).not.toContain("[`DU_KIEN`]");
+
+    const doc = await runVpDoctor({
+      rootDir: tmpRoot,
+      skipClaude: true,
+      timezoneOffsetMinutes: 420,
+      fetchFn: (async () => new Response("offline", { status: 503 })) as unknown as typeof fetch
+    });
+    const row4d = doc.rows.find((r) => r.id === "4D_ECONOMIC_ASSUMPTIONS");
+    expect(row4d?.status).toBe("CẢNH BÁO");
+    expect(row4d?.detail).toContain("còn 3 số giả định chưa xác nhận");
+  });
 });
