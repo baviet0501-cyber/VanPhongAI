@@ -79,6 +79,7 @@ import {
   applyZodInputSchemas,
   formatMcpZodErrorVi
 } from "./tool-input-schemas.js";
+import { withAgentActivity } from "../brain/activity-log.js";
 
 export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
   const server = new Server(
@@ -480,20 +481,31 @@ export function createVanPhongMcpServer(rootDir = process.cwd()): Server {
     ])
   }));
 
+  const resolveActiveBrandRootOrNull = async (): Promise<string | null> => {
+    try {
+      const active = await getActiveBrand(rootDir);
+      return getBrandPaths(rootDir, active).brandRoot;
+    } catch {
+      return null;
+    }
+  };
+
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
     const name = req.params.name;
     const args = (req.params.arguments ?? {}) as Record<string, unknown>;
-    try {
-      return await dispatchMcpTool(name, args);
-    } catch (err) {
-      if (err instanceof ZodError) {
-        return {
-          isError: true,
-          content: [{ type: "text", text: formatMcpZodErrorVi(name, err) }]
-        };
+    return withAgentActivity(resolveActiveBrandRootOrNull, name, async () => {
+      try {
+        return await dispatchMcpTool(name, args);
+      } catch (err) {
+        if (err instanceof ZodError) {
+          return {
+            isError: true,
+            content: [{ type: "text", text: formatMcpZodErrorVi(name, err) }]
+          };
+        }
+        throw err;
       }
-      throw err;
-    }
+    });
   });
 
   async function dispatchMcpTool(name: string, args: Record<string, unknown>) {

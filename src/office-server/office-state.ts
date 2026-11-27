@@ -63,7 +63,9 @@ export interface OfficeLiveEvent {
     | "autopilot_cycle"
     | "daemon_restored"
     | "demo_step"
-    | "demo_completed";
+    | "demo_completed"
+    | "agent_activity"
+    | "vp_chay_run";
   timestamp: string;
   brandSlug: string;
   payload: Record<string, unknown>;

@@ -1600,6 +1600,12 @@ function appendEventLog(evt) {
   card.className = 'item-card';
   const msg =
     evt.payload?.message ||
+    (evt.type === 'agent_activity' && evt.payload?.label
+      ? `${evt.payload.phase === 'start' ? '▶' : evt.payload.ok === false ? '✖' : '✔'} [${evt.payload.roleId || evt.payload.agentId || 'cao'}] ${evt.payload.label}`
+      : '') ||
+    (evt.type === 'vp_chay_run'
+      ? `/vp-chay ${evt.payload?.phase ?? ''}${evt.payload?.exitCode !== undefined ? ` · mã thoát ${evt.payload.exitCode}` : ''}`
+      : '') ||
     evt.payload?.commandText ||
     evt.payload?.brandName ||
     JSON.stringify(evt.payload || {});
@@ -2885,6 +2891,85 @@ document.getElementById('btn-ob-compile').addEventListener('click', async () => 
   }
 });
 
+// Package 6: Live /vp-chay choreography — robots move and panels refresh from real MCP activity.jsonl
+let liveLastAgentId = null;
+let liveRefreshTimer = null;
+const LIVE_REFRESH_TOOLS = new Set([
+  'competitors_discovery_submit',
+  'competitors_add',
+  'competitor_submit_findings',
+  'news_submit_brief',
+  'content_submit_matrix',
+  'post_submit_draft',
+  'post_publish_draft',
+  'ads_launch_for_post',
+  'ads_pause',
+  'owner_inbox_manage',
+  'emergency_stop'
+]);
+
+function scheduleLiveRefresh() {
+  if (liveRefreshTimer) clearTimeout(liveRefreshTimer);
+  liveRefreshTimer = setTimeout(() => {
+    liveRefreshTimer = null;
+    refreshFullState().catch(() => undefined);
+    loadCompetitorsPanel().catch(() => undefined);
+  }, 1200);
+}
+
+function handleAgentActivity(p) {
+  const agentId = p.robotId || p.agentId;
+  const label = p.label || p.tool || '';
+  if (!agentId) return;
+  if (p.phase === 'start') {
+    if (liveLastAgentId && liveLastAgentId !== agentId && agentId !== 'cao') {
+      robotsCtrl.handoffDataBriefcase(liveLastAgentId, agentId, `Bàn giao: ${label}`);
+    }
+    robotsCtrl.setAgentWorking(
+      agentId,
+      `Đang ${label.charAt(0).toLowerCase()}${label.slice(1)}…`,
+      'FOCUS'
+    );
+    if (agentId !== 'cao') liveLastAgentId = agentId;
+    setBanner(`/vp-chay đang chạy · ${label}`, 0);
+    return;
+  }
+  if (p.ok === false) {
+    robotsCtrl.setAgentWorking(
+      agentId,
+      `Lỗi: ${label}${p.errorCode ? ` (${p.errorCode})` : ''}`,
+      'ALERT'
+    );
+  } else {
+    robotsCtrl.setAgentWorking(agentId, `Xong: ${label}`, 'HAPPY');
+  }
+  if (LIVE_REFRESH_TOOLS.has(p.tool)) {
+    scheduleLiveRefresh();
+  }
+}
+
+function handleVpChayRun(p) {
+  if (p.phase === 'STARTED') {
+    liveLastAgentId = null;
+    robotsCtrl.setAgentWorking('cao', 'Điều phối lượt /vp-chay', 'HAPPY');
+    setBanner('▶ Bắt đầu lượt /vp-chay — theo dõi robot theo từng bước', 0);
+    return;
+  }
+  if (p.phase === 'FINISHED') {
+    liveLastAgentId = null;
+    robotsCtrl.returnAllToDesks();
+    const ok = p.exitCode === 0;
+    setBanner(
+      ok
+        ? '✅ Lượt /vp-chay đã xong'
+        : `⚠ Lượt /vp-chay kết thúc với mã thoát ${p.exitCode ?? '?'} — xem nhật ký trong workspace/logs/`,
+      15000
+    );
+    refreshFullState().catch(() => undefined);
+    loadCompetitorsPanel().catch(() => undefined);
+  }
+}
+
 // Connect Real-Time SSE Stream
 function connectLiveEvents() {
   const es = new EventSource('/api/events');
@@ -2892,7 +2977,16 @@ function connectLiveEvents() {
     try {
       const evt = JSON.parse(msg.data);
       if (evt.type === 'connected') {
-        (evt.payload?.recentEvents || []).reverse().forEach(appendEventLog);
+        const recent = evt.payload?.recentEvents || [];
+        for (const r of recent) {
+          if (r.type === 'vp_chay_run') break;
+          const rid = r.payload?.robotId || r.payload?.agentId;
+          if (r.type === 'agent_activity' && rid && rid !== 'cao') {
+            liveLastAgentId = rid;
+            break;
+          }
+        }
+        recent.slice().reverse().forEach(appendEventLog);
         return;
       }
       appendEventLog(evt);
@@ -2915,7 +3009,11 @@ function connectLiveEvents() {
       } else if (evt.type === 'demo_completed') {
         robotsCtrl.returnAllToDesks();
         setBanner('Hoàn tất mô phỏng Chu kỳ Khép kín 4 Tầng ALL1 — Toàn đội Robot tiếp tục trực 24/7!');
-      } else if (evt.type === 'brand_switched' || evt.type === 'brand_created') {
+      } else if (evt.type === 'agent_activity') {
+        handleAgentActivity(evt.payload || {});
+      } else if (evt.type === 'vp_chay_run') {
+        handleVpChayRun(evt.payload || {});
+      } else if (evt.type === 'inbox_updated' || evt.type === 'brand_switched' || evt.type === 'brand_created') {
         refreshFullState().catch(() => undefined);
       }
     } catch {

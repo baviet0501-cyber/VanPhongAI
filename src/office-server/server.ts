@@ -105,6 +105,7 @@ import {
 } from "./office-state.js";
 import { handleModelsApiRoute } from "./routes-models.js";
 import { handleSkillsAndRosterGetRoute } from "./routes-skills.js";
+import { createActivityWatcherState, pollActivityOnce } from "./activity-watcher.js";
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_UI_DIR = path.resolve(MODULE_DIR, "..", "office-ui");
@@ -128,6 +129,7 @@ export interface OfficeServerOptions {
   uiDir?: string;
   threeDir?: string;
   guardIntervalMs?: number;
+  activityPollIntervalMs?: number;
 }
 
 export interface RunningOfficeServer {
@@ -1692,6 +1694,25 @@ export async function startOfficeServer(
   }, guardIntervalMs);
   lightweightGuardTimer.unref?.();
 
+  // Package 6: Tail real `/vp-chay` MCP tool activity (`campaigns/activity.jsonl`) & reconcile settled drafts on boot
+  const activityState = await createActivityWatcherState(rootDir);
+  const bootBrand = await resolveActiveBrandOrNull(rootDir);
+  if (bootBrand) {
+    await reconcileDraftWaitingEscalations(getBrandPaths(rootDir, bootBrand).brandRoot).catch(() => 0);
+  }
+  let activityPollInFlight = false;
+  const activityPollIntervalMs = Math.max(200, opts.activityPollIntervalMs ?? 1500);
+  const activityTimer = setInterval(() => {
+    if (serverClosing || activityPollInFlight) return;
+    activityPollInFlight = true;
+    pollActivityOnce(rootDir, activityState, eventBus)
+      .catch(() => undefined)
+      .finally(() => {
+        activityPollInFlight = false;
+      });
+  }, activityPollIntervalMs);
+  activityTimer.unref?.();
+
   return {
     port: actualPort,
     host,
@@ -1703,6 +1724,7 @@ export async function startOfficeServer(
       serverClosing = true;
       clearInterval(agentSchedulerTimer);
       clearInterval(lightweightGuardTimer);
+      clearInterval(activityTimer);
       if (daemonTimer) {
         clearInterval(daemonTimer);
         daemonTimer = null;
