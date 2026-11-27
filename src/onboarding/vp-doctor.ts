@@ -5,7 +5,10 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { getActiveBrand, getBrandPaths } from "../brain/vault.js";
-import { inspectBrandProductNameWarnings } from "./brand-compiler.js";
+import {
+  inspectBrandProductNameWarnings,
+  inspectUnconfirmedEconomicAssumptions
+} from "./brand-compiler.js";
 import { readBrandAutonomy } from "../autopilot/brand-autonomy.js";
 import { readBrandCompetitors, MIN_HEALTHY_COMPETITOR_TARGETS } from "../brain/competitors-registry.js";
 import { checkNewsBriefDue } from "../brain/news-briefs.js";
@@ -439,16 +442,18 @@ export async function runVpDoctor(opts?: RunVpDoctorOptions): Promise<VpDoctorRe
     });
   } else {
     const paths = getBrandPaths(rootDir, activeBrand);
-    const [ssotFiles, autonomyState, compState, newsDue, productWarnings] = await Promise.all([
-      fs
-        .readdir(paths.ssotDir)
-        .then((list) => list.filter((f) => f.endsWith(".md")))
-        .catch(() => [] as string[]),
-      readBrandAutonomy(paths.brandRoot),
-      readBrandCompetitors(rootDir, activeBrand),
-      checkNewsBriefDue(rootDir, activeBrand, now),
-      inspectBrandProductNameWarnings(paths.brandRoot)
-    ]);
+    const [ssotFiles, autonomyState, compState, newsDue, productWarnings, econAssumptions] =
+      await Promise.all([
+        fs
+          .readdir(paths.ssotDir)
+          .then((list) => list.filter((f) => f.endsWith(".md")))
+          .catch(() => [] as string[]),
+        readBrandAutonomy(paths.brandRoot),
+        readBrandCompetitors(rootDir, activeBrand),
+        checkNewsBriefDue(rootDir, activeBrand, now),
+        inspectBrandProductNameWarnings(paths.brandRoot),
+        inspectUnconfirmedEconomicAssumptions(paths.brandRoot)
+      ]);
 
     const missingParts: string[] = [];
     if (ssotFiles.length === 0) missingParts.push("thiếu file trong ssot/");
@@ -510,6 +515,16 @@ export async function runVpDoctor(opts?: RunVpDoctorOptions): Promise<VpDoctorRe
         : `Đã có bản tin ngày ${newsDue.dateYmd} (${newsDue.briefPath}).`,
       fix: ""
     });
+
+    if (econAssumptions.count > 0 && econAssumptions.summaryVi) {
+      rows.push({
+        id: "4D_ECONOMIC_ASSUMPTIONS",
+        label: "4d. Số liệu kinh tế SSOT 02",
+        status: "CẢNH BÁO",
+        detail: `Brand "${activeBrand}" ${econAssumptions.summaryVi}.`,
+        fix: "Xác nhận lại số thật với Chủ và cập nhật nhãn [DU_KIEN] trong ssot/02-products-pricing-margins.md / brand_context.json."
+      });
+    }
   }
 
   // --------------------------------------------------------------------------
