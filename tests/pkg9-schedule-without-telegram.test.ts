@@ -215,6 +215,7 @@ describe("Package 9 — Schedule Registration Without Manual Tasks (-ChapNhanKho
       const runPsAsync = (args: string[]) =>
         new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
           const child = spawn("powershell.exe", args, {
+            cwd: tmpRoot,
             env: envForPs,
             windowsHide: true,
             stdio: ["ignore", "pipe", "pipe"]
@@ -267,7 +268,7 @@ describe("Package 9 — Schedule Registration Without Manual Tasks (-ChapNhanKho
     }
   });
 
-  it("3. audits register-schedule.ps1 flags/triggers and README prohibition on manual Scheduled Task creation", async () => {
+  it("3. audits register-schedule.ps1 flags/triggers, separate one-shot task VanPhongAI-VpChay-Thu [S1], and README prohibition on manual Scheduled Task creation", async () => {
     const [rawPs1, rawReadme] = await Promise.all([
       fs.readFile(path.resolve(process.cwd(), "scripts", "register-schedule.ps1"), "utf8"),
       fs.readFile(path.resolve(process.cwd(), "README.md"), "utf8")
@@ -277,6 +278,23 @@ describe("Package 9 — Schedule Registration Without Manual Tasks (-ChapNhanKho
     expect(rawPs1).toContain("$ChayThuLuc");
     expect(rawPs1).toContain("New-ScheduledTaskTrigger -Once -At");
     expect(rawPs1).toContain("claudeCliPath");
+
+    // [S1] One-shot branch MUST register separate task `VanPhongAI-VpChay-Thu`, NEVER `VanPhongAI-VpChay`, and `-Unregister` removes it too
+    expect(rawPs1).toContain('$VpChayTestTaskName = "VanPhongAI-VpChay-Thu"');
+    const unregisterMatch = /if\s*\(\$Unregister\)\s*\{[\s\S]*?foreach\s*\(\$taskName\s+in\s+@\(([^)]+)\)\)/m.exec(
+      rawPs1
+    );
+    expect(unregisterMatch?.[1]).toContain("$VpChayTestTaskName");
+
+    const task2Start = rawPs1.indexOf("# 7. Task 2:");
+    const oneShotIfStart = rawPs1.indexOf("if ($IsOneShotRun)", task2Start);
+    const task2Section = rawPs1.slice(oneShotIfStart, rawPs1.indexOf("# 7B. Task 3"));
+    const [oneShotBlock = "", dailyBlock = ""] = task2Section.split(/\}\s*else\s*\{/);
+    expect(oneShotBlock).toContain("-TaskName $VpChayTestTaskName");
+    expect(oneShotBlock).not.toContain("-TaskName $VpChayTaskName");
+    expect(dailyBlock).toContain("-TaskName $VpChayTaskName");
+    expect(dailyBlock).not.toContain("-TaskName $VpChayTestTaskName");
+
     expect(rawReadme).toContain("-ChapNhanKhongTelegram");
     expect(rawReadme).toContain("-ChayThuLuc");
     expect(rawReadme).toContain("không tự tạo, sửa hay xoá Scheduled Task");

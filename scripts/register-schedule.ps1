@@ -19,6 +19,7 @@ $RepoRoot = if ($RootDirOverride.Trim().Length -gt 0) {
 }
 $OfficeTaskName = "VanPhongAI-Office"
 $VpChayTaskName = "VanPhongAI-VpChay"
+$VpChayTestTaskName = "VanPhongAI-VpChay-Thu"
 $ViewerTaskName = "VanPhongAI-Viewer"
 
 if ($Unregister) {
@@ -26,7 +27,7 @@ if ($Unregister) {
     Write-Output "SKIP_TASK_REGISTRATION: Unregister preview only."
     exit 0
   }
-  foreach ($taskName in @($OfficeTaskName, $VpChayTaskName, $ViewerTaskName)) {
+  foreach ($taskName in @($OfficeTaskName, $VpChayTaskName, $VpChayTestTaskName, $ViewerTaskName)) {
     $existing = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
     if ($existing) {
       Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
@@ -212,6 +213,7 @@ if ($SkipTaskRegistration) {
   $PreviewSummary = [ordered]@{
     status            = "SCHEDULE_PREPARED_ONLY"
     mode              = if ($IsOneShotRun) { "ONE_SHOT" } else { "DAILY" }
+    taskName          = if ($IsOneShotRun) { $VpChayTestTaskName } else { $VpChayTaskName }
     times             = $NormalizedTimes
     claudeCliPath     = $ResolvedClaudeCli
     noTelegramConfirm = [bool]$ChapNhanKhongTelegram
@@ -249,7 +251,7 @@ if (-not $SkipOffice) {
     -Force | Out-Null
 }
 
-# 7. Task 2: VanPhongAI-VpChay (runs daily at -Times OR single one-shot run today via -ChayThuLuc "HH:mm")
+# 7. Task 2: Daily `VanPhongAI-VpChay` OR separate one-shot `VanPhongAI-VpChay-Thu` (never overwrites daily task!)
 $RunTang1Path = Join-Path $RepoRoot "scripts\run-tang1.ps1"
 $DryRunSwitch = if ($DryRun) { " -DryRun" } else { "" }
 $VpChayAction = New-ScheduledTaskAction `
@@ -257,37 +259,40 @@ $VpChayAction = New-ScheduledTaskAction `
   -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$RunTang1Path`"$DryRunSwitch" `
   -WorkingDirectory $RepoRoot
 
-$VpChayTriggers = if ($IsOneShotRun) {
-  $TimeParts = $CleanOneShotTime.Split(":")
-  $OnceDateTime = (Get-Date).Date.AddHours([int]$TimeParts[0]).AddMinutes([int]$TimeParts[1])
-  @(New-ScheduledTaskTrigger -Once -At $OnceDateTime)
-} else {
-  @(
-    foreach ($hhmm in $NormalizedTimes) {
-      New-ScheduledTaskTrigger -Daily -At $hhmm
-    }
-  )
-}
-
 $VpChaySettings = New-ScheduledTaskSettingsSet `
   -StartWhenAvailable `
   -MultipleInstances IgnoreNew `
   -ExecutionTimeLimit (New-TimeSpan -Hours 2)
 
-$VpChayDesc = if ($IsOneShotRun) {
-  "VanPhongAI /vp-chay single test run at $CleanOneShotTime"
-} else {
-  "VanPhongAI /vp-chay automated chain ($($NormalizedTimes -join ', '))"
-}
+if ($IsOneShotRun) {
+  $TimeParts = $CleanOneShotTime.Split(":")
+  $OnceDateTime = (Get-Date).Date.AddHours([int]$TimeParts[0]).AddMinutes([int]$TimeParts[1])
+  $OneShotTriggers = @(New-ScheduledTaskTrigger -Once -At $OnceDateTime)
 
-Register-ScheduledTask `
-  -TaskName $VpChayTaskName `
-  -Action $VpChayAction `
-  -Trigger $VpChayTriggers `
-  -Settings $VpChaySettings `
-  -Principal $Principal `
-  -Description $VpChayDesc `
-  -Force | Out-Null
+  Register-ScheduledTask `
+    -TaskName $VpChayTestTaskName `
+    -Action $VpChayAction `
+    -Trigger $OneShotTriggers `
+    -Settings $VpChaySettings `
+    -Principal $Principal `
+    -Description "VanPhongAI /vp-chay single test run at $CleanOneShotTime (separate task, daily schedule preserved)" `
+    -Force | Out-Null
+} else {
+  $VpChayTriggers = @(
+    foreach ($hhmm in $NormalizedTimes) {
+      New-ScheduledTaskTrigger -Daily -At $hhmm
+    }
+  )
+
+  Register-ScheduledTask `
+    -TaskName $VpChayTaskName `
+    -Action $VpChayAction `
+    -Trigger $VpChayTriggers `
+    -Settings $VpChaySettings `
+    -Principal $Principal `
+    -Description "VanPhongAI /vp-chay automated chain ($($NormalizedTimes -join ', '))" `
+    -Force | Out-Null
+}
 
 # 7B. Task 3 (Optional -WithViewer): VanPhongAI-Viewer (read-only remote viewer server at logon, identical settings to Office)
 if ($WithViewer) {
