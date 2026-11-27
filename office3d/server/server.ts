@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { EventEmitter } from "node:events";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
@@ -514,14 +515,29 @@ export async function createOffice3dServer(
   };
 }
 
+function openBrowserUrl(url: string): void {
+  if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(url)) return;
+  if (process.platform === "win32") {
+    execFile("cmd.exe", ["/c", "start", "", url], { windowsHide: true }, () => undefined);
+  } else if (process.platform === "darwin") {
+    execFile("open", [url], () => undefined);
+  } else {
+    execFile("xdg-open", [url], () => undefined);
+  }
+}
+
 const isDirectEntry =
   process.argv[1] !== undefined &&
   path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 
 if (isDirectEntry) {
+  const shouldOpen = process.argv.includes("--open");
   createOffice3dServer({ uiDir: DEFAULT_UI_DIR, threeDir: DEFAULT_THREE_DIR })
     .then((running) => {
       console.log(`VanPhongAI 3D đang chạy tại ${running.baseUrl}`);
+      if (shouldOpen) {
+        openBrowserUrl(running.baseUrl);
+      }
       const shutdown = () => {
         void running.close().finally(() => process.exit(0));
       };
