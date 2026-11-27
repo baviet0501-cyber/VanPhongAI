@@ -12,6 +12,11 @@ import {
 } from "./owner-inbox.js";
 import { OptionalTelegramAdapter } from "./telegram-adapter.js";
 import { reconcileDraftWaitingEscalations } from "./draft-escalation-sync.js";
+import {
+  evaluateAndTriggerVpChayRateLimitRetry,
+  type RateLimitRetryDecision,
+  type VpChayRetryRunner
+} from "./vp-chay-run-tracker.js";
 import { NineRouterClient } from "./llm-9router-client.js";
 import { evaluateAutopilotPublishGate } from "./autopilot-gate.js";
 import { readBrandAutonomy } from "./brand-autonomy.js";
@@ -75,6 +80,9 @@ export interface AutopilotCycleSummary {
 export interface LightweightGuardOptions {
   telegramApiBaseUrl?: string;
   tcplOverrideVnd?: number;
+  now?: Date;
+  timezoneOffsetMinutes?: number;
+  vpChayRetryRunner?: VpChayRetryRunner;
 }
 
 export interface LightweightGuardSummary {
@@ -84,6 +92,7 @@ export interface LightweightGuardSummary {
   adsChecked: boolean;
   capOrExpiryTriggered: boolean;
   autoPausedIds: string[];
+  rateLimitRetryAction?: RateLimitRetryDecision["action"];
 }
 
 export const DEFAULT_LIGHTWEIGHT_GUARD_INTERVAL_MS = 120_000;
@@ -167,6 +176,20 @@ export async function runLightweightGuardOnce(
     // Reconcile and auto-close waiting inbox notifications for drafts already decided by Owner
     await reconcileDraftWaitingEscalations(brandRoot).catch(() => 0);
 
+    // Package 8: Retry `/vp-chay` at most ONCE at (retryAfter + 5m) if last run exited 75 (429), unless >= 22:00
+    let rateLimitRetryAction: RateLimitRetryDecision["action"] = "NONE";
+    try {
+      const retryRes = await evaluateAndTriggerVpChayRateLimitRetry(normalizedRoot, brandRoot, {
+        now: opts?.now,
+        timezoneOffsetMinutes: opts?.timezoneOffsetMinutes,
+        telegramApiBaseUrl: opts?.telegramApiBaseUrl,
+        retryRunner: opts?.vpChayRetryRunner
+      });
+      rateLimitRetryAction = retryRes.action;
+    } catch {
+      // Fault-isolated retry check
+    }
+
     // Record lightweight guard heartbeat timestamp for `/vp-baocao` (`report_summary`)
     try {
       const statusPath = path.join(brandRoot, "campaigns", "runtime-status.json");
@@ -189,7 +212,8 @@ export async function runLightweightGuardOnce(
       telegramPolled,
       adsChecked,
       capOrExpiryTriggered,
-      autoPausedIds
+      autoPausedIds,
+      rateLimitRetryAction
     };
   } finally {
     inFlightLightweightGuardRoots.delete(normalizedRoot);

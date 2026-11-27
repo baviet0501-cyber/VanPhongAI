@@ -35,7 +35,10 @@ import {
   runHandoverSelfTestSuite
 } from "../onboarding/selftest.js";
 import { runVpDoctor } from "../onboarding/vp-doctor.js";
-import { notifyVpChayFailureIfTelegramConfigured } from "../autopilot/vp-chay-run-tracker.js";
+import {
+  classifyVpChayRunOutcome,
+  notifyVpChayFailureIfTelegramConfigured
+} from "../autopilot/vp-chay-run-tracker.js";
 import {
   applyAgentRuntimePreset,
   inspectAttachedRoleSkills,
@@ -396,11 +399,38 @@ export async function runCli(argv: string[], rootDir = process.cwd()): Promise<v
       const targetRoot = getFlag(rest, "--root") ? path.resolve(getFlag(rest, "--root")!) : rootDir;
       const exitCode = Number(getFlag(rest, "--exit-code") ?? "1");
       const logPath = getFlag(rest, "--log-path") ?? "workspace/logs/";
+      const retryAfter = getFlag(rest, "--retry-after") ?? null;
       const res = await notifyVpChayFailureIfTelegramConfigured(targetRoot, {
         exitCode,
-        logPath
+        logPath,
+        retryAfter
       });
       console.log(JSON.stringify(res));
+      return;
+    }
+
+    case "classify-vp-chay-output": {
+      const rawExit = Number(getFlag(rest, "--raw-exit") ?? "1");
+      const stdoutFile = getFlag(rest, "--stdout-file");
+      const stderrFile = getFlag(rest, "--stderr-file");
+      const startedAtFlag = getFlag(rest, "--started-at");
+      const stdout = stdoutFile
+        ? await fs.readFile(path.resolve(stdoutFile), "utf8").catch(() => "")
+        : "";
+      const stderr = stderrFile
+        ? await fs.readFile(path.resolve(stderrFile), "utf8").catch(() => "")
+        : "";
+      const refNow =
+        startedAtFlag && Number.isFinite(Date.parse(startedAtFlag))
+          ? new Date(startedAtFlag)
+          : new Date();
+      const classified = classifyVpChayRunOutcome({
+        rawExitCode: rawExit,
+        stdout,
+        stderr,
+        referenceNow: refNow
+      });
+      console.log(JSON.stringify(classified));
       return;
     }
 

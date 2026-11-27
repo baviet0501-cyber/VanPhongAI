@@ -43,14 +43,18 @@ function Prune-RunLogs([string]$LogsDir, [int]$KeepCount = 30) {
   }
 }
 
-function Notify-TelegramOnError([int]$Code, [string]$RelLogPath, [string]$AutopilotCfgPath) {
+function Notify-TelegramOnError([int]$Code, [string]$RelLogPath, [string]$AutopilotCfgPath, [string]$RetryAfter = "") {
   if ($Code -eq 0) { return }
   if (-not (Test-Path -LiteralPath $AutopilotCfgPath)) { return }
   try {
     $cfg = Get-Content -LiteralPath $AutopilotCfgPath -Raw | ConvertFrom-Json
     if ($cfg.telegram -and $cfg.telegram.enabled -eq $true -and $cfg.telegram.botToken -and $cfg.telegram.ownerChatId) {
       $RootForCli = Split-Path -Parent $EffectiveWorkspace
-      & npx.cmd tsx (Join-Path $RepoRoot "src\cli\index.ts") notify-vp-chay-error --root $RootForCli --exit-code "$Code" --log-path "$RelLogPath" *> $null
+      $NotifyArgs = @("tsx", (Join-Path $RepoRoot "src\cli\index.ts"), "notify-vp-chay-error", "--root", $RootForCli, "--exit-code", "$Code", "--log-path", "$RelLogPath")
+      if ($RetryAfter) {
+        $NotifyArgs += @("--retry-after", "$RetryAfter")
+      }
+      & npx.cmd @NotifyArgs *> $null
     }
   } catch {
     # Never mask original exit code if Telegram notification fails
@@ -100,6 +104,7 @@ $LockAcquired = $true
 
 Push-Location $RepoRoot
 $FinalExitCode = 1
+$RetryAfterIso = $null
 $CombinedLogBuffer = New-Object System.Text.StringBuilder
 $ClaudeInvoked = $false
 $RawClaudeStdout = ""
@@ -325,12 +330,44 @@ try {
 
         $rawExit = $proc.ExitCode
         $combinedRaw = $CombinedLogBuffer.ToString()
-        if ($combinedRaw -match '(?i)(Not logged in|Please run /login|CLAUDE_CLI_NOT_LOGGED_IN|CLAUDE_CLI_NOT_FOUND)') {
-          $FinalExitCode = 2
-        } elseif ($rawExit -eq 0) {
-          $FinalExitCode = 0
-        } else {
-          $FinalExitCode = 1
+        $ClassifiedByCli = $false
+        $TempStdoutFile = Join-Path $RunsDir ("classify-out-" + $PID + "-" + [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + ".txt")
+        $TempStderrFile = Join-Path $RunsDir ("classify-err-" + $PID + "-" + [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + ".txt")
+        try {
+          [System.IO.File]::WriteAllText($TempStdoutFile, ($outText -as [string]), $Utf8NoBom)
+          [System.IO.File]::WriteAllText($TempStderrFile, ($errText -as [string]), $Utf8NoBom)
+          $CliEntry = Join-Path $RepoRoot "src\cli\index.ts"
+          $ClassifyArgs = @($CliEntry, "classify-vp-chay-output", "--raw-exit", "$rawExit", "--started-at", "$StartedAtIso", "--stdout-file", $TempStdoutFile, "--stderr-file", $TempStderrFile)
+          $ClassifyRaw = if (Test-Path -LiteralPath $TsxLocalCmd) {
+            (& $TsxLocalCmd @ClassifyArgs 2>$null) -join "`n"
+          } else {
+            (& npx.cmd tsx @ClassifyArgs 2>$null) -join "`n"
+          }
+          if ($LASTEXITCODE -eq 0 -and $ClassifyRaw.Trim().Length -gt 0) {
+            $ClassObj = $ClassifyRaw | ConvertFrom-Json
+            $FinalExitCode = [int]$ClassObj.exitCode
+            if ($ClassObj.retryAfter) {
+              $RetryAfterIso = [string]$ClassObj.retryAfter
+            }
+            $ClassifiedByCli = $true
+          }
+        } catch {
+          $ClassifiedByCli = $false
+        } finally {
+          Remove-Item -LiteralPath $TempStdoutFile, $TempStderrFile -Force -ErrorAction SilentlyContinue
+        }
+
+        if (-not $ClassifiedByCli) {
+          if ($combinedRaw -match '(?i)(Not logged in|Please run /login|CLAUDE_CLI_NOT_LOGGED_IN|CLAUDE_CLI_NOT_FOUND)') {
+            $FinalExitCode = 2
+          } elseif ($rawExit -ne 0 -and $combinedRaw -match '(?i)(\b429\b|rate[_ -]?limit|usage[_ -]?limit|5-hour limit|too many requests|quota exceeded)') {
+            $FinalExitCode = 75
+            $RetryAfterIso = ([DateTime]::UtcNow.AddMinutes(60)).ToString("o")
+          } elseif ($rawExit -eq 0) {
+            $FinalExitCode = 0
+          } else {
+            $FinalExitCode = 1
+          }
         }
       }
     }
@@ -379,6 +416,10 @@ try {
     dryRun     = [bool]$DryRun
     logPath    = $RelLogPath
   }
+  if ($FinalExitCode -eq 75 -and $RetryAfterIso) {
+    $LastRunObj["retryAfter"] = $RetryAfterIso
+    $LastRunObj["retryAttempted"] = $false
+  }
   [System.IO.File]::WriteAllText($LastRunFile, (($LastRunObj | ConvertTo-Json -Depth 4) + "`n"), $Utf8NoBom)
 
   if ($LockAcquired -and (Test-Path -LiteralPath $LockFile)) {
@@ -393,7 +434,7 @@ try {
     }
   }
 
-  Notify-TelegramOnError -Code $FinalExitCode -RelLogPath $RelLogPath -AutopilotCfgPath $AutopilotCfgPath
+  Notify-TelegramOnError -Code $FinalExitCode -RelLogPath $RelLogPath -AutopilotCfgPath $AutopilotCfgPath -RetryAfter ([string]$RetryAfterIso)
 }
 
 exit $FinalExitCode
