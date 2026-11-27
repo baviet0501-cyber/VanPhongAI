@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  prepareWin32SpawnTarget,
   resolveClaudeCliExecutable,
   spawnClaudeCliRunner
 } from "../src/llm/claude-cli-provider.js";
@@ -145,7 +146,7 @@ describe("Package 7 — Multi-Candidate Claude CLI Resolution, npm .cmd Shims, R
         "-WorkspaceDir",
         workspaceDir
       ],
-      { encoding: "utf8", env: psEnv, timeout: 45_000 }
+      { cwd: tmpRoot, encoding: "utf8", env: psEnv, timeout: 45_000 }
     );
 
     expect(psRes.status).toBe(0);
@@ -207,5 +208,68 @@ describe("Package 7 — Multi-Candidate Claude CLI Resolution, npm .cmd Shims, R
     expect(claudeRow?.status).toBe("ĐẠT");
     expect(claudeRow?.detail).toContain(fakeExe);
     expect(claudeRow?.detail).toContain("--version: 2.1.304 (Claude Code)");
+  });
+
+  it('4. [N4] preserves special arguments like "a|b" verbatim via npm .cmd shims and rejects raw cmd_script batch shims clearly instead of invoking cmd.exe', async () => {
+    const npmDir = path.join(tmpRoot, "n4-npm-shim");
+    await fs.mkdir(path.join(npmDir, "pkg"), { recursive: true });
+
+    const cliJsPath = path.join(npmDir, "pkg", "cli.js");
+    await fs.writeFile(
+      cliJsPath,
+      `console.log(JSON.stringify({ argv: process.argv.slice(2) }));\n`,
+      "utf8"
+    );
+    const npmCmdPath = path.join(npmDir, "claude.cmd");
+    await fs.writeFile(
+      npmCmdPath,
+      `@echo off\r\n"${process.execPath}" "%~dp0\\pkg\\cli.js" %*\r\n`,
+      "utf8"
+    );
+
+    if (process.platform === "win32") {
+      const specialArgs = ["--json-schema", '"a|b"', '{"expr":"x&y<z>^w%PATH%"}'];
+      const runRes = await spawnClaudeCliRunner({
+        command: npmCmdPath,
+        args: specialArgs,
+        stdinPrompt: "",
+        timeoutMs: 10_000,
+        cwd: tmpRoot
+      });
+      expect(runRes.exitCode).toBe(0);
+      const parsed = JSON.parse(runRes.stdout.trim()) as { argv: string[] };
+      expect(parsed.argv).toEqual(specialArgs);
+    }
+
+    // Raw batch file (`cmd_script`, without claude.exe or .js) MUST be rejected with a clear error, never passed to cmd.exe
+    const markerPath = path.join(tmpRoot, "must-not-run.txt");
+    const rawBatchPath = path.join(tmpRoot, "unsafe-custom.cmd");
+    await fs.writeFile(
+      rawBatchPath,
+      `@echo off\r\necho PWNED > "${markerPath}"\r\n`,
+      "utf8"
+    );
+
+    expect(() => prepareWin32SpawnTarget(rawBatchPath, ['"a|b"'], "win32")).toThrow(
+      /UNSUPPORTED_CMD_SCRIPT_SHIM/
+    );
+
+    if (process.platform === "win32") {
+      await expect(
+        spawnClaudeCliRunner({
+          command: rawBatchPath,
+          args: ['"a|b"'],
+          stdinPrompt: "",
+          timeoutMs: 5_000,
+          cwd: tmpRoot
+        })
+      ).rejects.toThrow(/UNSUPPORTED_CMD_SCRIPT_SHIM/);
+
+      const markerExists = await fs
+        .stat(markerPath)
+        .then(() => true)
+        .catch(() => false);
+      expect(markerExists).toBe(false);
+    }
   });
 });

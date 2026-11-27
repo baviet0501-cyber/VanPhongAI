@@ -202,9 +202,9 @@ export function resolveClaudeCliExecutable(opts?: {
       if (inspected.kind === "npm_js") {
         return existsFn(inspected.jsPath) ? inspected.cmdShimPath : null;
       }
-      return inspected.cmdShimPath;
+      return null;
     } catch {
-      return candidatePath;
+      return null;
     }
   };
 
@@ -312,45 +312,50 @@ export function resolveClaudeCliExecutable(opts?: {
   };
 }
 
-function quoteWin32CmdArg(arg: string): string {
-  if (arg.length === 0) return '""';
-  if (!/[\s"]/.test(arg)) return arg;
-  const escaped = arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1");
-  return `"${escaped}"`;
-}
-
-function prepareWin32SpawnTarget(
+export function prepareWin32SpawnTarget(
   command: string,
-  args: string[]
+  args: string[],
+  platform: NodeJS.Platform = process.platform
 ): { file: string; spawnArgs: string[]; windowsVerbatimArguments: boolean } {
-  if (process.platform === "win32" && /\.(cmd|bat)$/i.test(command)) {
-    try {
-      if (fsSync.existsSync(command)) {
-        const inspected = inspectClaudeCmdShim(command, fsSync.readFileSync(command, "utf8"));
-        if (inspected.kind === "exe" && fsSync.existsSync(inspected.exePath)) {
-          return { file: inspected.exePath, spawnArgs: args, windowsVerbatimArguments: false };
-        }
-        if (inspected.kind === "npm_js" && fsSync.existsSync(inspected.jsPath)) {
-          const shimDir = path.win32.dirname(command);
-          const localNode = path.win32.join(shimDir, "node.exe");
-          const nodeCmd = fsSync.existsSync(localNode) ? localNode : process.execPath;
-          return {
-            file: nodeCmd,
-            spawnArgs: [inspected.jsPath, ...args],
-            windowsVerbatimArguments: false
-          };
-        }
-      }
-    } catch {
-      // Fallback to cmd.exe /d /s /c below
+  if (platform === "win32" && /\.(cmd|bat)$/i.test(command)) {
+    if (!fsSync.existsSync(command)) {
+      const notFoundErr = new Error(`ENOENT: Không tìm thấy file shim "${command}".`) as NodeJS.ErrnoException;
+      notFoundErr.code = "ENOENT";
+      throw notFoundErr;
     }
-    const comspec = process.env.ComSpec || "cmd.exe";
-    const inner = [quoteWin32CmdArg(command), ...args.map(quoteWin32CmdArg)].join(" ");
-    return {
-      file: comspec,
-      spawnArgs: ["/d", "/s", "/c", `"${inner}"`],
-      windowsVerbatimArguments: true
-    };
+    const rawShim = fsSync.readFileSync(command, "utf8");
+    const inspected = inspectClaudeCmdShim(command, rawShim);
+    if (inspected.kind === "exe") {
+      if (!fsSync.existsSync(inspected.exePath)) {
+        const brokenExeErr = new Error(
+          `ENOENT: Shim "${command}" trỏ tới "${inspected.exePath}" không tồn tại.`
+        ) as NodeJS.ErrnoException;
+        brokenExeErr.code = "ENOENT";
+        throw brokenExeErr;
+      }
+      return { file: inspected.exePath, spawnArgs: args, windowsVerbatimArguments: false };
+    }
+    if (inspected.kind === "npm_js") {
+      if (!fsSync.existsSync(inspected.jsPath)) {
+        const brokenJsErr = new Error(
+          `ENOENT: Shim "${command}" trỏ tới "${inspected.jsPath}" không tồn tại.`
+        ) as NodeJS.ErrnoException;
+        brokenJsErr.code = "ENOENT";
+        throw brokenJsErr;
+      }
+      const shimDir = path.win32.dirname(command);
+      const localNode = path.win32.join(shimDir, "node.exe");
+      const nodeCmd = fsSync.existsSync(localNode) ? localNode : process.execPath;
+      return {
+        file: nodeCmd,
+        spawnArgs: [inspected.jsPath, ...args],
+        windowsVerbatimArguments: false
+      };
+    }
+    throw new ClaudeCliProviderError(
+      "CLAUDE_CLI_EXEC_ERROR",
+      `UNSUPPORTED_CMD_SCRIPT_SHIM: Từ chối chạy trực tiếp file batch "${command}" qua cmd.exe để tránh tách sai ký tự đặc biệt (" | & < > ^ %). Hãy trỏ trực tiếp tới claude.exe hoặc npm shim cli.js hợp lệ.`
+    );
   }
   return { file: command, spawnArgs: args, windowsVerbatimArguments: false };
 }
