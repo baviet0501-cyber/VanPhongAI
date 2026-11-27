@@ -251,7 +251,17 @@ describe("Package 4 — Publish Target Types (page / profile / group), Doctor UR
       validateTargetUrlMatchesType("https://www.facebook.com/ten-fanpage", "page").valid
     ).toBe(true);
     expect(
-      validateTargetUrlMatchesType("https://www.facebook.com/profile.php?id=100012345", "page")
+      validateTargetUrlMatchesType("https://www.facebook.com/profile.php?id=615500123456", "page")
+        .valid
+    ).toBe(true);
+    expect(
+      validateTargetUrlMatchesType("https://www.facebook.com/profile.php", "page").valid
+    ).toBe(false);
+    expect(
+      validateTargetUrlMatchesType("https://www.facebook.com/groups/x", "page").valid
+    ).toBe(false);
+    expect(
+      validateTargetUrlMatchesType("https://www.facebook.com/people/Nguyen-Van-A/100012345", "page")
         .valid
     ).toBe(false);
     expect(
@@ -265,11 +275,29 @@ describe("Package 4 — Publish Target Types (page / profile / group), Doctor UR
       validateTargetUrlMatchesType("https://www.facebook.com/ten-fanpage", "group").valid
     ).toBe(false);
 
-    // Doctor reports LỖI when targetType='page' is paired with a /groups/ URL
+    // Doctor passes Check #5 when targetType='page' uses New Pages Experience profile.php?id=615...
     await updateAutonomyByOwner(brandRoot, "SETUP", {
       autoPublish: { enabled: false, maxPostsPerDay: 1 },
       autoAds: { enabled: false }
     });
+    await saveTwoTierConnections(tmpRoot, "target-brand", {
+      global: { all1Browser: { endpointUrl: all1Url, apiKey: "" } },
+      brand: {
+        browserProfileId: "prof-live-1",
+        browserProfileName: "Chrome Live",
+        targetPageUrl: "https://www.facebook.com/profile.php?id=615500123456",
+        targetType: "page"
+      }
+    });
+    const docNewPageExp = await runVpDoctor({
+      rootDir: tmpRoot,
+      skipClaude: true,
+      timezoneOffsetMinutes: 420
+    });
+    const row5NewPageExp = docNewPageExp.rows.find((r) => r.id === "5_ALL1_BROWSER");
+    expect(row5NewPageExp?.status).toBe("ĐẠT");
+
+    // Doctor reports LỖI when targetType='page' is paired with a /groups/ URL
     await saveTwoTierConnections(tmpRoot, "target-brand", {
       global: { all1Browser: { endpointUrl: all1Url, apiKey: "" } },
       brand: {

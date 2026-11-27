@@ -90,7 +90,7 @@ export function validateTargetUrlMatchesType(
   const hasProfileIdQuery = Boolean(parsed.searchParams.get("id")?.trim());
   const isPeoplePath = /^\/people\/[^/?#]+/i.test(pathname);
   const isPagesPath = /^\/pages\/[^/?#]+/i.test(pathname);
-  const isHandleSlug = /^\/[A-Za-z0-9._-]+$/i.test(pathname) && pathname !== "/";
+  const isHandleSlug = /^\/[A-Za-z0-9._-]+$/i.test(pathname) && pathname !== "/" && !isProfilePhp;
 
   if (targetType === "group") {
     if (!isGroupPath) {
@@ -126,18 +126,18 @@ export function validateTargetUrlMatchesType(
   }
 
   // targetType === "page"
-  if (isProfilePhp || isPeoplePath) {
+  if (isPeoplePath) {
     return {
       valid: false,
-      reason: `URL "${trimmed}" có dạng trang cá nhân (profile.php?id= / people/...) nhưng loại trang đích đang đặt là "page". Hãy đổi loại trang đích sang "profile" nếu đăng lên trang cá nhân.`
+      reason: `URL "${trimmed}" có dạng trang cá nhân (/people/...) nhưng loại trang đích đang đặt là "page". Hãy đổi loại trang đích sang "profile" nếu đăng lên trang cá nhân.`
     };
   }
-  if (isPagesPath || isHandleSlug) {
+  if ((isProfilePhp && hasProfileIdQuery) || isPagesPath || isHandleSlug) {
     return { valid: true };
   }
   return {
     valid: false,
-    reason: `URL Fanpage "${trimmed}" thiếu đường dẫn tên trang (ví dụ https://www.facebook.com/ten-fanpage).`
+    reason: `URL Fanpage "${trimmed}" thiếu đường dẫn tên trang hoặc id (ví dụ https://www.facebook.com/ten-fanpage hoặc https://www.facebook.com/profile.php?id=...).`
   };
 }
 
