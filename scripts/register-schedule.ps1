@@ -142,12 +142,25 @@ New-Item -ItemType Directory -Path $WorkspaceDir -Force | Out-Null
 $CfgMap = [ordered]@{}
 if (Test-Path -LiteralPath $AutopilotCfgPath) {
   try {
-    $RawCfgObj = Get-Content -LiteralPath $AutopilotCfgPath -Raw | ConvertFrom-Json
+    $RawCfgText = Get-Content -LiteralPath $AutopilotCfgPath -Raw -Encoding UTF8
+    if ($null -eq $RawCfgText -or $RawCfgText.Trim().Length -eq 0) {
+      throw "File cấu hình rỗng."
+    }
+    $RawCfgObj = $RawCfgText | ConvertFrom-Json
+    if (
+      $null -eq $RawCfgObj -or
+      $RawCfgObj -is [System.Array] -or
+      $RawCfgObj -is [string] -or
+      $RawCfgObj -is [ValueType]
+    ) {
+      throw "Gốc JSON phải là đối tượng (object)."
+    }
     foreach ($prop in $RawCfgObj.PSObject.Properties) {
       $CfgMap[$prop.Name] = $prop.Value
     }
   } catch {
-    $CfgMap = [ordered]@{}
+    [Console]::Error.WriteLine("INVALID_AUTOPILOT_CONFIG: Không đọc được '$AutopilotCfgPath' ($($_.Exception.Message)). Dừng script để bảo vệ cấu hình hiện tại, không ghi đè file.")
+    exit 1
   }
 }
 if (-not $CfgMap.Contains("llmProvider")) {
@@ -181,6 +194,9 @@ if ($ChapNhanKhongTelegram) {
   Write-Host "Đã ghi nhận xác nhận không dùng Telegram ($CurrentUser lúc $AcceptedAtIso) vào workspace/autopilot.config.json." -ForegroundColor Yellow
 }
 
+if (Test-Path -LiteralPath $AutopilotCfgPath) {
+  Copy-Item -LiteralPath $AutopilotCfgPath -Destination "$AutopilotCfgPath.bak" -Force
+}
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText($AutopilotCfgPath, (($CfgMap | ConvertTo-Json -Depth 8) + "`n"), $Utf8NoBom)
 

@@ -263,9 +263,56 @@ describe("Package 9 — Schedule Registration Without Manual Tasks (-ChapNhanKho
       expect(Number.isFinite(Date.parse(savedCfg.telegramBypassConfirmation?.acceptedAt ?? ""))).toBe(
         true
       );
+
+      // [S4] Backup `autopilot.config.json.bak` was created before overwriting valid config
+      const bakRaw = await fs.readFile(
+        path.join(tmpRoot, "workspace", "autopilot.config.json.bak"),
+        "utf8"
+      );
+      const bakParsed = JSON.parse(bakRaw) as { all1Browser?: { endpointUrl?: string } };
+      expect(bakParsed.all1Browser?.endpointUrl).toBe(`http://127.0.0.1:${port}/mcp`);
     } finally {
       await new Promise<void>((resolve) => srv.close(() => resolve()));
     }
+  });
+
+  it("4. [S4] aborts with non-zero exit code and leaves malformed workspace/autopilot.config.json untouched", async () => {
+    if (process.platform !== "win32") return;
+
+    const cfgPath = path.join(tmpRoot, "workspace", "autopilot.config.json");
+    const bakPath = `${cfgPath}.bak`;
+    await fs.rm(bakPath, { force: true }).catch(() => undefined);
+
+    const corruptedRaw =
+      '{\n  "telegram": { "enabled": true, "botToken": "999888:SECRET_MUST_NOT_BE_WIPED" },\n  "maxClaudeCallsPerDay": 25,\n  BROKEN_JSON_HERE\n';
+    await fs.writeFile(cfgPath, corruptedRaw, "utf8");
+
+    const scriptPath = path.resolve(process.cwd(), "scripts", "register-schedule.ps1");
+    const res = spawnSync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        scriptPath,
+        "-RootDirOverride",
+        tmpRoot,
+        "-SkipTaskRegistration"
+      ],
+      { cwd: tmpRoot, encoding: "utf8", timeout: 30_000 }
+    );
+
+    expect(res.status).not.toBe(0);
+    expect(`${res.stdout}\n${res.stderr}`).toContain("INVALID_AUTOPILOT_CONFIG");
+
+    const afterRaw = await fs.readFile(cfgPath, "utf8");
+    expect(afterRaw).toBe(corruptedRaw);
+    const bakExists = await fs
+      .stat(bakPath)
+      .then(() => true)
+      .catch(() => false);
+    expect(bakExists).toBe(false);
   });
 
   it("3. audits register-schedule.ps1 flags/triggers, separate one-shot task VanPhongAI-VpChay-Thu [S1], and README prohibition on manual Scheduled Task creation", async () => {
