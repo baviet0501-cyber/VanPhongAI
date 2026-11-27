@@ -132,6 +132,37 @@ describe("Package 8 — Claude 429 Rate Limit Detection (Exit Code 75), retryAft
       referenceNow: refNow
     });
     expect(outGeneric.exitCode).toBe(1);
+
+    // [N1] Failed run (`rawExitCode: 1` or `is_error: true`) containing "giá 429.000đ" MUST be exitCode 1, NEVER 75!
+    const outPrice429Text = classifyVpChayRunOutcome({
+      rawExitCode: 1,
+      stdout: "",
+      stderr: "Lỗi đối chiếu SKU: Gói cước niêm yết giá 429.000đ bị lệch thông tin",
+      referenceNow: refNow
+    });
+    expect(outPrice429Text.exitCode).toBe(1);
+    expect(outPrice429Text.retryAfter).toBeNull();
+
+    const outPrice429Envelope = classifyVpChayRunOutcome({
+      rawExitCode: 1,
+      stdout: JSON.stringify({
+        type: "result",
+        is_error: true,
+        result: "Bài viết nhắc giá 429.000đ không khớp SSOT."
+      }),
+      referenceNow: refNow
+    });
+    expect(outPrice429Envelope.exitCode).toBe(1);
+    expect(outPrice429Envelope.retryAfter).toBeNull();
+
+    // Phrase "limit reached" still maps to 75
+    const outLimitReached = classifyVpChayRunOutcome({
+      rawExitCode: 1,
+      stdout: "",
+      stderr: "Claude session limit reached · resets 4:00pm (Asia/Bangkok)",
+      referenceNow: new Date("2026-11-27T07:00:00.000Z")
+    });
+    expect(outLimitReached.exitCode).toBe(75);
   });
 
   it("2. retries via lightweight guard AT MOST 1 TIME after (retryAfter + 5m), notifies Owner Inbox + Telegram, and skips retry when reset is after 22:00", async () => {
@@ -263,6 +294,9 @@ describe("Package 8 — Claude 429 Rate Limit Detection (Exit Code 75), retryAft
       ],
       { cwd: tmpRoot, encoding: "utf8", timeout: 45_000 }
     );
+
+    const rawRunTang1 = await fs.readFile(scriptPath, "utf8");
+    expect(rawRunTang1).not.toContain("\\b429\\b");
 
     expect(psRes.status).toBe(75);
     const lastRunRaw = JSON.parse(

@@ -29,7 +29,7 @@ const NOT_LOGGED_IN_RUN_REGEX =
   /(?:Not logged in|Please run \/login|CLAUDE_CLI_NOT_LOGGED_IN|CLAUDE_CLI_NOT_FOUND)/i;
 
 const RATE_LIMIT_TEXT_REGEX =
-  /(?:\b429\b|rate[_ -]?limit(?:_error|ed)?|usage[_ -]?limit(?:_reached)?|5-hour limit|hit your [^\r\n]{1,40} limit|too many requests|quota exceeded)/i;
+  /(?:rate[_ -]?limit(?:_error|ed)?|usage[_ -]?limit(?:_reached)?|5-hour limit|limit reached|hit your [^\r\n]{1,40} limit|too many requests|quota exceeded)/i;
 
 function resolveNamedTzOffsetMinutes(tzRaw: string | undefined, fallbackMinutes = 420): number {
   const tz = (tzRaw ?? "").trim();
@@ -235,8 +235,10 @@ export function classifyVpChayRunOutcome(params: {
     envelope &&
       (envelope.api_error_status === 429 ||
         envelope.status === 429 ||
-        /429|rate[_ -]?limit|usage[_ -]?limit/i.test(String(envelope.api_error_type ?? "")) ||
-        /429|rate[_ -]?limit|usage[_ -]?limit/i.test(String(envelope.api_error ?? "")) ||
+        (typeof envelope.api_error_type === "string" &&
+          /rate[_ -]?limit|usage[_ -]?limit|limit_reached|429/i.test(envelope.api_error_type)) ||
+        (typeof envelope.api_error === "string" &&
+          /rate[_ -]?limit|usage[_ -]?limit|limit_reached/i.test(envelope.api_error)) ||
         (isEnvelopeError && RATE_LIMIT_TEXT_REGEX.test(envelopeResultText)))
   );
 

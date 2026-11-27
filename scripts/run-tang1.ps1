@@ -361,7 +361,7 @@ try {
         if (-not $ClassifiedByCli) {
           if ($combinedRaw -match '(?i)(Not logged in|Please run /login|CLAUDE_CLI_NOT_LOGGED_IN|CLAUDE_CLI_NOT_FOUND)') {
             $FinalExitCode = 2
-          } elseif ($rawExit -ne 0 -and $combinedRaw -match '(?i)(\b429\b|rate[_ -]?limit|usage[_ -]?limit|5-hour limit|too many requests|quota exceeded)') {
+          } elseif ($rawExit -ne 0 -and ($combinedRaw -match '(?i)("(?:api_error_status|status)"\s*:\s*429\b|"api_error_type"\s*:\s*"[^"]*(?:rate|usage|limit)[^"]*")' -or $combinedRaw -match '(?i)(rate[_ -]?limit|usage[_ -]?limit|5-hour limit|limit reached|too many requests|quota exceeded)')) {
             $FinalExitCode = 75
             $RetryAfterIso = ([DateTime]::UtcNow.AddMinutes(60)).ToString("o")
           } elseif ($rawExit -eq 0) {
