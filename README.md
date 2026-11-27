@@ -112,10 +112,17 @@ Xem trọn bộ hướng dẫn từng bước tại **[Sổ Tay Chạy Thử Tr�
   Kiểm chỉ đọc 9 hạng mục (`ĐẠT` / `LỖI` / `CẢNH BÁO`): Node ≥ 22 + `.mcp.json`, `claude.exe` + lượt thử `WebSearch` thật, múi giờ `UTC+07:00`, `ssot/` + `autonomy.json` + đối thủ + bản tin, All1 Browser profile `chrome` + `live`, Meta Marketing API `currency`, Telegram `getMe`, xung đột lịch agent cũ và tóm tắt quyền tự động.
 - **Đặt lịch bằng Windows Task Scheduler (`scripts/register-schedule.ps1`):**
   ```powershell
-  powershell -ExecutionPolicy Bypass -File .\scripts\register-schedule.ps1 -Times "08:00","15:00"
+  # Đặt lịch hằng ngày (nếu Chủ chưa dùng Telegram, truyền thêm -ChapNhanKhongTelegram để xác nhận điều hành qua Web UI)
+  powershell -ExecutionPolicy Bypass -File .\scripts\register-schedule.ps1 -Times "08:00","15:00" -ChapNhanKhongTelegram
+
+  # Đặt một lượt chạy thử duy nhất trong ngày tại giờ HH:mm
+  powershell -ExecutionPolicy Bypass -File .\scripts\register-schedule.ps1 -ChayThuLuc "16:30" -ChapNhanKhongTelegram
+
+  # Gỡ toàn bộ lịch tự động (giữ nguyên dữ liệu workspace/)
   powershell -ExecutionPolicy Bypass -File .\scripts\register-schedule.ps1 -Unregister
   ```
-  Đăng ký 2 tác vụ `VanPhongAI-Office` (chạy nền khi đăng nhập) và `VanPhongAI-VpChay` (chạy `/vp-chay` hằng ngày) với `LogonType Interactive`, `RunLevel Limited` (không lưu mật khẩu; khi rời VPS chọn **Disconnect Remote Desktop**, không Sign out).
+  Đăng ký 2 tác vụ `VanPhongAI-Office` (chạy nền khi đăng nhập) và `VanPhongAI-VpChay` (chạy `/vp-chay` hằng ngày hoặc chạy thử 1 lượt qua `-ChayThuLuc`), tự động ghi cố định đường dẫn `claudeCliPath` vào `workspace/autopilot.config.json` để task và runner luôn dùng cùng một file, với `LogonType Interactive`, `RunLevel Limited` (không lưu mật khẩu; khi rời VPS chọn **Disconnect Remote Desktop**, không Sign out).
+  > **Quy tắc bắt buộc cho Agent:** Agent **tuyệt đối không tự tạo, sửa hay xoá Scheduled Task** ngoài script `scripts/register-schedule.ps1`.
 
 #### Ghi chú kiểm chứng cờ CLI `Claude Code 2.1.304` & `WebSearch` (cho `scripts/run-tang1.ps1`)
 Đã kiểm chứng trực tiếp bằng `claude.exe` trên `Claude Code 2.1.304` Windows và đối chiếu tài liệu chính thức `code.claude.com` / `docs.anthropic.com`:

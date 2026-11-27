@@ -2317,6 +2317,19 @@ async function openConnectionsModal() {
   document.getElementById('conn-tg-token').value = '';
   document.getElementById('conn-tg-token').placeholder =
     view.global.telegram.botTokenMasked || 'Bot Token';
+  const tgBypassChk = document.getElementById('conn-tg-bypass-confirm');
+  const tgBypassMeta = document.getElementById('conn-tg-bypass-meta');
+  const bypassInfo = view.global.telegramBypassConfirmation;
+  if (tgBypassChk) tgBypassChk.checked = Boolean(bypassInfo?.accepted);
+  if (tgBypassMeta) {
+    if (bypassInfo?.accepted) {
+      tgBypassMeta.textContent = `Đã xác nhận bởi ${bypassInfo.acceptedBy} lúc ${bypassInfo.acceptedAt}`;
+      tgBypassMeta.classList.remove('hidden');
+    } else {
+      tgBypassMeta.textContent = '';
+      tgBypassMeta.classList.add('hidden');
+    }
+  }
   syncTelegramFieldsVisibility();
 
   const profSelect = document.getElementById('conn-brand-profile');
@@ -2438,7 +2451,8 @@ document.getElementById('btn-save-connections').addEventListener('click', async 
           enabled: document.getElementById('conn-tg-enabled').checked,
           ownerChatId: document.getElementById('conn-tg-chat').value,
           botToken: document.getElementById('conn-tg-token').value
-        }
+        },
+        telegramBypassConfirmation: Boolean(document.getElementById('conn-tg-bypass-confirm')?.checked)
       },
       brand: {
         browserProfileId,

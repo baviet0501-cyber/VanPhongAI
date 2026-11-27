@@ -726,22 +726,44 @@ export async function runVpDoctor(opts?: RunVpDoctorOptions): Promise<VpDoctorRe
   }
 
   // --------------------------------------------------------------------------
-  // 7. Telegram Bot (`getMe` & non-empty `ownerChatId`)
+  // 7. Telegram Bot (`getMe` & non-empty `ownerChatId` — QĐ3-a severity levels)
   // --------------------------------------------------------------------------
   const tgToken = globalCfg.telegram.botToken.trim();
   const tgChatId = globalCfg.telegram.ownerChatId.trim();
+  const autoPublishEnabled = Boolean(autState?.exists && autState.autonomy.autoPublish.enabled);
+  const anyAutoPermissionEnabled = autoPublishEnabled || autoAdsEnabled;
   if (!globalCfg.telegram.enabled || !tgToken || !tgChatId) {
-    rows.push({
-      id: "7_TELEGRAM",
-      label: "7. Telegram Bot & Owner Chat ID",
-      status: "LỖI",
-      detail: !globalCfg.telegram.enabled
-        ? "Telegram đang tắt (enabled=false)."
-        : !tgChatId
-          ? "Thiếu ownerChatId."
-          : "Thiếu botToken.",
-      fix: "Bật Telegram, nhập Bot Token và Owner Chat ID trong mục 🔌 Kết Nối để nhận cảnh báo & dùng lệnh dừng khẩn /dung."
-    });
+    const missingReason = !globalCfg.telegram.enabled
+      ? "Telegram đang tắt (enabled=false)"
+      : !tgChatId
+        ? "Thiếu ownerChatId"
+        : "Thiếu botToken";
+    const bypass = globalCfg.telegramBypassConfirmation;
+    if (!anyAutoPermissionEnabled) {
+      rows.push({
+        id: "7_TELEGRAM",
+        label: "7. Telegram Bot & Owner Chat ID",
+        status: "THÔNG TIN",
+        detail: `${missingReason}; cả autoPublish và autoAds đều đang tắt nên Chủ điều hành trực tiếp trên Web UI.`,
+        fix: ""
+      });
+    } else if (bypass?.accepted) {
+      rows.push({
+        id: "7_TELEGRAM",
+        label: "7. Telegram Bot & Owner Chat ID",
+        status: "CẢNH BÁO",
+        detail: `${missingReason} khi quyền tự động đang bật; Chủ đã xác nhận bỏ qua Telegram (${bypass.acceptedBy} lúc ${bypass.acceptedAt}) — cảnh báo và tổng kết chỉ hiện trên Web UI.`,
+        fix: "Nếu muốn nhận cảnh báo từ xa sau này, bật Telegram trong mục 🔌 Kết Nối trên Web UI."
+      });
+    } else {
+      rows.push({
+        id: "7_TELEGRAM",
+        label: "7. Telegram Bot & Owner Chat ID",
+        status: "LỖI",
+        detail: `${missingReason} trong khi autoPublish hoặc autoAds đang bật và chưa có xác nhận bỏ qua.`,
+        fix: "Bật Telegram trong mục 🔌 Kết Nối, hoặc đặt lịch kèm cờ -ChapNhanKhongTelegram (hoặc tích xác nhận không dùng Telegram trong 🔌 Kết Nối trên Web UI)."
+      });
+    }
   } else {
     const tgBase = (opts?.telegramApiBaseUrl ?? "https://api.telegram.org").replace(/\/+$/, "");
     try {

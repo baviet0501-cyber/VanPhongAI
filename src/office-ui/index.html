@@ -695,6 +695,11 @@
             <input type="checkbox" id="conn-tg-enabled" />
             <span>Bật cảnh báo từ xa qua Telegram Bot (Tùy chọn — không bắt buộc)</span>
           </label>
+          <label class="daemon-toggle" style="margin-top: 4px">
+            <input type="checkbox" id="conn-tg-bypass-confirm" />
+            <span>Xác nhận vận hành không cần Telegram (chỉ xem cảnh báo &amp; duyệt trên Web UI)</span>
+          </label>
+          <div id="conn-tg-bypass-meta" class="helper-note hidden" style="margin-top: 2px"></div>
           <div id="conn-tg-fields" class="form-grid hidden">
             <div>
               <label class="field-label">Telegram Bot Token</label>

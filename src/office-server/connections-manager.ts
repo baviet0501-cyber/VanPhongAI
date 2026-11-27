@@ -12,6 +12,12 @@ import {
   type StructuredLlmProvider
 } from "../llm/claude-cli-provider.js";
 
+export interface TelegramBypassConfirmation {
+  accepted: boolean;
+  acceptedBy: string;
+  acceptedAt: string;
+}
+
 export interface GlobalMachineConnections {
   llmProvider: LlmProviderKind;
   maxClaudeCallsPerDay: number;
@@ -42,6 +48,7 @@ export interface GlobalMachineConnections {
     apiKey: string;
   };
   telegram: TelegramConfig;
+  telegramBypassConfirmation?: TelegramBypassConfirmation | null;
 }
 
 export type PublishTargetType = "page" | "profile" | "group";
@@ -177,6 +184,7 @@ export interface MaskedConnectionsView {
       hasBotToken: boolean;
       botTokenMasked: string;
     };
+    telegramBypassConfirmation: TelegramBypassConfirmation | null;
   };
   brand: {
     browserProfileId: string;
@@ -313,7 +321,17 @@ export async function readGlobalConnections(rootDir: string): Promise<GlobalMach
         enabled: Boolean(raw.telegram?.enabled),
         botToken: raw.telegram?.botToken ?? "",
         ownerChatId: raw.telegram?.ownerChatId ?? ""
-      }
+      },
+      telegramBypassConfirmation:
+        raw.telegramBypassConfirmation && raw.telegramBypassConfirmation.accepted === true
+          ? {
+              accepted: true,
+              acceptedBy: String(raw.telegramBypassConfirmation.acceptedBy || "OWNER"),
+              acceptedAt: String(
+                raw.telegramBypassConfirmation.acceptedAt || new Date().toISOString()
+              )
+            }
+          : null
     };
   } catch {
     return defaults;
@@ -505,6 +523,37 @@ export async function saveTwoTierConnections(
       }
     }
 
+    if (g.telegramBypassConfirmation !== undefined) {
+      if (g.telegramBypassConfirmation === null || g.telegramBypassConfirmation === false) {
+        currentGlobal.telegramBypassConfirmation = null;
+      } else if (g.telegramBypassConfirmation === true) {
+        currentGlobal.telegramBypassConfirmation = currentGlobal.telegramBypassConfirmation?.accepted
+          ? currentGlobal.telegramBypassConfirmation
+          : {
+              accepted: true,
+              acceptedBy: "OWNER_WEB_UI",
+              acceptedAt: new Date().toISOString()
+            };
+      } else if (typeof g.telegramBypassConfirmation === "object") {
+        const rawConfirm = g.telegramBypassConfirmation as Record<string, unknown>;
+        if (rawConfirm.accepted === true) {
+          currentGlobal.telegramBypassConfirmation = {
+            accepted: true,
+            acceptedBy:
+              typeof rawConfirm.acceptedBy === "string" && rawConfirm.acceptedBy.trim()
+                ? rawConfirm.acceptedBy.trim()
+                : (currentGlobal.telegramBypassConfirmation?.acceptedBy ?? "OWNER_WEB_UI"),
+            acceptedAt:
+              typeof rawConfirm.acceptedAt === "string" && rawConfirm.acceptedAt.trim()
+                ? rawConfirm.acceptedAt.trim()
+                : (currentGlobal.telegramBypassConfirmation?.acceptedAt ?? new Date().toISOString())
+          };
+        } else {
+          currentGlobal.telegramBypassConfirmation = null;
+        }
+      }
+    }
+
     const gPath = globalConfigFilePath(rootDir);
     await fs.mkdir(path.dirname(gPath), { recursive: true });
     await fs.writeFile(gPath, JSON.stringify(currentGlobal, null, 2) + "\n", "utf8");
@@ -592,7 +641,8 @@ export async function getMaskedConnectionsView(
         ownerChatId: g.telegram.ownerChatId,
         hasBotToken: Boolean(g.telegram.botToken),
         botTokenMasked: maskSecret(g.telegram.botToken)
-      }
+      },
+      telegramBypassConfirmation: g.telegramBypassConfirmation ?? null
     },
     brand: {
       browserProfileId: b.browserProfileId,
