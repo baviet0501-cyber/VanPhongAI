@@ -35,7 +35,10 @@ import {
   runHandoverSelfTestSuite
 } from "../onboarding/selftest.js";
 import { runVpDoctor } from "../onboarding/vp-doctor.js";
-import { notifyVpChayFailureIfTelegramConfigured } from "../autopilot/vp-chay-run-tracker.js";
+import {
+  classifyVpChayRunOutcome,
+  notifyVpChayFailureIfTelegramConfigured
+} from "../autopilot/vp-chay-run-tracker.js";
 import {
   applyAgentRuntimePreset,
   inspectAttachedRoleSkills,
@@ -206,6 +209,7 @@ export async function runCli(argv: string[], rootDir = process.cwd()): Promise<v
     }
 
     case "setup": {
+      const nonInteractive = rest.includes("--khong-hoi");
       const tgFlag = getFlag(rest, "--telegram");
       let enableTelegram = tgFlag ? tgFlag.toLowerCase() === "true" || tgFlag === "1" : false;
       let telegramBotToken = getFlag(rest, "--bot-token");
@@ -224,6 +228,20 @@ export async function runCli(argv: string[], rootDir = process.cwd()): Promise<v
       const maxClaudeCallsPerDay = getFlag(rest, "--max-claude-calls")
         ? Number(getFlag(rest, "--max-claude-calls"))
         : undefined;
+
+      if (nonInteractive) {
+        const claudeCliPath = getFlag(rest, "--claude-cli-path");
+        const out = await runOnSiteSetupWizard(rootDir, {
+          llmProvider: "CLAUDE_CODE",
+          claudeCliPath,
+          claudeModel,
+          maxClaudeCallsPerDay,
+          runClaudeSelfTest: false,
+          preserveExistingConfig: true
+        });
+        console.log(JSON.stringify({ status: "SETUP_READY", nonInteractive: true, ...out }, null, 2));
+        return;
+      }
 
       if (tgFlag === undefined && process.stdin.isTTY) {
         const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -396,11 +414,38 @@ export async function runCli(argv: string[], rootDir = process.cwd()): Promise<v
       const targetRoot = getFlag(rest, "--root") ? path.resolve(getFlag(rest, "--root")!) : rootDir;
       const exitCode = Number(getFlag(rest, "--exit-code") ?? "1");
       const logPath = getFlag(rest, "--log-path") ?? "workspace/logs/";
+      const retryAfter = getFlag(rest, "--retry-after") ?? null;
       const res = await notifyVpChayFailureIfTelegramConfigured(targetRoot, {
         exitCode,
-        logPath
+        logPath,
+        retryAfter
       });
       console.log(JSON.stringify(res));
+      return;
+    }
+
+    case "classify-vp-chay-output": {
+      const rawExit = Number(getFlag(rest, "--raw-exit") ?? "1");
+      const stdoutFile = getFlag(rest, "--stdout-file");
+      const stderrFile = getFlag(rest, "--stderr-file");
+      const startedAtFlag = getFlag(rest, "--started-at");
+      const stdout = stdoutFile
+        ? await fs.readFile(path.resolve(stdoutFile), "utf8").catch(() => "")
+        : "";
+      const stderr = stderrFile
+        ? await fs.readFile(path.resolve(stderrFile), "utf8").catch(() => "")
+        : "";
+      const refNow =
+        startedAtFlag && Number.isFinite(Date.parse(startedAtFlag))
+          ? new Date(startedAtFlag)
+          : new Date();
+      const classified = classifyVpChayRunOutcome({
+        rawExitCode: rawExit,
+        stdout,
+        stderr,
+        referenceNow: refNow
+      });
+      console.log(JSON.stringify(classified));
       return;
     }
 
@@ -742,7 +787,7 @@ export async function runCli(argv: string[], rootDir = process.cwd()): Promise<v
           "  npm run vp -- doctor [--skip-claude]",
           "  npm run vp -- claude-selftest [--claude-cli-path <path-to-claude.exe>]",
           "  npm run vp -- guard [--once] [--interval-sec 120]",
-          "  npm run vp -- setup [--telegram true|false] [--claude-cli-path <path>] [--9router-url http://localhost:20128/v1]",
+          "  npm run vp -- setup [--khong-hoi] [--telegram true|false] [--claude-cli-path <path>] [--9router-url http://localhost:20128/v1]",
           "  npm run vp -- autopilot [--daemon --interval-min 60] [--page-url https://...]",
           "  npm run vp -- inbox [list | approve <id> | reject <id> | command \"<text>\"]",
           "  npm run vp -- models [show | set <role> <provider>:<model> | preset <tiet-kiem|can-bang|chat-luong> | compare --role reviewer --mau <n>]",

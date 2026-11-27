@@ -1,6 +1,7 @@
 ﻿param(
   [string]$PromptArgs = "",
   [switch]$DryRun,
+  [switch]$LaChayLai,
   [double]$TimeoutMinutes = 90,
   [string]$ClaudeCliPath = "",
   [string]$WorkspaceDir = ""
@@ -43,14 +44,18 @@ function Prune-RunLogs([string]$LogsDir, [int]$KeepCount = 30) {
   }
 }
 
-function Notify-TelegramOnError([int]$Code, [string]$RelLogPath, [string]$AutopilotCfgPath) {
+function Notify-TelegramOnError([int]$Code, [string]$RelLogPath, [string]$AutopilotCfgPath, [string]$RetryAfter = "") {
   if ($Code -eq 0) { return }
   if (-not (Test-Path -LiteralPath $AutopilotCfgPath)) { return }
   try {
     $cfg = Get-Content -LiteralPath $AutopilotCfgPath -Raw | ConvertFrom-Json
     if ($cfg.telegram -and $cfg.telegram.enabled -eq $true -and $cfg.telegram.botToken -and $cfg.telegram.ownerChatId) {
       $RootForCli = Split-Path -Parent $EffectiveWorkspace
-      & npx.cmd tsx (Join-Path $RepoRoot "src\cli\index.ts") notify-vp-chay-error --root $RootForCli --exit-code "$Code" --log-path "$RelLogPath" *> $null
+      $NotifyArgs = @("tsx", (Join-Path $RepoRoot "src\cli\index.ts"), "notify-vp-chay-error", "--root", $RootForCli, "--exit-code", "$Code", "--log-path", "$RelLogPath")
+      if ($RetryAfter) {
+        $NotifyArgs += @("--retry-after", "$RetryAfter")
+      }
+      & npx.cmd @NotifyArgs *> $null
     }
   } catch {
     # Never mask original exit code if Telegram notification fails
@@ -100,27 +105,60 @@ $LockAcquired = $true
 
 Push-Location $RepoRoot
 $FinalExitCode = 1
+$RetryAfterIso = $null
 $CombinedLogBuffer = New-Object System.Text.StringBuilder
 $ClaudeInvoked = $false
 $RawClaudeStdout = ""
 $UsedOrchestratorModel = ""
 
 try {
-  # 1. Resolve claude.exe using exact priority from Mục 1:
+  function Resolve-ClaudeCmdShim([string]$ShimPath) {
+    if (-not $ShimPath -or -not (Test-Path -LiteralPath $ShimPath)) { return "" }
+    $ShimDir = Split-Path -Parent $ShimPath
+    $ShimText = try { Get-Content -LiteralPath $ShimPath -Raw } catch { return "" }
+    if ($ShimText -match '"([^"\r\n]*?claude\.exe)"' -or $ShimText -match '([^\s"\r\n]*?claude\.exe)') {
+      $Candidate = $Matches[1] -replace '%~dp0', "$ShimDir\" -replace '%dp0%', "$ShimDir\" -replace '\$dp0', "$ShimDir\" -replace '\$basedir', "$ShimDir\" -replace '/', '\'
+      $Candidate = [System.IO.Path]::GetFullPath($Candidate)
+      if (Test-Path -LiteralPath $Candidate) {
+        return $Candidate
+      }
+      # Broken shim pointing to a missing claude.exe -> skip!
+      return ""
+    }
+    if ($ShimText -match '"([^"\r\n]*?\.(?:m|c)?js)"' -or $ShimText -match '([^\s"\r\n]*?\.(?:m|c)?js)') {
+      $JsCandidate = $Matches[1] -replace '%~dp0', "$ShimDir\" -replace '%dp0%', "$ShimDir\" -replace '\$dp0', "$ShimDir\" -replace '\$basedir', "$ShimDir\" -replace '/', '\'
+      $JsCandidate = [System.IO.Path]::GetFullPath($JsCandidate)
+      if (-not (Test-Path -LiteralPath $JsCandidate)) {
+        return ""
+      }
+      return $ShimPath
+    }
+    return $ShimPath
+  }
+
+  function Normalize-ClaudeCandidate([string]$CandidatePath) {
+    if (-not $CandidatePath -or -not (Test-Path -LiteralPath $CandidatePath)) { return "" }
+    if ($CandidatePath -match '\.cmd$') {
+      return (Resolve-ClaudeCmdShim $CandidatePath)
+    }
+    return $CandidatePath
+  }
+
+  # 1. Resolve Claude CLI across ALL candidates in PATH:
   #    -ClaudeCliPath param -> autopilot.config.json claudeCliPath -> $env:CLAUDE_CLI_PATH
-  #    -> claude.exe in PATH -> %USERPROFILE%\.local\bin\claude.exe -> claude.cmd shim in PATH
+  #    -> ALL claude.exe in PATH -> %USERPROFILE%\.local\bin\claude.exe -> ALL claude.cmd in PATH
   $ResolvedExe = ""
 
-  if ($ClaudeCliPath -and (Test-Path -LiteralPath $ClaudeCliPath)) {
-    $ResolvedExe = $ClaudeCliPath
+  if ($ClaudeCliPath) {
+    $ResolvedExe = Normalize-ClaudeCandidate $ClaudeCliPath
   }
 
   $ConfiguredModel = ""
   if (Test-Path -LiteralPath $AutopilotCfgPath) {
     try {
       $CfgJson = Get-Content -LiteralPath $AutopilotCfgPath -Raw | ConvertFrom-Json
-      if ((-not $ResolvedExe) -and $CfgJson.claudeCliPath -and (Test-Path -LiteralPath $CfgJson.claudeCliPath)) {
-        $ResolvedExe = $CfgJson.claudeCliPath
+      if ((-not $ResolvedExe) -and $CfgJson.claudeCliPath) {
+        $ResolvedExe = Normalize-ClaudeCandidate ([string]$CfgJson.claudeCliPath)
       }
       if ($CfgJson.claudeCli -and $CfgJson.claudeCli.model) {
         $ConfiguredModel = [string]$CfgJson.claudeCli.model
@@ -130,14 +168,17 @@ try {
     }
   }
 
-  if ((-not $ResolvedExe) -and $env:CLAUDE_CLI_PATH -and (Test-Path -LiteralPath $env:CLAUDE_CLI_PATH)) {
-    $ResolvedExe = $env:CLAUDE_CLI_PATH
+  if ((-not $ResolvedExe) -and $env:CLAUDE_CLI_PATH) {
+    $ResolvedExe = Normalize-ClaudeCandidate $env:CLAUDE_CLI_PATH
   }
 
   if (-not $ResolvedExe) {
-    $PathExe = Get-Command "claude.exe" -ErrorAction SilentlyContinue
-    if ($PathExe -and (Test-Path -LiteralPath $PathExe.Source)) {
-      $ResolvedExe = $PathExe.Source
+    $PathExeList = @(Get-Command "claude.exe" -All -ErrorAction SilentlyContinue)
+    foreach ($PathExe in $PathExeList) {
+      if ($PathExe -and $PathExe.Source -and (Test-Path -LiteralPath $PathExe.Source)) {
+        $ResolvedExe = $PathExe.Source
+        break
+      }
     }
   }
 
@@ -149,25 +190,24 @@ try {
   }
 
   if (-not $ResolvedExe) {
-    $CmdShim = Get-Command "claude.cmd" -ErrorAction SilentlyContinue
-    if ($CmdShim -and (Test-Path -LiteralPath $CmdShim.Source)) {
-      $ShimDir = Split-Path -Parent $CmdShim.Source
-      $ShimText = Get-Content -LiteralPath $CmdShim.Source -Raw
-      if ($ShimText -match '"([^"]*?claude\.exe)"') {
-        $Candidate = $Matches[1] -replace '%~dp0', "$ShimDir\" -replace '%dp0%', "$ShimDir\" -replace '\$dp0', "$ShimDir\" -replace '\$basedir', "$ShimDir\" -replace '/', '\'
-        $Candidate = [System.IO.Path]::GetFullPath($Candidate)
-        if (Test-Path -LiteralPath $Candidate) {
-          $ResolvedExe = $Candidate
+    $CmdShimList = @(Get-Command "claude.cmd" -All -ErrorAction SilentlyContinue)
+    foreach ($CmdShim in $CmdShimList) {
+      if ($CmdShim -and $CmdShim.Source -and (Test-Path -LiteralPath $CmdShim.Source)) {
+        $CandidateResolved = Resolve-ClaudeCmdShim $CmdShim.Source
+        if ($CandidateResolved) {
+          $ResolvedExe = $CandidateResolved
+          break
         }
       }
     }
   }
 
   if (-not $ResolvedExe) {
-    $errMsg = "CLAUDE_CLI_NOT_FOUND: Không tìm thấy claude.exe. Vui lòng cài đặt Claude Code, chạy 'claude' rồi gõ '/login', hoặc cấu hình claudeCliPath trong workspace/autopilot.config.json."
+    $errMsg = "CLAUDE_CLI_NOT_FOUND: Không tìm thấy claude.exe / claude.cmd hợp lệ. Vui lòng cài đặt Claude Code, chạy 'claude' rồi gõ '/login', hoặc cấu hình claudeCliPath trong workspace/autopilot.config.json."
     [void]$CombinedLogBuffer.AppendLine($errMsg)
     $FinalExitCode = 2
   } else {
+    [void]$CombinedLogBuffer.AppendLine("CLAUDE_CLI_RESOLVED: $ResolvedExe")
     # 2. Ensure .mcp.json exists (copy from .mcp.json.example if first run)
     $McpConfigFile = Join-Path $RepoRoot ".mcp.json"
     if (-not (Test-Path -LiteralPath $McpConfigFile)) {
@@ -291,12 +331,44 @@ try {
 
         $rawExit = $proc.ExitCode
         $combinedRaw = $CombinedLogBuffer.ToString()
-        if ($combinedRaw -match '(?i)(Not logged in|Please run /login|CLAUDE_CLI_NOT_LOGGED_IN|CLAUDE_CLI_NOT_FOUND)') {
-          $FinalExitCode = 2
-        } elseif ($rawExit -eq 0) {
-          $FinalExitCode = 0
-        } else {
-          $FinalExitCode = 1
+        $ClassifiedByCli = $false
+        $TempStdoutFile = Join-Path $RunsDir ("classify-out-" + $PID + "-" + [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + ".txt")
+        $TempStderrFile = Join-Path $RunsDir ("classify-err-" + $PID + "-" + [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + ".txt")
+        try {
+          [System.IO.File]::WriteAllText($TempStdoutFile, ($outText -as [string]), $Utf8NoBom)
+          [System.IO.File]::WriteAllText($TempStderrFile, ($errText -as [string]), $Utf8NoBom)
+          $CliEntry = Join-Path $RepoRoot "src\cli\index.ts"
+          $ClassifyArgs = @($CliEntry, "classify-vp-chay-output", "--raw-exit", "$rawExit", "--started-at", "$StartedAtIso", "--stdout-file", $TempStdoutFile, "--stderr-file", $TempStderrFile)
+          $ClassifyRaw = if (Test-Path -LiteralPath $TsxLocalCmd) {
+            (& $TsxLocalCmd @ClassifyArgs 2>$null) -join "`n"
+          } else {
+            (& npx.cmd tsx @ClassifyArgs 2>$null) -join "`n"
+          }
+          if ($LASTEXITCODE -eq 0 -and $ClassifyRaw.Trim().Length -gt 0) {
+            $ClassObj = $ClassifyRaw | ConvertFrom-Json
+            $FinalExitCode = [int]$ClassObj.exitCode
+            if ($ClassObj.retryAfter) {
+              $RetryAfterIso = [string]$ClassObj.retryAfter
+            }
+            $ClassifiedByCli = $true
+          }
+        } catch {
+          $ClassifiedByCli = $false
+        } finally {
+          Remove-Item -LiteralPath $TempStdoutFile, $TempStderrFile -Force -ErrorAction SilentlyContinue
+        }
+
+        if (-not $ClassifiedByCli) {
+          if ($combinedRaw -match '(?i)(Not logged in|Please run /login|CLAUDE_CLI_NOT_LOGGED_IN|CLAUDE_CLI_NOT_FOUND)') {
+            $FinalExitCode = 2
+          } elseif ($rawExit -ne 0 -and ($combinedRaw -match '(?i)("(?:api_error_status|status)"\s*:\s*429\b|"api_error_type"\s*:\s*"[^"]*(?:rate|usage|limit)[^"]*")' -or $combinedRaw -match '(?i)(rate[_ -]?limit|usage[_ -]?limit|5-hour limit|limit reached|too many requests|quota exceeded)')) {
+            $FinalExitCode = 75
+            $RetryAfterIso = ([DateTime]::UtcNow.AddMinutes(60)).ToString("o")
+          } elseif ($rawExit -eq 0) {
+            $FinalExitCode = 0
+          } else {
+            $FinalExitCode = 1
+          }
         }
       }
     }
@@ -345,6 +417,12 @@ try {
     dryRun     = [bool]$DryRun
     logPath    = $RelLogPath
   }
+  if ($FinalExitCode -eq 75 -and $RetryAfterIso) {
+    $LastRunObj["retryAfter"] = $RetryAfterIso
+    $LastRunObj["retryAttempted"] = [bool]$LaChayLai
+  } elseif ($LaChayLai) {
+    $LastRunObj["retryAttempted"] = $true
+  }
   [System.IO.File]::WriteAllText($LastRunFile, (($LastRunObj | ConvertTo-Json -Depth 4) + "`n"), $Utf8NoBom)
 
   if ($LockAcquired -and (Test-Path -LiteralPath $LockFile)) {
@@ -359,7 +437,7 @@ try {
     }
   }
 
-  Notify-TelegramOnError -Code $FinalExitCode -RelLogPath $RelLogPath -AutopilotCfgPath $AutopilotCfgPath
+  Notify-TelegramOnError -Code $FinalExitCode -RelLogPath $RelLogPath -AutopilotCfgPath $AutopilotCfgPath -RetryAfter ([string]$RetryAfterIso)
 }
 
 exit $FinalExitCode

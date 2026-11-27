@@ -17,6 +17,7 @@ Thực hiện quy trình **Thiết Lập Thương Hiệu & Quyền Tự Động 
      - A. `(Khuyến nghị)` Giá vốn `30%`, hoàn COD `12%`, chu kỳ mua lại `30 ngày` (phù hợp bán lẻ D2C tiêu chuẩn).
      - B. Biên mỏng / Sàn TMĐT: Giá vốn `45%`, hoàn COD `15%`, không cố định chu kỳ.
      - C. Tự nhập con số riêng của doanh nghiệp.
+     - **Quy tắc bắt buộc khi gọi `brand_setup_submit`:** Agent **bắt buộc** truyền `economicOrigins` (`cogsRatio`, `returnOrCancelRate`, `replenishmentCycleDays`): gắn `"GIA_DINH"` cho mọi chỉ số Chủ chọn từ phương án gợi ý (`A` hoặc `B`), và chỉ gắn `"DU_KIEN"` khi Chủ tự nhập số riêng (`C`).
    - **Câu 4 — Kênh chốt đơn chính, từ cấm riêng & bằng chứng thực tế đã kiểm chứng:**
      - A. `(Khuyến nghị)` Chốt qua Inbox Fanpage / `ALL1 Chat`, tuân thủ nghiêm `Nghị định 38/2021/NĐ-CP`.
      - B. Chốt qua Sàn Shopee / TikTok Shop hoặc Website Checkout.

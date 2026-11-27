@@ -38,15 +38,15 @@ Giao việc cho subagent **`noi-dung`**:
 - Kiểm tra `lint_copy_gates` và nộp qua `content_submit_matrix` để lưu ma trận + xuất `storyboard_batch`;
 - Chọn bài chữ đạt chuẩn cao nhất chuyển sang Bước 4.
 
-### Bước 4 — Subagent `dang-bai` (Reviewer độc lập & Đăng bài chữ lên Fanpage)
+### Bước 4 — Subagent `dang-bai` (Reviewer độc lập & Đăng bài chữ lên trang đích)
 Giao việc cho subagent **`dang-bai`** với `{ cellId, caption, firstCommentFaq, hookVariants }` từ Bước 3:
 - Gọi `post_submit_draft` để chạy lint + đối chiếu giá SSOT + chấm điểm bằng Reviewer Claude độc lập;
 - Nếu bài qua cổng (`gatePassed: true`), gọi `post_publish_draft({ draftId })`:
-  - Nếu `autoPublish.enabled = true` và chưa vượt `maxPostsPerDay`: bài được đăng thật lên Fanpage qua profile Chrome `live` và trả `postUrl`.
+  - Nếu `autoPublish.enabled = true` và chưa vượt `maxPostsPerDay`: bài được đăng thật lên trang đích qua profile Chrome `live` và trả `postUrl`.
   - Nếu `autoPublish.enabled = false` hoặc thiếu điều kiện: nhận trạng thái `WAITING_OWNER_APPROVAL` và giữ nguyên trong hàng nháp chờ Chủ duyệt.
 
 ### Bước 5 — Subagent `quang-cao` (Meta Ads có trần cứng & Tóm tắt kết quả)
 1. Giao việc cho subagent **`quang-cao`**:
-   - Nếu Bước 4 vừa đăng bài thành công (`PUBLISHED` / `PUBLISHED_ON_BROWSER`) và có `postUrl`: tính `dailyBudgetVnd` và `durationDays` trong hạn mức `autonomy.autoAds` còn lại rồi gọi `ads_launch_for_post` (`ACTIVE` kèm `spend_cap` + `end_time` khi `autoAds.enabled = true`, hoặc `PAUSED` khi `autoAds.enabled = false`).
+   - Nếu Bước 4 vừa đăng bài thành công (`PUBLISHED` / `PUBLISHED_ON_BROWSER`) và có `postUrl`: tính `dailyBudgetVnd` và `durationDays` trong hạn mức `autonomy.autoAds` còn lại rồi gọi `ads_launch_for_post` (`ACTIVE` kèm `spend_cap` + `end_time` khi `autoAds.enabled = true`, `PAUSED` khi `autoAds.enabled = false`, hoặc nhận `ADS_SKIPPED_NOT_A_PAGE` nếu trang đích là trang cá nhân / nhóm).
    - Kiểm tra lại `ads_status` để chắc chắn mọi chiến dịch nằm trong trần chi tiêu và không dính `COST_KILL`.
 2. Tổng hợp báo cáo cuối chu kỳ vào hộp thư điều hành qua `mcp__vanphongai-mcp__owner_inbox_manage({ action: "command", text: "[/vp-chay] ..." })` gồm: trạng thái đối thủ & bản tin ngành (kèm lý do nếu `WebSearch` báo lỗi), bài đăng / nháp chờ duyệt, chi tiêu & trạng thái chiến dịch Meta Ads.

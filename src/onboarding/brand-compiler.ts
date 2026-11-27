@@ -4,23 +4,231 @@ import {
   BrandContextSchema,
   BrandManifestSchema,
   type BrandContext,
-  type BrandManifest
+  type BrandManifest,
+  type BusinessModel,
+  type EconomicMetricOrigin,
+  type EconomicMetricOrigins,
+  type IndustryPack
 } from "../schemas/brand-context.schema.js";
 import { calcOrderUnitEconomics } from "../engines/economics.js";
 import type { BrandAuditCard } from "./auto-recon.js";
-import { buildFunnelBlueprintForHint } from "./funnel-selector.js";
+import {
+  SUGGESTED_INDUSTRY_PACK_BY_BUSINESS_MODEL,
+  buildFunnelBlueprintForHint,
+  buildFunnelBlueprintForIndustryPack
+} from "./funnel-selector.js";
+
+export interface BusinessModelCostProfile {
+  businessModel: BusinessModel;
+  labelVi: string;
+  rateLabelVi: string;
+  defaultCogsRatio: number;
+  defaultReturnOrCancelRate: number;
+  packagingCostVnd: number;
+  returnShippingFeeVnd: number;
+  boxDamageCostVnd: number;
+  taxRatio: number;
+  defaultReplenishmentDays: number | null;
+  suggestedIndustryPack: IndustryPack;
+}
+
+export const BUSINESS_MODEL_COST_PROFILES: Record<BusinessModel, BusinessModelCostProfile> = {
+  PHYSICAL_COD: {
+    businessModel: "PHYSICAL_COD",
+    labelVi: "Hàng vật lý giao COD",
+    rateLabelVi: "Tỷ lệ hoàn COD",
+    defaultCogsRatio: 0.35,
+    defaultReturnOrCancelRate: 0.1,
+    packagingCostVnd: 5_000,
+    returnShippingFeeVnd: 20_000,
+    boxDamageCostVnd: 5_000,
+    taxRatio: 0.015,
+    defaultReplenishmentDays: null,
+    suggestedIndustryPack: SUGGESTED_INDUSTRY_PACK_BY_BUSINESS_MODEL.PHYSICAL_COD
+  },
+  PHYSICAL_PREPAID: {
+    businessModel: "PHYSICAL_PREPAID",
+    labelVi: "Hàng vật lý thanh toán trước",
+    rateLabelVi: "Tỷ lệ đổi/hoàn đơn trả trước",
+    defaultCogsRatio: 0.35,
+    defaultReturnOrCancelRate: 0.03,
+    packagingCostVnd: 5_000,
+    returnShippingFeeVnd: 0,
+    boxDamageCostVnd: 0,
+    taxRatio: 0.015,
+    defaultReplenishmentDays: 30,
+    suggestedIndustryPack: SUGGESTED_INDUSTRY_PACK_BY_BUSINESS_MODEL.PHYSICAL_PREPAID
+  },
+  DIGITAL_INSTANT: {
+    businessModel: "DIGITAL_INSTANT",
+    labelVi: "Sản phẩm số giao ngay",
+    rateLabelVi: "Tỷ lệ hoàn tiền sản phẩm số",
+    defaultCogsRatio: 0.25,
+    defaultReturnOrCancelRate: 0.02,
+    packagingCostVnd: 0,
+    returnShippingFeeVnd: 0,
+    boxDamageCostVnd: 0,
+    taxRatio: 0.015,
+    defaultReplenishmentDays: null,
+    suggestedIndustryPack: SUGGESTED_INDUSTRY_PACK_BY_BUSINESS_MODEL.DIGITAL_INSTANT
+  },
+  SERVICE_BOOKING: {
+    businessModel: "SERVICE_BOOKING",
+    labelVi: "Dịch vụ đặt lịch",
+    rateLabelVi: "Tỷ lệ hủy lịch / vắng mặt",
+    defaultCogsRatio: 0.3,
+    defaultReturnOrCancelRate: 0.15,
+    packagingCostVnd: 0,
+    returnShippingFeeVnd: 0,
+    boxDamageCostVnd: 0,
+    taxRatio: 0.015,
+    defaultReplenishmentDays: null,
+    suggestedIndustryPack: SUGGESTED_INDUSTRY_PACK_BY_BUSINESS_MODEL.SERVICE_BOOKING
+  },
+  SUBSCRIPTION: {
+    businessModel: "SUBSCRIPTION",
+    labelVi: "Gói thuê bao định kỳ",
+    rateLabelVi: "Tỷ lệ hủy / hoàn kỳ đầu",
+    defaultCogsRatio: 0.2,
+    defaultReturnOrCancelRate: 0.05,
+    packagingCostVnd: 0,
+    returnShippingFeeVnd: 0,
+    boxDamageCostVnd: 0,
+    taxRatio: 0.015,
+    defaultReplenishmentDays: 30,
+    suggestedIndustryPack: SUGGESTED_INDUSTRY_PACK_BY_BUSINESS_MODEL.SUBSCRIPTION
+  },
+  B2B: {
+    businessModel: "B2B",
+    labelVi: "Bán sỉ / Hợp đồng B2B",
+    rateLabelVi: "Tỷ lệ hủy / đổi trả đơn B2B",
+    defaultCogsRatio: 0.55,
+    defaultReturnOrCancelRate: 0.02,
+    packagingCostVnd: 0,
+    returnShippingFeeVnd: 0,
+    boxDamageCostVnd: 0,
+    taxRatio: 0.015,
+    defaultReplenishmentDays: 45,
+    suggestedIndustryPack: SUGGESTED_INDUSTRY_PACK_BY_BUSINESS_MODEL.B2B
+  }
+};
+
+export interface StructuredProductSetupItem {
+  sku?: string;
+  name: string;
+  priceVnd: number;
+}
 
 export interface QuizAnswers {
   brandSlug: string;
   brandNameOverride?: string;
   uspOverride?: string;
+  productsOverride?: StructuredProductSetupItem[];
+  businessModel?: BusinessModel;
+  industryPackOverride?: IndustryPack;
   cogsRatio?: number;
   codReturnRate?: number;
+  returnOrCancelRate?: number;
   replenishmentCycleDays?: number | null;
+  economicOrigins?: Partial<EconomicMetricOrigins>;
+  trackEconomicOrigins?: boolean;
   ahaMomentMilestone?: string | null;
   primaryConversionChannels?: Array<"ALL1_CHAT" | "SHOPEE_TIKTOK" | "WEB_CHECKOUT" | "B2B_PROPOSAL">;
   bannedWords?: string[];
   teamReviewerMode?: "SOLO_FOUNDER" | "SMALL_TEAM" | "FULL_TEAM";
+}
+
+export async function inspectUnconfirmedEconomicAssumptions(brandRoot: string): Promise<{
+  count: number;
+  fields: string[];
+  summaryVi: string | null;
+}> {
+  try {
+    const raw = JSON.parse(
+      await fs.readFile(path.join(brandRoot, "dist", "brand_context.json"), "utf8")
+    ) as {
+      businessModel?: BusinessModel;
+      economicMetricOrigins?: Partial<EconomicMetricOrigins>;
+    };
+    const origins = raw.economicMetricOrigins;
+    if (!origins) {
+      return { count: 0, fields: [], summaryVi: null };
+    }
+    const model: BusinessModel =
+      raw.businessModel && raw.businessModel in BUSINESS_MODEL_COST_PROFILES
+        ? raw.businessModel
+        : "PHYSICAL_COD";
+    const profile = BUSINESS_MODEL_COST_PROFILES[model];
+    const fields: string[] = [];
+    if (origins.cogsRatio === "GIA_DINH") fields.push("Giá vốn");
+    if (origins.returnOrCancelRate === "GIA_DINH") fields.push(profile.rateLabelVi);
+    if (origins.replenishmentCycleDays === "GIA_DINH") fields.push("Chu kỳ mua lại");
+    if (fields.length === 0) {
+      return { count: 0, fields: [], summaryVi: null };
+    }
+    return {
+      count: fields.length,
+      fields,
+      summaryVi: `còn ${fields.length} số giả định chưa xác nhận (${fields.join(", ")}) — các số này quyết định trần CPA của Ads`
+    };
+  } catch {
+    return { count: 0, fields: [], summaryVi: null };
+  }
+}
+
+export function detectProductNameWarnings(
+  products: ReadonlyArray<{ sku?: string; name?: string }>
+): string[] {
+  const warnings: string[] = [];
+  for (let i = 0; i < products.length; i++) {
+    const p = products[i]!;
+    const sku = String(p.sku ?? "").trim();
+    const name = String(p.name ?? "").trim();
+    const label = sku || `#${i + 1}`;
+    if (!name) {
+      warnings.push(`Sản phẩm "${label}" đang để trống tên (EMPTY_PRODUCT_NAME).`);
+    } else if (sku && name.toLowerCase() === sku.toLowerCase()) {
+      warnings.push(
+        `Sản phẩm "${sku}" có tên trùng hệt mã SKU ("${name}") — cần ghi tên đầy đủ để bài viết không bị gắn cờ kiểm chứng.`
+      );
+    }
+  }
+  return warnings;
+}
+
+export async function inspectBrandProductNameWarnings(brandRoot: string): Promise<string[]> {
+  try {
+    const rawJson = JSON.parse(
+      await fs.readFile(path.join(brandRoot, "dist", "brand_context.json"), "utf8")
+    ) as { products?: Array<{ sku?: string; name?: string }> };
+    if (Array.isArray(rawJson.products)) {
+      return detectProductNameWarnings(rawJson.products);
+    }
+  } catch {
+    // Fallback to scanning ssot/02-products-pricing-margins.md if dist/brand_context.json is unreadable
+  }
+
+  try {
+    const ssot02 = await fs.readFile(
+      path.join(brandRoot, "ssot", "02-products-pricing-margins.md"),
+      "utf8"
+    );
+    const items: Array<{ sku?: string; name?: string }> = [];
+    for (const line of ssot02.split(/\r?\n/)) {
+      if (!line.includes("SKU:")) continue;
+      const skuMatch = /SKU:\s*`?([^|`\n]+)`?/i.exec(line);
+      const nameMatch = /Tên:\s*([^|\n]*)/i.exec(line);
+      if (skuMatch) {
+        items.push({
+          sku: skuMatch[1]?.trim() ?? "",
+          name: nameMatch?.[1]?.trim() ?? ""
+        });
+      }
+    }
+    return detectProductNameWarnings(items);
+  } catch {
+    return [];
+  }
 }
 
 function buildAgentManifest(
@@ -126,36 +334,71 @@ export async function compileBrandBrain(
   activeAgents: string[];
   brandContext: BrandContext;
 }> {
-  const blueprint = buildFunnelBlueprintForHint(audit);
+  const effectiveBusinessModel: BusinessModel = answers.businessModel ?? "PHYSICAL_COD";
+  const costProfile = BUSINESS_MODEL_COST_PROFILES[effectiveBusinessModel];
+
+  const blueprint = answers.industryPackOverride
+    ? buildFunnelBlueprintForIndustryPack(answers.industryPackOverride)
+    : answers.businessModel
+      ? buildFunnelBlueprintForIndustryPack(costProfile.suggestedIndustryPack)
+      : buildFunnelBlueprintForHint(audit);
+
   if (answers.replenishmentCycleDays !== undefined) {
     blueprint.replenishmentCycleDays = answers.replenishmentCycleDays;
+  } else if (answers.businessModel && costProfile.defaultReplenishmentDays !== null) {
+    blueprint.replenishmentCycleDays = costProfile.defaultReplenishmentDays;
   }
   if (answers.ahaMomentMilestone !== undefined) {
     blueprint.ahaMomentMilestone = answers.ahaMomentMilestone;
   }
 
-  const cogsRatio = answers.cogsRatio ?? 0.35;
-  const codReturnRate = answers.codReturnRate ?? 0.1;
+  const explicitRate = answers.returnOrCancelRate ?? answers.codReturnRate;
+  const cogsRatio = answers.cogsRatio ?? costProfile.defaultCogsRatio;
+  const codReturnRate = explicitRate ?? costProfile.defaultReturnOrCancelRate;
   const usesMarketplace = (answers.primaryConversionChannels ?? []).includes("SHOPEE_TIKTOK");
 
+  const shouldTrackOrigins = Boolean(
+    answers.trackEconomicOrigins || answers.businessModel || answers.economicOrigins
+  );
+  const resolvedOrigins: EconomicMetricOrigins | undefined = shouldTrackOrigins
+    ? {
+        cogsRatio:
+          answers.economicOrigins?.cogsRatio ??
+          (answers.cogsRatio !== undefined ? "DU_KIEN" : "GIA_DINH"),
+        returnOrCancelRate:
+          answers.economicOrigins?.returnOrCancelRate ??
+          (explicitRate !== undefined ? "DU_KIEN" : "GIA_DINH"),
+        replenishmentCycleDays:
+          answers.economicOrigins?.replenishmentCycleDays ??
+          (answers.replenishmentCycleDays !== undefined ? "DU_KIEN" : "GIA_DINH")
+      }
+    : undefined;
+
   const rawSkus =
-    audit.scannedSkus.length > 0
-      ? audit.scannedSkus
-      : [{ sku: "SKU-MAIN-01", name: "Sản phẩm chủ lực", priceVnd: 299_000, source: "input_file" as const }];
+    answers.productsOverride && answers.productsOverride.length > 0
+      ? answers.productsOverride.map((p, idx) => ({
+          sku: p.sku?.trim() || `SKU-${String(idx + 1).padStart(2, "0")}`,
+          name: p.name.trim(),
+          priceVnd: Math.round(p.priceVnd),
+          source: "input_file" as const
+        }))
+      : audit.scannedSkus.length > 0
+        ? audit.scannedSkus
+        : [{ sku: "SKU-MAIN-01", name: "Sản phẩm chủ lực", priceVnd: 299_000, source: "input_file" as const }];
 
   const products = rawSkus.map((item) => {
     const cogsVnd = Math.round(item.priceVnd * cogsRatio);
     const platformFeeVnd = usesMarketplace ? Math.round(item.priceVnd * 0.16) : 0;
-    const taxVnd = Math.round(item.priceVnd * 0.015);
+    const taxVnd = Math.round(item.priceVnd * costProfile.taxRatio);
     const econ = calcOrderUnitEconomics({
       sellingPriceVnd: item.priceVnd,
       cogsVnd,
       platformFeeVnd,
       taxVnd,
-      packagingCostVnd: 5_000,
+      packagingCostVnd: costProfile.packagingCostVnd,
       codReturnRate,
-      returnShippingFeeVnd: 20_000,
-      boxDamageCostVnd: 5_000
+      returnShippingFeeVnd: costProfile.returnShippingFeeVnd,
+      boxDamageCostVnd: costProfile.boxDamageCostVnd
     });
 
     return {
@@ -179,6 +422,8 @@ export async function compileBrandBrain(
     brandName,
     updatedAt: new Date().toISOString(),
     uspStatement,
+    businessModel: effectiveBusinessModel,
+    ...(resolvedOrigins ? { economicMetricOrigins: resolvedOrigins } : {}),
     complianceLevel: audit.complianceLevel,
     funnelBlueprint: blueprint,
     products,
@@ -226,6 +471,11 @@ export async function compileBrandBrain(
       path.join(ssotDir, "02-products-pricing-margins.md"),
       [
         "# 02. Danh Mục Sản Phẩm, Bảng Giá & Biên Lãi Thực Tế",
+        `- Loại hình kinh doanh: \`${effectiveBusinessModel}\` (${costProfile.labelVi}) | Gói phễu: \`${blueprint.industryPack}\``,
+        `- Giá vốn bình quân: \`${Math.round(cogsRatio * 100)}%\`${resolvedOrigins ? ` [\`${resolvedOrigins.cogsRatio}\`]` : ""}`,
+        `- ${costProfile.rateLabelVi}: \`${Math.round(codReturnRate * 100)}%\`${resolvedOrigins ? ` [\`${resolvedOrigins.returnOrCancelRate}\`]` : ""} (Đóng gói: \`${costProfile.packagingCostVnd}\` VND | Ship hoàn: \`${costProfile.returnShippingFeeVnd}\` VND | Hư hỏng hoàn: \`${costProfile.boxDamageCostVnd}\` VND)`,
+        `- Chu kỳ mua lại / gia hạn: \`${blueprint.replenishmentCycleDays !== null ? `${blueprint.replenishmentCycleDays} ngày` : "Không cố định"}\`${resolvedOrigins ? ` [\`${resolvedOrigins.replenishmentCycleDays}\`]` : ""}`,
+        "",
         ...products.map(
           (p) =>
             `- SKU: \`${p.sku}\` | Tên: ${p.name} | Giá bán: \`${p.sellingPriceVnd}\` VND | Lãi gộp kỳ vọng/đơn đặt: \`${p.expectedGrossMarginVnd}\` VND`

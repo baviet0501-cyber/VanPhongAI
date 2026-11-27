@@ -29,6 +29,7 @@ export interface PublishPageRequest {
   draftId?: string;
   profileId: string;
   targetUrl: string;
+  targetType?: "page" | "profile" | "group";
   cellId: string;
   content: string;
   imagePaths: string[];
@@ -419,7 +420,7 @@ export class All1BrowserClient {
     }
 
     const scenarioInput = {
-      targetType: "page",
+      targetType: req.targetType ?? "page",
       targetUrl: req.targetUrl,
       content: req.content,
       mediaIds,

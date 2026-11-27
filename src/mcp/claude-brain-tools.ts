@@ -8,14 +8,24 @@ import {
   getBrandPaths,
   resolveBrandPath
 } from "../brain/vault.js";
-import { BrandContextSchema, type BrandContext } from "../schemas/brand-context.schema.js";
+import {
+  BrandContextSchema,
+  BusinessModelEnum,
+  EconomicMetricOriginEnum,
+  IndustryPackEnum,
+  type BrandContext
+} from "../schemas/brand-context.schema.js";
 import {
   HookVariantSchema,
   VideoSceneSpecSchema,
   type StoryboardBatch
 } from "../schemas/workflow-and-chat.schema.js";
 import { runBrandAutoRecon } from "../onboarding/auto-recon.js";
-import { compileBrandBrain } from "../onboarding/brand-compiler.js";
+import {
+  compileBrandBrain,
+  inspectBrandProductNameWarnings,
+  inspectUnconfirmedEconomicAssumptions
+} from "../onboarding/brand-compiler.js";
 import { exportAll1ChatKnowledgeBase } from "../bridges/chat-bridge.js";
 import { exportWorkflowBatch } from "../bridges/workflow-bridge.js";
 import {
@@ -103,6 +113,8 @@ export const BrandSetupSubmitInputSchema = z.object({
   uspStatement: z.string().min(5),
   websiteUrl: z.url().optional(),
   primaryHex: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  businessModel: BusinessModelEnum.optional(),
+  industryPack: IndustryPackEnum.optional(),
   products: z
     .array(
       z.object({
@@ -112,9 +124,17 @@ export const BrandSetupSubmitInputSchema = z.object({
       })
     )
     .min(1),
-  cogsRatio: z.number().min(0.01).max(0.95).default(0.3),
-  codReturnRate: z.number().min(0).max(0.8).default(0.1),
+  cogsRatio: z.number().min(0.01).max(0.95).optional(),
+  codReturnRate: z.number().min(0).max(0.8).optional(),
+  returnOrCancelRate: z.number().min(0).max(0.8).optional(),
   replenishmentCycleDays: z.number().int().min(1).max(365).nullable().optional(),
+  economicOrigins: z
+    .object({
+      cogsRatio: EconomicMetricOriginEnum.optional(),
+      returnOrCancelRate: EconomicMetricOriginEnum.optional(),
+      replenishmentCycleDays: EconomicMetricOriginEnum.optional()
+    })
+    .optional(),
   ahaMomentMilestone: z.string().optional(),
   primaryConversionChannels: z
     .array(z.enum(["ALL1_CHAT", "SHOPEE_TIKTOK", "WEB_CHECKOUT", "B2B_PROPOSAL"]))
@@ -293,9 +313,10 @@ export async function handleBrandSetupStatus(rootDir: string) {
     hasCompiledContext = false;
   }
 
-  const [autonomyState, maskedConn] = await Promise.all([
+  const [autonomyState, maskedConn, productWarnings] = await Promise.all([
     readBrandAutonomy(paths.brandRoot),
-    getMaskedConnectionsView(rootDir, activeBrand)
+    getMaskedConnectionsView(rootDir, activeBrand),
+    inspectBrandProductNameWarnings(paths.brandRoot)
   ]);
 
   const missingBrandBible: string[] = [];
@@ -314,6 +335,7 @@ export async function handleBrandSetupStatus(rootDir: string) {
     ssotFiles,
     hasCompiledContext,
     skuCount,
+    productWarnings,
     missingBrandBible,
     autonomyConfigured: autonomyState.exists,
     autonomy: autonomyState.autonomy,
@@ -401,9 +423,15 @@ export async function handleBrandSetupSubmit(rootDir: string, rawArgs: unknown) 
     brandSlug: activeBrand,
     brandNameOverride: input.brandName,
     uspOverride: input.uspStatement,
+    productsOverride: input.products,
+    businessModel: input.businessModel,
+    industryPackOverride: input.industryPack,
     cogsRatio: input.cogsRatio,
     codReturnRate: input.codReturnRate,
+    returnOrCancelRate: input.returnOrCancelRate,
     replenishmentCycleDays: input.replenishmentCycleDays,
+    economicOrigins: input.economicOrigins,
+    trackEconomicOrigins: true,
     ahaMomentMilestone: input.ahaMomentMilestone,
     primaryConversionChannels: input.primaryConversionChannels,
     bannedWords: input.bannedWords,
@@ -990,6 +1018,7 @@ export async function handlePostPublishDraft(rootDir: string, rawArgs: unknown) 
       wouldPublish: {
         profileId: brandCfg.browserProfileId,
         targetPageUrl: brandCfg.targetPageUrl,
+        targetType: brandCfg.targetType ?? "page",
         cellId: draft.cellId,
         content: draft.postCaption,
         firstCommentFaq: draft.firstCommentFaq,
@@ -1009,7 +1038,8 @@ export async function handlePostPublishDraft(rootDir: string, rawArgs: unknown) 
       type: "QUALITY_GATE_FAILED_TWICE",
       title: `Nháp [${draft.draftId}] chờ Chủ duyệt đăng trên Web Office / Telegram`,
       summary: `Quyền tự động đăng bài (autonomy.autoPublish.enabled) đang tắt cho "${activeBrand}". Bản nháp được giữ an toàn trong hàng chờ chờ Chủ bấm duyệt.`,
-      dedupeKey: `WAITING_OWNER_PUBLISH:${draft.draftId}`
+      dedupeKey: `WAITING_OWNER_PUBLISH:${draft.draftId}`,
+      draftId: draft.draftId
     });
     if (!esc.wasDeduplicated) {
       await telegram.notifyEscalationIfEnabled(esc);
@@ -1039,7 +1069,8 @@ export async function handlePostPublishDraft(rootDir: string, rawArgs: unknown) 
       type: "QUALITY_GATE_FAILED_TWICE",
       title: `Nháp [${draft.draftId}] có cờ cần kiểm chứng số liệu`,
       summary: draft.factCheckFlags.join(" | "),
-      dedupeKey: `FACT_CHECK_HOLD:${draft.draftId}`
+      dedupeKey: `FACT_CHECK_HOLD:${draft.draftId}`,
+      draftId: draft.draftId
     });
     if (!esc.wasDeduplicated) {
       await telegram.notifyEscalationIfEnabled(esc);
@@ -1131,7 +1162,8 @@ export async function handleReportSummary(rootDir: string, rawArgs?: unknown) {
     runtimeRaw,
     lastVpChayRunRaw,
     proposalFileNames,
-    sessionTokenRaw
+    sessionTokenRaw,
+    economicAssumptions
   ] = await Promise.all([
     readGlobalConnections(rootDir),
     readBrandConnections(rootDir, activeBrand),
@@ -1145,7 +1177,8 @@ export async function handleReportSummary(rootDir: string, rawArgs?: unknown) {
     fs.readFile(path.join(paths.brandRoot, "campaigns", "runtime-status.json"), "utf8").catch(() => null),
     fs.readFile(path.join(rootDir, "workspace", ".runs", "last-vp-chay.json"), "utf8").catch(() => null),
     fs.readdir(path.join(paths.brandRoot, "proposals")).catch(() => [] as string[]),
-    fs.readFile(path.join(rootDir, "workspace", ".office-session.token"), "utf8").catch(() => null)
+    fs.readFile(path.join(rootDir, "workspace", ".office-session.token"), "utf8").catch(() => null),
+    inspectUnconfirmedEconomicAssumptions(paths.brandRoot)
   ]);
 
   const claudeUsage = await readClaudeDailyUsage(
@@ -1368,6 +1401,9 @@ export async function handleReportSummary(rootDir: string, rawArgs?: unknown) {
       memoryOpenQuestionsCount: openQuestionsCount,
       memoryConflictsCount: conflictsCount,
       pendingMemoryProposalsCount,
+      unconfirmedEconomicAssumptionsCount: economicAssumptions.count,
+      unconfirmedEconomicAssumptionsFields: economicAssumptions.fields,
+      unconfirmedEconomicAssumptionsNote: economicAssumptions.summaryVi,
       legacyScheduledAgents
     },
     posts: {

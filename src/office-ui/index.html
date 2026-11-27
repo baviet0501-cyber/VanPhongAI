@@ -695,6 +695,11 @@
             <input type="checkbox" id="conn-tg-enabled" />
             <span>Bật cảnh báo từ xa qua Telegram Bot (Tùy chọn — không bắt buộc)</span>
           </label>
+          <label class="daemon-toggle" style="margin-top: 4px">
+            <input type="checkbox" id="conn-tg-bypass-confirm" />
+            <span>Xác nhận vận hành không cần Telegram (chỉ xem cảnh báo &amp; duyệt trên Web UI)</span>
+          </label>
+          <div id="conn-tg-bypass-meta" class="helper-note hidden" style="margin-top: 2px"></div>
           <div id="conn-tg-fields" class="form-grid hidden">
             <div>
               <label class="field-label">Telegram Bot Token</label>
@@ -724,8 +729,16 @@
             </select>
           </div>
           <div>
-            <label class="field-label">Link Fanpage Đích của Brand này</label>
-            <input id="conn-brand-page" type="text" class="full-input" placeholder="https://www.facebook.com/ten-fanpage" />
+            <label class="field-label">Link Trang Đích của Brand này (Fanpage / Cá nhân / Nhóm)</label>
+            <input id="conn-brand-page" type="text" class="full-input" placeholder="https://www.facebook.com/ten-trang-dich" />
+          </div>
+          <div>
+            <label class="field-label">Loại trang đích khi đăng bài</label>
+            <select id="conn-brand-target-type" class="full-input">
+              <option value="page">Fanpage (đăng dưới tên Trang)</option>
+              <option value="profile">Trang cá nhân (profile)</option>
+              <option value="group">Nhóm (group)</option>
+            </select>
           </div>
           <div>
             <label class="field-label">Mã Tài khoản Meta Ads (Chỉ đọc số liệu)</label>
@@ -735,6 +748,9 @@
             <label class="field-label">Meta Read-Only Token (ads_read — Tùy chọn)</label>
             <input id="conn-meta-token" type="password" class="full-input" placeholder="Để trống nếu chỉ dùng file CSV" />
           </div>
+        </div>
+        <div id="conn-target-profile-warning" class="helper-note hidden" style="margin-top: 8px; padding: 8px 10px; border-radius: 6px; background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.45); color: #b45309">
+          ⚠ Cảnh báo: Tự động đăng lên trang cá nhân / nhóm có rủi ro checkpoint cao hơn Fanpage, và Meta không hỗ trợ chạy quảng cáo cho bài đăng trang cá nhân (<code>ADS_SKIPPED_NOT_A_PAGE</code>).
         </div>
       </div>
 

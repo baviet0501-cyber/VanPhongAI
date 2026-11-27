@@ -1,4 +1,8 @@
-import type { FunnelBlueprint } from "../schemas/brand-context.schema.js";
+import type {
+  BusinessModel,
+  FunnelBlueprint,
+  IndustryPack
+} from "../schemas/brand-context.schema.js";
 import type { BrandAuditCard } from "./auto-recon.js";
 
 export interface QuizQuestion {
@@ -22,6 +26,99 @@ const FULL_12_MODULAR_QUESTIONS: QuizQuestion[] = [
   { id: "q11_reviewer_bandwidth", axis: 5, question: "Quy mô người duyệt bài hàng ngày (1 người <30p hay đội vận hành)?", required: true },
   { id: "q12_ai_host_environment", axis: 5, question: "Bạn đang chạy Văn Phòng AI trên nền tảng nào (Claude, Antigravity, Codex, ALL1)?", required: true }
 ];
+
+export const SUGGESTED_INDUSTRY_PACK_BY_BUSINESS_MODEL: Record<BusinessModel, IndustryPack> = {
+  PHYSICAL_COD: "PACK_01_FAST_RETAIL",
+  PHYSICAL_PREPAID: "PACK_03_REPEAT_ECOM",
+  DIGITAL_INSTANT: "PACK_03_REPEAT_ECOM",
+  SERVICE_BOOKING: "PACK_02_HIGH_TICKET_SERVICE",
+  SUBSCRIPTION: "PACK_05_SAAS_TECH",
+  B2B: "PACK_04_B2B_WHOLESALE"
+};
+
+export function buildFunnelBlueprintForIndustryPack(pack: IndustryPack): FunnelBlueprint {
+  switch (pack) {
+    case "PACK_02_HIGH_TICKET_SERVICE":
+      return buildFunnelBlueprintForHint({
+        isZeroData: false,
+        brandNameCandidate: null,
+        uspCandidate: null,
+        detectedIndustryHint: "HIGH_TICKET_SERVICE",
+        complianceLevel: "R2_STANDARD",
+        primaryHexCandidate: null,
+        scannedSkus: [],
+        proofCandidates: [],
+        conflicts: [],
+        weakPositioningWarnings: []
+      });
+    case "PACK_03_REPEAT_ECOM":
+      return buildFunnelBlueprintForHint({
+        isZeroData: false,
+        brandNameCandidate: null,
+        uspCandidate: null,
+        detectedIndustryHint: "REPEAT_ECOM_COSMETICS_HEALTH",
+        complianceLevel: "R2_STANDARD",
+        primaryHexCandidate: null,
+        scannedSkus: [],
+        proofCandidates: [],
+        conflicts: [],
+        weakPositioningWarnings: []
+      });
+    case "PACK_04_B2B_WHOLESALE":
+      return buildFunnelBlueprintForHint({
+        isZeroData: false,
+        brandNameCandidate: null,
+        uspCandidate: null,
+        detectedIndustryHint: "B2B_WHOLESALE_FACTORY",
+        complianceLevel: "R2_STANDARD",
+        primaryHexCandidate: null,
+        scannedSkus: [],
+        proofCandidates: [],
+        conflicts: [],
+        weakPositioningWarnings: []
+      });
+    case "PACK_05_SAAS_TECH":
+      return buildFunnelBlueprintForHint({
+        isZeroData: false,
+        brandNameCandidate: null,
+        uspCandidate: null,
+        detectedIndustryHint: "SAAS_TECH",
+        complianceLevel: "R2_STANDARD",
+        primaryHexCandidate: null,
+        scannedSkus: [],
+        proofCandidates: [],
+        conflicts: [],
+        weakPositioningWarnings: []
+      });
+    case "CUSTOM_HYBRID":
+      return buildFunnelBlueprintForHint({
+        isZeroData: false,
+        brandNameCandidate: null,
+        uspCandidate: null,
+        detectedIndustryHint: "HYBRID_ECOM_AND_B2B",
+        complianceLevel: "R2_STANDARD",
+        primaryHexCandidate: null,
+        scannedSkus: [],
+        proofCandidates: [],
+        conflicts: [],
+        weakPositioningWarnings: []
+      });
+    case "PACK_01_FAST_RETAIL":
+    default:
+      return buildFunnelBlueprintForHint({
+        isZeroData: false,
+        brandNameCandidate: null,
+        uspCandidate: null,
+        detectedIndustryHint: "FAST_RETAIL",
+        complianceLevel: "R2_STANDARD",
+        primaryHexCandidate: null,
+        scannedSkus: [],
+        proofCandidates: [],
+        conflicts: [],
+        weakPositioningWarnings: []
+      });
+  }
+}
 
 export function buildFunnelBlueprintForHint(audit: BrandAuditCard): FunnelBlueprint {
   switch (audit.detectedIndustryHint) {

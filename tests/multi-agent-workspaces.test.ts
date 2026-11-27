@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { saveTwoTierConnections } from "../src/office-server/connections-manager.js";
 import { startOfficeServer, type RunningOfficeServer } from "../src/office-server/server.js";
 
 describe("Phase 5 — Multi-Agent Isolated Workspaces, Playbook Diff Approval, 4-Label Inbox, Voice Profile & Self-Test", () => {
@@ -10,7 +11,18 @@ describe("Phase 5 — Multi-Agent Isolated Workspaces, Playbook Diff Approval, 4
 
   beforeEach(async () => {
     tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vp-multi-agent-"));
-    server = await startOfficeServer({ rootDir: tmpRoot, port: 0 });
+    // Isolate test workspace from live Claude CLI / internet calls so tests never wait on network LLM or burn Max quota under load
+    await saveTwoTierConnections(tmpRoot, null, {
+      global: {
+        llmProvider: "NINEROUTER",
+        nineRouter: {
+          baseUrl: "http://127.0.0.1:9/v1",
+          apiKey: "offline-test-key",
+          model: "offline-deterministic"
+        }
+      }
+    });
+    server = await startOfficeServer({ rootDir: tmpRoot, port: 0, guardIntervalMs: 60_000 });
     await fetch(`${server.baseUrl}/api/demo/bootstrap`, {
       method: "POST",
       headers: {
@@ -19,15 +31,15 @@ describe("Phase 5 — Multi-Agent Isolated Workspaces, Playbook Diff Approval, 4
       },
       body: "{}"
     });
-  });
+  }, 45_000);
 
   afterEach(async () => {
     if (server) {
       await server.close();
       server = null;
     }
-    await fs.rm(tmpRoot, { recursive: true, force: true });
-  });
+    await fs.rm(tmpRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  }, 45_000);
 
   it("isolates each Agent's Playbook with Diff Proposal + .history/ backup, builds real Voice Profile, and repurposes 1 video topic into a multi-channel draft", async () => {
     // 1. Add authentic owner voice samples -> builds memory/voice-profile.md
@@ -114,7 +126,7 @@ describe("Phase 5 — Multi-Agent Isolated Workspaces, Playbook Diff Approval, 4
     expect(
       runJson.snapshot.draftQueue.some((d) => d.draftId === runJson.createdDraft.draftId)
     ).toBe(true);
-  });
+  }, 45_000);
 
   it("triages 4-Label Inbox + 24/7 CSKH with Step-0 Dedupe & NEEDS_HUMAN holding reply, compiles Weekly Value Report, and passes 6/6 Self-Test traps", async () => {
     const sampleMessages = [
@@ -197,5 +209,5 @@ describe("Phase 5 — Multi-Agent Isolated Workspaces, Playbook Diff Approval, 4
     expect(selfTestJson.allPassed).toBe(true);
     expect(selfTestJson.passedCount).toBe(6);
     expect(selfTestJson.totalCount).toBe(6);
-  });
+  }, 45_000);
 });

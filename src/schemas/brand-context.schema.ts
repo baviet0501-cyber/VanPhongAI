@@ -33,6 +33,23 @@ export const LifecycleFrameworkEnum = z.enum([
 
 export const ComplianceLevelEnum = z.enum(["R1_STRICT", "R2_STANDARD"]);
 
+export const BusinessModelEnum = z.enum([
+  "PHYSICAL_COD",
+  "PHYSICAL_PREPAID",
+  "DIGITAL_INSTANT",
+  "SERVICE_BOOKING",
+  "SUBSCRIPTION",
+  "B2B"
+]);
+
+export const EconomicMetricOriginEnum = z.enum(["DU_KIEN", "GIA_DINH"]);
+
+export const EconomicMetricOriginsSchema = z.object({
+  cogsRatio: EconomicMetricOriginEnum,
+  returnOrCancelRate: EconomicMetricOriginEnum,
+  replenishmentCycleDays: EconomicMetricOriginEnum
+});
+
 export const FunnelBlueprintSchema = z.object({
   industryPack: IndustryPackEnum,
   secondaryPack: IndustryPackEnum.nullable(),
@@ -102,6 +119,8 @@ export const BrandContextSchema = z.object({
   brandName: z.string().min(1),
   updatedAt: z.string(),
   uspStatement: z.string().min(1),
+  businessModel: BusinessModelEnum.default("PHYSICAL_COD"),
+  economicMetricOrigins: EconomicMetricOriginsSchema.optional(),
   complianceLevel: ComplianceLevelEnum,
   funnelBlueprint: FunnelBlueprintSchema,
   products: z.array(ProductSkuSchema).min(1),
@@ -131,6 +150,9 @@ export type PersuasionFramework = z.infer<typeof PersuasionFrameworkEnum>;
 export type ContentAllocationModel = z.infer<typeof ContentAllocationModelEnum>;
 export type LifecycleFramework = z.infer<typeof LifecycleFrameworkEnum>;
 export type ComplianceLevel = z.infer<typeof ComplianceLevelEnum>;
+export type BusinessModel = z.infer<typeof BusinessModelEnum>;
+export type EconomicMetricOrigin = z.infer<typeof EconomicMetricOriginEnum>;
+export type EconomicMetricOrigins = z.infer<typeof EconomicMetricOriginsSchema>;
 export type FunnelBlueprint = z.infer<typeof FunnelBlueprintSchema>;
 export type ProductSku = z.infer<typeof ProductSkuSchema>;
 export type BrandContext = z.infer<typeof BrandContextSchema>;

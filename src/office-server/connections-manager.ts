@@ -12,6 +12,12 @@ import {
   type StructuredLlmProvider
 } from "../llm/claude-cli-provider.js";
 
+export interface TelegramBypassConfirmation {
+  accepted: boolean;
+  acceptedBy: string;
+  acceptedAt: string;
+}
+
 export interface GlobalMachineConnections {
   llmProvider: LlmProviderKind;
   maxClaudeCallsPerDay: number;
@@ -42,12 +48,104 @@ export interface GlobalMachineConnections {
     apiKey: string;
   };
   telegram: TelegramConfig;
+  telegramBypassConfirmation?: TelegramBypassConfirmation | null;
+}
+
+export type PublishTargetType = "page" | "profile" | "group";
+
+export function normalizePublishTargetType(v: unknown): PublishTargetType {
+  return v === "profile" || v === "group" ? v : "page";
+}
+
+export function validateTargetUrlMatchesType(
+  rawUrl: string,
+  targetType: PublishTargetType
+): { valid: boolean; reason?: string } {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return { valid: false, reason: "Chưa cấu hình URL trang đích." };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { valid: false, reason: `URL trang đích "${trimmed}" không hợp lệ.` };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { valid: false, reason: `Giao thức "${parsed.protocol}" không hợp lệ (cần http/https).` };
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isFbHost =
+    host === "facebook.com" ||
+    host.endsWith(".facebook.com") ||
+    host === "fb.com" ||
+    host.endsWith(".fb.com");
+  if (!isFbHost) {
+    return { valid: false, reason: `Tên miền "${host}" không phải trang Facebook hợp lệ.` };
+  }
+
+  const pathname = parsed.pathname.replace(/\/+$/, "") || "/";
+  const isGroupPath = /^\/groups\/[^/?#]+/i.test(pathname);
+  const isProfilePhp = /^\/profile\.php$/i.test(pathname);
+  const hasProfileIdQuery = Boolean(parsed.searchParams.get("id")?.trim());
+  const isPeoplePath = /^\/people\/[^/?#]+/i.test(pathname);
+  const isPagesPath = /^\/pages\/[^/?#]+/i.test(pathname);
+  const isHandleSlug = /^\/[A-Za-z0-9._-]+$/i.test(pathname) && pathname !== "/" && !isProfilePhp;
+
+  if (targetType === "group") {
+    if (!isGroupPath) {
+      return {
+        valid: false,
+        reason: `Loại trang đích là "group" nhưng URL "${trimmed}" không có đường dẫn /groups/<nhóm>.`
+      };
+    }
+    return { valid: true };
+  }
+
+  if (isGroupPath) {
+    return {
+      valid: false,
+      reason: `URL "${trimmed}" là đường dẫn nhóm (/groups/...) nhưng loại trang đích đang đặt là "${targetType}".`
+    };
+  }
+
+  if (targetType === "profile") {
+    if (isPagesPath) {
+      return {
+        valid: false,
+        reason: `Loại trang đích là "profile" nhưng URL "${trimmed}" là đường dẫn Fanpage (/pages/...).`
+      };
+    }
+    if ((isProfilePhp && hasProfileIdQuery) || isPeoplePath || isHandleSlug) {
+      return { valid: true };
+    }
+    return {
+      valid: false,
+      reason: `URL trang cá nhân "${trimmed}" cần có dạng profile.php?id=... hoặc facebook.com/<tên-người-dùng>.`
+    };
+  }
+
+  // targetType === "page"
+  if (isPeoplePath) {
+    return {
+      valid: false,
+      reason: `URL "${trimmed}" có dạng trang cá nhân (/people/...) nhưng loại trang đích đang đặt là "page". Hãy đổi loại trang đích sang "profile" nếu đăng lên trang cá nhân.`
+    };
+  }
+  if ((isProfilePhp && hasProfileIdQuery) || isPagesPath || isHandleSlug) {
+    return { valid: true };
+  }
+  return {
+    valid: false,
+    reason: `URL Fanpage "${trimmed}" thiếu đường dẫn tên trang hoặc id (ví dụ https://www.facebook.com/ten-fanpage hoặc https://www.facebook.com/profile.php?id=...).`
+  };
 }
 
 export interface PerBrandConnections {
   browserProfileId: string;
   browserProfileName: string;
   targetPageUrl: string;
+  targetType?: PublishTargetType;
   pageId?: string;
   metaAdsReadOnly: {
     adAccountId: string;
@@ -86,11 +184,13 @@ export interface MaskedConnectionsView {
       hasBotToken: boolean;
       botTokenMasked: string;
     };
+    telegramBypassConfirmation: TelegramBypassConfirmation | null;
   };
   brand: {
     browserProfileId: string;
     browserProfileName: string;
     targetPageUrl: string;
+    targetType: PublishTargetType;
     pageId: string;
     metaAdsReadOnly: {
       adAccountId: string;
@@ -221,7 +321,17 @@ export async function readGlobalConnections(rootDir: string): Promise<GlobalMach
         enabled: Boolean(raw.telegram?.enabled),
         botToken: raw.telegram?.botToken ?? "",
         ownerChatId: raw.telegram?.ownerChatId ?? ""
-      }
+      },
+      telegramBypassConfirmation:
+        raw.telegramBypassConfirmation && raw.telegramBypassConfirmation.accepted === true
+          ? {
+              accepted: true,
+              acceptedBy: String(raw.telegramBypassConfirmation.acceptedBy || "OWNER"),
+              acceptedAt: String(
+                raw.telegramBypassConfirmation.acceptedAt || new Date().toISOString()
+              )
+            }
+          : null
     };
   } catch {
     return defaults;
@@ -280,6 +390,7 @@ export async function readBrandConnections(
     browserProfileId: "",
     browserProfileName: "",
     targetPageUrl: "",
+    targetType: "page",
     pageId: "",
     metaAdsReadOnly: {
       adAccountId: "",
@@ -295,6 +406,7 @@ export async function readBrandConnections(
       browserProfileId: raw.browserProfileId ?? "",
       browserProfileName: raw.browserProfileName ?? "",
       targetPageUrl: raw.targetPageUrl ?? "",
+      targetType: normalizePublishTargetType(raw.targetType),
       pageId: raw.pageId ?? "",
       metaAdsReadOnly: {
         adAccountId: raw.metaAdsReadOnly?.adAccountId ?? "",
@@ -411,6 +523,37 @@ export async function saveTwoTierConnections(
       }
     }
 
+    if (g.telegramBypassConfirmation !== undefined) {
+      if (g.telegramBypassConfirmation === null || g.telegramBypassConfirmation === false) {
+        currentGlobal.telegramBypassConfirmation = null;
+      } else if (g.telegramBypassConfirmation === true) {
+        currentGlobal.telegramBypassConfirmation = currentGlobal.telegramBypassConfirmation?.accepted
+          ? currentGlobal.telegramBypassConfirmation
+          : {
+              accepted: true,
+              acceptedBy: "OWNER_WEB_UI",
+              acceptedAt: new Date().toISOString()
+            };
+      } else if (typeof g.telegramBypassConfirmation === "object") {
+        const rawConfirm = g.telegramBypassConfirmation as Record<string, unknown>;
+        if (rawConfirm.accepted === true) {
+          currentGlobal.telegramBypassConfirmation = {
+            accepted: true,
+            acceptedBy:
+              typeof rawConfirm.acceptedBy === "string" && rawConfirm.acceptedBy.trim()
+                ? rawConfirm.acceptedBy.trim()
+                : (currentGlobal.telegramBypassConfirmation?.acceptedBy ?? "OWNER_WEB_UI"),
+            acceptedAt:
+              typeof rawConfirm.acceptedAt === "string" && rawConfirm.acceptedAt.trim()
+                ? rawConfirm.acceptedAt.trim()
+                : (currentGlobal.telegramBypassConfirmation?.acceptedAt ?? new Date().toISOString())
+          };
+        } else {
+          currentGlobal.telegramBypassConfirmation = null;
+        }
+      }
+    }
+
     const gPath = globalConfigFilePath(rootDir);
     await fs.mkdir(path.dirname(gPath), { recursive: true });
     await fs.writeFile(gPath, JSON.stringify(currentGlobal, null, 2) + "\n", "utf8");
@@ -426,6 +569,9 @@ export async function saveTwoTierConnections(
     }
     if (typeof b.targetPageUrl === "string") {
       currentBrand.targetPageUrl = b.targetPageUrl.trim();
+    }
+    if (typeof b.targetType === "string") {
+      currentBrand.targetType = normalizePublishTargetType(b.targetType);
     }
     if (typeof b.pageId === "string") {
       currentBrand.pageId = b.pageId.trim();
@@ -495,12 +641,14 @@ export async function getMaskedConnectionsView(
         ownerChatId: g.telegram.ownerChatId,
         hasBotToken: Boolean(g.telegram.botToken),
         botTokenMasked: maskSecret(g.telegram.botToken)
-      }
+      },
+      telegramBypassConfirmation: g.telegramBypassConfirmation ?? null
     },
     brand: {
       browserProfileId: b.browserProfileId,
       browserProfileName: b.browserProfileName,
       targetPageUrl: b.targetPageUrl,
+      targetType: normalizePublishTargetType(b.targetType),
       pageId: b.pageId ?? "",
       metaAdsReadOnly: {
         adAccountId: b.metaAdsReadOnly.adAccountId,

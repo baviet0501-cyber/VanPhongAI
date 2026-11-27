@@ -5,6 +5,10 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { getActiveBrand, getBrandPaths } from "../brain/vault.js";
+import {
+  inspectBrandProductNameWarnings,
+  inspectUnconfirmedEconomicAssumptions
+} from "./brand-compiler.js";
 import { readBrandAutonomy } from "../autopilot/brand-autonomy.js";
 import { readBrandCompetitors, MIN_HEALTHY_COMPETITOR_TARGETS } from "../brain/competitors-registry.js";
 import { checkNewsBriefDue } from "../brain/news-briefs.js";
@@ -15,11 +19,15 @@ import {
   type SpecialistAgentId
 } from "../agents/agent-workspace.js";
 import {
+  normalizePublishTargetType,
   readBrandConnections,
-  readGlobalConnections
+  readGlobalConnections,
+  validateTargetUrlMatchesType
 } from "../office-server/connections-manager.js";
 import {
+  resolveClaudeCliExecutable,
   runClaudeCliSelfTest,
+  spawnClaudeCliRunner,
   type ClaudeCliRunRequest,
   type ClaudeCliRunResult,
   type ClaudeCliRunner
@@ -105,41 +113,35 @@ function formatUtcOffsetLabel(offsetMinutes: number): string {
 }
 
 async function defaultSpawnClaudeRunner(req: ClaudeCliRunRequest): Promise<ClaudeCliRunResult> {
-  return new Promise<ClaudeCliRunResult>((resolve, reject) => {
-    const child = spawn(req.command, req.args, {
-      cwd: req.cwd,
-      shell: false,
-      windowsHide: true,
-      stdio: ["pipe", "pipe", "pipe"]
-    });
-    let stdout = "";
-    let stderr = "";
-    let timedOut = false;
+  return spawnClaudeCliRunner(req);
+}
 
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill("SIGKILL");
-    }, req.timeoutMs);
-
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (c: string) => {
-      stdout += c;
+async function probeClaudeVersionString(params: {
+  executablePath: string;
+  cwd: string;
+  runner?: ClaudeCliRunner;
+  versionOverride?: string;
+}): Promise<string> {
+  if (params.versionOverride !== undefined) {
+    return params.versionOverride.trim();
+  }
+  const runFn = params.runner ?? defaultSpawnClaudeRunner;
+  try {
+    const res = await runFn({
+      command: params.executablePath,
+      args: ["--version"],
+      stdinPrompt: "",
+      timeoutMs: 10_000,
+      cwd: params.cwd
     });
-    child.stderr.on("data", (c: string) => {
-      stderr += c;
-    });
-    child.on("error", (err) => {
-      clearTimeout(timer);
-      reject(err);
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      resolve({ exitCode: code ?? 1, stdout, stderr, timedOut });
-    });
-    child.stdin.write(req.stdinPrompt, "utf8");
-    child.stdin.end();
-  });
+    const firstLine = (res.stdout || res.stderr || "").trim().split(/\r?\n/)[0]?.trim() ?? "";
+    if (res.exitCode === 0 && firstLine && !firstLine.startsWith("{")) {
+      return firstLine.slice(0, 80);
+    }
+    return "";
+  } catch {
+    return "";
+  }
 }
 
 async function runLiveWebSearchProbe(params: {
@@ -340,7 +342,7 @@ export async function runVpDoctor(opts?: RunVpDoctorOptions): Promise<VpDoctorRe
       fixes.push("Cài Node.js LTS >= 22.12.0 (winget install -e --id OpenJS.NodeJS.LTS)");
     }
     if (!mcpCheckOk) {
-      fixes.push("Chạy: Copy-Item .mcp.json.example .mcp.json (chỉ giữ duy nhất vanphongai-mcp)");
+      fixes.push("Chạy: npm run vp -- setup --khong-hoi (tự tạo .mcp.json chỉ giữ duy nhất vanphongai-mcp)");
     }
     rows.push({
       id: "1_NODE_AND_MCP",
@@ -352,14 +354,20 @@ export async function runVpDoctor(opts?: RunVpDoctorOptions): Promise<VpDoctorRe
   }
 
   // --------------------------------------------------------------------------
-  // 2. Claude CLI (`claude-selftest`) + 1 live `WebSearch` probe
+  // 2. Claude CLI (`claude-selftest`) + `--version` + 1 live `WebSearch` probe
   // --------------------------------------------------------------------------
   if (opts?.skipClaude) {
+    const resolvedOnly = resolveClaudeCliExecutable({
+      claudeCliPath: globalCfg.claudeCliPath,
+      legacyCommand: globalCfg.claudeCli.command
+    });
     rows.push({
       id: "2_CLAUDE_AND_WEBSEARCH",
       label: "2. Claude CLI & WebSearch",
       status: "BỎ QUA",
-      detail: "Đã bỏ qua kiểm tra Claude CLI và WebSearch theo cờ --skip-claude.",
+      detail: resolvedOnly.found
+        ? `Đã bỏ qua kiểm tra Claude CLI và WebSearch theo cờ --skip-claude (đường dẫn dự kiến: ${resolvedOnly.executablePath}).`
+        : "Đã bỏ qua kiểm tra Claude CLI và WebSearch theo cờ --skip-claude.",
       fix: ""
     });
   } else {
@@ -368,13 +376,20 @@ export async function runVpDoctor(opts?: RunVpDoctorOptions): Promise<VpDoctorRe
       runner: opts?.claudeRunner,
       timeoutMs: 30_000
     });
+    const versionText = await probeClaudeVersionString({
+      executablePath: selfTest.executablePath,
+      cwd: rootDir,
+      runner: opts?.claudeRunner,
+      versionOverride: opts?.claudeVersionOverride
+    });
+    const versionSuffix = versionText ? `, --version: ${versionText}` : "";
     if (!selfTest.ok) {
       rows.push({
         id: "2_CLAUDE_AND_WEBSEARCH",
         label: "2. Claude CLI & WebSearch",
         status: "LỖI",
-        detail: `${selfTest.errorCode ?? "CLAUDE_ERROR"}: ${selfTest.message}`,
-        fix: "Cài đặt Claude Code bản native (claude.exe), mở 'claude' rồi gõ '/login' bằng tài khoản gói Max."
+        detail: `${selfTest.errorCode ?? "CLAUDE_ERROR"} (${selfTest.executablePath}${versionSuffix}): ${selfTest.message}`,
+        fix: "Cài đặt Claude Code (claude.exe / npm), mở 'claude' rồi gõ '/login' bằng tài khoản gói Max."
       });
     } else {
       const wsProbe = await runLiveWebSearchProbe({
@@ -388,7 +403,7 @@ export async function runVpDoctor(opts?: RunVpDoctorOptions): Promise<VpDoctorRe
           id: "2_CLAUDE_AND_WEBSEARCH",
           label: "2. Claude CLI & WebSearch",
           status: "LỖI",
-          detail: `Claude đã đăng nhập nhưng WebSearch lỗi: ${wsProbe.detail}`,
+          detail: `Claude đã đăng nhập (${selfTest.executablePath}${versionSuffix}) nhưng WebSearch lỗi: ${wsProbe.detail}`,
           fix: "Kiểm tra gói Max / khu vực IP của VPS. Không tự chuyển sang công cụ khác; báo chủ dự án quyết định dịch vụ tìm kiếm thay thế nếu bị chặn khu vực."
         });
       } else {
@@ -396,7 +411,7 @@ export async function runVpDoctor(opts?: RunVpDoctorOptions): Promise<VpDoctorRe
           id: "2_CLAUDE_AND_WEBSEARCH",
           label: "2. Claude CLI & WebSearch",
           status: "ĐẠT",
-          detail: `Đã đăng nhập (${selfTest.executablePath}); ${wsProbe.detail}`,
+          detail: `Đã đăng nhập (${selfTest.executablePath}${versionSuffix}); ${wsProbe.detail}`,
           fix: ""
         });
       }
@@ -438,15 +453,18 @@ export async function runVpDoctor(opts?: RunVpDoctorOptions): Promise<VpDoctorRe
     });
   } else {
     const paths = getBrandPaths(rootDir, activeBrand);
-    const [ssotFiles, autonomyState, compState, newsDue] = await Promise.all([
-      fs
-        .readdir(paths.ssotDir)
-        .then((list) => list.filter((f) => f.endsWith(".md")))
-        .catch(() => [] as string[]),
-      readBrandAutonomy(paths.brandRoot),
-      readBrandCompetitors(rootDir, activeBrand),
-      checkNewsBriefDue(rootDir, activeBrand, now)
-    ]);
+    const [ssotFiles, autonomyState, compState, newsDue, productWarnings, econAssumptions] =
+      await Promise.all([
+        fs
+          .readdir(paths.ssotDir)
+          .then((list) => list.filter((f) => f.endsWith(".md")))
+          .catch(() => [] as string[]),
+        readBrandAutonomy(paths.brandRoot),
+        readBrandCompetitors(rootDir, activeBrand),
+        checkNewsBriefDue(rootDir, activeBrand, now),
+        inspectBrandProductNameWarnings(paths.brandRoot),
+        inspectUnconfirmedEconomicAssumptions(paths.brandRoot)
+      ]);
 
     const missingParts: string[] = [];
     if (ssotFiles.length === 0) missingParts.push("thiếu file trong ssot/");
@@ -459,6 +477,14 @@ export async function runVpDoctor(opts?: RunVpDoctorOptions): Promise<VpDoctorRe
         status: "LỖI",
         detail: `Brand "${activeBrand}": ${missingParts.join(", ")}.`,
         fix: "Mở 'claude' trong thư mục repo và gõ '/vp-setup' để thiết lập Brand Bible và chốt quyền tự động."
+      });
+    } else if (productWarnings.length > 0) {
+      rows.push({
+        id: "4_BRAND_SSOT_AUTONOMY",
+        label: "4. Hồ sơ Brand (ssot/ & autonomy.json)",
+        status: "CẢNH BÁO",
+        detail: `Brand "${activeBrand}" có ${ssotFiles.length} file SSOT & autonomy.json, nhưng phát hiện cảnh báo tên sản phẩm: ${productWarnings.join(" | ")}`,
+        fix: "Sửa tên sản phẩm đầy đủ trong ssot/02-products-pricing-margins.md rồi chạy: npm run vp -- compile"
       });
     } else {
       rows.push({
@@ -500,6 +526,16 @@ export async function runVpDoctor(opts?: RunVpDoctorOptions): Promise<VpDoctorRe
         : `Đã có bản tin ngày ${newsDue.dateYmd} (${newsDue.briefPath}).`,
       fix: ""
     });
+
+    if (econAssumptions.count > 0 && econAssumptions.summaryVi) {
+      rows.push({
+        id: "4D_ECONOMIC_ASSUMPTIONS",
+        label: "4d. Số liệu kinh tế SSOT 02",
+        status: "CẢNH BÁO",
+        detail: `Brand "${activeBrand}" ${econAssumptions.summaryVi}.`,
+        fix: "Xác nhận lại số thật với Chủ và cập nhật nhãn [DU_KIEN] trong ssot/02-products-pricing-margins.md / brand_context.json."
+      });
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -573,13 +609,28 @@ export async function runVpDoctor(opts?: RunVpDoctorOptions): Promise<VpDoctorRe
             fix: "Đổi sang profile nhân Chrome và mở sẵn cửa sổ ở trạng thái live trên All1 Browser."
           });
         } else {
-          rows.push({
-            id: "5_ALL1_BROWSER",
-            label: "5. All1 Browser & Profile Chrome",
-            status: "ĐẠT",
-            detail: `All1 phản hồi tốt; profile "${boundId}" là browserType=chrome, health=live.`,
-            fix: ""
-          });
+          const targetType = normalizePublishTargetType(brandCfg?.targetType);
+          const targetUrlRaw = (brandCfg?.targetPageUrl ?? "").trim();
+          const urlShapeCheck = targetUrlRaw
+            ? validateTargetUrlMatchesType(targetUrlRaw, targetType)
+            : { valid: true };
+          if (!urlShapeCheck.valid) {
+            rows.push({
+              id: "5_ALL1_BROWSER",
+              label: "5. All1 Browser & Profile Chrome",
+              status: "LỖI",
+              detail: `Profile "${boundId}" là chrome + live, nhưng URL trang đích không khớp loại đích (${targetType}): ${urlShapeCheck.reason}`,
+              fix: "Mở http://127.0.0.1:4173 -> 🔌 Kết Nối -> chỉnh lại Link Trang Đích hoặc Loại trang đích (page / profile / group)."
+            });
+          } else {
+            rows.push({
+              id: "5_ALL1_BROWSER",
+              label: "5. All1 Browser & Profile Chrome",
+              status: "ĐẠT",
+              detail: `All1 phản hồi tốt; profile "${boundId}" là browserType=chrome, health=live (targetType=${targetType}).`,
+              fix: ""
+            });
+          }
         }
       }
     }
@@ -675,22 +726,44 @@ export async function runVpDoctor(opts?: RunVpDoctorOptions): Promise<VpDoctorRe
   }
 
   // --------------------------------------------------------------------------
-  // 7. Telegram Bot (`getMe` & non-empty `ownerChatId`)
+  // 7. Telegram Bot (`getMe` & non-empty `ownerChatId` — QĐ3-a severity levels)
   // --------------------------------------------------------------------------
   const tgToken = globalCfg.telegram.botToken.trim();
   const tgChatId = globalCfg.telegram.ownerChatId.trim();
+  const autoPublishEnabled = Boolean(autState?.exists && autState.autonomy.autoPublish.enabled);
+  const anyAutoPermissionEnabled = autoPublishEnabled || autoAdsEnabled;
   if (!globalCfg.telegram.enabled || !tgToken || !tgChatId) {
-    rows.push({
-      id: "7_TELEGRAM",
-      label: "7. Telegram Bot & Owner Chat ID",
-      status: "LỖI",
-      detail: !globalCfg.telegram.enabled
-        ? "Telegram đang tắt (enabled=false)."
-        : !tgChatId
-          ? "Thiếu ownerChatId."
-          : "Thiếu botToken.",
-      fix: "Bật Telegram, nhập Bot Token và Owner Chat ID trong mục 🔌 Kết Nối để nhận cảnh báo & dùng lệnh dừng khẩn /dung."
-    });
+    const missingReason = !globalCfg.telegram.enabled
+      ? "Telegram đang tắt (enabled=false)"
+      : !tgChatId
+        ? "Thiếu ownerChatId"
+        : "Thiếu botToken";
+    const bypass = globalCfg.telegramBypassConfirmation;
+    if (!anyAutoPermissionEnabled) {
+      rows.push({
+        id: "7_TELEGRAM",
+        label: "7. Telegram Bot & Owner Chat ID",
+        status: "THÔNG TIN",
+        detail: `${missingReason}; cả autoPublish và autoAds đều đang tắt nên Chủ điều hành trực tiếp trên Web UI.`,
+        fix: ""
+      });
+    } else if (bypass?.accepted) {
+      rows.push({
+        id: "7_TELEGRAM",
+        label: "7. Telegram Bot & Owner Chat ID",
+        status: "CẢNH BÁO",
+        detail: `${missingReason} khi quyền tự động đang bật; Chủ đã xác nhận bỏ qua Telegram (${bypass.acceptedBy} lúc ${bypass.acceptedAt}) — cảnh báo và tổng kết chỉ hiện trên Web UI.`,
+        fix: "Nếu muốn nhận cảnh báo từ xa sau này, bật Telegram trong mục 🔌 Kết Nối trên Web UI."
+      });
+    } else {
+      rows.push({
+        id: "7_TELEGRAM",
+        label: "7. Telegram Bot & Owner Chat ID",
+        status: "LỖI",
+        detail: `${missingReason} trong khi autoPublish hoặc autoAds đang bật và chưa có xác nhận bỏ qua.`,
+        fix: "Bật Telegram trong mục 🔌 Kết Nối, hoặc đặt lịch kèm cờ -ChapNhanKhongTelegram (hoặc tích xác nhận không dùng Telegram trong 🔌 Kết Nối trên Web UI)."
+      });
+    }
   } else {
     const tgBase = (opts?.telegramApiBaseUrl ?? "https://api.telegram.org").replace(/\/+$/, "");
     try {
