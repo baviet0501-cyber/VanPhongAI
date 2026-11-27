@@ -1038,7 +1038,8 @@ export async function handlePostPublishDraft(rootDir: string, rawArgs: unknown) 
       type: "QUALITY_GATE_FAILED_TWICE",
       title: `Nháp [${draft.draftId}] chờ Chủ duyệt đăng trên Web Office / Telegram`,
       summary: `Quyền tự động đăng bài (autonomy.autoPublish.enabled) đang tắt cho "${activeBrand}". Bản nháp được giữ an toàn trong hàng chờ chờ Chủ bấm duyệt.`,
-      dedupeKey: `WAITING_OWNER_PUBLISH:${draft.draftId}`
+      dedupeKey: `WAITING_OWNER_PUBLISH:${draft.draftId}`,
+      draftId: draft.draftId
     });
     if (!esc.wasDeduplicated) {
       await telegram.notifyEscalationIfEnabled(esc);
@@ -1068,7 +1069,8 @@ export async function handlePostPublishDraft(rootDir: string, rawArgs: unknown) 
       type: "QUALITY_GATE_FAILED_TWICE",
       title: `Nháp [${draft.draftId}] có cờ cần kiểm chứng số liệu`,
       summary: draft.factCheckFlags.join(" | "),
-      dedupeKey: `FACT_CHECK_HOLD:${draft.draftId}`
+      dedupeKey: `FACT_CHECK_HOLD:${draft.draftId}`,
+      draftId: draft.draftId
     });
     if (!esc.wasDeduplicated) {
       await telegram.notifyEscalationIfEnabled(esc);

@@ -25,6 +25,7 @@ import {
   snoozeOwnerEscalation
 } from "../autopilot/owner-inbox.js";
 import { reviewDraftInQueue } from "../autopilot/draft-queue-and-trust.js";
+import { reconcileDraftWaitingEscalations } from "../autopilot/draft-escalation-sync.js";
 import {
   executeEmergencyStopForBrand,
   readBrandAutonomy,
@@ -1335,6 +1336,11 @@ export async function startOfficeServer(
             typeof body.editedFirstComment === "string" ? body.editedFirstComment : undefined,
           rejectionReason:
             typeof body.rejectionReason === "string" ? body.rejectionReason : undefined
+        });
+        await reconcileDraftWaitingEscalations(brandRoot).catch(() => 0);
+        eventBus.emitEvent("inbox_updated", activeBrand, {
+          draftId: reviewed.draft.draftId,
+          decision
         });
         const snapshot = await readBrandFullSnapshot(rootDir, activeBrand);
         sendJson(res, 200, { ...reviewed, snapshot });

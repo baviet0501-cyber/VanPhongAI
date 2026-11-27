@@ -8,7 +8,7 @@ import { NineRouterClient } from "../autopilot/llm-9router-client.js";
 import { evaluateAutopilotPublishGate } from "../autopilot/autopilot-gate.js";
 import { readBrandAutonomy } from "../autopilot/brand-autonomy.js";
 import { OptionalTelegramAdapter } from "../autopilot/telegram-adapter.js";
-import { enqueueOwnerEscalation } from "../autopilot/owner-inbox.js";
+import { enqueueOwnerEscalation, resolveDraftWaitingEscalations } from "../autopilot/owner-inbox.js";
 import { exportWorkflowBatch } from "../bridges/workflow-bridge.js";
 import {
   All1BrowserClient,
@@ -446,6 +446,18 @@ export async function publishWebDraftViaBrowser(
   }
 
   await saveDraftToQueue(paths.brandRoot, lockedDraft);
+  if (
+    lockedDraft.status === "PUBLISHED_ON_BROWSER" ||
+    lockedDraft.status === "PUBLISHED_UNCONFIRMED" ||
+    lockedDraft.status === "PUBLISHING_UNCONFIRMED"
+  ) {
+    await resolveDraftWaitingEscalations(
+      paths.brandRoot,
+      lockedDraft.draftId,
+      "APPROVED",
+      "Tự đóng: Bản nháp đã được xuất bản"
+    );
+  }
 
   return {
     publishResult,

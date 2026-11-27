@@ -11,6 +11,7 @@ import {
   ClaudeCliProvider,
   type StructuredLlmProvider
 } from "../llm/claude-cli-provider.js";
+import { resolveDraftWaitingEscalations } from "./owner-inbox.js";
 
 export type DraftStatus =
   | "READY_FOR_BROWSER_PUBLISH"
@@ -350,6 +351,16 @@ export async function reviewDraftInQueue(
       draft.approvedContentHash = draft.contentHash;
     }
     const savedDemoDraft = await saveDraftToQueue(brandRoot, draft);
+    await resolveDraftWaitingEscalations(
+      brandRoot,
+      savedDemoDraft.draftId,
+      input.decision === "REJECT" ? "REJECTED" : "APPROVED",
+      input.decision === "REJECT"
+        ? "Tự đóng: Chủ đã từ chối bản nháp"
+        : input.decision === "EDIT_AND_APPROVE"
+          ? "Tự đóng: Chủ đã sửa và duyệt bản nháp"
+          : "Tự đóng: Chủ đã duyệt bản nháp"
+    );
     return { draft: savedDemoDraft, trustLadder: ladder };
   }
 
@@ -397,6 +408,16 @@ export async function reviewDraftInQueue(
     saveDraftToQueue(brandRoot, draft),
     saveTrustLadder(brandRoot, ladder)
   ]);
+  await resolveDraftWaitingEscalations(
+    brandRoot,
+    savedDraft.draftId,
+    input.decision === "REJECT" ? "REJECTED" : "APPROVED",
+    input.decision === "REJECT"
+      ? "Tự đóng: Chủ đã từ chối bản nháp"
+      : input.decision === "EDIT_AND_APPROVE"
+        ? "Tự đóng: Chủ đã sửa và duyệt bản nháp"
+        : "Tự đóng: Chủ đã duyệt bản nháp"
+  );
   return { draft: savedDraft, trustLadder: savedLadder };
 }
 

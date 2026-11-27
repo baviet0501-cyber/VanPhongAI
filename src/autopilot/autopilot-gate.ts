@@ -234,11 +234,17 @@ export async function evaluateAutopilotPublishGate(
       };
     }
 
+    const cleanDraftId = candidate.draftId?.trim();
     const esc = await enqueueOwnerEscalation(brandRoot, {
       type: "QUALITY_GATE_FAILED_TWICE",
-      title: `Bài [${candidate.cellId}] chưa qua Cổng Tự Quyết 3 Lớp`,
+      title: cleanDraftId
+        ? `Bài [${candidate.cellId}] [${cleanDraftId}] chưa qua Cổng Tự Quyết 3 Lớp`
+        : `Bài [${candidate.cellId}] chưa qua Cổng Tự Quyết 3 Lớp`,
       summary: reasons.join(" | "),
-      dedupeKey: `QUALITY_GATE_FAILED_TWICE:${candidate.cellId}:${new Date().toISOString().slice(0, 10)}`
+      dedupeKey: cleanDraftId
+        ? `QUALITY_GATE_FAILED_TWICE:${cleanDraftId}:${new Date().toISOString().slice(0, 10)}`
+        : `QUALITY_GATE_FAILED_TWICE:${candidate.cellId}:${new Date().toISOString().slice(0, 10)}`,
+      ...(cleanDraftId ? { draftId: cleanDraftId } : {})
     });
     if (telegramAdapter && !esc.wasDeduplicated) {
       await telegramAdapter.notifyEscalationIfEnabled(esc);

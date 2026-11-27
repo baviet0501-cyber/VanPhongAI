@@ -11,6 +11,7 @@ import {
   saveOwnerInbox
 } from "./owner-inbox.js";
 import { OptionalTelegramAdapter } from "./telegram-adapter.js";
+import { reconcileDraftWaitingEscalations } from "./draft-escalation-sync.js";
 import { NineRouterClient } from "./llm-9router-client.js";
 import { evaluateAutopilotPublishGate } from "./autopilot-gate.js";
 import { readBrandAutonomy } from "./brand-autonomy.js";
@@ -162,6 +163,9 @@ export async function runLightweightGuardOnce(
         // Fault-isolated when Meta API is unreachable or brand_context.json is not compiled yet
       }
     }
+
+    // Reconcile and auto-close waiting inbox notifications for drafts already decided by Owner
+    await reconcileDraftWaitingEscalations(brandRoot).catch(() => 0);
 
     // Record lightweight guard heartbeat timestamp for `/vp-baocao` (`report_summary`)
     try {

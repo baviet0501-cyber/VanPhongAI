@@ -16,6 +16,7 @@ export interface OwnerEscalationItem {
   title: string;
   summary: string;
   dedupeKey?: string;
+  draftId?: string;
   snoozedUntil?: string | null;
   wasDeduplicated?: boolean;
   status: "PENDING" | "APPROVED" | "REJECTED";
@@ -72,6 +73,7 @@ export async function enqueueOwnerEscalation(
     title: string;
     summary: string;
     dedupeKey?: string;
+    draftId?: string;
   }
 ): Promise<OwnerEscalationItem> {
   const inbox = await readOwnerInbox(brandRoot);
@@ -97,6 +99,7 @@ export async function enqueueOwnerEscalation(
     title: input.title,
     summary: input.summary,
     dedupeKey,
+    ...(input.draftId?.trim() ? { draftId: input.draftId.trim() } : {}),
     snoozedUntil: null,
     status: "PENDING",
     createdAt: nowIso,
@@ -106,6 +109,45 @@ export async function enqueueOwnerEscalation(
   inbox.escalations.unshift(item);
   await saveOwnerInbox(brandRoot, inbox);
   return item;
+}
+
+export function extractEscalationDraftId(e: OwnerEscalationItem): string | null {
+  if (e.draftId?.trim()) {
+    return e.draftId.trim();
+  }
+  if (e.dedupeKey?.startsWith("WAITING_OWNER_PUBLISH:")) {
+    return e.dedupeKey.slice("WAITING_OWNER_PUBLISH:".length).trim() || null;
+  }
+  if (e.dedupeKey?.startsWith("FACT_CHECK_HOLD:")) {
+    return e.dedupeKey.slice("FACT_CHECK_HOLD:".length).trim() || null;
+  }
+  if (e.type === "QUALITY_GATE_FAILED_TWICE") {
+    const keyMatch = /^QUALITY_GATE_FAILED_TWICE:(draft-[^:]+):/i.exec(e.dedupeKey ?? "");
+    if (keyMatch?.[1]) return keyMatch[1].trim();
+    const bracketMatches = Array.from(e.title.matchAll(/\[([^\]]+)\]/g)).map((m) => m[1]!.trim());
+    const draftBracket = bracketMatches.find((tok) => tok.startsWith("draft-"));
+    if (draftBracket) return draftBracket;
+    if (bracketMatches.length === 1 && bracketMatches[0]) {
+      return bracketMatches[0];
+    }
+  }
+  return null;
+}
+
+export function isDraftWaitingEscalationForId(e: OwnerEscalationItem, draftId: string): boolean {
+  const id = draftId.trim();
+  if (!id) return false;
+  const byKey =
+    e.dedupeKey === `WAITING_OWNER_PUBLISH:${id}` ||
+    e.dedupeKey === `FACT_CHECK_HOLD:${id}` ||
+    Boolean(e.dedupeKey?.startsWith(`QUALITY_GATE_FAILED_TWICE:${id}:`));
+  const byDraftField =
+    e.draftId?.trim() === id &&
+    (e.type === "QUALITY_GATE_FAILED_TWICE" ||
+      Boolean(e.dedupeKey?.startsWith("WAITING_OWNER_PUBLISH:")) ||
+      Boolean(e.dedupeKey?.startsWith("FACT_CHECK_HOLD:")));
+  const byTitle = e.type === "QUALITY_GATE_FAILED_TWICE" && e.title.includes(`[${id}]`);
+  return byKey || byDraftField || byTitle;
 }
 
 export async function snoozeOwnerEscalation(
@@ -137,11 +179,59 @@ export async function resolveOwnerEscalation(
   if (!target) {
     throw new Error(`Escalation not found in owner-inbox: ${escalationId}`);
   }
+  const nowIso = new Date().toISOString();
   target.status = decision;
-  target.resolvedAt = new Date().toISOString();
+  target.resolvedAt = nowIso;
   target.resolutionNote = note ?? null;
+
+  // If this escalation belongs to a draft's waiting/gate hold set, close sibling pending alerts of the same draft too
+  const linkedDraftId = extractEscalationDraftId(target);
+  if (linkedDraftId && isDraftWaitingEscalationForId(target, linkedDraftId)) {
+    for (const sibling of inbox.escalations) {
+      if (sibling.id === target.id || sibling.status !== "PENDING") continue;
+      if (!isDraftWaitingEscalationForId(sibling, linkedDraftId)) continue;
+      sibling.status = decision;
+      sibling.resolvedAt = nowIso;
+      sibling.resolutionNote =
+        note ??
+        (decision === "APPROVED"
+          ? "Tự đóng: Chủ đã duyệt thông báo cùng bản nháp"
+          : "Tự đóng: Chủ đã từ chối thông báo cùng bản nháp");
+    }
+  }
+
   await saveOwnerInbox(brandRoot, inbox);
   return target;
+}
+
+/**
+ * Close the "waiting for Owner" alerts (`WAITING_OWNER_PUBLISH`, `FACT_CHECK_HOLD`,
+ * `QUALITY_GATE_FAILED_TWICE`) raised for one draft once the Owner has decided on it
+ * (approve, edit & approve, or reject) via any channel.
+ */
+export async function resolveDraftWaitingEscalations(
+  brandRoot: string,
+  draftId: string,
+  decision: "APPROVED" | "REJECTED",
+  note: string
+): Promise<number> {
+  const id = draftId.trim();
+  if (!id) return 0;
+  const inbox = await readOwnerInbox(brandRoot);
+  const nowIso = new Date().toISOString();
+  let closed = 0;
+  for (const e of inbox.escalations) {
+    if (e.status !== "PENDING") continue;
+    if (!isDraftWaitingEscalationForId(e, id)) continue;
+    e.status = decision;
+    e.resolvedAt = nowIso;
+    e.resolutionNote = note;
+    closed++;
+  }
+  if (closed > 0) {
+    await saveOwnerInbox(brandRoot, inbox);
+  }
+  return closed;
 }
 
 export async function enqueueRemoteOwnerCommand(
