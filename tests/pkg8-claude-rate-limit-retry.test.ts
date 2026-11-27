@@ -12,6 +12,7 @@ import { readOwnerInbox } from "../src/autopilot/owner-inbox.js";
 import { saveTwoTierConnections } from "../src/office-server/connections-manager.js";
 import {
   CLAUDE_RATE_LIMIT_EXIT_CODE,
+  buildRunTang1RetrySpawnArgs,
   classifyVpChayRunOutcome
 } from "../src/autopilot/vp-chay-run-tracker.js";
 import { runLightweightGuardOnce } from "../src/autopilot/daemon-runner.js";
@@ -260,7 +261,7 @@ describe("Package 8 — Claude 429 Rate Limit Detection (Exit Code 75), retryAft
         "-WorkspaceDir",
         wsDir
       ],
-      { encoding: "utf8", timeout: 45_000 }
+      { cwd: tmpRoot, encoding: "utf8", timeout: 45_000 }
     );
 
     expect(psRes.status).toBe(75);
@@ -271,5 +272,67 @@ describe("Package 8 — Claude 429 Rate Limit Detection (Exit Code 75), retryAft
     expect(typeof lastRunRaw.retryAfter).toBe("string");
     expect(Number.isFinite(Date.parse(lastRunRaw.retryAfter!))).toBe(true);
     expect(lastRunRaw.retryAttempted).toBe(false);
-  });
+  }, 30_000);
+
+  it("4. [S3] passes -LaChayLai on guard retry and marks retryAttempted=true so a repeated 429 returns NONE", async () => {
+    if (process.platform !== "win32") return;
+
+    const retrySpawnArgs = buildRunTang1RetrySpawnArgs({ rootDir: tmpRoot, dryRun: true });
+    expect(retrySpawnArgs).toContain("-LaChayLai");
+    expect(retrySpawnArgs).toContain("-DryRun");
+
+    const fakeBin = path.join(tmpRoot, "bin-429-retry");
+    const retryWorkspace = path.join(tmpRoot, "workspace");
+    await Promise.all([
+      fs.mkdir(fakeBin, { recursive: true }),
+      fs.mkdir(retryWorkspace, { recursive: true })
+    ]);
+
+    const mockJs = path.join(fakeBin, "cli.js");
+    await fs.writeFile(
+      mockJs,
+      `console.log(JSON.stringify({ type: "result", is_error: true, api_error_status: 429, api_error_type: "rate_limit_error", result: "You've hit your 5-hour limit · resets 3:30pm (Asia/Bangkok)" }));\nprocess.exit(1);\n`,
+      "utf8"
+    );
+    const mockCmd = path.join(fakeBin, "claude.cmd");
+    await fs.writeFile(mockCmd, `@echo off\r\n"${process.execPath}" "%~dp0\\cli.js" %*\r\n`, "utf8");
+
+    const scriptPath = path.resolve(process.cwd(), "scripts", "run-tang1.ps1");
+    const psRetryRes = spawnSync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        scriptPath,
+        "-LaChayLai",
+        "-DryRun",
+        "-ClaudeCliPath",
+        mockCmd,
+        "-WorkspaceDir",
+        retryWorkspace
+      ],
+      { cwd: tmpRoot, encoding: "utf8", timeout: 45_000 }
+    );
+    expect(psRetryRes.status).toBe(75);
+
+    const retryLastRun = JSON.parse(
+      await fs.readFile(path.join(retryWorkspace, ".runs", "last-vp-chay.json"), "utf8")
+    ) as { exitCode: number; retryAfter?: string; retryAttempted?: boolean };
+    expect(retryLastRun.exitCode).toBe(75);
+    expect(retryLastRun.retryAttempted).toBe(true);
+
+    let chainedRetries = 0;
+    const afterRetry429Ms = Date.parse(retryLastRun.retryAfter!) + 10 * 60_000;
+    const guardAfterRetry429 = await runLightweightGuardOnce(tmpRoot, {
+      now: new Date(afterRetry429Ms),
+      timezoneOffsetMinutes: 420,
+      vpChayRetryRunner: async () => {
+        chainedRetries += 1;
+      }
+    });
+    expect(guardAfterRetry429.rateLimitRetryAction).toBe("NONE");
+    expect(chainedRetries).toBe(0);
+  }, 30_000);
 });

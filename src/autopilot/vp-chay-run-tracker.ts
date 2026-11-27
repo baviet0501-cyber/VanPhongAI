@@ -272,17 +272,35 @@ function getHourInUtcOffset(epochMs: number, utcOffsetMinutes: number): number {
 export type VpChayRetryRunner = (params: {
   rootDir: string;
   dryRun: boolean;
+  isRetry?: boolean;
 }) => Promise<void>;
+
+export function buildRunTang1RetrySpawnArgs(params: {
+  rootDir: string;
+  dryRun: boolean;
+}): string[] {
+  const scriptPath = path.resolve(params.rootDir, "scripts", "run-tang1.ps1");
+  const psArgs = [
+    "-NoProfile",
+    "-WindowStyle",
+    "Hidden",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-File",
+    scriptPath,
+    "-LaChayLai"
+  ];
+  if (params.dryRun) {
+    psArgs.push("-DryRun");
+  }
+  return psArgs;
+}
 
 export function defaultSpawnRunTang1Background(params: {
   rootDir: string;
   dryRun: boolean;
 }): Promise<void> {
-  const scriptPath = path.resolve(params.rootDir, "scripts", "run-tang1.ps1");
-  const psArgs = ["-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", scriptPath];
-  if (params.dryRun) {
-    psArgs.push("-DryRun");
-  }
+  const psArgs = buildRunTang1RetrySpawnArgs(params);
   const child = spawn("powershell.exe", psArgs, {
     cwd: params.rootDir,
     detached: true,
@@ -412,7 +430,7 @@ export async function evaluateAndTriggerVpChayRateLimitRetry(
   }
 
   const runner = opts?.retryRunner ?? defaultSpawnRunTang1Background;
-  await runner({ rootDir, dryRun: parsedLast.dryRun });
+  await runner({ rootDir, dryRun: parsedLast.dryRun, isRetry: true });
 
   return {
     action: "RETRIED_ONCE",

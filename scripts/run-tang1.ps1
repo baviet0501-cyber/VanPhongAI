@@ -1,6 +1,7 @@
 ﻿param(
   [string]$PromptArgs = "",
   [switch]$DryRun,
+  [switch]$LaChayLai,
   [double]$TimeoutMinutes = 90,
   [string]$ClaudeCliPath = "",
   [string]$WorkspaceDir = ""
@@ -418,7 +419,9 @@ try {
   }
   if ($FinalExitCode -eq 75 -and $RetryAfterIso) {
     $LastRunObj["retryAfter"] = $RetryAfterIso
-    $LastRunObj["retryAttempted"] = $false
+    $LastRunObj["retryAttempted"] = [bool]$LaChayLai
+  } elseif ($LaChayLai) {
+    $LastRunObj["retryAttempted"] = $true
   }
   [System.IO.File]::WriteAllText($LastRunFile, (($LastRunObj | ConvertTo-Json -Depth 4) + "`n"), $Utf8NoBom)
 
