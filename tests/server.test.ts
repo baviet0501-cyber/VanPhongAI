@@ -64,7 +64,7 @@ describe("[K2] office3d/server/server.ts", () => {
 
   it("binds strictly to 127.0.0.1", async () => {
     const uiDir = await makeFixtureUiDir();
-    const srv = await createOffice3dServer({ port: 0, uiDir });
+    const srv = await createOffice3dServer({ port: 0, uiDir, enableMausBotBridge: false });
     runningServers.push(srv);
 
     const addr = srv.server.address() as AddressInfo;
@@ -75,7 +75,7 @@ describe("[K2] office3d/server/server.ts", () => {
 
   it("blocks path traversal on UI and /vendor/three/ routes", async () => {
     const uiDir = await makeFixtureUiDir();
-    const srv = await createOffice3dServer({ port: 0, uiDir });
+    const srv = await createOffice3dServer({ port: 0, uiDir, enableMausBotBridge: false });
     runningServers.push(srv);
 
     const attempts = [
@@ -101,6 +101,7 @@ describe("[K2] office3d/server/server.ts", () => {
     const srv = await createOffice3dServer({
       port: 0,
       uiDir,
+      enableMausBotBridge: false,
       handleApiRoute: async (req, res, url) => {
         if (req.method === "POST" && url.pathname === "/api/test-echo") {
           res.writeHead(200, { "Content-Type": "application/json" });
@@ -136,7 +137,12 @@ describe("[K2] office3d/server/server.ts", () => {
 
   it("serves GET /api/health, /vendor/three/, and SSE /api/events with eventBus + periodic ping", async () => {
     const uiDir = await makeFixtureUiDir();
-    const srv = await createOffice3dServer({ port: 0, uiDir, pingIntervalMs: 40 });
+    const srv = await createOffice3dServer({
+      port: 0,
+      uiDir,
+      pingIntervalMs: 40,
+      enableMausBotBridge: false
+    });
     runningServers.push(srv);
 
     const health = await fetch(`${srv.baseUrl}/api/health`);

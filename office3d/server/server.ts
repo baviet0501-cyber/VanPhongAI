@@ -5,6 +5,27 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  MausBotBridge,
+  type MausBotBridgeOptions,
+  type MausBotServerFrame,
+  type MausBotStatusEvent,
+  type MausBotWireBot
+} from "./mausbot-bridge.js";
+import {
+  ROBOT_ROSTER,
+  readRobotMapFile,
+  resolveRobotMap,
+  validateRobotMapInput,
+  writeRobotMapFileAtomic,
+  type RobotMapRecord
+} from "./robot-map.js";
+import {
+  createTranslatorState,
+  seedTranslatorStateFromSnapshot,
+  translateFrame,
+  type TranslatorState
+} from "./translate.js";
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT_DIR = path.resolve(MODULE_DIR, "..", "..");
@@ -73,6 +94,10 @@ export interface Office3dServerOptions {
   eventBus?: OfficeEventBus;
   initialEvents?: () => OfficeBusEvent[];
   handleApiRoute?: RouteHandler;
+  enableMausBotBridge?: boolean;
+  mausbotBridgeOptions?: Omit<MausBotBridgeOptions, "onStatus" | "onBotsSnapshot" | "onFrame">;
+  /** Optional static bot provider for isolated API testing without a live bridge. */
+  getBotsOverride?: () => MausBotWireBot[];
 }
 
 export interface RunningOffice3dServer {
@@ -82,6 +107,7 @@ export interface RunningOffice3dServer {
   token: string;
   eventBus: OfficeEventBus;
   server: http.Server;
+  bridge: MausBotBridge | null;
   close: () => Promise<void>;
 }
 
@@ -195,6 +221,55 @@ export async function createOffice3dServer(
   const eventBus = options.eventBus ?? new OfficeEventBus();
   const token = crypto.randomBytes(24).toString("hex");
 
+  let savedRobotMap: RobotMapRecord = await readRobotMapFile(rootDir);
+  let effectiveRobotMap: RobotMapRecord = { ...savedRobotMap };
+  let translatorState: TranslatorState = createTranslatorState();
+  let latestMausBotStatus: MausBotStatusEvent | null = null;
+  let bridge: MausBotBridge | null = null;
+
+  const getCurrentBots = (): MausBotWireBot[] => {
+    if (options.getBotsOverride) return options.getBotsOverride();
+    return bridge ? bridge.getBots() : [];
+  };
+
+  const refreshEffectiveMap = (): RobotMapRecord => {
+    effectiveRobotMap = resolveRobotMap(getCurrentBots(), savedRobotMap);
+    return effectiveRobotMap;
+  };
+
+  if (options.enableMausBotBridge !== false) {
+    bridge = new MausBotBridge({
+      rootDir,
+      ...options.mausbotBridgeOptions,
+      onStatus: (status) => {
+        latestMausBotStatus = status;
+        eventBus.emit("mausbot_status", status);
+      },
+      onBotsSnapshot: (bots) => {
+        effectiveRobotMap = resolveRobotMap(bots, savedRobotMap);
+        translatorState = seedTranslatorStateFromSnapshot(bots);
+      },
+      onFrame: (frame: MausBotServerFrame) => {
+        if (frame.kind === "bot" || frame.kind === "bot.deleted") {
+          refreshEffectiveMap();
+        }
+        const activeBridge = bridge;
+        if (!activeBridge) return;
+        const result = translateFrame(translatorState, frame, {
+          getBotIdForThread: (tid) => activeBridge.getBotIdForThread(tid),
+          getRobotIdForBot: (bid) => effectiveRobotMap[bid] ?? null
+        });
+        translatorState = result.state;
+        for (const evt of result.events) {
+          eventBus.emit(evt.type, evt.payload);
+        }
+      }
+    });
+    await bridge.start();
+  } else {
+    refreshEffectiveMap();
+  }
+
   const sseClients = new Set<{
     res: http.ServerResponse;
     unsubscribe: () => void;
@@ -232,6 +307,56 @@ export async function createOffice3dServer(
         return;
       }
 
+      if (method === "GET" && url.pathname === "/api/robots") {
+        const bots = getCurrentBots();
+        const map = refreshEffectiveMap();
+        sendJson(res, 200, {
+          bots: bots.map((b) => ({
+            id: b.id,
+            name: b.name,
+            title: b.title ?? "",
+            activity: b.activity ?? null,
+            defaultBot: Boolean(b.defaultBot),
+            chiefOfStaff: Boolean(b.chiefOfStaff)
+          })),
+          map,
+          robots: ROBOT_ROSTER
+        });
+        return;
+      }
+
+      if (method === "POST" && url.pathname === "/api/robots/save") {
+        let body: unknown;
+        try {
+          body = await readJsonBody(req);
+        } catch (err) {
+          const msg =
+            err instanceof Error && err.message === "BODY_TOO_LARGE"
+              ? "Dữ liệu quá lớn."
+              : "JSON không hợp lệ.";
+          sendJson(res, 400, { ok: false, error: msg });
+          return;
+        }
+
+        const candidate =
+          body && typeof body === "object" && "map" in body
+            ? (body as { map: unknown }).map
+            : body;
+
+        const validation = validateRobotMapInput(candidate);
+        if (!validation.ok) {
+          sendJson(res, 400, { ok: false, error: validation.error });
+          return;
+        }
+
+        await writeRobotMapFileAtomic(rootDir, validation.map);
+        savedRobotMap = { ...validation.map };
+        const effective = refreshEffectiveMap();
+        eventBus.emit("robots_map_updated", { map: effective });
+        sendJson(res, 200, { ok: true, map: effective });
+        return;
+      }
+
       if (method === "GET" && url.pathname === "/api/events") {
         res.writeHead(200, {
           "Content-Type": "text/event-stream; charset=utf-8",
@@ -246,6 +371,14 @@ export async function createOffice3dServer(
             res.write(`data: ${JSON.stringify(evt)}\n\n`);
           }
         };
+
+        if (latestMausBotStatus) {
+          writeEvent({
+            type: "mausbot_status",
+            payload: latestMausBotStatus,
+            at: new Date().toISOString()
+          });
+        }
 
         if (options.initialEvents) {
           for (const evt of options.initialEvents()) {
@@ -361,7 +494,11 @@ export async function createOffice3dServer(
     token,
     eventBus,
     server,
+    bridge,
     close: async () => {
+      if (bridge) {
+        await bridge.stop();
+      }
       for (const client of sseClients) {
         clearInterval(client.pingTimer);
         client.unsubscribe();
@@ -392,7 +529,10 @@ if (isDirectEntry) {
       process.once("SIGTERM", shutdown);
     })
     .catch((err: unknown) => {
-      console.error("Không thể khởi động máy chủ VanPhongAI 3D:", err instanceof Error ? err.message : String(err));
+      console.error(
+        "Không thể khởi động máy chủ VanPhongAI 3D:",
+        err instanceof Error ? err.message : String(err)
+      );
       process.exit(1);
     });
 }
