@@ -114,6 +114,12 @@ if ($CleanOneShotTime.Length -gt 0) {
   if ($CleanOneShotTime -notmatch '^(?:[01]\d|2[0-3]):[0-5]\d$') {
     throw "INVALID_TIME_FORMAT: Giờ chạy thử '$CleanOneShotTime' không hợp lệ (cần định dạng 24h HH:mm, ví dụ 16:30)."
   }
+  $OneShotParts = $CleanOneShotTime.Split(":")
+  $NowLocal = Get-Date
+  $OneShotCandidateAt = $NowLocal.Date.AddHours([int]$OneShotParts[0]).AddMinutes([int]$OneShotParts[1])
+  if ($OneShotCandidateAt -le $NowLocal) {
+    throw "CHAY_THU_DA_QUA_GIO: Giờ chạy thử '$CleanOneShotTime' đã qua trong ngày hôm nay (hiện tại $($NowLocal.ToString('HH:mm'))). Vui lòng chọn mốc giờ trong tương lai."
+  }
   $IsOneShotRun = $true
   $NormalizedTimes = @($CleanOneShotTime)
 } else {

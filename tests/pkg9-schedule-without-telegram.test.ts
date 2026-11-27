@@ -208,9 +208,29 @@ describe("Package 9 — Schedule Registration Without Manual Tasks (-ChapNhanKho
           tmpRoot,
           "-SkipTaskRegistration"
         ],
-        { encoding: "utf8", env: envForPs, timeout: 30_000 }
+        { cwd: tmpRoot, encoding: "utf8", env: envForPs, timeout: 30_000 }
       );
       expect(badTimeRes.status).not.toBe(0);
+
+      // [N3] Rejects `-ChayThuLuc` that has already passed today (`CHAY_THU_DA_QUA_GIO`)
+      const pastTimeRes = spawnSync(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          scriptPath,
+          "-ChayThuLuc",
+          "00:00",
+          "-RootDirOverride",
+          tmpRoot,
+          "-SkipTaskRegistration"
+        ],
+        { cwd: tmpRoot, encoding: "utf8", env: envForPs, timeout: 30_000 }
+      );
+      expect(pastTimeRes.status).not.toBe(0);
+      expect(`${pastTimeRes.stdout}\n${pastTimeRes.stderr}`).toContain("CHAY_THU_DA_QUA_GIO");
 
       const runPsAsync = (args: string[]) =>
         new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
@@ -234,7 +254,7 @@ describe("Package 9 — Schedule Registration Without Manual Tasks (-ChapNhanKho
           child.on("close", (code) => resolve({ code, stdout, stderr }));
         });
 
-      // Valid `-ChapNhanKhongTelegram -ChayThuLuc "16:45"`: persists bypass + `claudeCliPath`, passes `doctor`!
+      // Valid `-ChapNhanKhongTelegram -ChayThuLuc "23:59"`: persists bypass + `claudeCliPath`, passes `doctor`!
       const okRes = await runPsAsync([
         "-NoProfile",
         "-ExecutionPolicy",
@@ -243,7 +263,7 @@ describe("Package 9 — Schedule Registration Without Manual Tasks (-ChapNhanKho
         scriptPath,
         "-ChapNhanKhongTelegram",
         "-ChayThuLuc",
-        "16:45",
+        "23:59",
         "-RootDirOverride",
         tmpRoot,
         "-SkipTaskRegistration"
@@ -323,6 +343,8 @@ describe("Package 9 — Schedule Registration Without Manual Tasks (-ChapNhanKho
 
     expect(rawPs1).toContain("$ChapNhanKhongTelegram");
     expect(rawPs1).toContain("$ChayThuLuc");
+    expect(rawPs1).toContain("CHAY_THU_DA_QUA_GIO");
+    expect(rawPs1).toContain("$OneShotCandidateAt -le $NowLocal");
     expect(rawPs1).toContain("New-ScheduledTaskTrigger -Once -At");
     expect(rawPs1).toContain("claudeCliPath");
 
