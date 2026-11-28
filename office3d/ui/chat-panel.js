@@ -43,6 +43,165 @@ function formatMessageTime(at) {
   }
 }
 
+export function renderCardNode(msg, opts = {}) {
+  const doc = opts.doc || document;
+  const botId = opts.botId || '';
+  const threadId = opts.threadId || '';
+  const busy = Boolean(opts.busy);
+  const onSubmit = opts.onSubmit || (() => undefined);
+
+  const card = msg.card || {};
+  const isPending = isCardPendingClient(card);
+  const box = doc.createElement('div');
+  box.className = `chat-card${isPending ? ' pending' : ' settled'}`;
+
+  const head = doc.createElement('div');
+  head.className = 'chat-card-head';
+  const title = doc.createElement('strong');
+  title.textContent = card.title || (card.requestType === 'question' ? 'Câu hỏi' : 'Cần duyệt');
+  const badge = doc.createElement('span');
+  badge.className = `chat-card-badge${isPending ? ' pending' : ''}`;
+  badge.textContent = isPending
+    ? 'Chờ bạn'
+    : card.answeredText || card.answered || (card.dismissed ? 'Đã bỏ qua' : 'Đã xử lý');
+  head.appendChild(title);
+  head.appendChild(badge);
+  box.appendChild(head);
+
+  if (card.subtitle) {
+    const sub = doc.createElement('p');
+    sub.className = 'chat-card-sub';
+    sub.textContent = card.subtitle;
+    box.appendChild(sub);
+  }
+
+  if (card.tool) {
+    const toolEl = doc.createElement('div');
+    toolEl.className = 'chat-card-tool';
+    toolEl.textContent = `Công cụ: ${card.tool}`;
+    box.appendChild(toolEl);
+  }
+
+  if (isPending) {
+    if (card.requestType === 'question') {
+      const hasOptions = Array.isArray(card.options) && card.options.length > 0;
+      if (hasOptions) {
+        const optsRow = doc.createElement('div');
+        optsRow.className = 'chat-card-options';
+        for (const opt of card.options) {
+          const optBtn = doc.createElement('button');
+          optBtn.type = 'button';
+          optBtn.className = 'chat-card-opt-btn';
+          optBtn.disabled = busy;
+          optBtn.textContent = opt;
+          optBtn.addEventListener('click', () => {
+            void onSubmit({
+              botId,
+              threadId,
+              requestId: card.requestId,
+              behavior: 'answer',
+              message: opt
+            });
+          });
+          optsRow.appendChild(optBtn);
+        }
+        box.appendChild(optsRow);
+      }
+
+      if (!card.fixedOptions) {
+        const ansRow = doc.createElement('div');
+        ansRow.className = 'chat-card-answer-row';
+        const ansInput = doc.createElement('input');
+        ansInput.type = 'text';
+        ansInput.className = 'chat-card-answer-input';
+        ansInput.placeholder = 'Hoặc tự gõ câu trả lời…';
+        ansInput.disabled = busy;
+        const ansBtn = doc.createElement('button');
+        ansBtn.type = 'button';
+        ansBtn.className = 'btn btn-primary btn-xs';
+        ansBtn.textContent = 'Trả lời';
+        ansBtn.disabled = busy;
+        const sendAns = () => {
+          const val = ansInput.value.trim();
+          if (!val) return;
+          void onSubmit({
+            botId,
+            threadId,
+            requestId: card.requestId,
+            behavior: 'answer',
+            message: val
+          });
+        };
+        ansBtn.addEventListener('click', sendAns);
+        ansInput.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Enter') {
+            ev.preventDefault();
+            sendAns();
+          }
+        });
+        ansRow.appendChild(ansInput);
+        ansRow.appendChild(ansBtn);
+        box.appendChild(ansRow);
+      }
+
+      const actions = doc.createElement('div');
+      actions.className = 'chat-card-actions';
+      const denyBtn = doc.createElement('button');
+      denyBtn.type = 'button';
+      denyBtn.className = 'btn-card-deny';
+      denyBtn.textContent = 'Từ chối';
+      denyBtn.disabled = busy;
+      denyBtn.addEventListener('click', () => {
+        void onSubmit({
+          botId,
+          threadId,
+          requestId: card.requestId,
+          behavior: 'deny'
+        });
+      });
+      actions.appendChild(denyBtn);
+      box.appendChild(actions);
+    } else {
+      const actions = doc.createElement('div');
+      actions.className = 'chat-card-actions';
+
+      const allowBtn = doc.createElement('button');
+      allowBtn.type = 'button';
+      allowBtn.className = 'btn-card-allow';
+      allowBtn.textContent = 'Duyệt';
+      allowBtn.disabled = busy;
+      allowBtn.addEventListener('click', () => {
+        void onSubmit({
+          botId,
+          threadId,
+          requestId: card.requestId,
+          behavior: 'allow'
+        });
+      });
+
+      const denyBtn = doc.createElement('button');
+      denyBtn.type = 'button';
+      denyBtn.className = 'btn-card-deny';
+      denyBtn.textContent = 'Từ chối';
+      denyBtn.disabled = busy;
+      denyBtn.addEventListener('click', () => {
+        void onSubmit({
+          botId,
+          threadId,
+          requestId: card.requestId,
+          behavior: 'deny'
+        });
+      });
+
+      actions.appendChild(allowBtn);
+      actions.appendChild(denyBtn);
+      box.appendChild(actions);
+    }
+  }
+
+  return box;
+}
+
 export function createChatPanelController(options) {
   const token = options?.token || '';
   const onBanner = options?.onBanner || (() => undefined);
@@ -287,157 +446,15 @@ export function createChatPanelController(options) {
 
   function renderPendingCardNode(msg) {
     const card = msg.card;
-    const isPending = isCardPendingClient(card);
-    const box = document.createElement('div');
-    box.className = `chat-card${isPending ? ' pending' : ' settled'}`;
-
-    const head = document.createElement('div');
-    head.className = 'chat-card-head';
-    const title = document.createElement('strong');
-    title.textContent = card.title || (card.requestType === 'question' ? 'Câu hỏi' : 'Cần duyệt');
-    const badge = document.createElement('span');
-    badge.className = `chat-card-badge${isPending ? ' pending' : ''}`;
-    badge.textContent = isPending
-      ? 'Chờ bạn'
-      : card.answeredText || card.answered || (card.dismissed ? 'Đã bỏ qua' : 'Đã xử lý');
-    head.appendChild(title);
-    head.appendChild(badge);
-    box.appendChild(head);
-
-    if (card.subtitle) {
-      const sub = document.createElement('p');
-      sub.className = 'chat-card-sub';
-      sub.textContent = card.subtitle;
-      box.appendChild(sub);
-    }
-
-    if (card.tool) {
-      const toolEl = document.createElement('div');
-      toolEl.className = 'chat-card-tool';
-      toolEl.textContent = `Công cụ: ${card.tool}`;
-      box.appendChild(toolEl);
-    }
-
-    if (isPending) {
-      const busy = answeringRequests.has(card.requestId);
-      const threadId = threadIdByBot.get(selectedBotId) || '';
-      const hasOptions = Array.isArray(card.options) && card.options.length > 0;
-
-      if (hasOptions) {
-        const optsRow = document.createElement('div');
-        optsRow.className = 'chat-card-options';
-        for (const opt of card.options) {
-          const optBtn = document.createElement('button');
-          optBtn.type = 'button';
-          optBtn.className = 'chat-card-opt-btn';
-          optBtn.disabled = busy;
-          optBtn.textContent = opt;
-          optBtn.addEventListener('click', () => {
-            void submitCardResponse({
-              botId: selectedBotId,
-              threadId,
-              requestId: card.requestId,
-              behavior: 'answer',
-              message: opt
-            });
-          });
-          optsRow.appendChild(optBtn);
-        }
-        box.appendChild(optsRow);
-      }
-
-      if (card.requestType === 'question') {
-        if (!card.fixedOptions) {
-          const ansRow = document.createElement('div');
-          ansRow.className = 'chat-card-answer-row';
-          const ansInput = document.createElement('input');
-          ansInput.type = 'text';
-          ansInput.className = 'chat-card-answer-input';
-          ansInput.placeholder = 'Hoặc tự gõ câu trả lời…';
-          ansInput.disabled = busy;
-          const ansBtn = document.createElement('button');
-          ansBtn.type = 'button';
-          ansBtn.className = 'btn btn-primary btn-xs';
-          ansBtn.textContent = 'Trả lời';
-          ansBtn.disabled = busy;
-          const sendAns = () => {
-            const val = ansInput.value.trim();
-            if (!val) return;
-            void submitCardResponse({
-              botId: selectedBotId,
-              threadId,
-              requestId: card.requestId,
-              behavior: 'answer',
-              message: val
-            });
-          };
-          ansBtn.addEventListener('click', sendAns);
-          ansInput.addEventListener('keydown', (ev) => {
-            if (ev.key === 'Enter') {
-              ev.preventDefault();
-              sendAns();
-            }
-          });
-          ansRow.appendChild(ansInput);
-          ansRow.appendChild(ansBtn);
-          box.appendChild(ansRow);
-        }
-        const actions = document.createElement('div');
-        actions.className = 'chat-card-actions';
-        const denyBtn = document.createElement('button');
-        denyBtn.type = 'button';
-        denyBtn.className = 'btn-card-deny';
-        denyBtn.textContent = 'Từ chối';
-        denyBtn.disabled = busy;
-        denyBtn.addEventListener('click', () => {
-          void submitCardResponse({
-            botId: selectedBotId,
-            threadId,
-            requestId: card.requestId,
-            behavior: 'deny'
-          });
-        });
-        actions.appendChild(denyBtn);
-        box.appendChild(actions);
-      } else {
-        const actions = document.createElement('div');
-        actions.className = 'chat-card-actions';
-
-        const allowBtn = document.createElement('button');
-        allowBtn.type = 'button';
-        allowBtn.className = 'btn-card-allow';
-        allowBtn.textContent = 'Duyệt';
-        allowBtn.disabled = busy;
-        allowBtn.addEventListener('click', () => {
-          void submitCardResponse({
-            botId: selectedBotId,
-            threadId,
-            requestId: card.requestId,
-            behavior: 'allow'
-          });
-        });
-
-        const denyBtn = document.createElement('button');
-        denyBtn.type = 'button';
-        denyBtn.className = 'btn-card-deny';
-        denyBtn.textContent = 'Từ chối';
-        denyBtn.disabled = busy;
-        denyBtn.addEventListener('click', () => {
-          void submitCardResponse({
-            botId: selectedBotId,
-            threadId,
-            requestId: card.requestId,
-            behavior: 'deny'
-          });
-        });
-
-        actions.appendChild(allowBtn);
-        actions.appendChild(denyBtn);
-        box.appendChild(actions);
-      }
-    }
-
-    return box;
+    const busy = Boolean(card?.requestId && answeringRequests.has(card.requestId));
+    const threadId = threadIdByBot.get(selectedBotId) || '';
+    return renderCardNode(msg, {
+      doc: document,
+      botId: selectedBotId,
+      threadId,
+      busy,
+      onSubmit: (reqPayload) => submitCardResponse(reqPayload)
+    });
   }
 
   function renderBotMessageWithSuggestions(bubble, msg) {

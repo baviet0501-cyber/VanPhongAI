@@ -3,6 +3,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { MausBotWriter } from "../office3d/server/mausbot-ghi.js";
 import {
@@ -284,6 +285,22 @@ describe("[H4] POST /api/the/tra-loi & GET /api/the/cho (Law 2 — Trả lời t
     expect(emptyAns.status).toBe(400);
     expect(respondCalls).toHaveLength(0);
 
+    // 5b. [S1] permission card with options ["Allow", "Deny"] sent with behavior="answer" is rejected (400) without calling /respond
+    const permAns = await postRaw(
+      srv.port,
+      "/api/the/tra-loi",
+      JSON.stringify({
+        botId: "b-chief",
+        threadId: "t-chief",
+        requestId: "req-allow-1",
+        behavior: "answer",
+        message: "Allow"
+      }),
+      headers
+    );
+    expect(permAns.status).toBe(400);
+    expect(respondCalls).toHaveLength(0);
+
     // 6. All 3 valid behaviors: allow, deny, answer
     const rAllow = await postRaw(
       srv.port,
@@ -338,5 +355,90 @@ describe("[H4] POST /api/the/tra-loi & GET /api/the/cho (Law 2 — Trả lời t
     // Pending count is now 0
     const afterPending = (await (await fetch(`${srv.baseUrl}/api/the/cho`)).json()) as { total: number };
     expect(afterPending.total).toBe(0);
+  });
+
+  it("[S1] chat-panel renderCardNode hides option buttons on permission cards and renders them only on question cards", async () => {
+    interface FakeEl {
+      tagName: string;
+      className: string;
+      textContent: string;
+      type?: string;
+      disabled?: boolean;
+      placeholder?: string;
+      children: FakeEl[];
+      appendChild: (child: FakeEl) => FakeEl;
+      addEventListener: () => void;
+    }
+    const fakeDoc = {
+      createElement: (tag: string): FakeEl => {
+        const el: FakeEl = {
+          tagName: tag.toUpperCase(),
+          className: "",
+          textContent: "",
+          children: [],
+          appendChild: (child) => {
+            el.children.push(child);
+            return child;
+          },
+          addEventListener: () => undefined
+        };
+        return el;
+      }
+    };
+    const collectByClass = (root: FakeEl, cls: string): FakeEl[] => {
+      const found: FakeEl[] = [];
+      const walk = (n: FakeEl) => {
+        if (n.className.split(/\s+/).includes(cls)) found.push(n);
+        for (const c of n.children) walk(c);
+      };
+      walk(root);
+      return found;
+    };
+
+    const modUrl = pathToFileURL(path.resolve(process.cwd(), "office3d", "ui", "chat-panel.js")).href;
+    const { renderCardNode } = (await import(modUrl)) as {
+      renderCardNode: (msg: unknown, opts: { doc: typeof fakeDoc; botId: string; threadId: string }) => FakeEl;
+    };
+
+    const permDom = renderCardNode(
+      {
+        id: "m-perm",
+        role: "bot",
+        kind: "options",
+        card: {
+          title: "Approval needed",
+          subtitle: "Allow outbound request?",
+          options: ["Allow", "Deny"],
+          requestType: "permission",
+          requestId: "req-perm-ui-1"
+        }
+      },
+      { doc: fakeDoc, botId: "b-1", threadId: "t-1" }
+    );
+    expect(collectByClass(permDom, "chat-card-opt-btn")).toHaveLength(0);
+    expect(collectByClass(permDom, "btn-card-allow")).toHaveLength(1);
+    expect(collectByClass(permDom, "btn-card-deny")).toHaveLength(1);
+
+    const questionDom = renderCardNode(
+      {
+        id: "m-q",
+        role: "bot",
+        kind: "options",
+        card: {
+          title: "Chọn kênh",
+          options: ["TikTok", "Zalo OA"],
+          requestType: "question",
+          requestId: "req-q-ui-2",
+          fixedOptions: true
+        }
+      },
+      { doc: fakeDoc, botId: "b-1", threadId: "t-1" }
+    );
+    expect(collectByClass(questionDom, "chat-card-opt-btn").map((b) => b.textContent)).toEqual([
+      "TikTok",
+      "Zalo OA"
+    ]);
+    expect(collectByClass(questionDom, "btn-card-allow")).toHaveLength(0);
+    expect(collectByClass(questionDom, "btn-card-deny")).toHaveLength(1);
   });
 });

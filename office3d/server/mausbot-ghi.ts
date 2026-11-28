@@ -838,6 +838,11 @@ export class MausBotWriter {
     if (!isCardPending(matchedMsg.card)) {
       throw new Error(`THE_DA_XU_LY: Thẻ "${cleanReqId}" đã được trả lời hoặc không còn chờ.`);
     }
+    if (input.behavior === "answer" && matchedMsg.card.requestType !== "question") {
+      throw new Error(
+        `THE_KHONG_HO_TRO_ANSWER: Thẻ xin phép "${cleanReqId}" chỉ nhận "allow" hoặc "deny", không nhận "answer".`
+      );
+    }
 
     const { token } = await this.readToken();
     const port = await this.resolvePort();

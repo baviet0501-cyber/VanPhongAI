@@ -323,11 +323,13 @@ export function createChatHandler(options: ChatHandlerOptions): RouteHandler {
         const msg = err instanceof Error ? err.message : "Không trả lời được thẻ.";
         const status = msg.startsWith("THE_DA_XU_LY")
           ? 409
-          : msg.startsWith("THE_KHONG_TON_TAI") || msg.startsWith("KHONG_THAY_BOT")
-            ? 404
-            : err instanceof MausBotHttpError
-              ? err.status
-              : 500;
+          : msg.startsWith("THE_KHONG_HO_TRO_ANSWER")
+            ? 400
+            : msg.startsWith("THE_KHONG_TON_TAI") || msg.startsWith("KHONG_THAY_BOT")
+              ? 404
+              : err instanceof MausBotHttpError
+                ? err.status
+                : 500;
         sendJson(res, status, { ok: false, error: msg });
       } finally {
         dangTraLoi = false;
