@@ -91,7 +91,7 @@ npm run bo-nao:tao
    - **Bước 3 (`B3`):** Mô tả ủy quyền đã nằm sẵn trong `SOUL` từ Bước 1 (tự kiểm); Chủ ghim Trợ lý lên đầu danh sách trong OpenMausBot rồi tick xác nhận.
    - **Bước 4 (`B4`):** Bấm **Gửi cho Trợ lý** khối 14 nguyên văn để Trợ lý đề xuất đội → tích chọn các vai (mặc định đủ 10 vai còn lại kèm mô tả khối 15), điền `{SẢN PHẨM}`, `{KHÁCH}`, 2 mức Ads và chọn model → xem trước rồi bấm **Tạo đội** (một lần duy nhất, chưa tạo lịch).
    - **Bước 5 (`B5`):** Kiểm tra bảng trạng thái 8 trang `Docs-Wiki` (`trống` / `có nội dung`) và tick xác nhận khi Trí nhớ chung đã đủ.
-   - **Bước 6 (`B6`):** Huấn luyện từng nhân sự mở tuần tự đúng thứ tự khối 16: **Media** (có sẵn mẫu khối 17 với nút **Sao chép**, không tự gửi) → **Nghiên cứu thị trường** → **Content** → **Copywriter** → **Chốt sale** → các vai còn lại khi dây chuyền cần tới.
+   - **Bước 6 (`B6`):** Huấn luyện từng nhân sự mở theo đúng thứ tự khối 16: **Media** (có sẵn mẫu khối 17 với nút **Sao chép**, không tự gửi) → **Nghiên cứu thị trường** → **Content và Copywriter** (mở cùng lúc) → **Chốt sale** → các vai còn lại khi dây chuyền cần tới.
    - **Bước 7 (`B7`):** Quy tắc ghi chép (khối 01) đã nằm sẵn trong brief cả 4 phòng ban từ Bước 1 (tự kiểm).
    - **Bước 8 (`B8`):** Kiểm tra đội bằng 3 bài test (khối 18): Test 1 gửi cho Trợ lý (`"Viết giúp anh một kịch bản video về <chủ đề>"`); Test 2 và Test 3 sao chép câu hỏi để dán cho Chốt sale và Quảng cáo; đánh dấu Đạt / Trượt cho từng bài.
    - **Xong Học phần 3 (`HP3-XONG`):** Rà checklist khối 19 (tự kiểm các mục xác minh được bằng file/API, còn lại Chủ tick).

@@ -38,6 +38,13 @@ export const B4_MAC_DINH_VAI = [
   "Tech"
 ] as const;
 
+export const B6_NHOM_BAT_BUOC: readonly (readonly string[])[] = [
+  ["Media"],
+  ["Nghiên cứu thị trường"],
+  ["Content", "Copywriter"],
+  ["Chốt sale"]
+];
+
 export const B6_VAI_BAT_BUOC = [
   "Media",
   "Nghiên cứu thị trường",
@@ -855,27 +862,33 @@ export async function danhGiaLoTrinh(
   const anyWikiFilled = wikiInfo.pages.some((p) => p.trangThai === "co_noi_dung");
   setStep("B5", b5Open, state.b5_du_tri_nho ? "xong" : anyWikiFilled ? "dang" : "chua");
 
-  // B6: mở khi B5 xong; từng vai mở tuần tự đúng thứ tự khối 16
+  // B6: mở khi B5 xong; từng nhóm vai mở đúng thứ tự khối 16 (Content và Copywriter mở cùng lúc)
   const b6Open = computed.B5.trangThai === "xong";
   const b6Vai: B6VaiDanhGia[] = [];
-  let prevCoreDone = b6Open;
-  for (const vai of B6_VAI_BAT_BUOC) {
-    const slug = toAsciiSlug(vai);
-    const saved = state.b6_vai[slug] ?? { vai, trang_thai: "chua", thoi_diem: "", ghi_chu: "" };
-    const moKhoa = prevCoreDone;
-    const trangThai: "chua" | "xong" = moKhoa && saved.trang_thai === "xong" ? "xong" : "chua";
-    b6Vai.push({
-      slug,
-      vai,
-      batBuoc: true,
-      moKhoa,
-      trangThai,
-      thoiDiem: saved.thoi_diem,
-      ghiChu: saved.ghi_chu
-    });
-    prevCoreDone = trangThai === "xong";
+  let prevStageDone = b6Open;
+  for (const stage of B6_NHOM_BAT_BUOC) {
+    let stageAllDone = prevStageDone;
+    for (const vai of stage) {
+      const slug = toAsciiSlug(vai);
+      const saved = state.b6_vai[slug] ?? { vai, trang_thai: "chua", thoi_diem: "", ghi_chu: "" };
+      const moKhoa = prevStageDone;
+      const trangThai: "chua" | "xong" = moKhoa && saved.trang_thai === "xong" ? "xong" : "chua";
+      b6Vai.push({
+        slug,
+        vai,
+        batBuoc: true,
+        moKhoa,
+        trangThai,
+        thoiDiem: saved.thoi_diem,
+        ghiChu: saved.ghi_chu
+      });
+      if (trangThai !== "xong") {
+        stageAllDone = false;
+      }
+    }
+    prevStageDone = stageAllDone;
   }
-  const allCoreTrained = b6Open && prevCoreDone;
+  const allCoreTrained = b6Open && prevStageDone;
   for (const vai of B6_VAI_CON_LAI) {
     const slug = toAsciiSlug(vai);
     const saved = state.b6_vai[slug] ?? { vai, trang_thai: "chua", thoi_diem: "", ghi_chu: "" };

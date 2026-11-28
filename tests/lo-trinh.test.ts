@@ -929,4 +929,99 @@ describe("[G1] office3d/server/lo-trinh.ts", () => {
     const qd = await fs.readFile(path.join(boNaoDir, "3-Kien-thuc", "Quyet-dinh.md"), "utf8");
     expect(qd).toContain("Chủ tạo lịch (Học phần 6): 2 lịch mới (0 đang bật), bỏ qua 1 lịch đã có");
   });
+
+  it("[S2] unlocks Content and Copywriter together after Nghiên cứu thị trường, then Chốt sale only after both finish", async () => {
+    const boNaoDir = await makeBoNao();
+    const khoi12 = (await docKhoiEbook(process.cwd())).find(
+      (k) => k.khoi === "cau-chuyen-kinh-doanh"
+    )!;
+    await luuCauChuyenKinhDoanh(boNaoDir, khoi12.noiDung, ["1", "2", "3", "4", "5", "6", "7"]);
+    await fs.writeFile(
+      path.join(boNaoDir, "3-Kien-thuc", "Docs-Wiki", "Ho-so-doanh-nghiep.md"),
+      "# Hồ sơ doanh nghiệp\n\nNội dung thật.\n",
+      "utf8"
+    );
+
+    const allBots: MausBotWireBot[] = [
+      { id: "b-1", threadId: "t-1", name: "Trợ lý điều hành", chiefOfStaff: true },
+      ...B4_MAC_DINH_VAI.map((vai, idx) => ({
+        id: `b-${idx + 2}`,
+        threadId: `t-${idx + 2}`,
+        name: vai
+      }))
+    ];
+
+    const st = (await docHoacTaoLoTrinhFile(boNaoDir)).state;
+    st.hp2_checks = [true, true, true, true, true];
+    st.b2_duyet_ho_so = true;
+    st.b3_ghim_tro_ly = true;
+    st.b5_du_tri_nho = true;
+    await ghiLoTrinhFile(boNaoDir, st);
+
+    const byName = (res: Awaited<ReturnType<typeof danhGiaLoTrinh>>, vai: string) =>
+      res.b6Vai.find((v) => v.vai === vai)!;
+
+    // 1. After Media + Nghiên cứu thị trường -> BOTH Content and Copywriter unlock; Chốt sale stays locked
+    st.b6_vai["media"]!.trang_thai = "xong";
+    await ghiLoTrinhFile(boNaoDir, st);
+    const afterMedia = await danhGiaLoTrinh({
+      rootDir: process.cwd(),
+      boNaoDir,
+      existingBots: allBots,
+      existingRoutines: []
+    });
+    expect(byName(afterMedia, "Nghiên cứu thị trường").moKhoa).toBe(true);
+    expect(byName(afterMedia, "Content").moKhoa).toBe(false);
+    expect(byName(afterMedia, "Copywriter").moKhoa).toBe(false);
+
+    st.b6_vai["nghien-cuu-thi-truong"]!.trang_thai = "xong";
+    await ghiLoTrinhFile(boNaoDir, st);
+    const afterResearch = await danhGiaLoTrinh({
+      rootDir: process.cwd(),
+      boNaoDir,
+      existingBots: allBots,
+      existingRoutines: []
+    });
+    expect(byName(afterResearch, "Content").moKhoa).toBe(true);
+    expect(byName(afterResearch, "Copywriter").moKhoa).toBe(true);
+    expect(byName(afterResearch, "Chốt sale").moKhoa).toBe(false);
+
+    // 2. Completing ONLY Copywriter (before Content) succeeds, while Chốt sale stays locked
+    st.b6_vai["copywriter"]!.trang_thai = "xong";
+    await ghiLoTrinhFile(boNaoDir, st);
+    const afterCopyOnly = await danhGiaLoTrinh({
+      rootDir: process.cwd(),
+      boNaoDir,
+      existingBots: allBots,
+      existingRoutines: []
+    });
+    expect(byName(afterCopyOnly, "Copywriter").trangThai).toBe("xong");
+    expect(byName(afterCopyOnly, "Content").trangThai).toBe("chua");
+    expect(byName(afterCopyOnly, "Chốt sale").moKhoa).toBe(false);
+
+    // 3. Completing Content as well unlocks Chốt sale; optional 5 stay locked until Chốt sale done
+    st.b6_vai["content"]!.trang_thai = "xong";
+    await ghiLoTrinhFile(boNaoDir, st);
+    const afterBoth = await danhGiaLoTrinh({
+      rootDir: process.cwd(),
+      boNaoDir,
+      existingBots: allBots,
+      existingRoutines: []
+    });
+    expect(byName(afterBoth, "Chốt sale").moKhoa).toBe(true);
+    expect(byName(afterBoth, "Tech").moKhoa).toBe(false);
+    expect(afterBoth.buoc.B6.trangThai).toBe("dang");
+
+    // 4. Completing Chốt sale finishes B6 and unlocks remaining 5 roles
+    st.b6_vai["chot-sale"]!.trang_thai = "xong";
+    await ghiLoTrinhFile(boNaoDir, st);
+    const afterSales = await danhGiaLoTrinh({
+      rootDir: process.cwd(),
+      boNaoDir,
+      existingBots: allBots,
+      existingRoutines: []
+    });
+    expect(afterSales.buoc.B6.trangThai).toBe("xong");
+    expect(afterSales.b6Vai.filter((v) => !v.batBuoc).every((v) => v.moKhoa)).toBe(true);
+  });
 });
