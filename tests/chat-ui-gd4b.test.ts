@@ -483,4 +483,103 @@ describe("[U1] Chat scroll preservation & floating 'Tin mới ↓' button", () =
     expect(brokenDom.byId.get("chat-drawer")!.style["--chat-font-size"]).toBe("14.5px");
     expect(brokenDom.byId.get("chat-drawer")!.style["--chat-width"]).toBe("484px");
   });
+
+  it("[U3] collapses bot list rail to 48px mode with 2-letter initials (TL, CS, NC), full title tooltip, active state, pending badge, and localStorage persistence", async () => {
+    const modUrl = pathToFileURL(path.resolve(process.cwd(), "office3d", "ui", "chat-panel.js")).href;
+    const { createChatPanelController, layChuTatBot } = (await import(modUrl)) as {
+      layChuTatBot: (name: string) => string;
+      createChatPanelController: (opts: Record<string, unknown>) => {
+        updateBots: (bots: unknown[], connected: boolean) => void;
+        refreshAllPendingCards: () => Promise<void>;
+        destroy: () => void;
+      };
+    };
+
+    expect(layChuTatBot("Trợ lý điều hành")).toBe("TL");
+    expect(layChuTatBot("Chốt sale")).toBe("CS");
+    expect(layChuTatBot("Nghiên cứu thị trường")).toBe("NC");
+    expect(layChuTatBot("Media")).toBe("ME");
+
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      }
+    };
+
+    const { doc, win, byId } = createFakeChatDom(1280);
+    const ctrl = createChatPanelController({
+      token: "tok",
+      doc,
+      win,
+      storage,
+      fetchImpl: async (url: string) => {
+        if (url === "/api/the/cho") {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              total: 2,
+              byBot: { "b-1": [{ requestId: "r1" }, { requestId: "r2" }] }
+            })
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, threadId: "t-1", messages: [] })
+        };
+      }
+    });
+    controllers.push(ctrl);
+
+    ctrl.updateBots(
+      [
+        { id: "b-1", name: "Trợ lý điều hành", chiefOfStaff: true },
+        { id: "b-2", name: "Chốt sale" },
+        { id: "b-3", name: "Nghiên cứu thị trường" }
+      ],
+      true
+    );
+    await ctrl.refreshAllPendingCards();
+
+    const botListEl = byId.get("chat-bot-list")!;
+    expect(botListEl.classList.contains("rail-collapsed")).toBe(false);
+
+    // Click collapse button at top of .chat-bot-list
+    const toggleBtn = botListEl.children[0]!;
+    expect(toggleBtn.id).toBe("btn-collapse-bot-list");
+    toggleBtn.dispatch("click");
+
+    expect(botListEl.classList.contains("rail-collapsed")).toBe(true);
+    expect(store.get("vanphongai.chat.railCollapsed")).toBe("1");
+
+    const botItems = botListEl.children.slice(1);
+    expect(botItems).toHaveLength(3);
+
+    // Selected bot still highlighted, 2-letter initials rendered, full name in title, red dot + pending count visible
+    expect(botItems[0]!.classList.contains("active")).toBe(true);
+    expect(botItems[0]!.title).toContain("Trợ lý điều hành");
+    const row0 = botItems[0]!.children[0]!;
+    expect(row0.children[0]!.className).toContain("dot-pending");
+    expect(row0.children[1]!.textContent).toBe("TL");
+    expect(row0.children[2]!.textContent).toBe("2");
+
+    expect(botItems[1]!.children[0]!.children[1]!.textContent).toBe("CS");
+    expect(botItems[2]!.children[0]!.children[1]!.textContent).toBe("NC");
+
+    // Reloading controller restores collapsed state from localStorage
+    const reloadDom = createFakeChatDom(1280);
+    const ctrlReload = createChatPanelController({
+      token: "tok",
+      doc: reloadDom.doc,
+      win: reloadDom.win,
+      storage,
+      fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, messages: [] }) })
+    });
+    controllers.push(ctrlReload);
+    expect(reloadDom.byId.get("chat-bot-list")!.classList.contains("rail-collapsed")).toBe(true);
+  });
 });

@@ -16,6 +16,17 @@ export const MIN_CHAT_WIDTH_PX = 360;
 const PREF_FONT_KEY = 'vanphongai.chat.fontSize';
 const PREF_WIDTH_KEY = 'vanphongai.chat.widthPx';
 const PREF_EXPANDED_KEY = 'vanphongai.chat.expanded';
+const PREF_RAIL_COLLAPSED_KEY = 'vanphongai.chat.railCollapsed';
+
+export function layChuTatBot(rawName) {
+  const clean = String(rawName ?? '').trim();
+  if (!clean) return '??';
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    return `${words[0][0] || ''}${words[1][0] || ''}`.toLocaleUpperCase('vi');
+  }
+  return Array.from(words[0]).slice(0, 2).join('').toLocaleUpperCase('vi');
+}
 
 export function clampChatWidth(rawWidth, viewportWidth = 1280) {
   const vw = Math.max(MIN_CHAT_WIDTH_PX, Number(viewportWidth) || 1280);
@@ -357,7 +368,15 @@ export function createChatPanelController(options) {
     win?.innerWidth ?? 1280
   );
   let isExpanded = readPref(PREF_EXPANDED_KEY) === '1';
+  let isRailCollapsed = readPref(PREF_RAIL_COLLAPSED_KEY) === '1';
   let isDraggingWidth = false;
+
+  function applyRailCollapsed(persist = false) {
+    botListEl?.classList.toggle('rail-collapsed', isRailCollapsed);
+    if (persist) {
+      writePref(PREF_RAIL_COLLAPSED_KEY, isRailCollapsed ? '1' : '0');
+    }
+  }
 
   function applyFontPreference(persist = false) {
     const size = CHAT_FONT_STEPS[fontIndex] ?? DEFAULT_CHAT_FONT_SIZE;
@@ -523,13 +542,30 @@ export function createChatPanelController(options) {
 
   function renderBotList() {
     if (!botListEl) return;
+    applyRailCollapsed(false);
     while (botListEl.firstChild) botListEl.removeChild(botListEl.firstChild);
+
+    const railToggleBtn = doc.createElement('button');
+    railToggleBtn.type = 'button';
+    railToggleBtn.id = 'btn-collapse-bot-list';
+    railToggleBtn.className = 'chat-rail-toggle';
+    railToggleBtn.setAttribute('aria-expanded', isRailCollapsed ? 'false' : 'true');
+    railToggleBtn.title = isRailCollapsed
+      ? 'Mở rộng cột danh sách bot'
+      : 'Thu gọn cột danh sách bot';
+    railToggleBtn.textContent = isRailCollapsed ? '»' : '« Thu gọn';
+    railToggleBtn.addEventListener('click', () => {
+      isRailCollapsed = !isRailCollapsed;
+      applyRailCollapsed(true);
+      renderBotList();
+    });
+    botListEl.appendChild(railToggleBtn);
 
     const list = sortedBots();
     if (list.length === 0) {
       const empty = doc.createElement('div');
       empty.className = 'chat-empty-rail';
-      empty.textContent = isConnected ? 'Chưa có bot' : 'Chưa mở';
+      empty.textContent = isRailCollapsed ? '—' : isConnected ? 'Chưa có bot' : 'Chưa mở';
       botListEl.appendChild(empty);
       return;
     }
@@ -557,7 +593,8 @@ export function createChatPanelController(options) {
         dotClass = 'dot-chief';
       }
 
-      item.title = `${bot.name || bot.id} — ${statusHint}`;
+      const fullName = bot.name || bot.id;
+      item.title = `${fullName} — ${statusHint}`;
 
       const row = doc.createElement('div');
       row.className = 'chat-bot-item-row';
@@ -568,7 +605,7 @@ export function createChatPanelController(options) {
 
       const nameSpan = doc.createElement('span');
       nameSpan.className = 'chat-bot-item-name';
-      nameSpan.textContent = bot.name || bot.id;
+      nameSpan.textContent = isRailCollapsed ? layChuTatBot(fullName) : fullName;
       row.appendChild(nameSpan);
 
       if (pending > 0) {

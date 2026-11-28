@@ -677,6 +677,34 @@ body {
   gap: 3px;
 }
 
+.chat-bot-list.rail-collapsed {
+  width: 48px;
+  flex: 0 0 48px;
+  padding: 6px 4px;
+  align-items: stretch;
+}
+
+.chat-rail-toggle {
+  width: 100%;
+  border: 1px solid #e2e8f0;
+  border-radius: 7px;
+  background: #ffffff;
+  color: var(--text-muted);
+  padding: 4px 6px;
+  margin-bottom: 3px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: center;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.chat-rail-toggle:hover {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  color: #1d4ed8;
+}
+
 .chat-empty-rail {
   padding: 12px 8px;
   font-size: 11.5px;
@@ -685,6 +713,7 @@ body {
 }
 
 .chat-bot-item {
+  position: relative;
   width: 100%;
   text-align: left;
   border: 1px solid transparent;
@@ -695,14 +724,46 @@ body {
   transition: background 0.12s ease, border-color 0.12s ease;
 }
 
+.chat-bot-list.rail-collapsed .chat-bot-item {
+  padding: 7px 3px;
+  text-align: center;
+}
+
+.chat-bot-list.rail-collapsed .chat-bot-item-row {
+  justify-content: center;
+  gap: 4px;
+}
+
+.chat-bot-list.rail-collapsed .chat-bot-item-name {
+  flex: 0 0 auto;
+  font-size: 11px;
+  letter-spacing: -0.02em;
+}
+
+.chat-bot-list.rail-collapsed .chat-pending-count {
+  position: absolute;
+  top: -3px;
+  right: -2px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #dc2626;
+  color: #ffffff;
+  border: 1.5px solid #ffffff;
+  font-size: 9.5px;
+}
+
 .chat-bot-item:hover {
   background: #eef2ff;
 }
 
 .chat-bot-item.active {
-  background: #ffffff;
-  border-color: rgba(37, 99, 235, 0.4);
-  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.08);
+  background: #eff6ff;
+  border-color: #2563eb;
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.14);
 }
 
 .chat-bot-item-row {
@@ -1335,7 +1396,7 @@ body {
   .map-row {
     grid-template-columns: 1fr;
   }
-  .chat-bot-list {
+  .chat-bot-list:not(.rail-collapsed) {
     width: 116px;
     flex-basis: 116px;
   }
