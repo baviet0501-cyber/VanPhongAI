@@ -5,16 +5,29 @@ Mọi AI agent làm việc trong repo này tuân thủ:
 
 1. Không sửa, không fork, không chép mã OpenMausBot. Chỉ dùng những gì MausBot cho sẵn:
    API đọc, file đội (`openmausbot team apply`), skill, MCP server riêng.
-2. Mã của repo chỉ ghi vào MausBot khi Chủ bấm nút: trên giao diện VanPhongAI trong VPS, hoặc trên
+2. Mã của repo chỉ ghi vào MausBot khi Chủ bấm: trên giao diện VanPhongAI trong VPS, hoặc trên
    Telegram của Chủ. Chỉ được ghi đúng các việc sau:
-   - Cài đội: áp file đội bằng `openmausbot team apply` và tạo các lịch của ebook;
-   - Gửi cho Trợ lý: gửi nội dung Chủ vừa điền hoặc vừa duyệt, chỉ tới bot Trợ lý điều hành.
-   Không tự gửi tin theo lịch, không tự duyệt thay Chủ, không xoá bot, không đổi mức quyền của bot,
-   không đọc hay xuất khoá AI.
-3. Cổng duyệt theo ebook. Code VanPhongAI chặn cứng đúng Luật chung điều 10 và bảng "không bao giờ
-   lên nấc 5": chi tiền hay đổi ngân sách Ads, hoàn tiền hay giảm giá, xoá dữ liệu hay đổi tài khoản
-   nhận tiền, xuất bản hay gửi nội dung mới cho khách đều chỉ chạy khi Chủ duyệt cụ thể từng việc.
-   Không có cấu hình nào mở được những việc này, kể cả khi bot đã lên nấc cao.
+   - Cài đội: áp file đội bằng `openmausbot team apply` (không `--prune`) và tạo các lịch của ebook;
+   - Gửi tin: gửi câu Chủ vừa gõ hoặc vừa bấm chọn, hoặc khối ebook Chủ vừa bấm gửi, tới đúng bot
+     Chủ chọn;
+   - Trả lời thẻ: chuyển câu trả lời Duyệt, Từ chối hoặc câu trả lời mà Chủ vừa bấm, cho đúng thẻ
+     đang chờ đó.
+   Không tự gửi tin theo lịch, không tự duyệt hay trả lời thay Chủ, không xoá bot, không đổi mức quyền
+   của bot sau khi cài, không đọc hay xuất khoá AI.
+3. Ai được quyết gì, theo ebook (Học phần 2, trang 21):
+   - Bot tự làm, không hỏi Chủ: nghiên cứu, viết nháp, dựng bản nháp, cộng đơn, trả lời câu có sẵn
+     trong FAQ đã duyệt.
+   - Bot làm, Chủ duyệt kết quả: nội dung sản phẩm, kịch bản video, đề xuất chạy quảng cáo. Việc
+     chuyển sang "Chờ duyệt" trong Tasks, Chủ duyệt trên văn phòng 3D hoặc Telegram. Loại việc nào đạt
+     điều kiện nâng nấc (Nguyên tắc 6) thì Chủ có thể cho lên nấc 4–5.
+   - Chỉ làm khi Chủ duyệt cụ thể từng việc, không bao giờ lên nấc 5: chi tiền hay đổi ngân sách Ads,
+     hoàn tiền hay giảm giá, xoá dữ liệu hay đổi tài khoản nhận tiền, xuất bản hay gửi nội dung mới
+     cho khách (trừ FAQ đã duyệt sẵn). Code VanPhongAI chặn cứng nhóm này. Không cấu hình nào mở được,
+     kể cả khi bot đã lên nấc cao.
+   Mức quyền "Tự động toàn quyền" trong MausBot (Chủ chọn cho mọi bot) chỉ bỏ các thẻ xin phép ghi
+   file hay chạy lệnh, không đổi 3 nhóm trên. Vì bot chạy toàn quyền, nhóm cuối chỉ giữ được bằng
+   khoá: All1 Browser, Meta và mọi tài khoản chi tiền hay đăng bài chỉ dùng được qua khoá mà bot
+   không đọc được. Chưa cách ly được khoá thì chưa bật đăng bài và Ads.
 4. An toàn khi làm trên mạng thật. Chỉ làm trên Page thật của doanh nghiệp: không seeding, không nick
    ảo, không tương tác giả. All1 Browser báo một trong 7 mã dừng (checkpoint, captcha, not_logged_in,
    two_factor_required, payment_gate, off_domain, restricted) thì dừng ngay, không tự sửa, không thử
