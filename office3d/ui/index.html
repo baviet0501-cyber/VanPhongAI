@@ -48,6 +48,10 @@
         Ghép robot
       </button>
 
+      <button id="btn-toggle-chat" type="button" class="btn btn-outline active-toggle">
+        Khung chat
+      </button>
+
       <a href="/lo-trinh.html" id="link-lo-trinh" class="btn btn-outline">
         Lộ trình
       </a>
@@ -55,11 +59,61 @@
   </header>
 
   <main class="stage-main">
-    <div id="canvas-wrap" aria-label="Không gian văn phòng 3D"></div>
-    <div id="labels-layer"></div>
-    <div id="scene-fallback" class="scene-fallback hidden">
-      <p id="scene-fallback-text">Trình duyệt không hỗ trợ WebGL 3D.</p>
+    <div id="office-stage" class="office-stage">
+      <div id="canvas-wrap" aria-label="Không gian văn phòng 3D"></div>
+      <div id="labels-layer"></div>
+      <div id="scene-fallback" class="scene-fallback hidden">
+        <p id="scene-fallback-text">Trình duyệt không hỗ trợ WebGL 3D.</p>
+      </div>
     </div>
+
+    <aside id="chat-drawer" class="chat-drawer" aria-label="Khung chat với đội nhân sự">
+      <div class="chat-drawer-head">
+        <strong>Chat với đội nhân sự</strong>
+        <div class="chat-drawer-head-actions">
+          <button id="btn-chat-refresh" type="button" class="btn btn-outline btn-xs" title="Đọc lại tin nhắn">
+            Tải lại
+          </button>
+          <button id="btn-close-chat" type="button" class="btn btn-outline btn-xs" aria-label="Ẩn khung chat">
+            Ẩn
+          </button>
+        </div>
+      </div>
+
+      <div class="chat-body">
+        <nav id="chat-bot-list" class="chat-bot-list" aria-label="Danh sách bot"></nav>
+
+        <section class="chat-convo">
+          <div class="chat-convo-head">
+            <div class="chat-convo-title">
+              <strong id="chat-active-bot-name">Chọn nhân sự để chat</strong>
+              <span id="chat-active-bot-sub" class="muted-text"></span>
+            </div>
+            <div id="chat-active-activity" class="chat-activity-pill hidden" aria-live="polite"></div>
+          </div>
+
+          <div id="chat-messages" class="chat-messages" aria-live="polite"></div>
+
+          <p id="chat-error" class="chat-error hidden"></p>
+
+          <div class="chat-composer">
+            <textarea
+              id="chat-input"
+              class="chat-input"
+              rows="2"
+              maxlength="8000"
+              placeholder="Nhắn cho bot… (Enter để gửi, Shift+Enter xuống dòng)"
+            ></textarea>
+            <div class="chat-composer-foot">
+              <span id="chat-char-count" class="muted-text"></span>
+              <button id="chat-send-btn" type="button" class="btn btn-primary" disabled>
+                Gửi
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </aside>
   </main>
 
   <div id="live-banner" class="live-toast hidden" role="status" aria-live="polite">

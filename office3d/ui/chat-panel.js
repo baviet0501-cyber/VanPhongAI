@@ -1,0 +1,592 @@
+import { renderBasicMarkdown } from './chat-markdown.js';
+
+const MAX_CHAT_CHARS = 8000;
+const MIN_GET_INTERVAL_MS = 2000;
+const FALLBACK_POLL_INTERVAL_MS = 3500;
+
+function isCardPendingClient(card) {
+  return Boolean(
+    card &&
+      typeof card.requestId === 'string' &&
+      card.requestId.trim().length > 0 &&
+      !card.answered &&
+      !card.dismissed &&
+      !card.expired &&
+      !card.stopped &&
+      !card.autoApplied
+  );
+}
+
+function formatActivityText(msg) {
+  if (msg.tool?.label) return msg.tool.label;
+  if (msg.tool?.title) return `Đang dùng: ${msg.tool.title}`;
+  if (msg.tool?.name) return `Đang dùng: ${msg.tool.name}`;
+  if (typeof msg.text === 'string' && msg.text.trim()) {
+    const first = msg.text.trim().split('\n')[0];
+    return first.length > 72 ? `${first.slice(0, 71)}…` : first;
+  }
+  return 'Đang xử lý…';
+}
+
+function formatMessageTime(at) {
+  if (!Number.isFinite(Number(at))) return '';
+  try {
+    const d = new Date(Number(at));
+    return d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return '';
+  }
+}
+
+export function createChatPanelController(options) {
+  const token = options?.token || '';
+  const onBanner = options?.onBanner || (() => undefined);
+  const onOpenChanged = options?.onOpenChanged || (() => undefined);
+
+  const drawerEl = document.getElementById('chat-drawer');
+  const toggleBtn = document.getElementById('btn-toggle-chat');
+  const closeBtn = document.getElementById('btn-close-chat');
+  const botListEl = document.getElementById('chat-bot-list');
+  const activeBotNameEl = document.getElementById('chat-active-bot-name');
+  const activeBotSubEl = document.getElementById('chat-active-bot-sub');
+  const activeActivityEl = document.getElementById('chat-active-activity');
+  const messagesEl = document.getElementById('chat-messages');
+  const errorEl = document.getElementById('chat-error');
+  const inputEl = document.getElementById('chat-input');
+  const charCountEl = document.getElementById('chat-char-count');
+  const sendBtn = document.getElementById('chat-send-btn');
+  const refreshBtn = document.getElementById('btn-chat-refresh');
+
+  let isOpen = window.innerWidth >= 960;
+  let bots = [];
+  let selectedBotId = null;
+  let isConnected = false;
+  let sending = false;
+
+  const messagesByBot = new Map();
+  const threadIdByBot = new Map();
+  const activityByBot = new Map();
+  const lastFetchAtByBot = new Map();
+  const lastSseAtByBot = new Map();
+  const pendingCountByBot = new Map();
+
+  let pollTimer = null;
+
+  function setDrawerOpen(nextOpen) {
+    isOpen = Boolean(nextOpen);
+    if (drawerEl) {
+      drawerEl.classList.toggle('collapsed', !isOpen);
+    }
+    if (toggleBtn) {
+      toggleBtn.classList.toggle('active-toggle', isOpen);
+    }
+    onOpenChanged(isOpen);
+  }
+
+  function showChatError(msg) {
+    if (!errorEl) return;
+    if (!msg) {
+      errorEl.textContent = '';
+      errorEl.classList.add('hidden');
+      return;
+    }
+    errorEl.textContent = msg;
+    errorEl.classList.remove('hidden');
+  }
+
+  function sortedBots() {
+    return [...bots].sort((a, b) => {
+      if (Boolean(a.chiefOfStaff) !== Boolean(b.chiefOfStaff)) {
+        return a.chiefOfStaff ? -1 : 1;
+      }
+      return String(a.name || '').localeCompare(String(b.name || ''), 'vi');
+    });
+  }
+
+  function recomputePendingForBot(botId) {
+    const list = messagesByBot.get(botId) || [];
+    let count = 0;
+    for (const m of list) {
+      if (isCardPendingClient(m.card)) count += 1;
+    }
+    pendingCountByBot.set(botId, count);
+    return count;
+  }
+
+  function renderBotList() {
+    if (!botListEl) return;
+    while (botListEl.firstChild) botListEl.removeChild(botListEl.firstChild);
+
+    const list = sortedBots();
+    if (list.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'chat-empty-rail';
+      empty.textContent = isConnected ? 'Chưa có bot.' : 'Chờ nối MausBot…';
+      botListEl.appendChild(empty);
+      return;
+    }
+
+    for (const bot of list) {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = `chat-bot-item${bot.id === selectedBotId ? ' active' : ''}`;
+      item.dataset.botId = bot.id;
+
+      const top = document.createElement('div');
+      top.className = 'chat-bot-item-top';
+
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'chat-bot-item-name';
+      nameSpan.textContent = bot.name || bot.id;
+      top.appendChild(nameSpan);
+
+      const pending = pendingCountByBot.get(bot.id) || 0;
+      if (pending > 0) {
+        const dot = document.createElement('span');
+        dot.className = 'chat-pending-dot';
+        dot.title = `${pending} thẻ đang chờ`;
+        top.appendChild(dot);
+      }
+
+      item.appendChild(top);
+
+      const act = activityByBot.get(bot.id);
+      const statusText =
+        act?.label ||
+        (bot.activity === 'waiting-on-you'
+          ? 'Chờ Chủ duyệt'
+          : bot.activity === 'working'
+            ? 'Đang làm việc…'
+            : bot.chiefOfStaff
+              ? 'Cửa chính'
+              : 'Sẵn sàng');
+      const sub = document.createElement('span');
+      sub.className = 'chat-bot-item-sub';
+      sub.textContent = statusText;
+      item.appendChild(sub);
+
+      item.addEventListener('click', () => {
+        void selectBot(bot.id);
+      });
+      botListEl.appendChild(item);
+    }
+  }
+
+  function renderActiveHeader() {
+    const bot = bots.find((b) => b.id === selectedBotId);
+    if (activeBotNameEl) {
+      activeBotNameEl.textContent = bot ? bot.name : 'Chọn nhân sự để chat';
+    }
+    if (activeBotSubEl) {
+      activeBotSubEl.textContent = bot
+        ? bot.title || (bot.chiefOfStaff ? 'Trợ lý điều hành · Cửa chính' : 'Nhân sự OpenMausBot')
+        : 'Bấm vào một bot bên trái hoặc bấm robot trên sàn 3D';
+    }
+    if (activeActivityEl) {
+      const act = selectedBotId ? activityByBot.get(selectedBotId) : null;
+      const label =
+        act?.label ||
+        (bot?.activity === 'waiting-on-you'
+          ? 'Chờ Chủ duyệt'
+          : bot?.activity === 'working'
+            ? 'Đang làm việc…'
+            : '');
+      if (label) {
+        activeActivityEl.textContent = label;
+        activeActivityEl.classList.remove('hidden');
+      } else {
+        activeActivityEl.textContent = '';
+        activeActivityEl.classList.add('hidden');
+      }
+    }
+  }
+
+  function renderPendingCardNode(msg) {
+    const card = msg.card;
+    const isPending = isCardPendingClient(card);
+    const box = document.createElement('div');
+    box.className = `chat-card${isPending ? ' pending' : ' settled'}`;
+
+    const head = document.createElement('div');
+    head.className = 'chat-card-head';
+    const title = document.createElement('strong');
+    title.textContent = card.title || (card.requestType === 'question' ? 'Câu hỏi' : 'Approval needed');
+    const badge = document.createElement('span');
+    badge.className = `chat-card-badge${isPending ? ' pending' : ''}`;
+    badge.textContent = isPending
+      ? 'Đang chờ bạn'
+      : card.answeredText || card.answered || (card.dismissed ? 'Đã bỏ qua' : 'Đã xử lý');
+    head.appendChild(title);
+    head.appendChild(badge);
+    box.appendChild(head);
+
+    if (card.subtitle) {
+      const sub = document.createElement('p');
+      sub.className = 'chat-card-sub';
+      sub.textContent = card.subtitle;
+      box.appendChild(sub);
+    }
+
+    if (card.tool) {
+      const toolEl = document.createElement('div');
+      toolEl.className = 'chat-card-tool';
+      toolEl.textContent = `Công cụ: ${card.tool}`;
+      box.appendChild(toolEl);
+    }
+
+    if (Array.isArray(card.options) && card.options.length > 0 && isPending) {
+      const optsRow = document.createElement('div');
+      optsRow.className = 'chat-card-options';
+      for (const opt of card.options) {
+        const chip = document.createElement('span');
+        chip.className = 'chat-card-opt-preview';
+        chip.textContent = opt;
+        optsRow.appendChild(chip);
+      }
+      box.appendChild(optsRow);
+    }
+
+    return box;
+  }
+
+  function renderMessages(scrollToBottom = true) {
+    if (!messagesEl) return;
+    while (messagesEl.firstChild) messagesEl.removeChild(messagesEl.firstChild);
+
+    if (!selectedBotId) {
+      const empty = document.createElement('div');
+      empty.className = 'chat-empty-state';
+      empty.textContent = 'Chọn một bot trong danh sách hoặc bấm vào robot trên văn phòng 3D để bắt đầu chat.';
+      messagesEl.appendChild(empty);
+      return;
+    }
+
+    const list = messagesByBot.get(selectedBotId) || [];
+    if (list.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'chat-empty-state';
+      empty.textContent = 'Chưa có tin nhắn nào trong cuộc trò chuyện hiện tại.';
+      messagesEl.appendChild(empty);
+      return;
+    }
+
+    for (const msg of list) {
+      if (msg.kind === 'activity' || (msg.tool && !msg.text && !msg.card)) {
+        const details = document.createElement('details');
+        details.className = 'chat-activity-row';
+        const summary = document.createElement('summary');
+        summary.textContent = formatActivityText(msg);
+        details.appendChild(summary);
+        if (msg.text || msg.tool?.summary) {
+          const body = document.createElement('div');
+          body.className = 'chat-activity-detail';
+          body.textContent = msg.tool?.summary || msg.text || '';
+          details.appendChild(body);
+        }
+        messagesEl.appendChild(details);
+        continue;
+      }
+
+      if (msg.card && (msg.kind === 'options' || msg.card.requestId)) {
+        messagesEl.appendChild(renderPendingCardNode(msg));
+        continue;
+      }
+
+      const isUser = msg.role === 'user';
+      const wrap = document.createElement('div');
+      wrap.className = `chat-msg ${isUser ? 'chat-msg-user' : 'chat-msg-bot'}`;
+
+      const meta = document.createElement('div');
+      meta.className = 'chat-msg-meta';
+      const who = document.createElement('span');
+      who.textContent = isUser ? 'Chủ' : msg.senderName || bots.find((b) => b.id === selectedBotId)?.name || 'Bot';
+      const time = document.createElement('span');
+      time.textContent = formatMessageTime(msg.at);
+      meta.appendChild(who);
+      if (time.textContent) meta.appendChild(time);
+      wrap.appendChild(meta);
+
+      const bubble = document.createElement('div');
+      bubble.className = 'chat-msg-body';
+      if (isUser) {
+        bubble.textContent = msg.text || '';
+      } else {
+        bubble.appendChild(renderBasicMarkdown(msg.text || '', document));
+      }
+      wrap.appendChild(bubble);
+      messagesEl.appendChild(wrap);
+    }
+
+    if (scrollToBottom) {
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
+  }
+
+  function updateComposerState() {
+    const val = inputEl ? inputEl.value : '';
+    if (charCountEl) {
+      charCountEl.textContent = val.length > 0 ? `${val.length}/${MAX_CHAT_CHARS}` : '';
+      charCountEl.classList.toggle('over-limit', val.length > MAX_CHAT_CHARS);
+    }
+    const disabled = !selectedBotId || sending || !isConnected;
+    if (inputEl) inputEl.disabled = !selectedBotId || sending;
+    if (sendBtn) {
+      sendBtn.disabled = disabled || val.trim().length === 0 || val.length > MAX_CHAT_CHARS;
+    }
+  }
+
+  async function fetchBotMessages(botId, opts = {}) {
+    if (!botId) return;
+    const now = Date.now();
+    const last = lastFetchAtByBot.get(botId) || 0;
+    if (!opts.force && now - last < MIN_GET_INTERVAL_MS) {
+      return;
+    }
+    lastFetchAtByBot.set(botId, now);
+
+    try {
+      const res = await fetch(`/api/chat/bot?botId=${encodeURIComponent(botId)}&limit=80`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        if (botId === selectedBotId && data.error) {
+          showChatError(data.error);
+        }
+        return;
+      }
+      if (botId === selectedBotId) showChatError('');
+      threadIdByBot.set(botId, data.threadId || '');
+      messagesByBot.set(botId, Array.isArray(data.messages) ? data.messages : []);
+      recomputePendingForBot(botId);
+      renderBotList();
+      if (botId === selectedBotId) {
+        renderActiveHeader();
+        renderMessages(true);
+      }
+    } catch {
+      // Wait for next SSE update or fallback poll
+    }
+  }
+
+  async function selectBot(botId, opts = {}) {
+    if (!botId) return;
+    selectedBotId = botId;
+    if (opts.openDrawer) {
+      setDrawerOpen(true);
+    }
+    showChatError('');
+    renderBotList();
+    renderActiveHeader();
+    renderMessages(true);
+    updateComposerState();
+    await fetchBotMessages(botId, { force: opts.force === true });
+    if (opts.focusInput && inputEl && !inputEl.disabled) {
+      inputEl.focus();
+    }
+  }
+
+  async function submitCurrentMessage() {
+    if (!selectedBotId || !inputEl || sending) return;
+    const text = inputEl.value;
+    if (text.trim().length === 0) return;
+    if (text.length > MAX_CHAT_CHARS) {
+      showChatError(`Tin nhắn tối đa ${MAX_CHAT_CHARS} ký tự.`);
+      return;
+    }
+
+    sending = true;
+    showChatError('');
+    updateComposerState();
+
+    try {
+      const res = await fetch('/api/chat/gui', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-vanphongai-token': token,
+          'X-VanPhongAI': '1'
+        },
+        body: JSON.stringify({ botId: selectedBotId, text })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        showChatError(data.error || `Không gửi được tin nhắn (${res.status}).`);
+        return;
+      }
+      inputEl.value = '';
+      // Optimistically append user message until SSE or GET syncs canonical copy
+      const prev = messagesByBot.get(selectedBotId) || [];
+      messagesByBot.set(selectedBotId, [
+        ...prev,
+        {
+          id: `local-${data.sendId}`,
+          role: 'user',
+          kind: 'text',
+          text,
+          at: Date.now()
+        }
+      ]);
+      renderMessages(true);
+      const targetId = selectedBotId;
+      setTimeout(() => {
+        if (targetId === selectedBotId) {
+          void fetchBotMessages(targetId);
+        }
+      }, MIN_GET_INTERVAL_MS);
+    } catch {
+      showChatError('Lỗi kết nối tới máy chủ VanPhongAI khi gửi tin.');
+    } finally {
+      sending = false;
+      updateComposerState();
+    }
+  }
+
+  function handleChatMessageEvent(payload) {
+    if (!payload || !payload.message) return;
+    let botId = payload.botId;
+    if (!botId && payload.threadId) {
+      for (const [bid, tid] of threadIdByBot.entries()) {
+        if (tid === payload.threadId) {
+          botId = bid;
+          break;
+        }
+      }
+    }
+    if (!botId) return;
+
+    const currentThread = threadIdByBot.get(botId);
+    if (currentThread && payload.threadId && payload.threadId !== currentThread) {
+      return;
+    }
+
+    lastSseAtByBot.set(botId, Date.now());
+    const msg = payload.message;
+    const list = [...(messagesByBot.get(botId) || [])];
+
+    // Replace optimistic local user bubble if a real user message arrives with same text
+    if (msg.role === 'user' && msg.kind === 'text') {
+      const localIdx = list.findIndex(
+        (m) => String(m.id || '').startsWith('local-') && m.role === 'user' && m.text === msg.text
+      );
+      if (localIdx !== -1) {
+        list.splice(localIdx, 1);
+      }
+    }
+
+    const existingIdx = msg.id ? list.findIndex((m) => m.id === msg.id) : -1;
+    if (existingIdx !== -1) {
+      list[existingIdx] = msg;
+    } else {
+      list.push(msg);
+    }
+    messagesByBot.set(botId, list);
+    recomputePendingForBot(botId);
+    renderBotList();
+    if (botId === selectedBotId) {
+      renderMessages(true);
+    }
+  }
+
+  function handleChatActivityEvent(payload) {
+    if (!payload || !payload.botId) return;
+    lastSseAtByBot.set(payload.botId, Date.now());
+    activityByBot.set(payload.botId, {
+      label: payload.label || '',
+      busy: Boolean(payload.busy),
+      phase: payload.phase || ''
+    });
+    renderBotList();
+    if (payload.botId === selectedBotId) {
+      renderActiveHeader();
+    }
+  }
+
+  function updateBots(nextBots, connected) {
+    bots = Array.isArray(nextBots) ? nextBots : [];
+    if (typeof connected === 'boolean') {
+      isConnected = connected;
+    }
+    if (selectedBotId && !bots.some((b) => b.id === selectedBotId)) {
+      selectedBotId = null;
+    }
+    if (!selectedBotId && bots.length > 0) {
+      const first = sortedBots()[0];
+      if (first) {
+        selectedBotId = first.id;
+        if (isOpen) {
+          void fetchBotMessages(selectedBotId);
+        }
+      }
+    }
+    renderBotList();
+    renderActiveHeader();
+    updateComposerState();
+  }
+
+  function setConnected(connected) {
+    isConnected = Boolean(connected);
+    renderBotList();
+    updateComposerState();
+  }
+
+  function setInputText(text) {
+    if (!inputEl) return;
+    inputEl.value = String(text ?? '');
+    updateComposerState();
+    inputEl.focus();
+  }
+
+  // Fallback GET polling for the currently open bot (strictly >= 2s between requests)
+  pollTimer = setInterval(() => {
+    if (!isOpen || !isConnected || !selectedBotId || document.hidden) return;
+    const lastSse = lastSseAtByBot.get(selectedBotId) || 0;
+    const lastFetch = lastFetchAtByBot.get(selectedBotId) || 0;
+    const now = Date.now();
+    if (now - lastSse >= MIN_GET_INTERVAL_MS && now - lastFetch >= MIN_GET_INTERVAL_MS) {
+      void fetchBotMessages(selectedBotId);
+    }
+  }, FALLBACK_POLL_INTERVAL_MS);
+
+  toggleBtn?.addEventListener('click', () => {
+    setDrawerOpen(!isOpen);
+    if (isOpen && selectedBotId) {
+      void fetchBotMessages(selectedBotId);
+    }
+  });
+  closeBtn?.addEventListener('click', () => setDrawerOpen(false));
+  refreshBtn?.addEventListener('click', () => {
+    if (selectedBotId) {
+      void fetchBotMessages(selectedBotId);
+      onBanner('Đã đọc lại cuộc trò chuyện.', 2000);
+    }
+  });
+  inputEl?.addEventListener('input', updateComposerState);
+  inputEl?.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' && !ev.shiftKey) {
+      ev.preventDefault();
+      void submitCurrentMessage();
+    }
+  });
+  sendBtn?.addEventListener('click', () => {
+    void submitCurrentMessage();
+  });
+
+  setDrawerOpen(isOpen);
+  renderBotList();
+  renderActiveHeader();
+  renderMessages(false);
+  updateComposerState();
+
+  return {
+    updateBots,
+    setConnected,
+    selectBot,
+    setInputText,
+    setDrawerOpen,
+    handleChatMessageEvent,
+    handleChatActivityEvent,
+    getSelectedBotId: () => selectedBotId,
+    destroy: () => {
+      if (pollTimer) clearInterval(pollTimer);
+    }
+  };
+}

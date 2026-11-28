@@ -110,6 +110,51 @@ export type MausBotRuntimeEvent = MausBotRuntimeEventBase &
     | { type: string; [key: string]: unknown }
   );
 
+export interface MausBotOptionCardData {
+  title?: string;
+  subtitle?: string;
+  options?: string[];
+  requestType?: "permission" | "question";
+  answered?: string;
+  answeredText?: string;
+  dismissed?: boolean;
+  requestId?: string;
+  tool?: string;
+  held?: string;
+  expired?: boolean;
+  stopped?: boolean;
+  autoApplied?: boolean;
+  fixedOptions?: boolean;
+  questionRequest?: unknown;
+}
+
+export interface MausBotWireMessage {
+  id: string;
+  role: string;
+  kind: string;
+  text?: string;
+  at?: number;
+  senderName?: string;
+  tool?: {
+    name?: string;
+    title?: string;
+    label?: string;
+    summary?: string;
+  };
+  card?: MausBotOptionCardData;
+  attachments?: Array<{
+    name?: string;
+    path?: string;
+    kind?: string;
+  }>;
+}
+
+export interface MausBotWireBotWithMessages extends MausBotWireBot {
+  messages?: MausBotWireMessage[];
+  hasMore?: boolean;
+  activeLeafId?: string | null;
+}
+
 export type MausBotServerFrame =
   | { kind: "hello"; cursor: string; resumed: boolean }
   | { kind: "ping" }
@@ -118,7 +163,8 @@ export type MausBotServerFrame =
   | { kind: "group"; group: MausBotWireGroup }
   | { kind: "group.deleted"; groupId: string }
   | { kind: "runtime"; event: MausBotRuntimeEvent }
-  | { kind: "message"; threadId: string; message?: { text?: string } }
+  | { kind: "message"; threadId: string; message?: MausBotWireMessage }
+  | { kind: "message.patch"; threadId: string; message?: MausBotWireMessage }
   | { kind: string; [key: string]: unknown };
 
 export interface MausBotBotsResponse {
@@ -492,6 +538,10 @@ export class MausBotBridge {
     return this.lastStatus;
   }
 
+  getConnectedPort(): number | null {
+    return this.connectedPort;
+  }
+
   getBots(): MausBotWireBot[] {
     return Array.from(this.botsById.values());
   }
@@ -811,7 +861,13 @@ export class MausBotBridge {
       return;
     }
 
-    if (frame.kind === "runtime" || frame.kind === "group" || frame.kind === "group.deleted") {
+    if (
+      frame.kind === "runtime" ||
+      frame.kind === "group" ||
+      frame.kind === "group.deleted" ||
+      frame.kind === "message" ||
+      frame.kind === "message.patch"
+    ) {
       this.options.onFrame?.(frame);
     }
   }

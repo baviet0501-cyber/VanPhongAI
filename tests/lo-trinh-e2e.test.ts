@@ -116,7 +116,7 @@ describe("[G4] Full Lộ trình E2E (MausBot -> B1 -> B2..B3 -> B4 -> B5..B8 -> 
       docModel: () => realWriter.docModel(),
       docLich: () => realWriter.docLich(),
       taoLich: (input) => realWriter.taoLich(input),
-      guiChoTroLy: (text, sendId, opts) => realWriter.guiChoTroLy(text, sendId, opts),
+      guiTinChoBot: (botId, text, sendId, opts) => realWriter.guiTinChoBot(botId, text, sendId, opts),
       teamApply: async (file, opts) => {
         const res = await realWriter.teamApply(file, opts);
         if (!opts.dryRun) {

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { buildDaylightGlassOffice } from './scene-architecture.js';
 import { OFFICE_ROSTER, createOfficeRobotsController } from './robots-and-motion.js';
+import { createChatPanelController } from './chat-panel.js';
 
 const TOKEN =
   document.querySelector('meta[name="vanphongai-token"]')?.getAttribute('content') || '';
@@ -36,6 +37,36 @@ let currentBots = [];
 let currentMap = {};
 let currentRobotsMeta = OFFICE_ROSTER.map((r) => ({ id: r.id, shortName: r.shortName }));
 let isConnectedToMausBot = false;
+let chatCtrl = null;
+
+function findBotIdForRobot(robotId) {
+  for (const bot of currentBots) {
+    if (currentMap[bot.id] === robotId) {
+      return bot.id;
+    }
+  }
+  return null;
+}
+
+function handleRobotClicked(robotId, fallbackLabel) {
+  const botId = findBotIdForRobot(robotId);
+  if (botId && chatCtrl) {
+    void chatCtrl.selectBot(botId, { openDrawer: true, focusInput: true });
+    return;
+  }
+  const bot = robotsCtrl?.robots.get(robotId);
+  if (bot) {
+    setBanner(`${fallbackLabel || bot.spec.shortName} — ${bot.statusBubble}`);
+  }
+}
+
+function resize3DStage() {
+  if (!renderer || !camera) return;
+  const size = getStageSize();
+  camera.aspect = size.w / size.h;
+  camera.updateProjectionMatrix();
+  renderer.setSize(size.w, size.h);
+}
 
 let toastTimer = null;
 function setBanner(text, durationMs = 4500) {
@@ -142,10 +173,7 @@ function init3DScene() {
 
         el.addEventListener('click', (ev) => {
           ev.stopPropagation();
-          const bot = robotsCtrl?.robots.get(spec.id);
-          if (bot) {
-            setBanner(`${nameTextEl.textContent} — ${bot.statusBubble}`);
-          }
+          handleRobotClicked(spec.id, nameTextEl.textContent);
         });
 
         labelsLayer.appendChild(el);
@@ -174,22 +202,16 @@ function init3DScene() {
         const info = hits[0].object.userData.clickable;
         if (info?.kind === 'robot') {
           const item = robotDomById.get(info.agentId);
-          const bot = robotsCtrl?.robots.get(info.agentId);
-          if (bot) {
-            const label = item?.nameTextEl.textContent || bot.spec.shortName;
-            setBanner(`${label} — ${bot.statusBubble}`);
-          }
+          handleRobotClicked(info.agentId, item?.nameTextEl.textContent);
         }
       }
     });
 
-    window.addEventListener('resize', () => {
-      if (!renderer || !camera) return;
-      const size = getStageSize();
-      camera.aspect = size.w / size.h;
-      camera.updateProjectionMatrix();
-      renderer.setSize(size.w, size.h);
-    });
+    window.addEventListener('resize', resize3DStage);
+    if (typeof ResizeObserver !== 'undefined' && canvasWrap) {
+      const stageResizeObserver = new ResizeObserver(() => resize3DStage());
+      stageResizeObserver.observe(canvasWrap);
+    }
 
     const projVec = new THREE.Vector3();
     function updateProjectedLabels() {
@@ -330,6 +352,7 @@ async function refreshRobotsState() {
       currentRobotsMeta = data.robots;
     }
     applyRobotMappingsToScene();
+    chatCtrl?.updateBots(currentBots, isConnectedToMausBot || currentBots.length > 0);
   } catch {
     // Wait for next SSE update
   }
@@ -348,17 +371,20 @@ function updateMausBotStatusBar(payload) {
     pill.classList.add('status-connected');
     txt.textContent = `Đã nối · ${count} bot`;
     officeArch?.drawDefaultSignage?.(`Đã nối OpenMausBot · ${count} bot đang trực`);
+    chatCtrl?.setConnected(true);
     void refreshRobotsState();
   } else if (payload?.status === 'disconnected') {
     isConnectedToMausBot = false;
     pill.classList.add('status-disconnected');
     txt.textContent = 'Mất kết nối';
     officeArch?.drawDefaultSignage?.('Mất kết nối OpenMausBot · Đang thử nối lại…');
+    chatCtrl?.setConnected(false);
   } else {
     isConnectedToMausBot = false;
     pill.classList.add('status-idle');
     txt.textContent = 'MausBot chưa mở';
     officeArch?.drawDefaultSignage?.('MausBot chưa mở · Hãy mở OpenMausBot trên máy này');
+    chatCtrl?.setConnected(false);
   }
 }
 
@@ -410,6 +436,16 @@ function handleServerEvent(evt) {
       const soBot = Number.isFinite(Number(payload?.soBot)) ? Number(payload.soBot) : 11;
       const soLich = Number.isFinite(Number(payload?.soLichTao)) ? Number(payload.soLichTao) : 0;
       setBanner(`Đã cài đội: ${soBot} bot, ${soLich} lịch mới.`, 6000);
+      break;
+    }
+
+    case 'chat_message': {
+      chatCtrl?.handleChatMessageEvent(payload);
+      break;
+    }
+
+    case 'chat_activity': {
+      chatCtrl?.handleChatActivityEvent(payload);
       break;
     }
 
@@ -620,6 +656,11 @@ document.addEventListener('keydown', (ev) => {
   }
 });
 
+chatCtrl = createChatPanelController({
+  token: TOKEN,
+  onBanner: (msg, ms) => setBanner(msg, ms),
+  onOpenChanged: () => requestAnimationFrame(resize3DStage)
+});
 init3DScene();
 void refreshRobotsState();
 connectEventStream();

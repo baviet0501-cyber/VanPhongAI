@@ -11,13 +11,18 @@ import {
   discoverMausBotPort,
   mausbotGet,
   type MausBotBotsResponse,
+  type MausBotOptionCardData,
   type MausBotWireBot,
+  type MausBotWireBotWithMessages,
+  type MausBotWireMessage,
   type VanPhongConfig
 } from "./mausbot-bridge.js";
 
 export const DEFAULT_CLI_TIMEOUT_MS = 60_000;
 export const DEFAULT_HTTP_TIMEOUT_MS = 15_000;
 export const DEFAULT_CLI_CMD: readonly string[] = ["openmausbot"];
+export const MAX_CHAT_TEXT_LENGTH = 8_000;
+export const BOT_ID_RX = /^[\w-]+$/;
 
 export type CliRunner = (
   command: string,
@@ -71,6 +76,23 @@ export interface MausBotSendResult {
 export function tinhSendId(buoc: string, text: string): string {
   const hash = crypto.createHash("sha256").update(`${buoc}\n${text}`, "utf8").digest("hex");
   return `vp-${buoc.toLowerCase()}-${hash.slice(0, 32)}`;
+}
+
+export function taoSendIdNgauNhien(prefix = "vp-chat"): string {
+  return `${prefix}-${crypto.randomBytes(12).toString("hex")}`;
+}
+
+export function isCardPending(card: MausBotOptionCardData | undefined | null): boolean {
+  if (!card || typeof card.requestId !== "string" || card.requestId.trim().length === 0) {
+    return false;
+  }
+  return !card.answered && !card.dismissed && !card.expired && !card.stopped && !card.autoApplied;
+}
+
+export interface BotMessagesSnapshot {
+  bot: MausBotWireBot;
+  threadId: string;
+  messages: MausBotWireMessage[];
 }
 
 export class MausBotHttpError extends Error {
@@ -631,16 +653,97 @@ export class MausBotWriter {
   }
 
   /**
-   * Luật 2: chỉ được gửi tới bot có đồng thời chiefOfStaff=true VÀ tên "Trợ lý điều hành"
-   * đọc trực tiếp từ GET /api/bots ngay trước khi gửi. File tạm nằm trong os.tmpdir() và bị xoá sau khi gửi.
+   * Đọc cuộc trò chuyện hiện tại của một bot qua GET chỉ đọc từ OpenMausBot.
    */
-  async guiChoTroLy(
+  async docTinNhanBot(botId: string, limit = 80): Promise<BotMessagesSnapshot> {
+    const cleanBotId = botId.trim();
+    if (!BOT_ID_RX.test(cleanBotId)) {
+      throw new Error(`KHONG_THAY_BOT: Mã bot không hợp lệ: "${botId}".`);
+    }
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+    const port = await this.resolvePort();
+
+    // 1. Try single-bot endpoint GET /api/bots/:id?messages=<limit>
+    const singleUrl = `http://127.0.0.1:${port}/api/bots/${encodeURIComponent(cleanBotId)}?messages=${safeLimit}`;
+    const singleRes = await mausbotGet(singleUrl, {
+      timeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
+      fetchImpl: this.fetchImpl
+    });
+    if (singleRes.ok) {
+      const payload = (await singleRes.json()) as { bot?: MausBotWireBotWithMessages };
+      if (payload?.bot && payload.bot.id === cleanBotId) {
+        const messages = Array.isArray(payload.bot.messages) ? payload.bot.messages : [];
+        return {
+          bot: payload.bot,
+          threadId: payload.bot.threadId,
+          messages
+        };
+      }
+    }
+
+    // 2. Fallback to GET /api/bots?messages=<limit> (+ optional GET /api/threads/:threadId/messages)
+    const listRes = await mausbotGet(
+      `http://127.0.0.1:${port}/api/bots?messages=${safeLimit}`,
+      {
+        timeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
+        fetchImpl: this.fetchImpl
+      }
+    );
+    if (!listRes.ok) {
+      throw new MausBotHttpError(
+        listRes.status,
+        `Không đọc được danh sách bot (${listRes.status}).`
+      );
+    }
+    const listData = (await listRes.json()) as { bots?: MausBotWireBotWithMessages[] };
+    const found = (Array.isArray(listData?.bots) ? listData.bots : []).find(
+      (b) => b.id === cleanBotId
+    );
+    if (!found) {
+      throw new Error(`KHONG_THAY_BOT: Không tìm thấy bot "${cleanBotId}" trong OpenMausBot.`);
+    }
+
+    let messages: MausBotWireMessage[] = Array.isArray(found.messages) ? found.messages : [];
+    if (!Array.isArray(found.messages) && found.threadId && BOT_ID_RX.test(found.threadId)) {
+      const threadRes = await mausbotGet(
+        `http://127.0.0.1:${port}/api/threads/${encodeURIComponent(found.threadId)}/messages?limit=${safeLimit}`,
+        {
+          timeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
+          fetchImpl: this.fetchImpl
+        }
+      ).catch(() => null);
+      if (threadRes && threadRes.ok) {
+        const threadData = (await threadRes.json()) as { messages?: MausBotWireMessage[] };
+        if (Array.isArray(threadData?.messages)) {
+          messages = threadData.messages;
+        }
+      }
+    }
+
+    return {
+      bot: found,
+      threadId: found.threadId,
+      messages
+    };
+  }
+
+  /**
+   * Luật 2 (Gửi tin): kiểm botId tồn tại trong GET /api/bots ngay trước khi gửi,
+   * rồi gọi CLI `send <botId> --message-file … --task current --send-id … --url … --token-file … --json`.
+   * File tạm nằm trong os.tmpdir() và luôn bị xoá ngay sau khi gửi. Không ghi nội dung tin ra log/lỗi.
+   */
+  async guiTinChoBot(
+    botId: string,
     text: string,
     sendId: string,
     opts?: { dryRun?: boolean }
   ): Promise<MausBotSendResult> {
+    const cleanBotId = typeof botId === "string" ? botId.trim() : "";
+    if (!cleanBotId || cleanBotId.startsWith("-") || !BOT_ID_RX.test(cleanBotId)) {
+      throw new Error("KHONG_THAY_BOT: Mã bot đích không hợp lệ.");
+    }
     if (typeof text !== "string" || text.trim().length === 0) {
-      throw new Error("Nội dung gửi cho Trợ lý không được rỗng.");
+      throw new Error("Nội dung tin nhắn không được rỗng.");
     }
     const cleanSendId = sendId.trim();
     if (!cleanSendId || cleanSendId.startsWith("-") || /\s/.test(cleanSendId)) {
@@ -648,17 +751,9 @@ export class MausBotWriter {
     }
 
     const liveBots = await this.docBotMoi();
-    const matched = liveBots.filter(
-      (b) => b.chiefOfStaff === true && b.name.trim().toLowerCase() === "trợ lý điều hành"
-    );
-    if (matched.length !== 1) {
-      throw new Error(
-        'KHONG_THAY_TRO_LY: Chỉ được gửi tới đúng 1 bot tên "Trợ lý điều hành" có chiefOfStaff=true.'
-      );
-    }
-    const targetBot = matched[0]!;
-    if (!targetBot.id || targetBot.id.startsWith("-")) {
-      throw new Error("KHONG_THAY_TRO_LY: Mã bot Trợ lý điều hành không hợp lệ.");
+    const targetBot = liveBots.find((b) => b.id === cleanBotId);
+    if (!targetBot) {
+      throw new Error(`KHONG_THAY_BOT: Không tìm thấy bot "${cleanBotId}" trong OpenMausBot.`);
     }
 
     const { tokenFile, token } = await this.readToken();
@@ -700,7 +795,9 @@ export class MausBotWriter {
           (parsed && typeof parsed.error === "string" ? parsed.error : "") ||
           res.stderr.trim() ||
           `CLI thoát mã ${res.exitCode}`;
-        throw new Error(`Lỗi gửi cho Trợ lý (${text.length} ký tự): ${redactToken(rawErr, token)}`);
+        throw new Error(
+          `Lỗi gửi tin tới bot ${targetBot.id} (${text.length} ký tự): ${redactToken(rawErr, token)}`
+        );
       }
 
       const taskId = typeof parsed.taskId === "string" ? parsed.taskId : undefined;

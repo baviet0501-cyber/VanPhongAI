@@ -769,8 +769,8 @@ export function createLoTrinhHandler(options: LoTrinhHandlerOptions): RouteHandl
           return true;
         }
 
-        if (typeof writer.guiChoTroLy !== "function") {
-          sendJson(res, 500, { ok: false, error: "Writer không hỗ trợ gửi cho Trợ lý." });
+        if (typeof writer.guiTinChoBot !== "function") {
+          sendJson(res, 500, { ok: false, error: "Writer không hỗ trợ gửi tin cho bot." });
           return true;
         }
 
@@ -818,8 +818,20 @@ export function createLoTrinhHandler(options: LoTrinhHandlerOptions): RouteHandl
           noiDung = `Viết giúp anh một kịch bản video về ${chuDe}`;
         }
 
+        const liveBots = await writer.docBotMoi();
+        const troLyMatches = liveBots.filter(
+          (b) => b.chiefOfStaff === true && b.name.trim().toLowerCase() === "trợ lý điều hành"
+        );
+        if (troLyMatches.length !== 1) {
+          sendJson(res, 400, {
+            ok: false,
+            error:
+              'KHONG_THAY_TRO_LY: Cần có đúng 1 bot tên "Trợ lý điều hành" có chiefOfStaff=true trong OpenMausBot.'
+          });
+          return true;
+        }
         const sendId = tinhSendId(buoc, noiDung);
-        const sendRes = await writer.guiChoTroLy(noiDung, sendId);
+        const sendRes = await writer.guiTinChoBot(troLyMatches[0]!.id, noiDung, sendId);
         const tsLabel = formatVietnamTimestamp(now()).label;
 
         const { state } = await docHoacTaoLoTrinhFile(resolvedBoNaoDir);

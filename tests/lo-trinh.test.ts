@@ -484,7 +484,7 @@ describe("[G1] office3d/server/lo-trinh.ts", () => {
       teamApply: async () => {
         throw new Error("unused");
       },
-      guiChoTroLy: async (text, sendId) => {
+      guiTinChoBot: async (botId, text, sendId) => {
         const deduped = seenSendIds.has(sendId);
         if (!deduped) {
           seenSendIds.add(sendId);
@@ -492,7 +492,7 @@ describe("[G1] office3d/server/lo-trinh.ts", () => {
         }
         return {
           ok: true,
-          botId: "b-chief",
+          botId,
           taskId: "t-1",
           sendId,
           kyTu: text.length,
