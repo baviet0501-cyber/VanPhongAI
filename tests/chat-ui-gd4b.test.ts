@@ -142,8 +142,6 @@ export function createFakeChatDom(viewportWidth = 1280) {
   makeElement("div", "chat-resize-handle", "chat-resize-handle");
   makeElement("button", "btn-toggle-chat", "btn btn-outline active-toggle");
   makeElement("button", "btn-close-chat", "btn-icon");
-  makeElement("button", "btn-chat-font-dec", "btn-chat-tool");
-  makeElement("button", "btn-chat-font-inc", "btn-chat-tool");
   makeElement("button", "btn-chat-expand", "btn-chat-tool");
   makeElement("nav", "chat-bot-list", "chat-bot-list");
   makeElement("strong", "chat-active-bot-name");
@@ -372,7 +370,15 @@ describe("[U1] Chat scroll preservation & floating 'Tin mới ↓' button", () =
     expect(newMsgBtn.classList.contains("hidden")).toBe(true);
   });
 
-  it("[U2] scales font across 13/14.5/16/18px, resizes width [360px..80vw], toggles 72vw expand, triggers 3D resize, and persists safely", async () => {
+  it("[U2] keeps clean header without A-/A+, resizes width [360px..80vw], toggles 72vw expand, triggers 3D resize, and persists safely", async () => {
+    const fsPromises = await import("node:fs/promises");
+    const indexHtml = await fsPromises.readFile(
+      path.resolve(process.cwd(), "office3d", "ui", "index.html"),
+      "utf8"
+    );
+    expect(indexHtml).not.toContain("btn-chat-font-dec");
+    expect(indexHtml).not.toContain("btn-chat-font-inc");
+
     const modUrl = pathToFileURL(path.resolve(process.cwd(), "office3d", "ui", "chat-panel.js")).href;
     const { createChatPanelController } = (await import(modUrl)) as {
       createChatPanelController: (opts: Record<string, unknown>) => { destroy: () => void };
@@ -401,30 +407,11 @@ describe("[U1] Chat scroll preservation & floating 'Tin mới ↓' button", () =
     controllers.push(ctrl);
 
     const drawer = byId.get("chat-drawer")!;
-    const decBtn = byId.get("btn-chat-font-dec")!;
-    const incBtn = byId.get("btn-chat-font-inc")!;
     const expandBtn = byId.get("btn-chat-expand")!;
     const handle = byId.get("chat-resize-handle")!;
 
-    // Default font is 14.5px
+    // Default readable font is 14.5px
     expect(drawer.style["--chat-font-size"]).toBe("14.5px");
-    expect(decBtn.disabled).toBe(false);
-    expect(incBtn.disabled).toBe(false);
-
-    // Step up to 16px, then 18px (max)
-    incBtn.dispatch("click");
-    expect(drawer.style["--chat-font-size"]).toBe("16px");
-    incBtn.dispatch("click");
-    expect(drawer.style["--chat-font-size"]).toBe("18px");
-    expect(incBtn.disabled).toBe(true);
-    expect(store.get("vanphongai.chat.fontSize")).toBe("18");
-
-    // Step down to 13px (min)
-    decBtn.dispatch("click"); // 16
-    decBtn.dispatch("click"); // 14.5
-    decBtn.dispatch("click"); // 13
-    expect(drawer.style["--chat-font-size"]).toBe("13px");
-    expect(decBtn.disabled).toBe(true);
 
     // Expand toggle -> 72vw (.chat-expanded) & triggers 3D stage resize
     const resizeBeforeExpand = stageResizeCount;
@@ -446,7 +433,7 @@ describe("[U1] Chat scroll preservation & floating 'Tin mới ↓' button", () =
     win.dispatch("pointerup");
     expect(store.get("vanphongai.chat.widthPx")).toBe("1120");
 
-    // Restores saved prefs on reload, and ignores drag on narrow screen (< 900px)
+    // Restores saved width on reload, and ignores drag on narrow screen (< 900px)
     const narrow = createFakeChatDom(800);
     const ctrlNarrow = createChatPanelController({
       token: "tok",
@@ -456,7 +443,7 @@ describe("[U1] Chat scroll preservation & floating 'Tin mới ↓' button", () =
       fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) })
     });
     controllers.push(ctrlNarrow);
-    expect(narrow.byId.get("chat-drawer")!.style["--chat-font-size"]).toBe("13px");
+    expect(narrow.byId.get("chat-drawer")!.style["--chat-font-size"]).toBe("14.5px");
     // Clamped to 80% of 800 = 640px
     expect(narrow.byId.get("chat-drawer")!.style["--chat-width"]).toBe("640px");
     narrow.byId.get("chat-resize-handle")!.dispatch("pointerdown", { clientX: 400 });
@@ -549,10 +536,18 @@ describe("[U1] Chat scroll preservation & floating 'Tin mới ↓' button", () =
     const botListEl = byId.get("chat-bot-list")!;
     expect(botListEl.classList.contains("rail-collapsed")).toBe(false);
 
-    // Click collapse button at top of .chat-bot-list
+    // Collapse button uses sidebar SVG icon + "Thu gọn" without « / » arrows
     const toggleBtn = botListEl.children[0]!;
     expect(toggleBtn.id).toBe("btn-collapse-bot-list");
+    expect(toggleBtn.children[0]!.tagName).toBe("SVG");
+    expect(toggleBtn.children[1]!.textContent).toBe("Thu gọn");
+    expect(toggleBtn.textContent).not.toContain("«");
+    expect(toggleBtn.textContent).not.toContain("»");
     toggleBtn.dispatch("click");
+
+    const collapsedToggleBtn = botListEl.children[0]!;
+    expect(collapsedToggleBtn.children).toHaveLength(1); // Icon only when collapsed, no » arrow
+    expect(collapsedToggleBtn.children[0]!.tagName).toBe("SVG");
 
     expect(botListEl.classList.contains("rail-collapsed")).toBe(true);
     expect(store.get("vanphongai.chat.railCollapsed")).toBe("1");

@@ -16,11 +16,9 @@ const CHAR_COUNT_WARN_THRESHOLD = 7000;
 const MIN_GET_INTERVAL_MS = 2000;
 const FALLBACK_POLL_INTERVAL_MS = 3500;
 export const GAN_CUOI_NGUONG_PX = 80;
-export const CHAT_FONT_STEPS = [13, 14.5, 16, 18];
 export const DEFAULT_CHAT_FONT_SIZE = 14.5;
 export const DEFAULT_CHAT_WIDTH_PX = 484;
 export const MIN_CHAT_WIDTH_PX = 360;
-const PREF_FONT_KEY = 'vanphongai.chat.fontSize';
 const PREF_WIDTH_KEY = 'vanphongai.chat.widthPx';
 const PREF_EXPANDED_KEY = 'vanphongai.chat.expanded';
 const PREF_RAIL_COLLAPSED_KEY = 'vanphongai.chat.railCollapsed';
@@ -348,8 +346,6 @@ export function createChatPanelController(options) {
   const resizeHandleEl = doc.getElementById('chat-resize-handle');
   const toggleBtn = doc.getElementById('btn-toggle-chat');
   const closeBtn = doc.getElementById('btn-close-chat');
-  const fontDecBtn = doc.getElementById('btn-chat-font-dec');
-  const fontIncBtn = doc.getElementById('btn-chat-font-inc');
   const expandBtn = doc.getElementById('btn-chat-expand');
   const botListEl = doc.getElementById('chat-bot-list');
   const activeBotNameEl = doc.getElementById('chat-active-bot-name');
@@ -371,12 +367,6 @@ export function createChatPanelController(options) {
   let pendingSwitchScrollBotId = null;
   let hasUnreadBelow = false;
 
-  const savedFontNum = Number(readPref(PREF_FONT_KEY));
-  let fontIndex = CHAT_FONT_STEPS.indexOf(savedFontNum);
-  if (fontIndex === -1) {
-    fontIndex = CHAT_FONT_STEPS.indexOf(DEFAULT_CHAT_FONT_SIZE);
-  }
-
   let chatWidthPx = clampChatWidth(
     readPref(PREF_WIDTH_KEY) ?? DEFAULT_CHAT_WIDTH_PX,
     win?.innerWidth ?? 1280
@@ -397,14 +387,8 @@ export function createChatPanelController(options) {
     }
   }
 
-  function applyFontPreference(persist = false) {
-    const size = CHAT_FONT_STEPS[fontIndex] ?? DEFAULT_CHAT_FONT_SIZE;
-    drawerEl?.style?.setProperty?.('--chat-font-size', `${size}px`);
-    if (fontDecBtn) fontDecBtn.disabled = fontIndex <= 0;
-    if (fontIncBtn) fontIncBtn.disabled = fontIndex >= CHAT_FONT_STEPS.length - 1;
-    if (persist) {
-      writePref(PREF_FONT_KEY, size);
-    }
+  function applyBaseFontSize() {
+    drawerEl?.style?.setProperty?.('--chat-font-size', `${DEFAULT_CHAT_FONT_SIZE}px`);
   }
 
   function applyWidthPreference(persist = false) {
@@ -568,11 +552,48 @@ export function createChatPanelController(options) {
     railToggleBtn.type = 'button';
     railToggleBtn.id = 'btn-collapse-bot-list';
     railToggleBtn.className = 'chat-rail-toggle';
-    railToggleBtn.setAttribute('aria-expanded', isRailCollapsed ? 'false' : 'true');
-    railToggleBtn.title = isRailCollapsed
+    const toggleLabel = isRailCollapsed
       ? 'Mở rộng cột danh sách bot'
       : 'Thu gọn cột danh sách bot';
-    railToggleBtn.textContent = isRailCollapsed ? '»' : '« Thu gọn';
+    railToggleBtn.setAttribute('aria-expanded', isRailCollapsed ? 'false' : 'true');
+    railToggleBtn.setAttribute('aria-label', toggleLabel);
+    railToggleBtn.title = toggleLabel;
+
+    const createSvgEl = (tag) =>
+      typeof doc.createElementNS === 'function'
+        ? doc.createElementNS('http://www.w3.org/2000/svg', tag)
+        : doc.createElement(tag);
+    const iconSvg = createSvgEl('svg');
+    iconSvg.setAttribute('width', '14');
+    iconSvg.setAttribute('height', '14');
+    iconSvg.setAttribute('viewBox', '0 0 24 24');
+    iconSvg.setAttribute('fill', 'none');
+    iconSvg.setAttribute('stroke', 'currentColor');
+    iconSvg.setAttribute('stroke-width', '2');
+    iconSvg.setAttribute('stroke-linecap', 'round');
+    iconSvg.setAttribute('stroke-linejoin', 'round');
+    iconSvg.setAttribute('aria-hidden', 'true');
+    const iconRect = createSvgEl('rect');
+    iconRect.setAttribute('x', '3');
+    iconRect.setAttribute('y', '3');
+    iconRect.setAttribute('width', '18');
+    iconRect.setAttribute('height', '18');
+    iconRect.setAttribute('rx', '2');
+    const iconDivider = createSvgEl('line');
+    iconDivider.setAttribute('x1', '9');
+    iconDivider.setAttribute('y1', '3');
+    iconDivider.setAttribute('x2', '9');
+    iconDivider.setAttribute('y2', '21');
+    iconSvg.appendChild(iconRect);
+    iconSvg.appendChild(iconDivider);
+    railToggleBtn.appendChild(iconSvg);
+
+    if (!isRailCollapsed) {
+      const labelSpan = doc.createElement('span');
+      labelSpan.textContent = 'Thu gọn';
+      railToggleBtn.appendChild(labelSpan);
+    }
+
     railToggleBtn.addEventListener('click', () => {
       isRailCollapsed = !isRailCollapsed;
       applyRailCollapsed(true);
@@ -1273,20 +1294,6 @@ export function createChatPanelController(options) {
     setUnreadBelow(false);
   });
 
-  fontDecBtn?.addEventListener('click', () => {
-    if (fontIndex > 0) {
-      fontIndex -= 1;
-      applyFontPreference(true);
-    }
-  });
-
-  fontIncBtn?.addEventListener('click', () => {
-    if (fontIndex < CHAT_FONT_STEPS.length - 1) {
-      fontIndex += 1;
-      applyFontPreference(true);
-    }
-  });
-
   expandBtn?.addEventListener('click', () => {
     isExpanded = !isExpanded;
     applyWidthPreference(true);
@@ -1356,7 +1363,7 @@ export function createChatPanelController(options) {
     void submitCurrentMessage();
   });
 
-  applyFontPreference(false);
+  applyBaseFontSize();
   applyWidthPreference(false);
   setDrawerOpen(isOpen);
   renderBotList();
