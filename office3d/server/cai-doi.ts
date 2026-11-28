@@ -70,6 +70,7 @@ export interface CaiDoiWriterLike {
   docLich(): Promise<MausBotRoutineRecord[]>;
   docModel(): Promise<MausBotModelOption[]>;
   docBot(): Promise<MausBotWireBot[]>;
+  docBotMoi(): Promise<MausBotWireBot[]>;
 }
 
 export interface CaiDoiHandlerOptions {
@@ -78,6 +79,8 @@ export interface CaiDoiHandlerOptions {
   writer?: CaiDoiWriterLike;
   now?: () => Date;
   getCurrentBots?: () => MausBotWireBot[];
+  botRetryAttempts?: number;
+  botRetryDelayMs?: number;
 }
 
 interface StoredPreview {
@@ -276,6 +279,8 @@ export function hasValidCaiDoiPostHeaders(req: http.IncomingMessage): boolean {
 export function createCaiDoiHandler(options: CaiDoiHandlerOptions): RouteHandler {
   const rootDir = path.resolve(options.rootDir);
   const now = options.now ?? (() => new Date());
+  const botRetryAttempts = Math.max(0, options.botRetryAttempts ?? 5);
+  const botRetryDelayMs = Math.max(0, options.botRetryDelayMs ?? 1_000);
 
   let dangChay = false;
   let lastPreview: StoredPreview | null = null;
@@ -326,7 +331,7 @@ export function createCaiDoiHandler(options: CaiDoiHandlerOptions): RouteHandler
       let existingBots: MausBotWireBot[] = [];
       let docBotLoi: string | null = null;
       try {
-        existingBots = await writer.docBot();
+        existingBots = await writer.docBotMoi();
         mausbotConnected = true;
       } catch (err) {
         docBotLoi = err instanceof Error ? err.message : "Chưa kết nối được tới OpenMausBot.";
@@ -535,7 +540,7 @@ export function createCaiDoiHandler(options: CaiDoiHandlerOptions): RouteHandler
 
           await writeThongTinAtomic(rootDir, parsedInput.thongTin);
 
-          const existingBots = await writer.docBot();
+          const existingBots = await writer.docBotMoi();
           const existingBotNames = new Set(existingBots.map((b) => b.name.trim().toLowerCase()));
 
           const genResult = await sinhFileDoi({
@@ -687,40 +692,75 @@ export function createCaiDoiHandler(options: CaiDoiHandlerOptions): RouteHandler
 
         const applyRes = await writer.teamApply(lastPreview.teamFilePath, { dryRun: false });
 
-        const [botsAfter, routinesBefore, lichSpecs] = await Promise.all([
-          writer.docBot(),
-          writer.docLich(),
-          sinhDanhSachLichEbook({
-            rootDir,
-            thongTin: effectiveThongTin
-          })
-        ]);
-
-        const botIdByName = new Map<string, string>();
-        for (const b of botsAfter) {
-          const key = b.name.trim().toLowerCase();
-          if (!botIdByName.has(key)) {
-            botIdByName.set(key, b.id);
-          }
-        }
-        const existingRoutineNames = new Set(routinesBefore.map((r) => r.name.trim()));
+        const lichSpecs = await sinhDanhSachLichEbook({
+          rootDir,
+          thongTin: effectiveThongTin
+        });
 
         const lichDaTao: Array<{ khoi: string; name: string; enabled: boolean }> = [];
         const lichBoQua: string[] = [];
+        const lichLoi: string[] = [];
+        let firstErrorStatus: number | null = null;
 
-        for (const spec of lichSpecs) {
-          if (existingRoutineNames.has(spec.name.trim())) {
-            lichBoQua.push(spec.name);
-            continue;
+        try {
+          const routinesBefore = await writer.docLich();
+          const existingRoutineNames = new Set(routinesBefore.map((r) => r.name.trim()));
+          const neededBotNames = new Set(
+            lichSpecs
+              .filter((s) => !existingRoutineNames.has(s.name.trim()))
+              .map((s) => s.botVai.trim().toLowerCase())
+          );
+
+          const buildBotMap = (list: readonly MausBotWireBot[]): Map<string, string> => {
+            const m = new Map<string, string>();
+            for (const b of list) {
+              const key = b.name.trim().toLowerCase();
+              if (!m.has(key)) {
+                m.set(key, b.id);
+              }
+            }
+            return m;
+          };
+
+          let botIdByName = buildBotMap(await writer.docBotMoi());
+          if (neededBotNames.size > 0) {
+            for (let attempt = 0; attempt < botRetryAttempts; attempt += 1) {
+              const stillMissing = Array.from(neededBotNames).some((name) => !botIdByName.has(name));
+              if (!stillMissing) break;
+              if (botRetryDelayMs > 0) {
+                await new Promise<void>((resolve) => setTimeout(resolve, botRetryDelayMs));
+              }
+              botIdByName = buildBotMap(await writer.docBotMoi());
+            }
           }
-          const botId = botIdByName.get(spec.botVai.trim().toLowerCase());
-          if (!botId) {
-            throw new Error(
-              `Không tìm thấy bot "${spec.botVai}" trong OpenMausBot để gắn lịch "${spec.name}".`
-            );
+
+          for (const spec of lichSpecs) {
+            if (existingRoutineNames.has(spec.name.trim())) {
+              lichBoQua.push(spec.name);
+              continue;
+            }
+            const botId = botIdByName.get(spec.botVai.trim().toLowerCase());
+            if (!botId) {
+              lichLoi.push(`Không tìm thấy bot "${spec.botVai}" trong OpenMausBot.`);
+              continue;
+            }
+            try {
+              await writer.taoLich(taoBodyTaoLich(spec, botId));
+              lichDaTao.push({ khoi: spec.khoi, name: spec.name, enabled: spec.enabled });
+            } catch (err) {
+              if (err instanceof MausBotHttpError && firstErrorStatus === null) {
+                firstErrorStatus = err.status;
+              }
+              lichLoi.push(
+                err instanceof Error ? err.message : `Lỗi khi tạo lịch "${spec.name}".`
+              );
+            }
           }
-          await writer.taoLich(taoBodyTaoLich(spec, botId));
-          lichDaTao.push({ khoi: spec.khoi, name: spec.name, enabled: spec.enabled });
+        } catch (err) {
+          if (err instanceof MausBotHttpError) {
+            firstErrorStatus = err.status;
+          }
+          lichLoi.push(err instanceof Error ? err.message : "Lỗi khi đọc danh sách bot/lịch.");
         }
 
         const soLichDangBat = lichDaTao.filter((l) => l.enabled).length;
@@ -750,6 +790,20 @@ export function createCaiDoiHandler(options: CaiDoiHandlerOptions): RouteHandler
 
         lastPreview = null;
         options.eventBus.emit("cai_doi", eventPayload);
+
+        if (lichLoi.length > 0) {
+          const status = firstErrorStatus === 401 ? 401 : 500;
+          sendJson(res, status, {
+            ok: false,
+            error: `Đội đã cài; đã tạo ${lichDaTao.length}/${lichSpecs.length} lịch; bấm Xem trước rồi Cài đội lại để tạo nốt (lịch đã có sẽ được bỏ qua). Chi tiết: ${lichLoi[0]}`,
+            ...eventPayload,
+            lichDaTao,
+            lichBoQua,
+            lichLoi,
+            quyetDinhDaGhi: decisionLine
+          });
+          return true;
+        }
 
         sendJson(res, 200, {
           ok: true,

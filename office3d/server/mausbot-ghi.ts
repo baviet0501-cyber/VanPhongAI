@@ -526,10 +526,7 @@ export class MausBotWriter {
     return list;
   }
 
-  async docBot(): Promise<MausBotWireBot[]> {
-    if (this.options.getBots) {
-      return this.options.getBots();
-    }
+  async docBotMoi(): Promise<MausBotWireBot[]> {
     const port = await this.resolvePort();
     const res = await mausbotGet(`http://127.0.0.1:${port}/api/bots?messages=0`, {
       timeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
@@ -540,5 +537,12 @@ export class MausBotWriter {
     }
     const data = (await res.json()) as MausBotBotsResponse;
     return Array.isArray(data?.bots) ? data.bots : [];
+  }
+
+  async docBot(): Promise<MausBotWireBot[]> {
+    if (this.options.getBots) {
+      return this.options.getBots();
+    }
+    return this.docBotMoi();
   }
 }

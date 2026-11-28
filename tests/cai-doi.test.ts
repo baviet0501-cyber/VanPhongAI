@@ -8,10 +8,11 @@ import { docEbookQua01 } from "../doi/ebook.js";
 import type { MausBotRoutineCreateBody } from "../doi/lich.js";
 import type { CaiDoiWriterLike } from "../office3d/server/cai-doi.js";
 import type { MausBotWireBot } from "../office3d/server/mausbot-bridge.js";
-import type {
-  MausBotModelOption,
-  MausBotRoutineRecord,
-  TeamApplyResult
+import {
+  MausBotWriter,
+  type MausBotModelOption,
+  type MausBotRoutineRecord,
+  type TeamApplyResult
 } from "../office3d/server/mausbot-ghi.js";
 import {
   TOKEN_HEADER,
@@ -95,6 +96,7 @@ describe("[C4] office3d/server/cai-doi.ts & cai-doi UI", () => {
 
     const writer: CaiDoiWriterLike = {
       docBot: async () => bots,
+      docBotMoi: async () => bots,
       docModel: async (): Promise<MausBotModelOption[]> => [
         {
           id: "claude/claude-sonnet-5",
@@ -443,5 +445,363 @@ describe("[C4] office3d/server/cai-doi.ts & cai-doi UI", () => {
     } finally {
       unsub();
     }
+  });
+
+  it("[S1] creates all 5 schedules via docBotMoi even when SSE getBots returns empty []", async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vp-s1-http-"));
+    tempDirs.push(tmpRoot);
+
+    await fs.cp(path.join(process.cwd(), "ebook"), path.join(tmpRoot, "ebook"), { recursive: true });
+    await fs.cp(path.join(process.cwd(), "mau-bo-nao"), path.join(tmpRoot, "mau-bo-nao"), {
+      recursive: true
+    });
+    const boNaoDir = path.join(tmpRoot, "bo-nao");
+    await taoBoNao({ rootDir: tmpRoot, targetDir: boNaoDir });
+    const tokenFile = path.join(tmpRoot, "data", "mausbot.token");
+    await fs.mkdir(path.dirname(tokenFile), { recursive: true });
+    const secretToken = "tok_s1_live_test";
+    await fs.writeFile(tokenFile, secretToken, "utf8");
+
+    const ebook = await docEbookQua01(tmpRoot);
+    let botsOnMaus: MausBotWireBot[] = [];
+    const routinesOnMaus: Array<Record<string, unknown>> = [];
+
+    const fakeMaus = http.createServer(async (req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/api/health") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ app: "openmausbot" }));
+        return;
+      }
+      if (url.pathname === "/api/bots") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ bots: botsOnMaus }));
+        return;
+      }
+      if (url.pathname === "/api/routines") {
+        if (req.headers.authorization !== `Bearer ${secretToken}`) {
+          res.writeHead(401).end();
+          return;
+        }
+        if (req.method === "GET") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ routines: routinesOnMaus }));
+          return;
+        }
+        if (req.method === "POST") {
+          const chunks: Buffer[] = [];
+          for await (const c of req) chunks.push(c as Buffer);
+          const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+          const made = { id: `r-${routinesOnMaus.length + 1}`, ...body };
+          routinesOnMaus.push(made);
+          res.writeHead(201, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ routine: made }));
+          return;
+        }
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => fakeMaus.listen(0, "127.0.0.1", resolve));
+    const mausPort = (fakeMaus.address() as AddressInfo).port;
+    servers.push({
+      close: async () => {
+        fakeMaus.closeAllConnections();
+        await new Promise<void>((resolve) => fakeMaus.close(() => resolve()));
+      }
+    } as unknown as RunningOffice3dServer);
+
+    const fixtureCli = path.resolve(process.cwd(), "tests", "fixtures", "fake-openmausbot-cli.mjs");
+    await fs.mkdir(path.join(tmpRoot, "workspace"), { recursive: true });
+    await fs.writeFile(
+      path.join(tmpRoot, "workspace", "vanphongai.config.json"),
+      JSON.stringify({
+        mausbot: { enabled: true, port: mausPort, cli: ["node", fixtureCli], tokenFile },
+        boNao: { dir: boNaoDir }
+      }),
+      "utf8"
+    );
+
+    const realWriter = new MausBotWriter({
+      config: {
+        mausbot: { enabled: true, port: mausPort, cli: ["node", fixtureCli], tokenFile },
+        boNao: { dir: boNaoDir }
+      },
+      candidatePorts: [mausPort],
+      // Simulates stale/empty SSE bridge cache
+      getBots: () => []
+    });
+
+    // Spy teamApply to populate botsOnMaus only on real apply (as OpenMausBot does)
+    const wrappedWriter: CaiDoiWriterLike = {
+      docBot: () => realWriter.docBot(),
+      docBotMoi: () => realWriter.docBotMoi(),
+      docModel: () => realWriter.docModel(),
+      docLich: () => realWriter.docLich(),
+      taoLich: (input) => realWriter.taoLich(input),
+      teamApply: async (file, opts) => {
+        const out = await realWriter.teamApply(file, opts);
+        if (!opts.dryRun) {
+          botsOnMaus = ebook.hoSo.map((h) => ({
+            id: `http-bot-${h.so}`,
+            threadId: `t-${h.so}`,
+            name: h.vai
+          }));
+        }
+        return out;
+      }
+    };
+
+    const srv = await createOffice3dServer({
+      rootDir: tmpRoot,
+      port: 0,
+      uiDir: path.join(process.cwd(), "office3d", "ui"),
+      threeDir: path.join(process.cwd(), "node_modules", "three"),
+      enableMausBotBridge: false,
+      enableBoNaoBackup: false,
+      caiDoiOptions: {
+        writer: wrappedWriter,
+        botRetryAttempts: 5,
+        botRetryDelayMs: 5
+      }
+    });
+    servers.push(srv);
+
+    const headers = {
+      Host: `127.0.0.1:${srv.port}`,
+      Origin: `http://127.0.0.1:${srv.port}`,
+      [TOKEN_HEADER]: srv.token,
+      "X-VanPhongAI": "1",
+      "Content-Type": "application/json"
+    };
+
+    const prevRes = await postWithHeaders(
+      srv.port,
+      "/api/cai-doi/xem-truoc",
+      JSON.stringify(validInterviewBody()),
+      headers
+    );
+    expect(prevRes.status).toBe(200);
+
+    const caiRes = await postWithHeaders(
+      srv.port,
+      "/api/cai-doi/cai",
+      JSON.stringify({ teamFileSha256: prevRes.json.teamFileSha256 }),
+      headers
+    );
+    expect(caiRes.status).toBe(200);
+    expect(caiRes.json.soLichTao).toBe(5);
+    expect(routinesOnMaus).toHaveLength(5);
+  });
+
+  it("[S1] retries docBotMoi when bots are initially missing and succeeds once all appear", async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vp-s1-retry-"));
+    tempDirs.push(tmpRoot);
+
+    await fs.cp(path.join(process.cwd(), "ebook"), path.join(tmpRoot, "ebook"), { recursive: true });
+    await fs.cp(path.join(process.cwd(), "mau-bo-nao"), path.join(tmpRoot, "mau-bo-nao"), {
+      recursive: true
+    });
+    const boNaoDir = path.join(tmpRoot, "bo-nao");
+    await taoBoNao({ rootDir: tmpRoot, targetDir: boNaoDir });
+    const tokenFile = path.join(tmpRoot, "data", "mausbot.token");
+    await fs.mkdir(path.dirname(tokenFile), { recursive: true });
+    await fs.writeFile(tokenFile, "tok-s1-retry", "utf8");
+    await fs.mkdir(path.join(tmpRoot, "workspace"), { recursive: true });
+    await fs.writeFile(
+      path.join(tmpRoot, "workspace", "vanphongai.config.json"),
+      JSON.stringify({ mausbot: { enabled: true, port: 8799, tokenFile }, boNao: { dir: boNaoDir } }),
+      "utf8"
+    );
+
+    const ebook = await docEbookQua01(tmpRoot);
+    let docBotMoiCalls = 0;
+    const createdRoutines: MausBotRoutineCreateBody[] = [];
+
+    const writer: CaiDoiWriterLike = {
+      docBot: async () => [],
+      docBotMoi: async () => {
+        docBotMoiCalls += 1;
+        // 1st call: preview (no bots yet); 2nd call: right after apply (only Chief); 3rd call: all 11 ready
+        if (docBotMoiCalls <= 1) return [];
+        if (docBotMoiCalls === 2) {
+          return [{ id: "b-1", threadId: "t-1", name: "Trợ lý điều hành" }];
+        }
+        return ebook.hoSo.map((h) => ({ id: `b-${h.so}`, threadId: `t-${h.so}`, name: h.vai }));
+      },
+      docModel: async () => [],
+      docLich: async () => [],
+      teamApply: async (file, opts) => ({
+        ok: true,
+        dryRun: opts.dryRun,
+        file,
+        plan: ["ok"],
+        created: opts.dryRun ? 0 : 11,
+        changed: 0,
+        unchanged: 0,
+        deleted: 0,
+        applied: !opts.dryRun,
+        writes: opts.dryRun ? 0 : 11,
+        warnings: []
+      }),
+      taoLich: async (input) => {
+        createdRoutines.push(input);
+        return {
+          id: `r-${createdRoutines.length}`,
+          name: input.name,
+          botId: input.botId,
+          enabled: input.enabled
+        };
+      }
+    };
+
+    const srv = await createOffice3dServer({
+      rootDir: tmpRoot,
+      port: 0,
+      uiDir: path.join(process.cwd(), "office3d", "ui"),
+      threeDir: path.join(process.cwd(), "node_modules", "three"),
+      enableMausBotBridge: false,
+      enableBoNaoBackup: false,
+      caiDoiOptions: {
+        writer,
+        botRetryAttempts: 5,
+        botRetryDelayMs: 5
+      }
+    });
+    servers.push(srv);
+
+    const headers = {
+      Host: `127.0.0.1:${srv.port}`,
+      Origin: `http://127.0.0.1:${srv.port}`,
+      [TOKEN_HEADER]: srv.token,
+      "X-VanPhongAI": "1",
+      "Content-Type": "application/json"
+    };
+
+    const prevRes = await postWithHeaders(
+      srv.port,
+      "/api/cai-doi/xem-truoc",
+      JSON.stringify(validInterviewBody()),
+      headers
+    );
+    expect(prevRes.status).toBe(200);
+
+    const caiRes = await postWithHeaders(
+      srv.port,
+      "/api/cai-doi/cai",
+      JSON.stringify({ teamFileSha256: prevRes.json.teamFileSha256 }),
+      headers
+    );
+    expect(caiRes.status).toBe(200);
+    expect(docBotMoiCalls).toBe(3);
+    expect(createdRoutines).toHaveLength(5);
+  });
+
+  it("[S1] returns partial progress instructions and still writes Quyet-dinh.md when bots stay missing after retries", async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vp-s1-partial-"));
+    tempDirs.push(tmpRoot);
+
+    await fs.cp(path.join(process.cwd(), "ebook"), path.join(tmpRoot, "ebook"), { recursive: true });
+    await fs.cp(path.join(process.cwd(), "mau-bo-nao"), path.join(tmpRoot, "mau-bo-nao"), {
+      recursive: true
+    });
+    const boNaoDir = path.join(tmpRoot, "bo-nao");
+    await taoBoNao({ rootDir: tmpRoot, targetDir: boNaoDir });
+    const tokenFile = path.join(tmpRoot, "data", "mausbot.token");
+    await fs.mkdir(path.dirname(tokenFile), { recursive: true });
+    await fs.writeFile(tokenFile, "tok-s1-partial", "utf8");
+    await fs.mkdir(path.join(tmpRoot, "workspace"), { recursive: true });
+    await fs.writeFile(
+      path.join(tmpRoot, "workspace", "vanphongai.config.json"),
+      JSON.stringify({ mausbot: { enabled: true, port: 8799, tokenFile }, boNao: { dir: boNaoDir } }),
+      "utf8"
+    );
+
+    const createdRoutines: MausBotRoutineCreateBody[] = [];
+    let docBotMoiCalls = 0;
+
+    const writer: CaiDoiWriterLike = {
+      docBot: async () => [],
+      docBotMoi: async () => {
+        docBotMoiCalls += 1;
+        // Preview (1st) -> empty; After apply (2nd..7th) -> only Chief exists (missing Nghiên cứu thị trường & Quảng cáo -> 3/5 created)
+        if (docBotMoiCalls === 1) return [];
+        return [{ id: "b-chief", threadId: "t-1", name: "Trợ lý điều hành" }];
+      },
+      docModel: async () => [],
+      docLich: async () => [],
+      teamApply: async (file, opts) => ({
+        ok: true,
+        dryRun: opts.dryRun,
+        file,
+        plan: ["ok"],
+        created: opts.dryRun ? 0 : 11,
+        changed: 0,
+        unchanged: 0,
+        deleted: 0,
+        applied: !opts.dryRun,
+        writes: opts.dryRun ? 0 : 11,
+        warnings: []
+      }),
+      taoLich: async (input) => {
+        createdRoutines.push(input);
+        return {
+          id: `r-${createdRoutines.length}`,
+          name: input.name,
+          botId: input.botId,
+          enabled: input.enabled
+        };
+      }
+    };
+
+    const srv = await createOffice3dServer({
+      rootDir: tmpRoot,
+      port: 0,
+      uiDir: path.join(process.cwd(), "office3d", "ui"),
+      threeDir: path.join(process.cwd(), "node_modules", "three"),
+      enableMausBotBridge: false,
+      enableBoNaoBackup: false,
+      caiDoiOptions: {
+        writer,
+        botRetryAttempts: 5,
+        botRetryDelayMs: 5
+      }
+    });
+    servers.push(srv);
+
+    const headers = {
+      Host: `127.0.0.1:${srv.port}`,
+      Origin: `http://127.0.0.1:${srv.port}`,
+      [TOKEN_HEADER]: srv.token,
+      "X-VanPhongAI": "1",
+      "Content-Type": "application/json"
+    };
+
+    const prevRes = await postWithHeaders(
+      srv.port,
+      "/api/cai-doi/xem-truoc",
+      JSON.stringify(validInterviewBody()),
+      headers
+    );
+    expect(prevRes.status).toBe(200);
+
+    const caiRes = await postWithHeaders(
+      srv.port,
+      "/api/cai-doi/cai",
+      JSON.stringify({ teamFileSha256: prevRes.json.teamFileSha256 }),
+      headers
+    );
+    expect(caiRes.status).toBe(500);
+    expect(caiRes.json.ok).toBe(false);
+    expect(String(caiRes.json.error)).toContain(
+      "Đội đã cài; đã tạo 3/5 lịch; bấm Xem trước rồi Cài đội lại để tạo nốt (lịch đã có sẽ được bỏ qua)"
+    );
+    expect(docBotMoiCalls).toBe(7); // 1 preview + 1 initial + 5 retries
+    expect(createdRoutines).toHaveLength(3);
+
+    const quyetDinhText = await fs.readFile(
+      path.join(boNaoDir, "3-Kien-thuc", "Quyet-dinh.md"),
+      "utf8"
+    );
+    expect(quyetDinhText).toContain("— Chủ cài đội: 11 bot, 3 lịch (0 đang bật)");
   });
 });
