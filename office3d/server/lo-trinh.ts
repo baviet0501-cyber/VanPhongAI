@@ -1024,7 +1024,12 @@ export async function danhGiaLoTrinh(
     prevStageDone = stageAllDone;
   }
   const allCoreTrained = b6Open && prevStageDone;
+  const selectedRoleSet = new Set(selectedRoles.map((v) => v.trim().toLowerCase()));
   for (const vai of B6_VAI_CON_LAI) {
+    const key = vai.trim().toLowerCase();
+    if (!selectedRoleSet.has(key) && !existingBotNames.has(key)) {
+      continue;
+    }
     const slug = toAsciiSlug(vai);
     const saved = state.b6_vai[slug] ?? { vai, trang_thai: "chua", thoi_diem: "", ghi_chu: "" };
     const moKhoa = allCoreTrained;
