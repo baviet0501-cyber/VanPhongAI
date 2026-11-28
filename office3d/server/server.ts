@@ -174,6 +174,45 @@ export function isValidToken(provided: string | string[] | undefined, expected: 
   return crypto.timingSafeEqual(a, b);
 }
 
+interface BotMetaEntry {
+  name: string;
+  title: string;
+}
+
+function buildBotMetaSnapshot(bots: readonly MausBotWireBot[]): Map<string, BotMetaEntry> {
+  const snapshot = new Map<string, BotMetaEntry>();
+  for (const b of bots) {
+    snapshot.set(b.id, { name: b.name ?? "", title: b.title ?? "" });
+  }
+  return snapshot;
+}
+
+function isBotMetaEqual(
+  a: ReadonlyMap<string, BotMetaEntry>,
+  b: ReadonlyMap<string, BotMetaEntry>
+): boolean {
+  if (a.size !== b.size) return false;
+  for (const [id, entryA] of a.entries()) {
+    const entryB = b.get(id);
+    if (!entryB || entryA.name !== entryB.name || entryA.title !== entryB.title) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isRobotMapEqual(a: Readonly<RobotMapRecord>, b: Readonly<RobotMapRecord>): boolean {
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(b, key) || a[key] !== b[key]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function injectTokenIntoHtml(html: string, token: string): string {
   const metaTag = `<meta name="vanphongai-token" content="${token}" />`;
   if (/<\/head>/i.test(html)) {
@@ -225,6 +264,7 @@ export async function createOffice3dServer(
 
   let savedRobotMap: RobotMapRecord = await readRobotMapFile(rootDir);
   let effectiveRobotMap: RobotMapRecord = {};
+  let lastBotMeta: Map<string, BotMetaEntry> = new Map();
   let translatorState: TranslatorState = createTranslatorState();
   let latestMausBotStatus: MausBotStatusEvent | null = null;
   let bridge: MausBotBridge | null = null;
@@ -249,11 +289,19 @@ export async function createOffice3dServer(
       },
       onBotsSnapshot: (bots) => {
         effectiveRobotMap = resolveRobotMap(bots, savedRobotMap);
+        lastBotMeta = buildBotMetaSnapshot(bots);
         translatorState = seedTranslatorStateFromSnapshot(bots);
       },
       onFrame: (frame: MausBotServerFrame) => {
         if (frame.kind === "bot" || frame.kind === "bot.deleted") {
-          refreshEffectiveMap();
+          const prevMap = effectiveRobotMap;
+          const prevMeta = lastBotMeta;
+          const nextMap = refreshEffectiveMap();
+          const nextMeta = buildBotMetaSnapshot(getCurrentBots());
+          lastBotMeta = nextMeta;
+          if (!isBotMetaEqual(prevMeta, nextMeta) || !isRobotMapEqual(prevMap, nextMap)) {
+            eventBus.emit("robots_map_updated", { map: nextMap });
+          }
         }
         const activeBridge = bridge;
         if (!activeBridge) return;
@@ -269,6 +317,7 @@ export async function createOffice3dServer(
     });
     await bridge.start();
   } else {
+    lastBotMeta = buildBotMetaSnapshot(getCurrentBots());
     refreshEffectiveMap();
   }
 
