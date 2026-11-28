@@ -167,6 +167,11 @@ function renderInterviewForm(data) {
         existsBadge.className = 'badge exists';
         existsBadge.textContent = 'Đã có trong OpenMausBot (giữ model & mức duyệt)';
         titleLine.appendChild(existsBadge);
+      } else if (v.seDoiTenTuMausBot) {
+        const renameBadge = document.createElement('span');
+        renameBadge.className = 'badge exists';
+        renameBadge.textContent = 'Đổi tên từ "MausBot" (giữ lịch sử chat)';
+        titleLine.appendChild(renameBadge);
       }
 
       const brainLine = document.createElement('div');
@@ -358,6 +363,11 @@ async function postProtected(path, payload) {
 async function handlePreviewClick() {
   showAlert('', '');
   el('install-result')?.classList.add('hidden');
+  const warnBox = el('preview-warnings');
+  if (warnBox) {
+    warnBox.classList.add('hidden');
+    warnBox.textContent = '';
+  }
   const btn = el('btn-xem-truoc');
   if (btn) btn.disabled = true;
 
@@ -366,6 +376,12 @@ async function handlePreviewClick() {
     const res = await postProtected('/api/cai-doi/xem-truoc', payload);
     currentPreview = res;
     formDirtySincePreview = false;
+
+    if (warnBox && Array.isArray(res.warnings) && res.warnings.length > 0) {
+      warnBox.textContent = res.warnings.join('\n');
+      warnBox.style.whiteSpace = 'pre-wrap';
+      warnBox.classList.remove('hidden');
+    }
 
     const planEl = el('preview-plan');
     if (planEl) {

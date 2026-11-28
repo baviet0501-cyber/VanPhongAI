@@ -806,4 +806,143 @@ describe("[C4] office3d/server/cai-doi.ts & cai-doi UI", () => {
     );
     expect(quyetDinhText).toContain("— Chủ cài đội: 11 bot, 3 lịch (0 đang bật)");
   });
+
+  it("[D1] preview shows rename notice & was: 'MausBot' when only MausBot exists, and warns without was when both exist", async () => {
+    // Subcase A: Only "MausBot" exists -> fake CLI dry-run shows rename line & Vietnamese notice
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vp-d1-preview-"));
+    tempDirs.push(tmpRoot);
+    await fs.cp(path.join(process.cwd(), "ebook"), path.join(tmpRoot, "ebook"), { recursive: true });
+    await fs.cp(path.join(process.cwd(), "mau-bo-nao"), path.join(tmpRoot, "mau-bo-nao"), {
+      recursive: true
+    });
+    const boNaoDir = path.join(tmpRoot, "bo-nao");
+    await taoBoNao({ rootDir: tmpRoot, targetDir: boNaoDir });
+    const tokenFile = path.join(tmpRoot, "data", "mausbot.token");
+    await fs.mkdir(path.dirname(tokenFile), { recursive: true });
+    await fs.writeFile(tokenFile, "tok-d1-preview", "utf8");
+
+    const fakeMaus = http.createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/api/health") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ app: "openmausbot" }));
+        return;
+      }
+      if (url.pathname === "/api/bots") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            bots: [{ id: "b-maus", threadId: "t-maus", name: "MausBot", defaultBot: true }]
+          })
+        );
+        return;
+      }
+      if (url.pathname === "/api/routines") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ routines: [] }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => fakeMaus.listen(0, "127.0.0.1", resolve));
+    const mausPort = (fakeMaus.address() as AddressInfo).port;
+    servers.push({
+      close: async () => {
+        fakeMaus.closeAllConnections();
+        await new Promise<void>((resolve) => fakeMaus.close(() => resolve()));
+      }
+    } as unknown as RunningOffice3dServer);
+
+    const fixtureCli = path.resolve(process.cwd(), "tests", "fixtures", "fake-openmausbot-cli.mjs");
+    await fs.mkdir(path.join(tmpRoot, "workspace"), { recursive: true });
+    await fs.writeFile(
+      path.join(tmpRoot, "workspace", "vanphongai.config.json"),
+      JSON.stringify({
+        mausbot: { enabled: true, port: mausPort, cli: ["node", fixtureCli], tokenFile },
+        boNao: { dir: boNaoDir }
+      }),
+      "utf8"
+    );
+
+    const writer = new MausBotWriter({
+      config: {
+        mausbot: { enabled: true, port: mausPort, cli: ["node", fixtureCli], tokenFile },
+        boNao: { dir: boNaoDir }
+      },
+      candidatePorts: [mausPort]
+    });
+
+    const srvRename = await createOffice3dServer({
+      rootDir: tmpRoot,
+      port: 0,
+      uiDir: path.join(process.cwd(), "office3d", "ui"),
+      threeDir: path.join(process.cwd(), "node_modules", "three"),
+      enableMausBotBridge: false,
+      enableBoNaoBackup: false,
+      caiDoiOptions: { writer }
+    });
+    servers.push(srvRename);
+
+    const headersRename = {
+      Host: `127.0.0.1:${srvRename.port}`,
+      Origin: `http://127.0.0.1:${srvRename.port}`,
+      [TOKEN_HEADER]: srvRename.token,
+      "X-VanPhongAI": "1",
+      "Content-Type": "application/json"
+    };
+
+    const prevRename = await postWithHeaders(
+      srvRename.port,
+      "/api/cai-doi/xem-truoc",
+      JSON.stringify(validInterviewBody()),
+      headersRename
+    );
+    expect(prevRename.status).toBe(200);
+    expect(prevRename.json.doiTenMausBot).toBe(true);
+    expect(prevRename.json.plan).toContain(
+      'Đổi tên "MausBot" → "Trợ lý điều hành" (giữ nguyên lịch sử chat)'
+    );
+    expect(prevRename.json.plan).toContain('bot "Trợ lý điều hành": update renamed from "MausBot"');
+    expect(prevRename.json.warnings).toEqual([]);
+
+    const teamFileDisk = JSON.parse(
+      await fs.readFile(path.join(tmpRoot, "workspace", "doi", "ban-sinh", "vanphongai-doi.json"), "utf8")
+    ) as { bots: Array<Record<string, unknown>> };
+    const chiefDisk = teamFileDisk.bots.find((b) => b.name === "Trợ lý điều hành")!;
+    expect(chiefDisk.was).toBe("MausBot");
+    expect(chiefDisk.soul).toBeDefined();
+    expect(chiefDisk.skills).toBeDefined();
+    expect(chiefDisk.model).toBe("claude/claude-sonnet-5");
+    expect(chiefDisk.approval).toBe("ask");
+    expect(chiefDisk.computer).toBe("off");
+
+    // Subcase B: Both "MausBot" and "Trợ lý điều hành" exist -> NO was, Vietnamese warning present
+    const envBoth = await setupTestEnv({
+      existingBots: [
+        { id: "b-maus", threadId: "t-maus", name: "MausBot", defaultBot: true },
+        { id: "b-chief", threadId: "t-chief", name: "Trợ lý điều hành", chiefOfStaff: true }
+      ]
+    });
+    const headersBoth = {
+      Host: `127.0.0.1:${envBoth.srv.port}`,
+      Origin: `http://127.0.0.1:${envBoth.srv.port}`,
+      [TOKEN_HEADER]: envBoth.srv.token,
+      "X-VanPhongAI": "1",
+      "Content-Type": "application/json"
+    };
+    const prevBoth = await postWithHeaders(
+      envBoth.srv.port,
+      "/api/cai-doi/xem-truoc",
+      JSON.stringify(validInterviewBody()),
+      headersBoth
+    );
+    expect(prevBoth.status).toBe(200);
+    expect(prevBoth.json.doiTenMausBot).toBe(false);
+    expect(prevBoth.json.warnings).toContain(
+      "Có cả MausBot và Trợ lý điều hành. Hãy xoá hoặc đổi tên một bot trong MausBot rồi xem trước lại nếu muốn gộp"
+    );
+    const botsPayload = envBoth.applyCalls[0]!.payload.bots as Array<Record<string, unknown>>;
+    const chiefPayload = botsPayload.find((b) => b.name === "Trợ lý điều hành")!;
+    expect(chiefPayload.was).toBeUndefined();
+  });
 });

@@ -18,6 +18,26 @@ const REPO_ROOT = path.resolve(MODULE_DIR, "..");
 
 export const MAX_SOUL_OR_BRIEF_BYTES = 24_000;
 export const MODEL_SELECTION_RX = /^[\w.-]+\/\S.*$/;
+export const DEFAULT_BOT_COMPUTER = "off" as const;
+export const MAUSBOT_DEFAULT_BOT_NAME = "MausBot";
+export const THONG_BAO_DOI_TEN_MAUSBOT =
+  'Đổi tên "MausBot" → "Trợ lý điều hành" (giữ nguyên lịch sử chat)';
+export const CANH_BAO_TRUNG_MAUSBOT =
+  "Có cả MausBot và Trợ lý điều hành. Hãy xoá hoặc đổi tên một bot trong MausBot rồi xem trước lại nếu muốn gộp";
+
+export const BRIEF_GIAO_VIEC_BAN_DIEU_HANH = [
+  "CÁCH GIAO VIỆC TRONG MAUSBOT (do VanPhongAI thêm, không thuộc ebook).",
+  "Mọi nhân sự trong đội đều liên lạc được trực tiếp, không cần phòng chat chung.",
+  "- Giao việc: gọi list_bots để lấy mã nhân sự, rồi gọi coordinate_bots với mã đó và nội dung việc. Tool này tự giao, nhân sự đang bận thì xếp hàng.",
+  "- Gọi xong thì kết thúc lượt. Kết quả tự quay về cho bạn khi nhân sự làm xong.",
+  "- Tự đi làm việc chuyên môn (nghiên cứu, viết bài, tìm trên web) thay nhân sự là SAI. Chỉ tự làm khi không có nhân sự phù hợp, và phải báo chủ.",
+  "- Ghi từng việc vào Tasks như Quy tắc ghi chép, rồi mới giao."
+].join("\n");
+
+export const BRIEF_PHOI_HOP_PHONG_BAN = [
+  "CÁCH PHỐI HỢP TRONG MAUSBOT (do VanPhongAI thêm, không thuộc ebook).",
+  "Khi Trợ lý điều hành giao việc, bạn làm, ghi vào Tasks theo Quy tắc ghi chép, rồi báo kết quả lại cho Trợ lý."
+].join("\n");
 
 export const TEAM_ORDER = [
   "Ban Điều hành",
@@ -68,6 +88,8 @@ export interface KetQuaSinhDoi {
   boNaoDaGhi: string[];
   boNaoDaBoQua: string[];
   botsMdDaSuaTay?: boolean;
+  doiTenMausBot: boolean;
+  canhBaoTrungMausBot: boolean;
 }
 
 export function taoBriefQuyDoiBoNao(boNaoDir: string): string {
@@ -349,10 +371,24 @@ export async function sinhFileDoi(options: SinhFileDoiOptions = {}): Promise<Ket
   const khoiKichBanHop = findKhoiRequired(khoiList, "kich-ban-hop");
   const khoiKhiCoLoi = findKhoiRequired(khoiList, "khi-co-loi");
 
-  const brief = `${taoBriefQuyDoiBoNao(resolvedBoNaoDir)}\n\n${khoiQuyTacGhiChep.noiDung}`;
-  const maxBriefBytes = Buffer.byteLength(brief, "utf8");
-  if (maxBriefBytes > MAX_SOUL_OR_BRIEF_BYTES) {
-    throw new Error(`Brief phòng ban vượt quá ${MAX_SOUL_OR_BRIEF_BYTES} byte.`);
+  const baseBrief = `${taoBriefQuyDoiBoNao(resolvedBoNaoDir)}\n\n${khoiQuyTacGhiChep.noiDung}`;
+  const teamsPayload = TEAM_ORDER.map((name) => {
+    const extraBlock =
+      name === "Ban Điều hành" ? BRIEF_GIAO_VIEC_BAN_DIEU_HANH : BRIEF_PHOI_HOP_PHONG_BAN;
+    return {
+      name,
+      brief: `${baseBrief}\n\n${extraBlock}`,
+      prune: false
+    };
+  });
+
+  let maxBriefBytes = 0;
+  for (const team of teamsPayload) {
+    const bytes = Buffer.byteLength(team.brief, "utf8");
+    if (bytes > maxBriefBytes) maxBriefBytes = bytes;
+    if (bytes > MAX_SOUL_OR_BRIEF_BYTES) {
+      throw new Error(`Brief phòng "${team.name}" (${bytes} byte) vượt quá ${MAX_SOUL_OR_BRIEF_BYTES} byte.`);
+    }
   }
 
   const soulsDir = path.join(outDir, "souls");
@@ -367,6 +403,12 @@ export async function sinhFileDoi(options: SinhFileDoiOptions = {}): Promise<Ket
   const botsPayload: Array<Record<string, unknown>> = [];
   const ghiBoNao = options.ghiBoNao !== false;
   const capNhatChiDan = options.capNhatChiDan === true;
+  const normalizedExistingNames = new Set(
+    Array.from(options.existingBotNames ?? [], (name) => name.trim().toLowerCase())
+  );
+  const hasMausBot = normalizedExistingNames.has(MAUSBOT_DEFAULT_BOT_NAME.toLowerCase());
+  let doiTenMausBot = false;
+  let canhBaoTrungMausBot = false;
 
   for (const h of ebook.hoSo) {
     const so2 = String(h.so).padStart(2, "0");
@@ -428,20 +470,27 @@ export async function sinhFileDoi(options: SinhFileDoiOptions = {}): Promise<Ket
       throw new Error(`Model cho ${h.vai} phải có dạng INSTANCE/MODEL, nhận được: ${botModel}`);
     }
     const { mucDuyet } = tinhMucDuyetTuLichNac(h.lichNac);
-    const isExistingBot = options.existingBotNames?.has(h.vai.trim().toLowerCase()) ?? false;
+    const isExistingBot = normalizedExistingNames.has(h.vai.trim().toLowerCase());
+    const shouldRenameMausBot = isChief && hasMausBot && !isExistingBot;
+    if (shouldRenameMausBot) {
+      doiTenMausBot = true;
+    } else if (isChief && hasMausBot && isExistingBot) {
+      canhBaoTrungMausBot = true;
+    }
 
     const botEntry: Record<string, unknown> = {
       name: h.vai,
+      ...(shouldRenameMausBot ? { was: MAUSBOT_DEFAULT_BOT_NAME } : {}),
       team: h.phong,
       ...(isChief ? { chief: true, manages: otherTeams } : {}),
       cwd: resolvedBoNaoDir
     };
 
     if (!isExistingBot) {
-      // Bot mới: gửi đủ model, mức duyệt theo nấc khởi điểm ebook và computer
+      // Bot mới (hoặc đổi tên từ MausBot mặc định lần đầu): gửi đủ model, mức duyệt theo nấc khởi điểm ebook, computer, soul, skills
       botEntry.model = botModel;
       botEntry.approval = mucDuyet;
-      botEntry.computer = "local";
+      botEntry.computer = DEFAULT_BOT_COMPUTER;
       botEntry.soul = { file: relSoulFile };
       botEntry.skills = skillRefs;
     } else if (capNhatChiDan) {
@@ -470,11 +519,7 @@ export async function sinhFileDoi(options: SinhFileDoiOptions = {}): Promise<Ket
   const teamFileObj = {
     version: 1,
     engines: {},
-    teams: TEAM_ORDER.map((name) => ({
-      name,
-      brief,
-      prune: false
-    })),
+    teams: teamsPayload,
     bots: botsPayload
   };
 
@@ -493,7 +538,9 @@ export async function sinhFileDoi(options: SinhFileDoiOptions = {}): Promise<Ket
     maxBriefBytes,
     boNaoDaGhi,
     boNaoDaBoQua,
-    botsMdDaSuaTay
+    botsMdDaSuaTay,
+    doiTenMausBot,
+    canhBaoTrungMausBot
   };
 }
 

@@ -56,6 +56,7 @@ Lệnh này kiểm tra Node.js (`>= 22.12`), thư viện `three`, cổng OpenMau
 - Máy cài app OpenMausBot toàn cục có thể đặt `"cli": ["openmausbot"]`.
 - **Bắt buộc:** `mausbot.tokenFile` phải nằm **NGOÀI** thư mục `boNao.dir` để không bao giờ bị sao lưu vào kho git Bộ não.
 - **Lưu ý khi chạy OpenMausBot từ mã nguồn:** Thư mục dữ liệu của OpenMausBot (`OMB_DATA_DIR`, ví dụ `D:\Viet\MausBot-Data`) **bắt buộc phải đặt NGOÀI `D:\Viet\OpenMausBot`** để tránh Vite phát hiện file dữ liệu đổi và tải lại giao diện liên tục.
+- **Chế độ màn hình của bot (`computer: "off"`):** File đội đặt `computer: "off"` để tắt điều khiển màn hình/trình duyệt tích hợp (tránh lỗi *"Only the OpenMausBot app on this computer..."* khi chạy OpenMausBot từ mã nguồn và tránh bot bấm màn hình ngoài kiểm soát), trong khi bot vẫn đọc/ghi file và chạy lệnh bình thường trong thư mục Bộ não (`cwd`).
 
 ## Bộ não trên máy & Sao lưu git (GĐ2a)
 

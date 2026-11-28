@@ -61,19 +61,28 @@ if (args[0] === "team" && args[1] === "apply") {
     process.exit(4);
   }
   const teamJson = JSON.parse(fs.readFileSync(file, "utf8"));
-  const botCount = Array.isArray(teamJson.bots) ? teamJson.bots.length : 0;
-  const plan = teamJson.bots.map((b) => `bot "${b.name}": create`);
+  const bots = Array.isArray(teamJson.bots) ? teamJson.bots : [];
+  let created = 0;
+  let changed = 0;
+  const plan = bots.map((b) => {
+    if (typeof b.was === "string" && b.was.trim().length > 0) {
+      changed += 1;
+      return `bot "${b.name}": update renamed from "${b.was}"`;
+    }
+    created += 1;
+    return `bot "${b.name}": create`;
+  });
   process.stdout.write(
     JSON.stringify({
       ok: true,
       file: path.resolve(file),
       plan,
-      created: botCount,
-      changed: 0,
+      created,
+      changed,
       unchanged: 0,
       deleted: 0,
       applied: !dryRun,
-      writes: dryRun ? 0 : botCount,
+      writes: dryRun ? 0 : created + changed,
       warnings: []
     })
   );
