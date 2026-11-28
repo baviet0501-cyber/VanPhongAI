@@ -95,6 +95,28 @@ export interface BotMessagesSnapshot {
   messages: MausBotWireMessage[];
 }
 
+export type CardRespondBehavior = "allow" | "deny" | "answer";
+
+export interface TraLoiTheInput {
+  botId: string;
+  threadId?: string;
+  requestId: string;
+  behavior: CardRespondBehavior;
+  message?: string;
+}
+
+export interface TraLoiTheResult {
+  ok: true;
+  botId: string;
+  threadId: string;
+  requestId: string;
+  behavior: CardRespondBehavior;
+  outcome?: string;
+}
+
+const RESPOND_PATH_RX = /^\/api\/bots\/[\w-]+\/respond$/;
+export const MAX_CARD_ANSWER_LENGTH = 4_000;
+
 export class MausBotHttpError extends Error {
   readonly status: number;
 
@@ -304,7 +326,9 @@ export function assertAllowedCliArgs(args: readonly string[]): void {
 }
 
 /**
- * HTTP write allowlist (Luật 2): ONLY GET or POST on http://127.0.0.1:<port>/api/routines.
+ * HTTP write allowlist (Luật 2):
+ * - GET or POST on http://127.0.0.1:<port>/api/routines
+ * - POST on http://127.0.0.1:<port>/api/bots/<id>/respond (Trả lời thẻ)
  */
 export function assertAllowedWriteHttp(method: string, urlStr: string): void {
   const m = method.toUpperCase();
@@ -312,9 +336,16 @@ export function assertAllowedWriteHttp(method: string, urlStr: string): void {
     throw new Error(`HTTP_REQUEST_FORBIDDEN: disallowed method ${m}`);
   }
   const u = new URL(urlStr);
-  if (u.protocol !== "http:" || u.hostname !== "127.0.0.1" || u.pathname !== "/api/routines") {
-    throw new Error(`HTTP_REQUEST_FORBIDDEN: disallowed target ${u.pathname}`);
+  if (u.protocol !== "http:" || u.hostname !== "127.0.0.1") {
+    throw new Error(`HTTP_REQUEST_FORBIDDEN: disallowed host ${u.hostname}`);
   }
+  if (u.pathname === "/api/routines") {
+    return;
+  }
+  if (m === "POST" && RESPOND_PATH_RX.test(u.pathname)) {
+    return;
+  }
+  throw new Error(`HTTP_REQUEST_FORBIDDEN: disallowed target ${u.pathname}`);
 }
 
 export const defaultCliRunner: CliRunner = (command, args, options) => {
@@ -724,6 +755,132 @@ export class MausBotWriter {
       bot: found,
       threadId: found.threadId,
       messages
+    };
+  }
+
+  /**
+   * Đọc nhanh danh sách bot kèm tin nhắn gần nhất để thống kê thẻ đang chờ (chỉ đọc GET).
+   */
+  async docBotKemTinNhan(limit = 40): Promise<MausBotWireBotWithMessages[]> {
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+    const port = await this.resolvePort();
+    const res = await mausbotGet(`http://127.0.0.1:${port}/api/bots?messages=${safeLimit}`, {
+      timeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
+      fetchImpl: this.fetchImpl
+    });
+    if (!res.ok) {
+      throw new MausBotHttpError(res.status, `Không đọc được danh sách bot (${res.status}).`);
+    }
+    const data = (await res.json()) as { bots?: MausBotWireBotWithMessages[] };
+    return Array.isArray(data?.bots) ? data.bots : [];
+  }
+
+  /**
+   * Luật 2 (Trả lời thẻ): đọc lại tin nhắn của bot NGAY TRƯỚC khi gửi để kiểm tra thẻ có
+   * đúng requestId và vẫn đang thực sự chờ (chưa trả lời, chưa bỏ qua, chưa hết hạn),
+   * rồi chuyển sang POST http://127.0.0.1:<port>/api/bots/<id>/respond bằng Bearer token.
+   */
+  async traLoiThe(input: TraLoiTheInput): Promise<TraLoiTheResult> {
+    const cleanBotId = typeof input.botId === "string" ? input.botId.trim() : "";
+    if (!BOT_ID_RX.test(cleanBotId)) {
+      throw new Error(`KHONG_THAY_BOT: Mã bot không hợp lệ: "${input.botId}".`);
+    }
+    const cleanReqId = typeof input.requestId === "string" ? input.requestId.trim() : "";
+    if (!cleanReqId) {
+      throw new Error("THE_KHONG_TON_TAI: Thiếu mã thẻ (requestId).");
+    }
+    if (input.behavior !== "allow" && input.behavior !== "deny" && input.behavior !== "answer") {
+      throw new Error('Hành động trả lời thẻ không hợp lệ (chỉ chấp nhận "allow", "deny", "answer").');
+    }
+    const cleanMessage = typeof input.message === "string" ? input.message.trim() : "";
+    if (input.behavior === "answer") {
+      if (!cleanMessage) {
+        throw new Error("Cần nhập câu trả lời khi chọn behavior='answer'.");
+      }
+      if (cleanMessage.length > MAX_CARD_ANSWER_LENGTH) {
+        throw new Error(`Câu trả lời thẻ vượt quá ${MAX_CARD_ANSWER_LENGTH} ký tự.`);
+      }
+    }
+
+    // Luôn đọc lại tin nhắn mới nhất ngay trước khi gửi để xác nhận thẻ còn đang chờ
+    const snap = await this.docTinNhanBot(cleanBotId, 120);
+    let candidateThreadId = snap.threadId;
+    let candidateMessages = snap.messages;
+
+    const requestedThreadId = typeof input.threadId === "string" ? input.threadId.trim() : "";
+    if (requestedThreadId && requestedThreadId !== snap.threadId) {
+      if (!BOT_ID_RX.test(requestedThreadId)) {
+        throw new Error(`THE_KHONG_TON_TAI: Mã cuộc trò chuyện không hợp lệ.`);
+      }
+      const port = await this.resolvePort();
+      const tRes = await mausbotGet(
+        `http://127.0.0.1:${port}/api/threads/${encodeURIComponent(requestedThreadId)}/messages?limit=120`,
+        {
+          timeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
+          fetchImpl: this.fetchImpl
+        }
+      ).catch(() => null);
+      if (tRes && tRes.ok) {
+        const tData = (await tRes.json()) as { messages?: MausBotWireMessage[] };
+        if (Array.isArray(tData?.messages)) {
+          candidateThreadId = requestedThreadId;
+          candidateMessages = tData.messages;
+        }
+      }
+    }
+
+    const matchedMsg = candidateMessages.find(
+      (m) => m.card && typeof m.card.requestId === "string" && m.card.requestId.trim() === cleanReqId
+    );
+    if (!matchedMsg || !matchedMsg.card) {
+      throw new Error(`THE_KHONG_TON_TAI: Không tìm thấy thẻ "${cleanReqId}" của bot "${cleanBotId}".`);
+    }
+    if (!isCardPending(matchedMsg.card)) {
+      throw new Error(`THE_DA_XU_LY: Thẻ "${cleanReqId}" đã được trả lời hoặc không còn chờ.`);
+    }
+
+    const { token } = await this.readToken();
+    const port = await this.resolvePort();
+    const url = `http://127.0.0.1:${port}/api/bots/${encodeURIComponent(cleanBotId)}/respond`;
+    assertAllowedWriteHttp("POST", url);
+
+    const payload: Record<string, unknown> = {
+      threadId: candidateThreadId,
+      requestId: cleanReqId,
+      behavior: input.behavior
+    };
+    if (input.behavior === "answer") {
+      payload.message = cleanMessage;
+    }
+
+    const res = await this.fetchImpl(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(DEFAULT_HTTP_TIMEOUT_MS)
+    });
+
+    if (!res.ok) {
+      const bodyText = redactToken(await res.text().catch(() => ""), token);
+      throw new MausBotHttpError(
+        res.status,
+        res.status === 401
+          ? "Token OpenMausBot đã hết hạn hoặc không hợp lệ (401)."
+          : `OpenMausBot từ chối trả lời thẻ (${res.status}): ${bodyText || "lỗi máy chủ"}`
+      );
+    }
+
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; outcome?: string };
+    return {
+      ok: true,
+      botId: cleanBotId,
+      threadId: candidateThreadId,
+      requestId: cleanReqId,
+      behavior: input.behavior,
+      ...(typeof data?.outcome === "string" ? { outcome: data.outcome } : {})
     };
   }
 

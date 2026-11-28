@@ -46,6 +46,7 @@ export function createChatPanelController(options) {
   const token = options?.token || '';
   const onBanner = options?.onBanner || (() => undefined);
   const onOpenChanged = options?.onOpenChanged || (() => undefined);
+  const onPendingChanged = options?.onPendingChanged || (() => undefined);
   const onAnswerCard = options?.onAnswerCard || null;
 
   const drawerEl = document.getElementById('chat-drawer');
@@ -75,6 +76,82 @@ export function createChatPanelController(options) {
   const lastSseAtByBot = new Map();
   const pendingCountByBot = new Map();
   const selectedSuggestionsByMsg = new Map();
+  const answeringRequests = new Set();
+
+  function notifyPendingCounts() {
+    let total = 0;
+    const byBotCounts = {};
+    for (const [bid, cnt] of pendingCountByBot.entries()) {
+      if (cnt > 0) {
+        byBotCounts[bid] = cnt;
+        total += cnt;
+      }
+    }
+    onPendingChanged({ total, byBotCounts });
+  }
+
+  async function submitCardResponse(reqPayload) {
+    if (!reqPayload?.botId || !reqPayload?.requestId || !reqPayload?.behavior) return;
+    if (answeringRequests.has(reqPayload.requestId)) return;
+
+    if (typeof onAnswerCard === 'function') {
+      await onAnswerCard(reqPayload);
+      return;
+    }
+
+    answeringRequests.add(reqPayload.requestId);
+    showChatError('');
+    renderMessages(false);
+    try {
+      const res = await fetch('/api/the/tra-loi', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-vanphongai-token': token,
+          'X-VanPhongAI': '1'
+        },
+        body: JSON.stringify(reqPayload)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        showChatError(data.error || `Không trả lời được thẻ (${res.status}).`);
+        return;
+      }
+      const label =
+        reqPayload.behavior === 'allow'
+          ? 'Đã duyệt thẻ.'
+          : reqPayload.behavior === 'deny'
+            ? 'Đã từ chối thẻ.'
+            : 'Đã gửi câu trả lời thẻ.';
+      onBanner(label, 3000);
+      await fetchBotMessages(reqPayload.botId, { force: true });
+      await refreshAllPendingCards();
+    } catch {
+      showChatError('Lỗi kết nối tới máy chủ VanPhongAI khi trả lời thẻ.');
+    } finally {
+      answeringRequests.delete(reqPayload.requestId);
+      renderMessages(false);
+    }
+  }
+
+  async function refreshAllPendingCards() {
+    try {
+      const res = await fetch('/api/the/cho');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) return;
+      pendingCountByBot.clear();
+      const byBot = data.byBot && typeof data.byBot === 'object' ? data.byBot : {};
+      for (const [bid, cards] of Object.entries(byBot)) {
+        if (Array.isArray(cards) && cards.length > 0) {
+          pendingCountByBot.set(bid, cards.length);
+        }
+      }
+      renderBotList();
+      notifyPendingCounts();
+    } catch {
+      // Wait for next SSE update
+    }
+  }
 
   let pollTimer = null;
 
@@ -240,30 +317,123 @@ export function createChatPanelController(options) {
       box.appendChild(toolEl);
     }
 
-    if (Array.isArray(card.options) && card.options.length > 0 && isPending) {
-      const optsRow = document.createElement('div');
-      optsRow.className = 'chat-card-options';
-      for (const opt of card.options) {
-        const optBtn = document.createElement('button');
-        optBtn.type = 'button';
-        optBtn.className = 'chat-card-opt-btn';
-        optBtn.textContent = opt;
-        optBtn.addEventListener('click', () => {
-          if (typeof onAnswerCard === 'function') {
-            void onAnswerCard({
+    if (isPending) {
+      const busy = answeringRequests.has(card.requestId);
+      const threadId = threadIdByBot.get(selectedBotId) || '';
+      const hasOptions = Array.isArray(card.options) && card.options.length > 0;
+
+      if (hasOptions) {
+        const optsRow = document.createElement('div');
+        optsRow.className = 'chat-card-options';
+        for (const opt of card.options) {
+          const optBtn = document.createElement('button');
+          optBtn.type = 'button';
+          optBtn.className = 'chat-card-opt-btn';
+          optBtn.disabled = busy;
+          optBtn.textContent = opt;
+          optBtn.addEventListener('click', () => {
+            void submitCardResponse({
               botId: selectedBotId,
-              threadId: threadIdByBot.get(selectedBotId) || '',
+              threadId,
               requestId: card.requestId,
               behavior: 'answer',
               message: opt
             });
-          } else {
-            setInputText(opt);
-          }
-        });
-        optsRow.appendChild(optBtn);
+          });
+          optsRow.appendChild(optBtn);
+        }
+        box.appendChild(optsRow);
       }
-      box.appendChild(optsRow);
+
+      if (card.requestType === 'question') {
+        if (!card.fixedOptions) {
+          const ansRow = document.createElement('div');
+          ansRow.className = 'chat-card-answer-row';
+          const ansInput = document.createElement('input');
+          ansInput.type = 'text';
+          ansInput.className = 'chat-card-answer-input';
+          ansInput.placeholder = 'Hoặc tự gõ câu trả lời…';
+          ansInput.disabled = busy;
+          const ansBtn = document.createElement('button');
+          ansBtn.type = 'button';
+          ansBtn.className = 'btn btn-primary btn-xs';
+          ansBtn.textContent = 'Trả lời';
+          ansBtn.disabled = busy;
+          const sendAns = () => {
+            const val = ansInput.value.trim();
+            if (!val) return;
+            void submitCardResponse({
+              botId: selectedBotId,
+              threadId,
+              requestId: card.requestId,
+              behavior: 'answer',
+              message: val
+            });
+          };
+          ansBtn.addEventListener('click', sendAns);
+          ansInput.addEventListener('keydown', (ev) => {
+            if (ev.key === 'Enter') {
+              ev.preventDefault();
+              sendAns();
+            }
+          });
+          ansRow.appendChild(ansInput);
+          ansRow.appendChild(ansBtn);
+          box.appendChild(ansRow);
+        }
+        const actions = document.createElement('div');
+        actions.className = 'chat-card-actions';
+        const denyBtn = document.createElement('button');
+        denyBtn.type = 'button';
+        denyBtn.className = 'btn-card-deny';
+        denyBtn.textContent = 'Từ chối';
+        denyBtn.disabled = busy;
+        denyBtn.addEventListener('click', () => {
+          void submitCardResponse({
+            botId: selectedBotId,
+            threadId,
+            requestId: card.requestId,
+            behavior: 'deny'
+          });
+        });
+        actions.appendChild(denyBtn);
+        box.appendChild(actions);
+      } else {
+        const actions = document.createElement('div');
+        actions.className = 'chat-card-actions';
+
+        const allowBtn = document.createElement('button');
+        allowBtn.type = 'button';
+        allowBtn.className = 'btn-card-allow';
+        allowBtn.textContent = 'Duyệt';
+        allowBtn.disabled = busy;
+        allowBtn.addEventListener('click', () => {
+          void submitCardResponse({
+            botId: selectedBotId,
+            threadId,
+            requestId: card.requestId,
+            behavior: 'allow'
+          });
+        });
+
+        const denyBtn = document.createElement('button');
+        denyBtn.type = 'button';
+        denyBtn.className = 'btn-card-deny';
+        denyBtn.textContent = 'Từ chối';
+        denyBtn.disabled = busy;
+        denyBtn.addEventListener('click', () => {
+          void submitCardResponse({
+            botId: selectedBotId,
+            threadId,
+            requestId: card.requestId,
+            behavior: 'deny'
+          });
+        });
+
+        actions.appendChild(allowBtn);
+        actions.appendChild(denyBtn);
+        box.appendChild(actions);
+      }
     }
 
     return box;
@@ -452,6 +622,7 @@ export function createChatPanelController(options) {
       messagesByBot.set(botId, Array.isArray(data.messages) ? data.messages : []);
       recomputePendingForBot(botId);
       renderBotList();
+      notifyPendingCounts();
       if (botId === selectedBotId) {
         renderActiveHeader();
         renderMessages(true);
@@ -575,6 +746,7 @@ export function createChatPanelController(options) {
     messagesByBot.set(botId, list);
     recomputePendingForBot(botId);
     renderBotList();
+    notifyPendingCounts();
     if (botId === selectedBotId) {
       renderMessages(true);
     }
@@ -670,6 +842,16 @@ export function createChatPanelController(options) {
   renderMessages(false);
   updateComposerState();
 
+  function openFirstPendingBot() {
+    for (const [bid, cnt] of pendingCountByBot.entries()) {
+      if (cnt > 0) {
+        void selectBot(bid, { openDrawer: true, force: true });
+        return true;
+      }
+    }
+    return false;
+  }
+
   return {
     updateBots,
     setConnected,
@@ -678,6 +860,8 @@ export function createChatPanelController(options) {
     setDrawerOpen,
     handleChatMessageEvent,
     handleChatActivityEvent,
+    refreshAllPendingCards,
+    openFirstPendingBot,
     getSelectedBotId: () => selectedBotId,
     destroy: () => {
       if (pollTimer) clearInterval(pollTimer);

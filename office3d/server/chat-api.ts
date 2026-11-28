@@ -4,10 +4,12 @@ import {
   readVanPhongConfig,
   type MausBotOptionCardData,
   type MausBotWireBot,
+  type MausBotWireBotWithMessages,
   type MausBotWireMessage
 } from "./mausbot-bridge.js";
 import {
   BOT_ID_RX,
+  MAX_CARD_ANSWER_LENGTH,
   MAX_CHAT_TEXT_LENGTH,
   MausBotHttpError,
   MausBotWriter,
@@ -15,19 +17,24 @@ import {
   isCardPending,
   taoSendIdNgauNhien,
   type BotMessagesSnapshot,
-  type MausBotSendResult
+  type CardRespondBehavior,
+  type MausBotSendResult,
+  type TraLoiTheInput,
+  type TraLoiTheResult
 } from "./mausbot-ghi.js";
 import { readJsonBody, sendJson, type OfficeEventBus, type RouteHandler } from "./server.js";
 
 export interface ChatWriterLike {
   docBotMoi(): Promise<MausBotWireBot[]>;
   docTinNhanBot(botId: string, limit?: number): Promise<BotMessagesSnapshot>;
+  docBotKemTinNhan?(limit?: number): Promise<MausBotWireBotWithMessages[]>;
   guiTinChoBot(
     botId: string,
     text: string,
     sendId: string,
     opts?: { dryRun?: boolean }
   ): Promise<MausBotSendResult>;
+  traLoiThe?(input: TraLoiTheInput): Promise<TraLoiTheResult>;
 }
 
 export interface ChatHandlerOptions {
@@ -143,6 +150,7 @@ export function extractPendingCards(
 export function createChatHandler(options: ChatHandlerOptions): RouteHandler {
   const rootDir = path.resolve(options.rootDir);
   let dangGui = false;
+  let dangTraLoi = false;
 
   const getWriter = async () => {
     const cfg = await readVanPhongConfig(rootDir);
@@ -159,8 +167,172 @@ export function createChatHandler(options: ChatHandlerOptions): RouteHandler {
     const method = (req.method ?? "GET").toUpperCase();
     const pathname = url.pathname;
 
-    if (!pathname.startsWith("/api/chat/")) {
+    if (!pathname.startsWith("/api/chat/") && !pathname.startsWith("/api/the/")) {
       return false;
+    }
+
+    if (method === "GET" && pathname === "/api/the/cho") {
+      try {
+        const { writer } = await getWriter();
+        const botsWithMsgs =
+          typeof writer.docBotKemTinNhan === "function"
+            ? await writer.docBotKemTinNhan(40)
+            : await Promise.all(
+                (await writer.docBotMoi()).map(async (b) => {
+                  try {
+                    const snap = await writer.docTinNhanBot(b.id, 40);
+                    return { ...snap.bot, threadId: snap.threadId, messages: snap.messages };
+                  } catch {
+                    return { ...b, messages: [] as MausBotWireMessage[] };
+                  }
+                })
+              );
+
+        const byBot: Record<string, PendingCardSummary[]> = {};
+        const cards: PendingCardSummary[] = [];
+        for (const bot of botsWithMsgs) {
+          const msgs = Array.isArray(bot.messages) ? bot.messages.map(sanitizeWireMessage) : [];
+          const pending = extractPendingCards(bot.id, bot.threadId, msgs, bot.name);
+          if (pending.length > 0) {
+            byBot[bot.id] = pending;
+            cards.push(...pending);
+          }
+        }
+        sendJson(res, 200, {
+          ok: true,
+          total: cards.length,
+          byBot,
+          cards
+        });
+      } catch (err) {
+        sendJson(res, 200, {
+          ok: true,
+          total: 0,
+          byBot: {},
+          cards: [],
+          loi: err instanceof Error ? err.message : "Chưa kết nối tới OpenMausBot."
+        });
+      }
+      return true;
+    }
+
+    if (method === "POST" && pathname === "/api/the/tra-loi") {
+      if (!hasValidCaiDoiPostHeaders(req)) {
+        sendJson(res, 403, {
+          ok: false,
+          error: "Yêu cầu bị từ chối: thiếu Origin hợp lệ, X-VanPhongAI: 1 hoặc Content-Type JSON."
+        });
+        return true;
+      }
+
+      if (dangTraLoi) {
+        sendJson(res, 409, {
+          ok: false,
+          error: "Đang xử lý câu trả lời thẻ khác. Vui lòng đợi xong."
+        });
+        return true;
+      }
+
+      let body: unknown;
+      try {
+        body = await readJsonBody(req);
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message === "BODY_TOO_LARGE"
+            ? "Dữ liệu gửi lên quá lớn."
+            : "JSON gửi lên không hợp lệ.";
+        sendJson(res, 400, { ok: false, error: msg });
+        return true;
+      }
+
+      const rec =
+        body && typeof body === "object" && !Array.isArray(body)
+          ? (body as Record<string, unknown>)
+          : {};
+      const botId = typeof rec.botId === "string" ? rec.botId.trim() : "";
+      const threadId = typeof rec.threadId === "string" ? rec.threadId.trim() : undefined;
+      const requestId = typeof rec.requestId === "string" ? rec.requestId.trim() : "";
+      const behavior = typeof rec.behavior === "string" ? rec.behavior.trim() : "";
+      const message = typeof rec.message === "string" ? rec.message.trim() : undefined;
+
+      if (!botId || !BOT_ID_RX.test(botId)) {
+        sendJson(res, 400, { ok: false, error: "Mã bot (botId) không hợp lệ." });
+        return true;
+      }
+      if (!requestId) {
+        sendJson(res, 400, { ok: false, error: "Thiếu mã thẻ (requestId)." });
+        return true;
+      }
+      if (behavior !== "allow" && behavior !== "deny" && behavior !== "answer") {
+        sendJson(res, 400, {
+          ok: false,
+          error: 'Giá trị behavior phải là "allow", "deny" hoặc "answer".'
+        });
+        return true;
+      }
+      if (behavior === "answer") {
+        if (!message) {
+          sendJson(res, 400, { ok: false, error: "Cần nhập câu trả lời cho thẻ." });
+          return true;
+        }
+        if (message.length > MAX_CARD_ANSWER_LENGTH) {
+          sendJson(res, 400, {
+            ok: false,
+            error: `Câu trả lời thẻ vượt quá ${MAX_CARD_ANSWER_LENGTH} ký tự.`
+          });
+          return true;
+        }
+      }
+
+      dangTraLoi = true;
+      try {
+        const { cfg, writer } = await getWriter();
+        if (typeof writer.traLoiThe !== "function") {
+          sendJson(res, 500, { ok: false, error: "Writer không hỗ trợ trả lời thẻ." });
+          return true;
+        }
+        if (!options.writer) {
+          const tokenFile = cfg.mausbot.tokenFile?.trim();
+          if (!tokenFile) {
+            sendJson(res, 400, {
+              ok: false,
+              error: "Chưa cấu hình mausbot.tokenFile trong workspace/vanphongai.config.json."
+            });
+            return true;
+          }
+          assertTokenFileOutsideBoNao(tokenFile, cfg.boNao?.dir);
+        }
+
+        const result = await writer.traLoiThe({
+          botId,
+          ...(threadId ? { threadId } : {}),
+          requestId,
+          behavior: behavior as CardRespondBehavior,
+          ...(behavior === "answer" && message ? { message } : {})
+        });
+
+        options.eventBus.emit("the_da_tra_loi", {
+          botId: result.botId,
+          threadId: result.threadId,
+          requestId: result.requestId,
+          behavior: result.behavior
+        });
+
+        sendJson(res, 200, result);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Không trả lời được thẻ.";
+        const status = msg.startsWith("THE_DA_XU_LY")
+          ? 409
+          : msg.startsWith("THE_KHONG_TON_TAI") || msg.startsWith("KHONG_THAY_BOT")
+            ? 404
+            : err instanceof MausBotHttpError
+              ? err.status
+              : 500;
+        sendJson(res, status, { ok: false, error: msg });
+      } finally {
+        dangTraLoi = false;
+      }
+      return true;
     }
 
     if (method === "GET" && pathname === "/api/chat/bot") {

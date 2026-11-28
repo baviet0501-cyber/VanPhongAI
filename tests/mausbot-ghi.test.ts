@@ -69,11 +69,23 @@ describe("[C3] office3d/server/mausbot-ghi.ts", () => {
     expect(() => assertAllowedWriteHttp("POST", "http://127.0.0.1:8799/api/bots")).toThrow(
       "HTTP_REQUEST_FORBIDDEN"
     );
+    expect(() =>
+      assertAllowedWriteHttp("GET", "http://127.0.0.1:8799/api/bots/b1/respond")
+    ).toThrow("HTTP_REQUEST_FORBIDDEN");
+    expect(() =>
+      assertAllowedWriteHttp("POST", "http://127.0.0.1:8799/api/bots/b1/messages")
+    ).toThrow("HTTP_REQUEST_FORBIDDEN");
+    expect(() =>
+      assertAllowedWriteHttp("POST", "http://evil.example:8799/api/bots/b1/respond")
+    ).toThrow("HTTP_REQUEST_FORBIDDEN");
     expect(() => assertAllowedWriteHttp("POST", "http://evil.example:8799/api/routines")).toThrow(
       "HTTP_REQUEST_FORBIDDEN"
     );
     expect(() => assertAllowedWriteHttp("GET", "http://127.0.0.1:8799/api/routines")).not.toThrow();
     expect(() => assertAllowedWriteHttp("POST", "http://127.0.0.1:8799/api/routines")).not.toThrow();
+    expect(() =>
+      assertAllowedWriteHttp("POST", "http://127.0.0.1:8799/api/bots/b-chief-1/respond")
+    ).not.toThrow();
 
     expect(() =>
       assertTokenFileOutsideBoNao(

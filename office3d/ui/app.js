@@ -38,6 +38,33 @@ let currentMap = {};
 let currentRobotsMeta = OFFICE_ROSTER.map((r) => ({ id: r.id, shortName: r.shortName }));
 let isConnectedToMausBot = false;
 let chatCtrl = null;
+let pendingByBotCounts = {};
+
+function updatePendingIndicators() {
+  const counterBtn = document.getElementById('pending-counter-btn');
+  const counterText = document.getElementById('pending-counter-text');
+  let total = 0;
+  for (const cnt of Object.values(pendingByBotCounts)) {
+    total += Number(cnt) || 0;
+  }
+  if (counterBtn && counterText) {
+    if (total > 0) {
+      counterText.textContent = `${total} việc chờ bạn`;
+      counterBtn.classList.remove('hidden');
+    } else {
+      counterBtn.classList.add('hidden');
+    }
+  }
+
+  for (const item of robotDomItems) {
+    const botId = findBotIdForRobot(item.id);
+    const hasPending = Boolean(botId && (Number(pendingByBotCounts[botId]) || 0) > 0);
+    item.el.classList.toggle('has-pending', hasPending);
+    if (item.pendingDotEl) {
+      item.pendingDotEl.classList.toggle('hidden', !hasPending);
+    }
+  }
+}
 
 function findBotIdForRobot(robotId) {
   for (const bot of currentBots) {
@@ -162,8 +189,13 @@ function init3DScene() {
         nameTextEl.className = 'r-text';
         nameTextEl.textContent = spec.shortName;
 
+        const pendingDotEl = document.createElement('span');
+        pendingDotEl.className = 'robot-pending-dot hidden';
+        pendingDotEl.title = 'Có thẻ đang chờ bạn trả lời';
+
         namePill.appendChild(pipEl);
         namePill.appendChild(nameTextEl);
+        namePill.appendChild(pendingDotEl);
 
         const bubbleEl = document.createElement('div');
         bubbleEl.className = 'robot-bubble-pill hidden';
@@ -177,7 +209,7 @@ function init3DScene() {
         });
 
         labelsLayer.appendChild(el);
-        const item = { id: spec.id, spec, el, nameTextEl, bubbleEl, mapped: false };
+        const item = { id: spec.id, spec, el, nameTextEl, pendingDotEl, bubbleEl, mapped: false };
         robotDomItems.push(item);
         robotDomById.set(spec.id, item);
       }
@@ -339,6 +371,7 @@ function applyRobotMappingsToScene() {
   if (robotsCtrl) {
     robotsCtrl.setActiveRobots(activeRobotIds);
   }
+  updatePendingIndicators();
 }
 
 async function refreshRobotsState() {
@@ -353,6 +386,9 @@ async function refreshRobotsState() {
     }
     applyRobotMappingsToScene();
     chatCtrl?.updateBots(currentBots, isConnectedToMausBot || currentBots.length > 0);
+    if (isConnectedToMausBot || currentBots.length > 0) {
+      void chatCtrl?.refreshAllPendingCards();
+    }
   } catch {
     // Wait for next SSE update
   }
@@ -446,6 +482,14 @@ function handleServerEvent(evt) {
 
     case 'chat_activity': {
       chatCtrl?.handleChatActivityEvent(payload);
+      if (payload?.phase === 'request.opened') {
+        void chatCtrl?.refreshAllPendingCards();
+      }
+      break;
+    }
+
+    case 'the_da_tra_loi': {
+      void chatCtrl?.refreshAllPendingCards();
       break;
     }
 
@@ -656,10 +700,18 @@ document.addEventListener('keydown', (ev) => {
   }
 });
 
+document.getElementById('pending-counter-btn')?.addEventListener('click', () => {
+  chatCtrl?.openFirstPendingBot();
+});
+
 chatCtrl = createChatPanelController({
   token: TOKEN,
   onBanner: (msg, ms) => setBanner(msg, ms),
-  onOpenChanged: () => requestAnimationFrame(resize3DStage)
+  onOpenChanged: () => requestAnimationFrame(resize3DStage),
+  onPendingChanged: ({ byBotCounts }) => {
+    pendingByBotCounts = byBotCounts || {};
+    updatePendingIndicators();
+  }
 });
 init3DScene();
 void refreshRobotsState();

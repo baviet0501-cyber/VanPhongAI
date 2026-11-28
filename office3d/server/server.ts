@@ -624,7 +624,7 @@ export async function createOffice3dServer(
         if (handledLoTrinh) return;
       }
 
-      if (url.pathname.startsWith("/api/chat/")) {
+      if (url.pathname.startsWith("/api/chat/") || url.pathname.startsWith("/api/the/")) {
         const handledChat = await handleChatRoute(req, res, url);
         if (handledChat) return;
       }
