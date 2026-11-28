@@ -150,6 +150,22 @@ describe("[K6] office3d/ui controller contract, moods, active robots, and clean 
     expect(ctrl.robots.get("agent_08_care_bowtie")?.activeInBrand).toBe(false);
     expect(ctrl.robots.get("agent_08_care_bowtie")?.rig.accentMat.emissiveIntensity).toBeLessThan(0.2);
     expect(ctrl.robots.get("cao")?.rig.accentMat.emissiveIntensity).toBeGreaterThan(0.5);
+
+    // [N1] Mapped robot at desk put to STANDBY stays STANDBY when setActiveRobots is called again
+    ctrl.setAgentWorking("agent_07_chat_closer", "Đang chờ việc", "STANDBY");
+    expect(ctrl.robots.get("agent_07_chat_closer")?.state).toBe("STANDBY");
+    expect(ctrl.robots.get("agent_07_chat_closer")?.currentMood).toBe("STANDBY");
+    ctrl.setActiveRobots(["cao", "agent_07_chat_closer"]);
+    expect(ctrl.robots.get("agent_07_chat_closer")?.state).toBe("STANDBY");
+    expect(ctrl.robots.get("agent_07_chat_closer")?.currentMood).toBe("STANDBY");
+
+    // Deactivating and re-activating transitions from inactive -> active back to DESK_TYPING
+    ctrl.setActiveRobots(["cao"]);
+    expect(ctrl.robots.get("agent_07_chat_closer")?.activeInBrand).toBe(false);
+    expect(ctrl.robots.get("agent_07_chat_closer")?.state).toBe("STANDBY");
+    ctrl.setActiveRobots(["cao", "agent_07_chat_closer"]);
+    expect(ctrl.robots.get("agent_07_chat_closer")?.activeInBrand).toBe(true);
+    expect(ctrl.robots.get("agent_07_chat_closer")?.state).toBe("DESK_TYPING");
   });
 
   it("removes deprecated v1 wording (/vp-chay, Brand, Telegram, Owner Inbox) from new UI files and keeps 3D zone labels", async () => {
