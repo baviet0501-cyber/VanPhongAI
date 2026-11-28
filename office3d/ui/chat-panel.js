@@ -8,6 +8,41 @@ const MAX_CHAT_CHARS = 8000;
 const CHAR_COUNT_WARN_THRESHOLD = 7000;
 const MIN_GET_INTERVAL_MS = 2000;
 const FALLBACK_POLL_INTERVAL_MS = 3500;
+export const GAN_CUOI_NGUONG_PX = 80;
+
+export function dangOGanCuoi(metrics, nguongPx = GAN_CUOI_NGUONG_PX) {
+  const scrollHeight = Number(metrics?.scrollHeight) || 0;
+  const clientHeight = Number(metrics?.clientHeight) || 0;
+  const scrollTop = Number(metrics?.scrollTop) || 0;
+  if (scrollHeight <= clientHeight) return true;
+  return scrollHeight - scrollTop - clientHeight <= nguongPx;
+}
+
+export function nenCuonXuongCuoi({ ganCuoi, lyDo } = {}) {
+  if (lyDo === 'gui-tin' || lyDo === 'doi-bot' || lyDo === 'bam-tin-moi') {
+    return true;
+  }
+  return Boolean(ganCuoi);
+}
+
+/**
+ * Giữ nguyên chỗ Chủ đang đọc khi dựng lại danh sách tin:
+ * - Bình thường tin mới nối vào cuối (matTinDau = false) nên toạ độ từ đỉnh của các tin đang đọc không đổi -> giữ prevScrollTop.
+ * - Khi cửa sổ giới hạn tin làm rơi tin đầu (matTinDau = true) -> giữ khoảng cách tới đáy cũ.
+ */
+export function tinhScrollTopGiuCho({
+  prevScrollTop = 0,
+  prevScrollHeight = 0,
+  nextScrollHeight = 0,
+  nextClientHeight = 0,
+  matTinDau = false
+} = {}) {
+  const maxScroll = Math.max(0, Number(nextScrollHeight) - Number(nextClientHeight));
+  const rawTarget = matTinDau
+    ? Number(nextScrollHeight) - (Number(prevScrollHeight) - Number(prevScrollTop))
+    : Number(prevScrollTop);
+  return Math.min(Math.max(0, rawTarget), maxScroll);
+}
 
 function isCardPendingClient(card) {
   return Boolean(
@@ -41,6 +76,17 @@ function formatMessageTime(at) {
   } catch {
     return '';
   }
+}
+
+function computeMessagesSignature(list) {
+  if (!Array.isArray(list) || list.length === 0) {
+    return { count: 0, firstId: '', lastId: '' };
+  }
+  return {
+    count: list.length,
+    firstId: String(list[0]?.id || ''),
+    lastId: String(list[list.length - 1]?.id || '')
+  };
 }
 
 export function renderCardNode(msg, opts = {}) {
@@ -226,32 +272,40 @@ export function renderCardNode(msg, opts = {}) {
 }
 
 export function createChatPanelController(options) {
+  const doc = options?.doc || document;
+  const win = options?.win || window;
+  const fetchFn = options?.fetchImpl || fetch;
+
   const token = options?.token || '';
   const onBanner = options?.onBanner || (() => undefined);
   const onOpenChanged = options?.onOpenChanged || (() => undefined);
   const onPendingChanged = options?.onPendingChanged || (() => undefined);
   const onAnswerCard = options?.onAnswerCard || null;
 
-  const drawerEl = document.getElementById('chat-drawer');
-  const toggleBtn = document.getElementById('btn-toggle-chat');
-  const closeBtn = document.getElementById('btn-close-chat');
-  const botListEl = document.getElementById('chat-bot-list');
-  const activeBotNameEl = document.getElementById('chat-active-bot-name');
-  const activeActivityEl = document.getElementById('chat-active-activity');
-  const messagesEl = document.getElementById('chat-messages');
-  const errorEl = document.getElementById('chat-error');
-  const inputEl = document.getElementById('chat-input');
-  const charCountEl = document.getElementById('chat-char-count');
-  const sendBtn = document.getElementById('chat-send-btn');
-  const refreshBtn = document.getElementById('btn-chat-refresh');
+  const drawerEl = doc.getElementById('chat-drawer');
+  const toggleBtn = doc.getElementById('btn-toggle-chat');
+  const closeBtn = doc.getElementById('btn-close-chat');
+  const botListEl = doc.getElementById('chat-bot-list');
+  const activeBotNameEl = doc.getElementById('chat-active-bot-name');
+  const activeActivityEl = doc.getElementById('chat-active-activity');
+  const messagesEl = doc.getElementById('chat-messages');
+  const newMsgBtn = doc.getElementById('chat-new-msg-btn');
+  const errorEl = doc.getElementById('chat-error');
+  const inputEl = doc.getElementById('chat-input');
+  const charCountEl = doc.getElementById('chat-char-count');
+  const sendBtn = doc.getElementById('chat-send-btn');
+  const refreshBtn = doc.getElementById('btn-chat-refresh');
 
-  let isOpen = window.innerWidth >= 960;
+  let isOpen = (win?.innerWidth ?? 1280) >= 960;
   let bots = [];
   let selectedBotId = null;
   let isConnected = false;
   let sending = false;
+  let pendingSwitchScrollBotId = null;
+  let hasUnreadBelow = false;
 
   const messagesByBot = new Map();
+  const renderedSigByBot = new Map();
   const threadIdByBot = new Map();
   const activityByBot = new Map();
   const lastFetchAtByBot = new Map();
@@ -259,6 +313,16 @@ export function createChatPanelController(options) {
   const pendingCountByBot = new Map();
   const selectedSuggestionsByMsg = new Map();
   const answeringRequests = new Set();
+
+  function syncNewMsgBtn() {
+    if (!newMsgBtn) return;
+    newMsgBtn.classList.toggle('hidden', !hasUnreadBelow);
+  }
+
+  function setUnreadBelow(nextVal) {
+    hasUnreadBelow = Boolean(nextVal);
+    syncNewMsgBtn();
+  }
 
   function notifyPendingCounts() {
     let total = 0;
@@ -283,9 +347,9 @@ export function createChatPanelController(options) {
 
     answeringRequests.add(reqPayload.requestId);
     showChatError('');
-    renderMessages(false);
+    renderMessages({ lyDo: 'cap-nhat' });
     try {
-      const res = await fetch('/api/the/tra-loi', {
+      const res = await fetchFn('/api/the/tra-loi', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -312,13 +376,13 @@ export function createChatPanelController(options) {
       showChatError('Lỗi kết nối tới máy chủ VanPhongAI khi trả lời thẻ.');
     } finally {
       answeringRequests.delete(reqPayload.requestId);
-      renderMessages(false);
+      renderMessages({ lyDo: 'cap-nhat' });
     }
   }
 
   async function refreshAllPendingCards() {
     try {
-      const res = await fetch('/api/the/cho');
+      const res = await fetchFn('/api/the/cho');
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.ok) return;
       pendingCountByBot.clear();
@@ -384,7 +448,7 @@ export function createChatPanelController(options) {
 
     const list = sortedBots();
     if (list.length === 0) {
-      const empty = document.createElement('div');
+      const empty = doc.createElement('div');
       empty.className = 'chat-empty-rail';
       empty.textContent = isConnected ? 'Chưa có bot' : 'Chưa mở';
       botListEl.appendChild(empty);
@@ -392,7 +456,7 @@ export function createChatPanelController(options) {
     }
 
     for (const bot of list) {
-      const item = document.createElement('button');
+      const item = doc.createElement('button');
       item.type = 'button';
       item.className = `chat-bot-item${bot.id === selectedBotId ? ' active' : ''}`;
       item.dataset.botId = bot.id;
@@ -416,20 +480,20 @@ export function createChatPanelController(options) {
 
       item.title = `${bot.name || bot.id} — ${statusHint}`;
 
-      const row = document.createElement('div');
+      const row = doc.createElement('div');
       row.className = 'chat-bot-item-row';
 
-      const stateDot = document.createElement('span');
+      const stateDot = doc.createElement('span');
       stateDot.className = `chat-state-dot ${dotClass}`;
       row.appendChild(stateDot);
 
-      const nameSpan = document.createElement('span');
+      const nameSpan = doc.createElement('span');
       nameSpan.className = 'chat-bot-item-name';
       nameSpan.textContent = bot.name || bot.id;
       row.appendChild(nameSpan);
 
       if (pending > 0) {
-        const badge = document.createElement('span');
+        const badge = doc.createElement('span');
         badge.className = 'chat-pending-count';
         badge.textContent = String(pending);
         row.appendChild(badge);
@@ -472,7 +536,7 @@ export function createChatPanelController(options) {
     const busy = Boolean(card?.requestId && answeringRequests.has(card.requestId));
     const threadId = threadIdByBot.get(selectedBotId) || '';
     return renderCardNode(msg, {
-      doc: document,
+      doc,
       botId: selectedBotId,
       threadId,
       busy,
@@ -483,7 +547,7 @@ export function createChatPanelController(options) {
   function renderBotMessageWithSuggestions(bubble, msg) {
     const parsed = parseMessageSuggestions(msg.text || '');
     if (parsed.suggestionGroupCount === 0) {
-      bubble.appendChild(renderBasicMarkdown(msg.text || '', document));
+      bubble.appendChild(renderBasicMarkdown(msg.text || '', doc));
       return;
     }
 
@@ -505,18 +569,18 @@ export function createChatPanelController(options) {
 
     for (const seg of parsed.segments) {
       if (seg.kind === 'text') {
-        bubble.appendChild(renderBasicMarkdown(seg.text, document));
+        bubble.appendChild(renderBasicMarkdown(seg.text, doc));
       } else if (seg.kind === 'suggestions') {
-        const groupBox = document.createElement('div');
+        const groupBox = doc.createElement('div');
         groupBox.className = 'chat-suggest-group';
         groupBox.dataset.groupIndex = String(seg.groupIndex);
 
-        const btnRow = document.createElement('div');
+        const btnRow = doc.createElement('div');
         btnRow.className = 'chat-suggest-row';
 
         const groupBtns = [];
         for (const opt of seg.options) {
-          const btn = document.createElement('button');
+          const btn = doc.createElement('button');
           btn.type = 'button';
           btn.className = `chat-suggest-btn${selMap.get(seg.groupIndex) === opt ? ' selected' : ''}`;
           btn.textContent = opt;
@@ -538,7 +602,7 @@ export function createChatPanelController(options) {
     }
 
     if (parsed.suggestionGroupCount >= 2) {
-      mergeBtn = document.createElement('button');
+      mergeBtn = doc.createElement('button');
       mergeBtn.type = 'button';
       mergeBtn.className = 'chat-merge-btn';
       mergeBtn.addEventListener('click', () => {
@@ -552,12 +616,30 @@ export function createChatPanelController(options) {
     }
   }
 
-  function renderMessages(scrollToBottom = true) {
+  function renderMessages(opts = {}) {
     if (!messagesEl) return;
+    const lyDo =
+      typeof opts === 'object' && opts !== null
+        ? opts.lyDo || 'cap-nhat'
+        : opts === true
+          ? 'doi-bot'
+          : 'cap-nhat';
+    const coTinMoi = typeof opts === 'object' && opts !== null ? Boolean(opts.coTinMoi) : false;
+
+    const prevScrollTop = messagesEl.scrollTop;
+    const prevScrollHeight = messagesEl.scrollHeight;
+    const prevClientHeight = messagesEl.clientHeight;
+    const ganCuoi = dangOGanCuoi({
+      scrollTop: prevScrollTop,
+      scrollHeight: prevScrollHeight,
+      clientHeight: prevClientHeight
+    });
+
     while (messagesEl.firstChild) messagesEl.removeChild(messagesEl.firstChild);
 
     if (!selectedBotId) {
-      const empty = document.createElement('div');
+      setUnreadBelow(false);
+      const empty = doc.createElement('div');
       empty.className = 'chat-empty-state';
       empty.textContent = 'Chọn nhân sự bên trái hoặc bấm robot trên sàn 3D.';
       messagesEl.appendChild(empty);
@@ -565,8 +647,22 @@ export function createChatPanelController(options) {
     }
 
     const list = messagesByBot.get(selectedBotId) || [];
+    const prevSig = renderedSigByBot.get(selectedBotId);
+    const nextSig = computeMessagesSignature(list);
+    renderedSigByBot.set(selectedBotId, nextSig);
+
+    const matTinDau = Boolean(
+      prevSig &&
+        prevSig.count > 0 &&
+        nextSig.count > 0 &&
+        prevSig.firstId &&
+        nextSig.firstId &&
+        prevSig.firstId !== nextSig.firstId
+    );
+
     if (list.length === 0) {
-      const empty = document.createElement('div');
+      setUnreadBelow(false);
+      const empty = doc.createElement('div');
       empty.className = 'chat-empty-state';
       empty.textContent = 'Chưa có tin nhắn. Hãy gõ bên dưới để bắt đầu.';
       messagesEl.appendChild(empty);
@@ -575,13 +671,13 @@ export function createChatPanelController(options) {
 
     for (const msg of list) {
       if (msg.kind === 'activity' || (msg.tool && !msg.text && !msg.card)) {
-        const details = document.createElement('details');
+        const details = doc.createElement('details');
         details.className = 'chat-activity-row';
-        const summary = document.createElement('summary');
+        const summary = doc.createElement('summary');
         summary.textContent = formatActivityText(msg);
         details.appendChild(summary);
         if (msg.text || msg.tool?.summary) {
-          const body = document.createElement('div');
+          const body = doc.createElement('div');
           body.className = 'chat-activity-detail';
           body.textContent = msg.tool?.summary || msg.text || '';
           details.appendChild(body);
@@ -596,20 +692,20 @@ export function createChatPanelController(options) {
       }
 
       const isUser = msg.role === 'user';
-      const wrap = document.createElement('div');
+      const wrap = doc.createElement('div');
       wrap.className = `chat-msg ${isUser ? 'chat-msg-user' : 'chat-msg-bot'}`;
 
-      const meta = document.createElement('div');
+      const meta = doc.createElement('div');
       meta.className = 'chat-msg-meta';
-      const who = document.createElement('span');
+      const who = doc.createElement('span');
       who.textContent = isUser ? 'Chủ' : msg.senderName || bots.find((b) => b.id === selectedBotId)?.name || 'Bot';
-      const time = document.createElement('span');
+      const time = doc.createElement('span');
       time.textContent = formatMessageTime(msg.at);
       meta.appendChild(who);
       if (time.textContent) meta.appendChild(time);
       wrap.appendChild(meta);
 
-      const bubble = document.createElement('div');
+      const bubble = doc.createElement('div');
       bubble.className = 'chat-msg-body';
       if (isUser) {
         bubble.textContent = msg.text || '';
@@ -620,8 +716,26 @@ export function createChatPanelController(options) {
       messagesEl.appendChild(wrap);
     }
 
-    if (scrollToBottom) {
+    const effectiveLyDo =
+      pendingSwitchScrollBotId && pendingSwitchScrollBotId === selectedBotId ? 'doi-bot' : lyDo;
+    if (effectiveLyDo === 'doi-bot' && list.length > 0) {
+      pendingSwitchScrollBotId = null;
+    }
+
+    if (nenCuonXuongCuoi({ ganCuoi, lyDo: effectiveLyDo })) {
       messagesEl.scrollTop = messagesEl.scrollHeight;
+      setUnreadBelow(false);
+    } else {
+      messagesEl.scrollTop = tinhScrollTopGiuCho({
+        prevScrollTop,
+        prevScrollHeight,
+        nextScrollHeight: messagesEl.scrollHeight,
+        nextClientHeight: messagesEl.clientHeight,
+        matTinDau
+      });
+      if (coTinMoi) {
+        setUnreadBelow(true);
+      }
     }
   }
 
@@ -649,7 +763,7 @@ export function createChatPanelController(options) {
     lastFetchAtByBot.set(botId, now);
 
     try {
-      const res = await fetch(`/api/chat/bot?botId=${encodeURIComponent(botId)}&limit=80`);
+      const res = await fetchFn(`/api/chat/bot?botId=${encodeURIComponent(botId)}&limit=80`);
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.ok) {
         if (botId === selectedBotId && data.error) {
@@ -658,14 +772,26 @@ export function createChatPanelController(options) {
         return;
       }
       if (botId === selectedBotId) showChatError('');
+      const prevSig = computeMessagesSignature(messagesByBot.get(botId) || []);
+      const nextMessages = Array.isArray(data.messages) ? data.messages : [];
+      const nextSig = computeMessagesSignature(nextMessages);
+      const hasNewTail =
+        prevSig.count > 0 &&
+        nextSig.count > 0 &&
+        nextSig.lastId !== prevSig.lastId &&
+        !String(prevSig.lastId).startsWith('local-');
+
       threadIdByBot.set(botId, data.threadId || '');
-      messagesByBot.set(botId, Array.isArray(data.messages) ? data.messages : []);
+      messagesByBot.set(botId, nextMessages);
       recomputePendingForBot(botId);
       renderBotList();
       notifyPendingCounts();
       if (botId === selectedBotId) {
         renderActiveHeader();
-        renderMessages(true);
+        renderMessages({
+          lyDo: opts.lyDo || 'cap-nhat',
+          coTinMoi: hasNewTail
+        });
       }
     } catch {
       // Wait for next SSE update or fallback poll
@@ -675,15 +801,17 @@ export function createChatPanelController(options) {
   async function selectBot(botId, opts = {}) {
     if (!botId) return;
     selectedBotId = botId;
+    pendingSwitchScrollBotId = botId;
+    setUnreadBelow(false);
     if (opts.openDrawer) {
       setDrawerOpen(true);
     }
     showChatError('');
     renderBotList();
     renderActiveHeader();
-    renderMessages(true);
+    renderMessages({ lyDo: 'doi-bot' });
     updateComposerState();
-    await fetchBotMessages(botId, { force: opts.force === true });
+    await fetchBotMessages(botId, { force: opts.force === true, lyDo: 'doi-bot' });
     if (opts.focusInput && inputEl && !inputEl.disabled) {
       inputEl.focus();
     }
@@ -703,7 +831,7 @@ export function createChatPanelController(options) {
     updateComposerState();
 
     try {
-      const res = await fetch('/api/chat/gui', {
+      const res = await fetchFn('/api/chat/gui', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -730,7 +858,7 @@ export function createChatPanelController(options) {
           at: Date.now()
         }
       ]);
-      renderMessages(true);
+      renderMessages({ lyDo: 'gui-tin' });
       const targetId = selectedBotId;
       setTimeout(() => {
         if (targetId === selectedBotId) {
@@ -768,16 +896,19 @@ export function createChatPanelController(options) {
     const list = [...(messagesByBot.get(botId) || [])];
 
     // Replace optimistic local user bubble if a real user message arrives with same text
+    let replacedOptimistic = false;
     if (msg.role === 'user' && msg.kind === 'text') {
       const localIdx = list.findIndex(
         (m) => String(m.id || '').startsWith('local-') && m.role === 'user' && m.text === msg.text
       );
       if (localIdx !== -1) {
         list.splice(localIdx, 1);
+        replacedOptimistic = true;
       }
     }
 
     const existingIdx = msg.id ? list.findIndex((m) => m.id === msg.id) : -1;
+    const isBrandNewMessage = existingIdx === -1 && !replacedOptimistic;
     if (existingIdx !== -1) {
       list[existingIdx] = msg;
     } else {
@@ -788,7 +919,10 @@ export function createChatPanelController(options) {
     renderBotList();
     notifyPendingCounts();
     if (botId === selectedBotId) {
-      renderMessages(true);
+      renderMessages({
+        lyDo: 'cap-nhat',
+        coTinMoi: isBrandNewMessage && msg.kind !== 'activity'
+      });
     }
   }
 
@@ -818,8 +952,9 @@ export function createChatPanelController(options) {
       const first = sortedBots()[0];
       if (first) {
         selectedBotId = first.id;
+        pendingSwitchScrollBotId = first.id;
         if (isOpen) {
-          void fetchBotMessages(selectedBotId);
+          void fetchBotMessages(selectedBotId, { lyDo: 'doi-bot' });
         }
       }
     }
@@ -843,7 +978,7 @@ export function createChatPanelController(options) {
 
   // Fallback GET polling for the currently open bot (strictly >= 2s between requests)
   pollTimer = setInterval(() => {
-    if (!isOpen || !isConnected || !selectedBotId || document.hidden) return;
+    if (!isOpen || !isConnected || !selectedBotId || doc.hidden) return;
     const lastSse = lastSseAtByBot.get(selectedBotId) || 0;
     const lastFetch = lastFetchAtByBot.get(selectedBotId) || 0;
     const now = Date.now();
@@ -851,6 +986,18 @@ export function createChatPanelController(options) {
       void fetchBotMessages(selectedBotId);
     }
   }, FALLBACK_POLL_INTERVAL_MS);
+
+  messagesEl?.addEventListener('scroll', () => {
+    if (hasUnreadBelow && dangOGanCuoi(messagesEl)) {
+      setUnreadBelow(false);
+    }
+  });
+
+  newMsgBtn?.addEventListener('click', () => {
+    if (!messagesEl) return;
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+    setUnreadBelow(false);
+  });
 
   toggleBtn?.addEventListener('click', () => {
     setDrawerOpen(!isOpen);
@@ -879,7 +1026,7 @@ export function createChatPanelController(options) {
   setDrawerOpen(isOpen);
   renderBotList();
   renderActiveHeader();
-  renderMessages(false);
+  renderMessages({ lyDo: 'doi-bot' });
   updateComposerState();
 
   function openFirstPendingBot() {
