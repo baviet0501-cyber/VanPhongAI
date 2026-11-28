@@ -24,6 +24,20 @@ export const THONG_BAO_DOI_TEN_MAUSBOT =
 export const CANH_BAO_TRUNG_MAUSBOT =
   "Có cả MausBot và Trợ lý điều hành. Hãy xoá hoặc đổi tên một bot trong MausBot rồi xem trước lại nếu muốn gộp";
 
+export const BRIEF_GIAO_VIEC_BAN_DIEU_HANH = [
+  "CÁCH GIAO VIỆC TRONG MAUSBOT (do VanPhongAI thêm, không thuộc ebook).",
+  "Mọi nhân sự trong đội đều liên lạc được trực tiếp, không cần phòng chat chung.",
+  "- Giao việc: gọi list_bots để lấy mã nhân sự, rồi gọi coordinate_bots với mã đó và nội dung việc. Tool này tự giao, nhân sự đang bận thì xếp hàng.",
+  "- Gọi xong thì kết thúc lượt. Kết quả tự quay về cho bạn khi nhân sự làm xong.",
+  "- Tự đi làm việc chuyên môn (nghiên cứu, viết bài, tìm trên web) thay nhân sự là SAI. Chỉ tự làm khi không có nhân sự phù hợp, và phải báo chủ.",
+  "- Ghi từng việc vào Tasks như Quy tắc ghi chép, rồi mới giao."
+].join("\n");
+
+export const BRIEF_PHOI_HOP_PHONG_BAN = [
+  "CÁCH PHỐI HỢP TRONG MAUSBOT (do VanPhongAI thêm, không thuộc ebook).",
+  "Khi Trợ lý điều hành giao việc, bạn làm, ghi vào Tasks theo Quy tắc ghi chép, rồi báo kết quả lại cho Trợ lý."
+].join("\n");
+
 export const TEAM_ORDER = [
   "Ban Điều hành",
   "Phòng Tăng trưởng",
@@ -356,10 +370,24 @@ export async function sinhFileDoi(options: SinhFileDoiOptions = {}): Promise<Ket
   const khoiKichBanHop = findKhoiRequired(khoiList, "kich-ban-hop");
   const khoiKhiCoLoi = findKhoiRequired(khoiList, "khi-co-loi");
 
-  const brief = `${taoBriefQuyDoiBoNao(resolvedBoNaoDir)}\n\n${khoiQuyTacGhiChep.noiDung}`;
-  const maxBriefBytes = Buffer.byteLength(brief, "utf8");
-  if (maxBriefBytes > MAX_SOUL_OR_BRIEF_BYTES) {
-    throw new Error(`Brief phòng ban vượt quá ${MAX_SOUL_OR_BRIEF_BYTES} byte.`);
+  const baseBrief = `${taoBriefQuyDoiBoNao(resolvedBoNaoDir)}\n\n${khoiQuyTacGhiChep.noiDung}`;
+  const teamsPayload = TEAM_ORDER.map((name) => {
+    const extraBlock =
+      name === "Ban Điều hành" ? BRIEF_GIAO_VIEC_BAN_DIEU_HANH : BRIEF_PHOI_HOP_PHONG_BAN;
+    return {
+      name,
+      brief: `${baseBrief}\n\n${extraBlock}`,
+      prune: false
+    };
+  });
+
+  let maxBriefBytes = 0;
+  for (const team of teamsPayload) {
+    const bytes = Buffer.byteLength(team.brief, "utf8");
+    if (bytes > maxBriefBytes) maxBriefBytes = bytes;
+    if (bytes > MAX_SOUL_OR_BRIEF_BYTES) {
+      throw new Error(`Brief phòng "${team.name}" (${bytes} byte) vượt quá ${MAX_SOUL_OR_BRIEF_BYTES} byte.`);
+    }
   }
 
   const soulsDir = path.join(outDir, "souls");
@@ -490,11 +518,7 @@ export async function sinhFileDoi(options: SinhFileDoiOptions = {}): Promise<Ket
   const teamFileObj = {
     version: 1,
     engines: {},
-    teams: TEAM_ORDER.map((name) => ({
-      name,
-      brief,
-      prune: false
-    })),
+    teams: teamsPayload,
     bots: botsPayload
   };
 

@@ -4,6 +4,8 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { docEbookQua01, docKhoiEbook, timBienTrongVanBan } from "../doi/ebook.js";
 import {
+  BRIEF_GIAO_VIEC_BAN_DIEU_HANH,
+  BRIEF_PHOI_HOP_PHONG_BAN,
   MAX_SOUL_OR_BRIEF_BYTES,
   sinhFileDoi,
   TEAM_ORDER,
@@ -86,7 +88,7 @@ describe("[B4/C0/C1] doi/sinh-file-doi.ts", () => {
     expect(teamFile.teams.map((t) => t.name)).toEqual([...TEAM_ORDER]);
     for (const team of teamFile.teams) {
       expect(team.brief).toContain(path.resolve(boNaoDir));
-      expect(team.brief.endsWith(`\n\n${quyTacGhiChep}`)).toBe(true);
+      expect(team.brief).toContain(`\n\n${quyTacGhiChep}\n\n`);
       expect(Buffer.byteLength(team.brief, "utf8")).toBeLessThanOrEqual(MAX_SOUL_OR_BRIEF_BYTES);
       expect(timBienTrongVanBan(team.brief)).toEqual([]);
     }
@@ -360,5 +362,71 @@ describe("[B4/C0/C1] doi/sinh-file-doi.ts", () => {
     expect(chiefOnly.was).toBeUndefined();
     expect(chiefOnly.model).toBeUndefined();
     expect(chiefOnly.approval).toBeUndefined();
+  });
+
+  it("[D2] appends exact MausBot delegation guide to Ban Điều hành brief and short coordination note to other 3 briefs without touching SOUL or ebook text", async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vp-d2-brief-"));
+    tempDirs.push(tmpRoot);
+
+    const outDir = path.join(tmpRoot, "ban-sinh");
+    const boNaoDir = path.join(tmpRoot, "bo-nao");
+    const mauPath = path.join(process.cwd(), "doi", "thong-tin.mau.json");
+
+    const res = await sinhFileDoi({
+      rootDir: process.cwd(),
+      thongTinPath: mauPath,
+      boNaoDir,
+      outDir,
+      ghiBoNao: false
+    });
+
+    const teamFile = JSON.parse(await fs.readFile(res.teamFilePath, "utf8")) as {
+      teams: Array<{ name: string; brief: string }>;
+      bots: Array<{ name: string; soul: { file: string } }>;
+    };
+    const [ebook, khoiList] = await Promise.all([
+      docEbookQua01(process.cwd()),
+      docKhoiEbook(process.cwd())
+    ]);
+    const quyTacGhiChep = khoiList.find((k) => k.khoi === "quy-tac-ghi-chep")!.noiDung;
+
+    const expectedChiefBlock = [
+      "CÁCH GIAO VIỆC TRONG MAUSBOT (do VanPhongAI thêm, không thuộc ebook).",
+      "Mọi nhân sự trong đội đều liên lạc được trực tiếp, không cần phòng chat chung.",
+      "- Giao việc: gọi list_bots để lấy mã nhân sự, rồi gọi coordinate_bots với mã đó và nội dung việc. Tool này tự giao, nhân sự đang bận thì xếp hàng.",
+      "- Gọi xong thì kết thúc lượt. Kết quả tự quay về cho bạn khi nhân sự làm xong.",
+      "- Tự đi làm việc chuyên môn (nghiên cứu, viết bài, tìm trên web) thay nhân sự là SAI. Chỉ tự làm khi không có nhân sự phù hợp, và phải báo chủ.",
+      "- Ghi từng việc vào Tasks như Quy tắc ghi chép, rồi mới giao."
+    ].join("\n");
+    expect(BRIEF_GIAO_VIEC_BAN_DIEU_HANH).toBe(expectedChiefBlock);
+
+    const banDieuHanh = teamFile.teams.find((t) => t.name === "Ban Điều hành")!;
+    expect(banDieuHanh.brief).toContain(`\n\n${quyTacGhiChep}\n\n${expectedChiefBlock}`);
+    expect(banDieuHanh.brief.endsWith(`\n\n${expectedChiefBlock}`)).toBe(true);
+    expect(Buffer.byteLength(banDieuHanh.brief, "utf8")).toBeLessThanOrEqual(
+      MAX_SOUL_OR_BRIEF_BYTES
+    );
+
+    const otherTeams = teamFile.teams.filter((t) => t.name !== "Ban Điều hành");
+    expect(otherTeams).toHaveLength(3);
+    for (const team of otherTeams) {
+      expect(team.brief).toContain(`\n\n${quyTacGhiChep}\n\n${BRIEF_PHOI_HOP_PHONG_BAN}`);
+      expect(team.brief).toContain("(do VanPhongAI thêm, không thuộc ebook)");
+      expect(team.brief).toContain(
+        "Khi Trợ lý điều hành giao việc, bạn làm, ghi vào Tasks theo Quy tắc ghi chép, rồi báo kết quả lại cho Trợ lý."
+      );
+      expect(team.brief).not.toContain("coordinate_bots");
+      expect(team.brief).not.toContain("list_bots");
+      expect(Buffer.byteLength(team.brief, "utf8")).toBeLessThanOrEqual(MAX_SOUL_OR_BRIEF_BYTES);
+    }
+
+    // SOUL files remain untouched ebook text (no coordinate_bots or VanPhongAI brief addendum)
+    for (let i = 0; i < ebook.hoSo.length; i++) {
+      const bot = teamFile.bots[i]!;
+      const soulText = await fs.readFile(path.join(outDir, bot.soul.file), "utf8");
+      expect(soulText).not.toContain("coordinate_bots");
+      expect(soulText).not.toContain("CÁCH GIAO VIỆC TRONG MAUSBOT");
+      expect(soulText).not.toContain("do VanPhongAI thêm");
+    }
   });
 });
