@@ -137,6 +137,39 @@ describe("[B4] doi/sinh-file-doi.ts", () => {
     });
     expect(second.boNaoDaGhi).toEqual([]);
     expect(second.boNaoDaBoQua).toHaveLength(12);
+    expect(second.botsMdDaSuaTay).toBe(true);
     expect(await fs.readFile(botsPath, "utf8")).toBe("# Custom Bots.md\n");
+  });
+
+  it("[C0] overwrites 2-Doi-bot/Bots.md only when it still matches mau-bo-nao template (CRLF/LF insensitive)", async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vp-c0-botsmd-"));
+    tempDirs.push(tmpRoot);
+
+    const outDir = path.join(tmpRoot, "ban-sinh");
+    const boNaoDir = path.join(tmpRoot, "bo-nao");
+    const mauPath = path.join(process.cwd(), "doi", "thong-tin.mau.json");
+
+    // Seed template Bots.md with CRLF line endings like git core.autocrlf=true on Windows
+    const templateRaw = await fs.readFile(
+      path.join(process.cwd(), "mau-bo-nao", "2-Doi-bot", "Bots.md"),
+      "utf8"
+    );
+    const templateCrlf = templateRaw.replace(/\r\n/g, "\n").replace(/\n/g, "\r\n");
+    const botsPath = path.join(boNaoDir, "2-Doi-bot", "Bots.md");
+    await fs.mkdir(path.dirname(botsPath), { recursive: true });
+    await fs.writeFile(botsPath, templateCrlf, "utf8");
+
+    const res = await sinhFileDoi({
+      rootDir: process.cwd(),
+      thongTinPath: mauPath,
+      boNaoDir,
+      outDir
+    });
+
+    expect(res.botsMdDaSuaTay).toBe(false);
+    expect(res.boNaoDaGhi.map((p) => p.replace(/\\/g, "/"))).toContain("2-Doi-bot/Bots.md");
+    const writtenBots = await fs.readFile(botsPath, "utf8");
+    expect(writtenBots).toContain("## 01. Trợ lý điều hành");
+    expect(writtenBots).toContain("## 11. Tech");
   });
 });

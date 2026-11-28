@@ -43,6 +43,7 @@ export interface KetQuaSinhDoi {
   maxBriefBytes: number;
   boNaoDaGhi: string[];
   boNaoDaBoQua: string[];
+  botsMdDaSuaTay?: boolean;
 }
 
 export function taoBriefQuyDoiBoNao(boNaoDir: string): string {
@@ -155,6 +156,46 @@ async function writeIfMissing(
       throw err;
     }
   }
+}
+
+async function writeBotsMdIfMissingOrTemplate(params: {
+  rootDir: string;
+  absPath: string;
+  content: string;
+  boNaoDir: string;
+  daGhi: string[];
+  daBoQua: string[];
+}): Promise<boolean> {
+  const { rootDir, absPath, content, boNaoDir, daGhi, daBoQua } = params;
+  await fs.mkdir(path.dirname(absPath), { recursive: true });
+  const rel = path.relative(boNaoDir, absPath).replace(/\\/g, "/");
+
+  let existingRaw: string | null = null;
+  try {
+    existingRaw = await fs.readFile(absPath, "utf8");
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code !== "ENOENT") throw err;
+  }
+
+  if (existingRaw === null) {
+    await fs.writeFile(absPath, content, "utf8");
+    daGhi.push(rel);
+    return false;
+  }
+
+  const templatePath = path.join(rootDir, "mau-bo-nao", "2-Doi-bot", "Bots.md");
+  const templateNorm = (await fs.readFile(templatePath, "utf8")).replace(/\r\n/g, "\n");
+  const existingNorm = existingRaw.replace(/\r\n/g, "\n");
+
+  if (existingNorm === templateNorm) {
+    await fs.writeFile(absPath, content, "utf8");
+    daGhi.push(rel);
+    return false;
+  }
+
+  daBoQua.push(rel);
+  return existingNorm.replace(/\n+$/, "") !== content.replace(/\r\n/g, "\n").replace(/\n+$/, "");
 }
 
 async function loadThongTin(rootDir: string, explicitPath?: string): Promise<ThongTinDoi> {
@@ -283,15 +324,16 @@ export async function sinhFileDoi(options: SinhFileDoiOptions = {}): Promise<Ket
     });
   }
 
-  // Copy 11-role schedule & authority level table into bo-nao/2-Doi-bot/Bots.md if missing
+  // Copy 11-role schedule & authority level table into bo-nao/2-Doi-bot/Bots.md if missing or still identical to template
   const botsMdPath = path.join(resolvedBoNaoDir, "2-Doi-bot", "Bots.md");
-  await writeIfMissing(
-    botsMdPath,
-    buildBotsTableMarkdown(ebook.hoSo),
-    resolvedBoNaoDir,
-    boNaoDaGhi,
-    boNaoDaBoQua
-  );
+  const botsMdDaSuaTay = await writeBotsMdIfMissingOrTemplate({
+    rootDir,
+    absPath: botsMdPath,
+    content: buildBotsTableMarkdown(ebook.hoSo),
+    boNaoDir: resolvedBoNaoDir,
+    daGhi: boNaoDaGhi,
+    daBoQua: boNaoDaBoQua
+  });
 
   const teamFileObj = {
     version: 1,
@@ -316,7 +358,8 @@ export async function sinhFileDoi(options: SinhFileDoiOptions = {}): Promise<Ket
     maxSoulBytes,
     maxBriefBytes,
     boNaoDaGhi,
-    boNaoDaBoQua
+    boNaoDaBoQua,
+    botsMdDaSuaTay
   };
 }
 
@@ -333,6 +376,9 @@ if (isDirectEntry) {
       console.log(
         `  Bộ não (${res.boNaoDir}): ghi mới ${res.boNaoDaGhi.length} file, giữ nguyên ${res.boNaoDaBoQua.length} file đã có`
       );
+      if (res.botsMdDaSuaTay) {
+        console.log("  Lưu ý: 2-Doi-bot/Bots.md đã được sửa tay trước đó nên giữ nguyên.");
+      }
     })
     .catch((err: unknown) => {
       console.error(

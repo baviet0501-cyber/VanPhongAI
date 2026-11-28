@@ -26,7 +26,12 @@ export interface BoNaoSaoLuuEventPayload {
   files?: string[];
   lyDo?: string;
   file?: string;
+  goiY?: string;
   pushed?: boolean;
+}
+
+export function maskGitRemoteUrl(text: string): string {
+  return text.replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/@\s]+)@/g, "$1***@");
 }
 
 /**
@@ -162,15 +167,28 @@ const SECRET_RULES: ReadonlyArray<{ name: string; rx: RegExp }> = [
   {
     name: "PASSWORD_LINE",
     rx: /(?:^|\n)\s*(?:mật\s*khẩu|mat\s*khau|password)\s*[:=]\s*(?!['"]?\s*(?:$|#))(['"]?[^\s'"\r\n]{1,}['"]?)/i
-  },
-  { name: "HEX_40", rx: /\b[0-9a-fA-F]{40,}\b/ }
+  }
 ];
 
+const HEX_40_RX = /\b[0-9a-fA-F]{40,}\b/g;
 const BASE64_40_RX = /(?:^|[\s"':=])([A-Za-z0-9+/]{40,}={0,2})(?=$|[\s"',;\r\n])/g;
+
+function isCommitHashContext(text: string, startIndex: number, matchLen: number): boolean {
+  if (matchLen !== 40) return false;
+  const before = text.slice(Math.max(0, startIndex - 180), startIndex);
+  if (/(?:^|[^A-Za-z0-9_])(?:commit|sha)\s*[:=#/\s"'`(\[-]*$/i.test(before)) {
+    return true;
+  }
+  if (/(?:https?:\/\/)?(?:www\.)?github\.com\/[^\s"'<>)]*\/commit\/$/i.test(before)) {
+    return true;
+  }
+  return false;
+}
 
 function looksLikeBase64Secret(candidate: string): boolean {
   if (candidate.length < 40) return false;
   if (/^[a-zA-Z]+$/.test(candidate)) return false;
+  if (/^[0-9a-fA-F]+$/.test(candidate)) return false;
   const hasLower = /[a-z]/.test(candidate);
   const hasUpper = /[A-Z]/.test(candidate);
   const hasDigit = /\d/.test(candidate);
@@ -188,6 +206,13 @@ export function scanSecretInText(text: string): string | null {
     rule.rx.lastIndex = 0;
     if (rule.rx.test(text)) {
       return rule.name;
+    }
+  }
+  HEX_40_RX.lastIndex = 0;
+  let hexMatch: RegExpExecArray | null;
+  while ((hexMatch = HEX_40_RX.exec(text)) !== null) {
+    if (!isCommitHashContext(text, hexMatch.index, hexMatch[0].length)) {
+      return "HEX_40";
     }
   }
   BASE64_40_RX.lastIndex = 0;
@@ -328,6 +353,7 @@ export interface BackupCycleResult {
   files: string[];
   lyDo?: string;
   file?: string;
+  goiY?: string;
 }
 
 export class BoNaoBackupService {
@@ -339,7 +365,9 @@ export class BoNaoBackupService {
   private backupTimer: NodeJS.Timeout | null = null;
   private pushCheckTimer: NodeJS.Timeout | null = null;
   private runningCycle = false;
+  private pushing = false;
   private lastPushedDateKey: string | null = null;
+  private failedPushDateKey: string | null = null;
 
   constructor(options: BoNaoBackupServiceOptions) {
     this.options = options;
@@ -360,9 +388,12 @@ export class BoNaoBackupService {
     this.backupTimer.unref();
 
     this.pushCheckTimer = setInterval(() => {
-      void this.runPushIfDue();
+      void this.runPushIfDue("schedule");
     }, 60_000);
     this.pushCheckTimer.unref();
+
+    // Catch-up push on startup if already past pushTime and not yet pushed today
+    void this.runPushIfDue("startup");
   }
 
   stop(): void {
@@ -387,6 +418,9 @@ export class BoNaoBackupService {
     }
     this.runningCycle = true;
     const boNaoDir = path.resolve(this.options.boNao.dir);
+
+    let outcome: BackupCycleResult;
+    let shouldRetryPush = false;
 
     try {
       if (!(await pathExists(path.join(boNaoDir, ".git")))) {
@@ -413,74 +447,80 @@ export class BoNaoBackupService {
       const changedFiles = parseGitPorcelainPaths(statusRes.stdout);
 
       if (changedFiles.length === 0) {
-        return { ok: true, committed: false, gio: ts.label, soFileDoi: 0, files: [] };
-      }
-
-      for (const relFile of changedFiles) {
-        const absFile = path.join(boNaoDir, relFile);
-        if (!(await pathExists(absFile))) continue;
-        const stat = await fs.stat(absFile);
-        if (!stat.isFile()) continue;
-        const text = await fs.readFile(absFile, "utf8");
-        const hit = scanSecretInText(text);
-        if (hit) {
-          this.log(`Chặn commit vì phát hiện khoá bí mật trong file: ${relFile}`);
-          const payload: BoNaoSaoLuuEventPayload = {
-            ok: false,
-            gio: ts.label,
-            lyDo: "co_khoa",
-            file: relFile
-          };
-          this.emitEvent(payload);
-          return {
-            ok: false,
-            committed: false,
-            gio: ts.label,
-            soFileDoi: changedFiles.length,
-            files: changedFiles,
-            lyDo: "co_khoa",
-            file: relFile
-          };
+        shouldRetryPush = this.failedPushDateKey === ts.dateKey;
+        outcome = { ok: true, committed: false, gio: ts.label, soFileDoi: 0, files: [] };
+      } else {
+        for (const relFile of changedFiles) {
+          const absFile = path.join(boNaoDir, relFile);
+          if (!(await pathExists(absFile))) continue;
+          const stat = await fs.stat(absFile);
+          if (!stat.isFile()) continue;
+          const text = await fs.readFile(absFile, "utf8");
+          const hit = scanSecretInText(text);
+          if (hit) {
+            const goiY = `Mở file ${relFile}, xoá khoá rồi chờ lượt tự lưu sau`;
+            this.log(`Chặn commit vì phát hiện khoá bí mật trong file: ${relFile}`);
+            const payload: BoNaoSaoLuuEventPayload = {
+              ok: false,
+              gio: ts.label,
+              lyDo: "co_khoa",
+              file: relFile,
+              goiY
+            };
+            this.emitEvent(payload);
+            return {
+              ok: false,
+              committed: false,
+              gio: ts.label,
+              soFileDoi: changedFiles.length,
+              files: changedFiles,
+              lyDo: "co_khoa",
+              file: relFile,
+              goiY
+            };
+          }
         }
+
+        await this.git(["add", "-A"], { cwd: boNaoDir });
+        try {
+          await this.git(["commit", "-m", `Tự lưu ${ts.label}`], { cwd: boNaoDir });
+        } catch {
+          // Fallback local committer identity if machine git user.name/email is unset
+          await this.git(
+            [
+              "-c",
+              "user.name=VanPhongAI",
+              "-c",
+              "user.email=vanphongai@local",
+              "commit",
+              "-m",
+              `Tự lưu ${ts.label}`
+            ],
+            { cwd: boNaoDir }
+          );
+        }
+
+        this.log(`Đã tự lưu ${changedFiles.length} file (${changedFiles.join(", ")})`);
+        const payload: BoNaoSaoLuuEventPayload = {
+          ok: true,
+          gio: ts.label,
+          soFileDoi: changedFiles.length,
+          files: changedFiles
+        };
+        this.emitEvent(payload);
+
+        shouldRetryPush = this.failedPushDateKey === ts.dateKey;
+        outcome = {
+          ok: true,
+          committed: true,
+          gio: ts.label,
+          soFileDoi: changedFiles.length,
+          files: changedFiles
+        };
       }
-
-      await this.git(["add", "-A"], { cwd: boNaoDir });
-      try {
-        await this.git(["commit", "-m", `Tự lưu ${ts.label}`], { cwd: boNaoDir });
-      } catch {
-        // Fallback local committer identity if machine git user.name/email is unset
-        await this.git(
-          [
-            "-c",
-            "user.name=VanPhongAI",
-            "-c",
-            "user.email=vanphongai@local",
-            "commit",
-            "-m",
-            `Tự lưu ${ts.label}`
-          ],
-          { cwd: boNaoDir }
-        );
-      }
-
-      this.log(`Đã tự lưu ${changedFiles.length} file (${changedFiles.join(", ")})`);
-      const payload: BoNaoSaoLuuEventPayload = {
-        ok: true,
-        gio: ts.label,
-        soFileDoi: changedFiles.length,
-        files: changedFiles
-      };
-      this.emitEvent(payload);
-
-      return {
-        ok: true,
-        committed: true,
-        gio: ts.label,
-        soFileDoi: changedFiles.length,
-        files: changedFiles
-      };
     } catch (err) {
-      const reason = err instanceof Error ? err.message.split("\n")[0] ?? "loi_git" : "loi_git";
+      const rawReason = err instanceof Error ? err.message.split("\n")[0] ?? "loi_git" : "loi_git";
+      const reason = maskGitRemoteUrl(rawReason);
       this.log(`Lỗi sao lưu (${reason})`);
       this.emitEvent({
         ok: false,
@@ -498,6 +538,11 @@ export class BoNaoBackupService {
     } finally {
       this.runningCycle = false;
     }
+
+    if (shouldRetryPush) {
+      await this.runPushIfDue("retry");
+    }
+    return outcome;
   }
 
   async runPushNow(): Promise<{ ok: boolean; pushed: boolean; gio: string; lyDo?: string }> {
@@ -513,27 +558,43 @@ export class BoNaoBackupService {
       return { ok: true, pushed: false, gio: ts.label };
     }
 
+    const maskedRemote = maskGitRemoteUrl(remote);
     try {
       await this.git(["push", remote, "HEAD"], { cwd: boNaoDir });
-      this.log(`Đã đẩy git lên ${remote}`);
+      this.log(`Đã đẩy git lên ${maskedRemote}`);
       this.emitEvent({ ok: true, gio: ts.label, pushed: true });
       return { ok: true, pushed: true, gio: ts.label };
     } catch {
-      this.log("Không đẩy được git lên kho từ xa");
+      this.log(`Không đẩy được git lên kho từ xa (${maskedRemote})`);
       this.emitEvent({ ok: false, gio: ts.label, lyDo: "loi_push" });
       return { ok: false, pushed: false, gio: ts.label, lyDo: "loi_push" };
     }
   }
 
-  async runPushIfDue(): Promise<boolean> {
-    if (!this.options.boNao.gitRemote) return false;
+  async runPushIfDue(source: "schedule" | "startup" | "retry" = "schedule"): Promise<boolean> {
+    if (!this.options.boNao.gitRemote || this.pushing) return false;
     const ts = formatVietnamTimestamp(this.now());
     const targetHhmm = this.options.boNao.pushTime ?? DEFAULT_PUSH_TIME_VN;
     if (ts.hhmm < targetHhmm) return false;
     if (this.lastPushedDateKey === ts.dateKey) return false;
+    if (source === "schedule" && this.failedPushDateKey === ts.dateKey) {
+      return false;
+    }
 
-    this.lastPushedDateKey = ts.dateKey;
-    const res = await this.runPushNow();
-    return res.pushed;
+    this.pushing = true;
+    try {
+      const res = await this.runPushNow();
+      if (res.pushed) {
+        this.lastPushedDateKey = ts.dateKey;
+        this.failedPushDateKey = null;
+        return true;
+      }
+      if (!res.ok) {
+        this.failedPushDateKey = ts.dateKey;
+      }
+      return false;
+    } finally {
+      this.pushing = false;
+    }
   }
 }
