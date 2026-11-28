@@ -174,6 +174,15 @@ export function isValidToken(provided: string | string[] | undefined, expected: 
   return crypto.timingSafeEqual(a, b);
 }
 
+export function isAllowedHostHeader(
+  hostHeader: string | string[] | undefined,
+  port: number
+): boolean {
+  if (typeof hostHeader !== "string") return false;
+  const normalized = hostHeader.trim().toLowerCase();
+  return normalized === `127.0.0.1:${port}` || normalized === `localhost:${port}`;
+}
+
 interface BotMetaEntry {
   name: string;
   title: string;
@@ -329,6 +338,13 @@ export async function createOffice3dServer(
 
   const server = http.createServer(async (req, res) => {
     try {
+      const addr = server.address();
+      const activePort = addr && typeof addr === "object" ? addr.port : port;
+      if (!isAllowedHostHeader(req.headers.host, activePort)) {
+        sendJson(res, 403, { ok: false, error: "FORBIDDEN" });
+        return;
+      }
+
       const method = (req.method ?? "GET").toUpperCase();
       const rawUrl = req.url ?? "/";
       const rawPathOnly = rawUrl.split("?")[0] ?? "/";

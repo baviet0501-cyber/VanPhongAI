@@ -21,14 +21,19 @@ async function waitFor(predicate: () => boolean, timeoutMs = 4000): Promise<void
   throw new Error("Timed out waiting for condition");
 }
 
-function rawHttpGet(port: number, rawPath: string): Promise<{ statusCode: number; body: string }> {
+function rawHttpGet(
+  port: number,
+  rawPath: string,
+  headers?: http.OutgoingHttpHeaders
+): Promise<{ statusCode: number; body: string }> {
   return new Promise((resolve, reject) => {
     const req = http.request(
       {
         host: "127.0.0.1",
         port,
         method: "GET",
-        path: rawPath
+        path: rawPath,
+        ...(headers ? { headers } : {})
       },
       (res) => {
         const chunks: Buffer[] = [];
@@ -316,5 +321,40 @@ describe("[K2] office3d/server/server.ts", () => {
     } finally {
       unsubscribe();
     }
+  });
+
+  it("[N4] rejects requests with non-loopback or mismatched-port Host header (403) and allows 127.0.0.1:<port> & localhost:<port>", async () => {
+    const uiDir = await makeFixtureUiDir();
+    const srv = await createOffice3dServer({
+      port: 0,
+      uiDir,
+      enableMausBotBridge: false
+    });
+    runningServers.push(srv);
+
+    const evilHealth = await rawHttpGet(srv.port, "/api/health", {
+      Host: "evil.example:4173"
+    });
+    expect(evilHealth.statusCode).toBe(403);
+
+    const evilRobots = await rawHttpGet(srv.port, "/api/robots", {
+      Host: `evil.example:${srv.port}`
+    });
+    expect(evilRobots.statusCode).toBe(403);
+
+    const wrongPort = await rawHttpGet(srv.port, "/api/health", {
+      Host: `127.0.0.1:${srv.port + 1}`
+    });
+    expect(wrongPort.statusCode).toBe(403);
+
+    const okIp = await rawHttpGet(srv.port, "/api/health", {
+      Host: `127.0.0.1:${srv.port}`
+    });
+    expect(okIp.statusCode).toBe(200);
+
+    const okLocalhost = await rawHttpGet(srv.port, "/api/robots", {
+      Host: `localhost:${srv.port}`
+    });
+    expect(okLocalhost.statusCode).toBe(200);
   });
 });
