@@ -31,7 +31,16 @@ const EXPECTED_KHOI_SHA256: Readonly<Record<string, string>> = {
   "08-lich-tong-ket-2100.md": "437864d88b979aa291d47a3476b1765e6f6c75b9532ad894f07073b702154163",
   "09-lich-soat-doi-chu-nhat.md": "a4b5afd65da4b32c2e4ec4e4883b267dee3874abbfc1061381dbe6d8038449fb",
   "10-lich-quang-cao-do-so.md": "3d46f101df0b3e0e50888ab6b72bd2999e8642a023db39ba0c897d2cf067d1d1",
-  "11-nen-mong.md": "621e298e2d92495906949c2a55e5a40e817237d5fdb518c39f7ad46eefccd958"
+  "11-nen-mong.md": "621e298e2d92495906949c2a55e5a40e817237d5fdb518c39f7ad46eefccd958",
+  "12-cau-chuyen-kinh-doanh.md": "4ffd9288ea1f21eabe6bfc7b1a083b47f8da239c137e52e82e54360de2c8d1b2",
+  "13-phong-van.md": "cd24e8f466eb9fadc531f601bd9a648422721e07fd05baa9163d22650427340a",
+  "14-de-xuat-doi.md": "81b16c44a329ea6f571541ca446c2436a1e6d611e51076d5a7cc627402cf3224",
+  "15-mo-ta-vai.md": "0bcc27189458e498bb48f10934d41dec3ed2ce6bfa63e23442e794d1dc422622",
+  "16-huan-luyen.md": "2882edf7d03f55393a9d69a261f2902ac05e0185057342bfaed04806be99c81a",
+  "17-media-nhan-dien.md": "1f477f9e66b7f26014f5d2bcbf1864bef00381a137627a925d8368b2c52e2991",
+  "18-ba-bai-test.md": "cc08e83ecf0f381765606b070217489d182e1e1e3dc501f6967f6aad5a68cd18",
+  "19-xong-khi-hp3.md": "050ea690b2f1b2a738f7fa4a7b2b1ac525bbe04205190470c0d8eea54e4d9009",
+  "20-xong-khi-hp2.md": "213e17c7169150bc8f4b66e1ae6ecd4fddca934f995ba967a8eb2b889876b678"
 };
 
 function sha256NormalizedLf(raw: string): string {
@@ -101,7 +110,7 @@ describe("[B1] ebook/qua-01 & doi/ebook.ts", () => {
     expect(ebook.cachDung).toContain("{KHÁCH}");
   });
 
-  it("[C0] verifies exact SHA-256 hashes (CRLF->LF) for all 13 qua-01 files and 11 khoi files", async () => {
+  it("[C0/G0] verifies exact SHA-256 hashes (CRLF->LF) for all 13 qua-01 files and 20 khoi files", async () => {
     const qua01Dir = path.join(process.cwd(), "ebook", "qua-01");
     const qua01Files = (await fs.readdir(qua01Dir)).filter((f) => f.endsWith(".md")).sort();
     expect(qua01Files).toEqual(Object.keys(EXPECTED_QUA_01_SHA256).sort());
@@ -125,9 +134,9 @@ describe("[B1] ebook/qua-01 & doi/ebook.ts", () => {
     }
   });
 
-  it("[C1] loads all 11 ebook blocks from ebook/khoi/*.md with exact frontmatter and verbatim body", async () => {
+  it("[C1/G0] loads all 20 ebook blocks from ebook/khoi/*.md with exact frontmatter and verbatim body", async () => {
     const khoiList = await docKhoiEbook(process.cwd());
-    expect(khoiList).toHaveLength(11);
+    expect(khoiList).toHaveLength(20);
     expect(khoiList.map((k) => k.khoi)).toEqual([
       "quy-tac-ghi-chep",
       "mo-ta-uy-quyen",
@@ -139,7 +148,16 @@ describe("[B1] ebook/qua-01 & doi/ebook.ts", () => {
       "lich-tong-ket-2100",
       "lich-soat-doi-chu-nhat",
       "lich-quang-cao-do-so",
-      "nen-mong"
+      "nen-mong",
+      "cau-chuyen-kinh-doanh",
+      "phong-van",
+      "de-xuat-doi",
+      "mo-ta-vai",
+      "huan-luyen",
+      "media-nhan-dien",
+      "ba-bai-test",
+      "xong-khi-hp3",
+      "xong-khi-hp2"
     ]);
     for (const k of khoiList) {
       expect(k.dich.length).toBeGreaterThan(0);

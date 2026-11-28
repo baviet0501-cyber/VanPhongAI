@@ -164,12 +164,12 @@ export async function docKhoiEbook(rootDir = process.cwd()): Promise<readonly Kh
   const khoiDir = path.join(path.resolve(rootDir), EBOOK_KHOI_REL_DIR);
   const entries = await fs.readdir(khoiDir, { withFileTypes: true });
   const khoiFiles = entries
-    .filter((e) => e.isFile() && /^(0[1-9]|1[01])-.+\.md$/.test(e.name))
+    .filter((e) => e.isFile() && /^(0[1-9]|1\d|20)-.+\.md$/.test(e.name))
     .map((e) => e.name)
     .sort();
 
-  if (khoiFiles.length !== 11) {
-    throw new Error(`Cần đủ 11 file khối ebook 01..11, hiện tìm thấy ${khoiFiles.length}`);
+  if (khoiFiles.length !== 20) {
+    throw new Error(`Cần đủ 20 file khối ebook 01..20, hiện tìm thấy ${khoiFiles.length}`);
   }
 
   const out: KhoiEbook[] = [];
