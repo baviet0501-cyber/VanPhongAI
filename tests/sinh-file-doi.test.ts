@@ -267,4 +267,98 @@ describe("[B4/C0/C1] doi/sinh-file-doi.ts", () => {
       expect(typeof freshBot.model).toBe("string");
     }
   });
+
+  it("[D1] sets was: 'MausBot' + full fields when only MausBot exists; warns & omits was when both exist; keeps old behavior otherwise", async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vp-d1-mausbot-"));
+    tempDirs.push(tmpRoot);
+
+    const outDir = path.join(tmpRoot, "ban-sinh");
+    const boNaoDir = path.join(tmpRoot, "bo-nao");
+    const mauPath = path.join(process.cwd(), "doi", "thong-tin.mau.json");
+
+    // Case 1: Has "MausBot" (case-insensitive) and NO "Trợ lý điều hành" -> was: "MausBot" + full new-bot fields
+    const resRename = await sinhFileDoi({
+      rootDir: process.cwd(),
+      thongTinPath: mauPath,
+      boNaoDir,
+      outDir,
+      existingBotNames: new Set(["mausbot"]),
+      capNhatChiDan: false,
+      ghiBoNao: false
+    });
+    expect(resRename.doiTenMausBot).toBe(true);
+    expect(resRename.canhBaoTrungMausBot).toBe(false);
+    const tfRename = JSON.parse(await fs.readFile(resRename.teamFilePath, "utf8")) as {
+      bots: Array<Record<string, unknown>>;
+    };
+    const chiefRename = tfRename.bots.find((b) => b.name === "Trợ lý điều hành")!;
+    expect(chiefRename.was).toBe("MausBot");
+    expect(chiefRename.chief).toBe(true);
+    expect(chiefRename.soul).toBeDefined();
+    expect(chiefRename.skills).toBeDefined();
+    expect(typeof chiefRename.model).toBe("string");
+    expect(chiefRename.approval).toBe("ask");
+    expect(chiefRename.computer).toBe("local");
+    expect(chiefRename.cwd).toBe(path.resolve(boNaoDir));
+    for (const other of tfRename.bots.filter((b) => b.name !== "Trợ lý điều hành")) {
+      expect(other.was).toBeUndefined();
+    }
+
+    // Case 2: Has BOTH "MausBot" and "Trợ lý điều hành" -> NO was, warns, keeps existing Trợ lý intact
+    const resBoth = await sinhFileDoi({
+      rootDir: process.cwd(),
+      thongTinPath: mauPath,
+      boNaoDir,
+      outDir,
+      existingBotNames: new Set(["MausBot", "Trợ lý điều hành"]),
+      capNhatChiDan: false,
+      ghiBoNao: false
+    });
+    expect(resBoth.doiTenMausBot).toBe(false);
+    expect(resBoth.canhBaoTrungMausBot).toBe(true);
+    const tfBoth = JSON.parse(await fs.readFile(resBoth.teamFilePath, "utf8")) as {
+      bots: Array<Record<string, unknown>>;
+    };
+    const chiefBoth = tfBoth.bots.find((b) => b.name === "Trợ lý điều hành")!;
+    expect(chiefBoth.was).toBeUndefined();
+    expect(chiefBoth.model).toBeUndefined();
+    expect(chiefBoth.approval).toBeUndefined();
+    expect(chiefBoth.computer).toBeUndefined();
+    expect(chiefBoth.soul).toBeUndefined();
+
+    // Case 3: No "MausBot", no "Trợ lý điều hành" -> unchanged behavior (no was, no warning)
+    const resNone = await sinhFileDoi({
+      rootDir: process.cwd(),
+      thongTinPath: mauPath,
+      boNaoDir,
+      outDir,
+      existingBotNames: new Set(),
+      ghiBoNao: false
+    });
+    expect(resNone.doiTenMausBot).toBe(false);
+    expect(resNone.canhBaoTrungMausBot).toBe(false);
+    const tfNone = JSON.parse(await fs.readFile(resNone.teamFilePath, "utf8")) as {
+      bots: Array<Record<string, unknown>>;
+    };
+    expect(tfNone.bots.find((b) => b.name === "Trợ lý điều hành")!.was).toBeUndefined();
+
+    // Case 4: Already has "Trợ lý điều hành" (no "MausBot") -> unchanged behavior (no was, no warning)
+    const resHasChief = await sinhFileDoi({
+      rootDir: process.cwd(),
+      thongTinPath: mauPath,
+      boNaoDir,
+      outDir,
+      existingBotNames: new Set(["Trợ lý điều hành"]),
+      ghiBoNao: false
+    });
+    expect(resHasChief.doiTenMausBot).toBe(false);
+    expect(resHasChief.canhBaoTrungMausBot).toBe(false);
+    const tfHasChief = JSON.parse(await fs.readFile(resHasChief.teamFilePath, "utf8")) as {
+      bots: Array<Record<string, unknown>>;
+    };
+    const chiefOnly = tfHasChief.bots.find((b) => b.name === "Trợ lý điều hành")!;
+    expect(chiefOnly.was).toBeUndefined();
+    expect(chiefOnly.model).toBeUndefined();
+    expect(chiefOnly.approval).toBeUndefined();
+  });
 });

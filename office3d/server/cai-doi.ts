@@ -22,7 +22,10 @@ import {
   tinhCacMocQuetTasks
 } from "../../doi/lich.js";
 import {
+  CANH_BAO_TRUNG_MAUSBOT,
+  MAUSBOT_DEFAULT_BOT_NAME,
   MODEL_SELECTION_RX,
+  THONG_BAO_DOI_TEN_MAUSBOT,
   sinhFileDoi,
   tinhMaBamBanSinh,
   type GioLamViec,
@@ -92,6 +95,8 @@ interface StoredPreview {
   boNaoDir: string;
   soBot: number;
   plan: string[];
+  warnings: string[];
+  doiTenMausBot: boolean;
   counts: { created: number; changed: number; unchanged: number; deleted: number };
 }
 
@@ -371,10 +376,12 @@ export function createCaiDoiHandler(options: CaiDoiHandlerOptions): RouteHandler
 
       const existingNameSet = new Set(existingBots.map((b) => b.name.trim().toLowerCase()));
       const existingRoutineNameSet = new Set(existingRoutines.map((r) => r.name.trim()));
+      const coMausBotMacDinh = existingNameSet.has(MAUSBOT_DEFAULT_BOT_NAME.toLowerCase());
 
       const vaiTro = ebook.hoSo.map((h) => {
         const nac = tinhMucDuyetTuLichNac(h.lichNac);
         const goiY = trichDongLichNac(h.lichNac, "Bộ não gợi ý");
+        const daCoTrongMausBot = existingNameSet.has(h.vai.trim().toLowerCase());
         return {
           so: h.so,
           phong: h.phong,
@@ -383,7 +390,10 @@ export function createCaiDoiHandler(options: CaiDoiHandlerOptions): RouteHandler
           nacNhoNhat: nac.nacNhoNhat,
           mucDuyet: nac.mucDuyet,
           boNaoGoiY: goiY,
-          daCoTrongMausBot: existingNameSet.has(h.vai.trim().toLowerCase())
+          daCoTrongMausBot,
+          ...(h.so === 1 && coMausBotMacDinh && !daCoTrongMausBot
+            ? { seDoiTenTuMausBot: true }
+            : {})
         };
       });
 
@@ -402,6 +412,8 @@ export function createCaiDoiHandler(options: CaiDoiHandlerOptions): RouteHandler
         teamFileSha256: string;
         hetHanLuc: string;
         plan: string[];
+        warnings: string[];
+        doiTenMausBot: boolean;
         counts: StoredPreview["counts"];
       } | null = null;
       if (lastPreview && now().getTime() - lastPreview.createdAtMs <= PREVIEW_TTL_MS) {
@@ -409,6 +421,8 @@ export function createCaiDoiHandler(options: CaiDoiHandlerOptions): RouteHandler
           teamFileSha256: lastPreview.teamFileSha256,
           hetHanLuc: new Date(lastPreview.createdAtMs + PREVIEW_TTL_MS).toISOString(),
           plan: lastPreview.plan,
+          warnings: lastPreview.warnings,
+          doiTenMausBot: lastPreview.doiTenMausBot,
           counts: lastPreview.counts
         };
       }
@@ -586,6 +600,14 @@ export function createCaiDoiHandler(options: CaiDoiHandlerOptions): RouteHandler
 
           const nenMongKhoi = khoiList.find((k) => k.khoi === "nen-mong");
           const createdAtMs = now().getTime();
+          const planLines = genResult.doiTenMausBot
+            ? [THONG_BAO_DOI_TEN_MAUSBOT, ...dryPlan.plan]
+            : [...dryPlan.plan];
+          const previewWarnings = [...dryPlan.warnings];
+          if (genResult.canhBaoTrungMausBot) {
+            previewWarnings.push(CANH_BAO_TRUNG_MAUSBOT);
+          }
+
           lastPreview = {
             createdAtMs,
             teamFilePath: genResult.teamFilePath,
@@ -594,7 +616,9 @@ export function createCaiDoiHandler(options: CaiDoiHandlerOptions): RouteHandler
             capNhatChiDan: parsedInput.capNhatChiDan,
             boNaoDir: resolvedBoNaoDir,
             soBot: genResult.soBot,
-            plan: dryPlan.plan,
+            plan: planLines,
+            warnings: previewWarnings,
+            doiTenMausBot: genResult.doiTenMausBot,
             counts: {
               created: dryPlan.created,
               changed: dryPlan.changed,
@@ -607,9 +631,11 @@ export function createCaiDoiHandler(options: CaiDoiHandlerOptions): RouteHandler
             ok: true,
             teamFileSha256: genResult.teamFileSha256,
             hetHanLuc: new Date(createdAtMs + PREVIEW_TTL_MS).toISOString(),
-            plan: dryPlan.plan,
+            plan: planLines,
             counts: lastPreview.counts,
-            warnings: dryPlan.warnings,
+            warnings: previewWarnings,
+            doiTenMausBot: genResult.doiTenMausBot,
+            doiTenThongBao: genResult.doiTenMausBot ? THONG_BAO_DOI_TEN_MAUSBOT : null,
             botDaCo: ebook.hoSo
               .filter((h) => existingBotNames.has(h.vai.trim().toLowerCase()))
               .map((h) => h.vai),

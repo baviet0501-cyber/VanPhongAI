@@ -18,6 +18,11 @@ const REPO_ROOT = path.resolve(MODULE_DIR, "..");
 
 export const MAX_SOUL_OR_BRIEF_BYTES = 24_000;
 export const MODEL_SELECTION_RX = /^[\w.-]+\/\S.*$/;
+export const MAUSBOT_DEFAULT_BOT_NAME = "MausBot";
+export const THONG_BAO_DOI_TEN_MAUSBOT =
+  'Đổi tên "MausBot" → "Trợ lý điều hành" (giữ nguyên lịch sử chat)';
+export const CANH_BAO_TRUNG_MAUSBOT =
+  "Có cả MausBot và Trợ lý điều hành. Hãy xoá hoặc đổi tên một bot trong MausBot rồi xem trước lại nếu muốn gộp";
 
 export const TEAM_ORDER = [
   "Ban Điều hành",
@@ -68,6 +73,8 @@ export interface KetQuaSinhDoi {
   boNaoDaGhi: string[];
   boNaoDaBoQua: string[];
   botsMdDaSuaTay?: boolean;
+  doiTenMausBot: boolean;
+  canhBaoTrungMausBot: boolean;
 }
 
 export function taoBriefQuyDoiBoNao(boNaoDir: string): string {
@@ -367,6 +374,12 @@ export async function sinhFileDoi(options: SinhFileDoiOptions = {}): Promise<Ket
   const botsPayload: Array<Record<string, unknown>> = [];
   const ghiBoNao = options.ghiBoNao !== false;
   const capNhatChiDan = options.capNhatChiDan === true;
+  const normalizedExistingNames = new Set(
+    Array.from(options.existingBotNames ?? [], (name) => name.trim().toLowerCase())
+  );
+  const hasMausBot = normalizedExistingNames.has(MAUSBOT_DEFAULT_BOT_NAME.toLowerCase());
+  let doiTenMausBot = false;
+  let canhBaoTrungMausBot = false;
 
   for (const h of ebook.hoSo) {
     const so2 = String(h.so).padStart(2, "0");
@@ -428,17 +441,24 @@ export async function sinhFileDoi(options: SinhFileDoiOptions = {}): Promise<Ket
       throw new Error(`Model cho ${h.vai} phải có dạng INSTANCE/MODEL, nhận được: ${botModel}`);
     }
     const { mucDuyet } = tinhMucDuyetTuLichNac(h.lichNac);
-    const isExistingBot = options.existingBotNames?.has(h.vai.trim().toLowerCase()) ?? false;
+    const isExistingBot = normalizedExistingNames.has(h.vai.trim().toLowerCase());
+    const shouldRenameMausBot = isChief && hasMausBot && !isExistingBot;
+    if (shouldRenameMausBot) {
+      doiTenMausBot = true;
+    } else if (isChief && hasMausBot && isExistingBot) {
+      canhBaoTrungMausBot = true;
+    }
 
     const botEntry: Record<string, unknown> = {
       name: h.vai,
+      ...(shouldRenameMausBot ? { was: MAUSBOT_DEFAULT_BOT_NAME } : {}),
       team: h.phong,
       ...(isChief ? { chief: true, manages: otherTeams } : {}),
       cwd: resolvedBoNaoDir
     };
 
     if (!isExistingBot) {
-      // Bot mới: gửi đủ model, mức duyệt theo nấc khởi điểm ebook và computer
+      // Bot mới (hoặc đổi tên từ MausBot mặc định lần đầu): gửi đủ model, mức duyệt theo nấc khởi điểm ebook, computer, soul, skills
       botEntry.model = botModel;
       botEntry.approval = mucDuyet;
       botEntry.computer = "local";
@@ -493,7 +513,9 @@ export async function sinhFileDoi(options: SinhFileDoiOptions = {}): Promise<Ket
     maxBriefBytes,
     boNaoDaGhi,
     boNaoDaBoQua,
-    botsMdDaSuaTay
+    botsMdDaSuaTay,
+    doiTenMausBot,
+    canhBaoTrungMausBot
   };
 }
 

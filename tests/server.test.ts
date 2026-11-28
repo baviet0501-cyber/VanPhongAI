@@ -357,4 +357,127 @@ describe("[K2] office3d/server/server.ts", () => {
     });
     expect(okLocalhost.statusCode).toBe(200);
   });
+
+  it("[D1] keeps 'cao' robot mapping by botId and emits robots_map_updated when MausBot is renamed to Trợ lý điều hành", async () => {
+    const uiDir = await makeFixtureUiDir();
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vp-d1-3d-"));
+    tempDirs.push(tmpRoot);
+
+    let sseRes: http.ServerResponse | null = null;
+    const mockMaus = http.createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/api/health") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ app: "openmausbot" }));
+        return;
+      }
+      if (url.pathname === "/api/bots") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            bots: [
+              {
+                id: "b-maus-default",
+                name: "MausBot",
+                title: "",
+                defaultBot: true,
+                threadId: "t-maus",
+                activity: "idle",
+                tasks: []
+              }
+            ],
+            groups: []
+          })
+        );
+        return;
+      }
+      if (url.pathname === "/api/events") {
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache"
+        });
+        sseRes = res;
+        res.write(`data: ${JSON.stringify({ kind: "hello", cursor: "c:1", resumed: false })}\n\n`);
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => mockMaus.listen(0, "127.0.0.1", resolve));
+    const mockPort = (mockMaus.address() as AddressInfo).port;
+    runningServers.push({
+      close: async () => {
+        mockMaus.closeAllConnections();
+        await new Promise<void>((resolve) => mockMaus.close(() => resolve()));
+      }
+    } as unknown as RunningOffice3dServer);
+
+    const srv = await createOffice3dServer({
+      rootDir: tmpRoot,
+      port: 0,
+      uiDir,
+      enableMausBotBridge: true,
+      enableBoNaoBackup: false,
+      mausbotBridgeOptions: {
+        candidatePorts: [mockPort],
+        retryIntervalMs: 40
+      }
+    });
+    runningServers.push(srv);
+
+    const events: OfficeBusEvent[] = [];
+    const unsubscribe = srv.eventBus.subscribe((evt) => events.push(evt));
+
+    try {
+      await waitFor(
+        () =>
+          sseRes !== null &&
+          events.some(
+            (e) =>
+              e.type === "mausbot_status" &&
+              (e.payload as { status?: string }).status === "connected"
+          )
+      );
+
+      // Before rename: MausBot sits on robot "cao"
+      const beforeRes = await fetch(`${srv.baseUrl}/api/robots`);
+      const beforeJson = (await beforeRes.json()) as {
+        bots: Array<{ id: string; name: string }>;
+        map: Record<string, string | null>;
+      };
+      expect(beforeJson.map["b-maus-default"]).toBe("cao");
+      expect(beforeJson.bots[0]?.name).toBe("MausBot");
+
+      // Rename via SSE bot frame (same botId, new name "Trợ lý điều hành")
+      sseRes!.write(
+        `data: ${JSON.stringify({
+          kind: "bot",
+          bot: {
+            id: "b-maus-default",
+            name: "Trợ lý điều hành",
+            title: "",
+            defaultBot: true,
+            chiefOfStaff: true,
+            threadId: "t-maus",
+            activity: "idle",
+            tasks: []
+          }
+        })}\n\n`
+      );
+
+      await waitFor(() => events.some((e) => e.type === "robots_map_updated"));
+      const updateEvent = events.find((e) => e.type === "robots_map_updated");
+      expect((updateEvent?.payload as { map?: Record<string, string | null> })?.map?.["b-maus-default"]).toBe("cao");
+
+      const afterRes = await fetch(`${srv.baseUrl}/api/robots`);
+      const afterJson = (await afterRes.json()) as {
+        bots: Array<{ id: string; name: string }>;
+        map: Record<string, string | null>;
+      };
+      expect(afterJson.map["b-maus-default"]).toBe("cao");
+      expect(afterJson.bots[0]?.id).toBe("b-maus-default");
+      expect(afterJson.bots[0]?.name).toBe("Trợ lý điều hành");
+    } finally {
+      unsubscribe();
+    }
+  });
 });
