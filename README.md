@@ -1,8 +1,8 @@
 # VanPhongAI v2
 
-**VanPhongAI** là lớp tuỳ biến và văn phòng 3D chạy cùng **OpenMausBot**, đóng gói đúng ebook *"Đội quân AI Kiếm tiền"* (quan sát 11 robot 3D theo thời gian thực, quản lý Bộ não trên máy kèm sao lưu git, và dựng đội 11 nhân sự AI theo Lộ trình nguyên văn ebook khi Chủ bấm nút).
+**VanPhongAI** là lớp tuỳ biến và văn phòng 3D chạy cùng **OpenMausBot**, đóng gói đúng ebook *"Đội quân AI Kiếm tiền"* (quan sát 11 robot 3D theo thời gian thực, chat trực tiếp với mọi bot kèm nút gợi ý trả lời, trả lời thẻ duyệt ngay trên 3D, quản lý Bộ não trên máy kèm sao lưu git, và đi theo lộ trình dựng đội nguyên văn ebook).
 
-VanPhongAI giao tiếp với OpenMausBot trên máy cục bộ (`127.0.0.1`). Mặc định cầu nối sự kiện chỉ đọc (`GET`); thao tác ghi duy nhất khi Chủ chủ động bấm nút là dựng đội theo **Lộ trình** (`team apply`, tạo 5 lịch ở Học phần 6) và **Gửi cho Trợ lý** (chỉ tới bot `Trợ lý điều hành`).
+VanPhongAI giao tiếp với OpenMausBot trên máy cục bộ (`127.0.0.1`). Cầu nối sự kiện chỉ đọc (`GET`); thao tác ghi chỉ chạy khi Chủ chủ động bấm nút trên giao diện Văn phòng 3D theo đúng Luật 2: **Cài đội** (`team apply` không `--prune`, tạo 5 lịch ở Học phần 6), **Gửi tin** (tới đúng bot Chủ chọn), và **Trả lời thẻ** (Duyệt / Từ chối / Trả lời cho đúng thẻ đang chờ).
 
 > Lưu ý thương hiệu: OpenMausBot, MausBot và nhân vật mascot là thương hiệu của Supamaus Software. VanPhongAI là sản phẩm độc lập, chạy cùng OpenMausBot.
 
@@ -71,9 +71,9 @@ npm run bo-nao:tao
   - **Mỗi 30 phút** (đổi qua `boNao.backupIntervalMinutes`): chép `MEMORY.md` và `memory/*.md` (bỏ qua `memory/log/`) từ `mausbot.dataDir/workspaces/<botId>/` sang `bo-nao/rieng/<ten-bot>/`, quét khoá bí mật trong mọi file thay đổi (nếu phát hiện khoá thì chặn commit, phát sự kiện kèm gợi ý xử lý và không in khoá), rồi `git commit -m "Tự lưu <giờ VN>"`.
   - **Mỗi ngày 1 lần** (mặc định `23:30` giờ VN, đổi qua `boNao.pushTime`): nếu có `boNao.gitRemote` thì đẩy lên kho từ xa (mọi URL có `user:token@` đều được che thành `***@` trong log); nếu đẩy lỗi sẽ thử lại sau mỗi lượt tự lưu kế tiếp trong ngày, và đẩy bù khi khởi động nếu đã quá giờ đẩy mà hôm nay chưa đẩy.
 
-## Lộ trình dựng đội AI theo Học phần 2–3 (GĐ3)
+## Văn phòng 3D
 
-> *"Thứ tự quan trọng hơn tốc độ. Kể chuyện trước → cửa chính trước → đề xuất đội → trí nhớ chung → huấn luyện từng người."* — Ebook Học phần 3, trang 24.
+Văn phòng 3D (`http://127.0.0.1:4173/`) là màn hình duy nhất Chủ dùng hằng ngày để quản lý cả đội nhân sự AI (các đường dẫn cũ `/lo-trinh.html` và `/cai-doi.html` tự chuyển hướng `302` về `/`).
 
 1. **Tạo token quản trị một lần trên máy** (chạy khi OpenMausBot đang mở):
 
@@ -84,20 +84,24 @@ npm run bo-nao:tao
    ```
    Nếu chạy OpenMausBot từ mã nguồn `D:\Viet\OpenMausBot`, thay `openmausbot` ở đầu 2 lệnh trên bằng `node --experimental-strip-types D:\Viet\OpenMausBot\server\openmausbot.ts`.
 
-2. **Mở trang Lộ trình:** truy cập `http://127.0.0.1:4173/lo-trinh.html` (hoặc bấm nút **Lộ trình** trên thanh công cụ văn phòng 3D). Tiến độ từng bước được lưu song song dạng YAML và danh sách tick Obsidian tại `bo-nao/2-Doi-bot/Lo-trinh.md`. Không bước nào mở khi bước trước chưa xong:
-   - **Học phần 2 (`HP2`):** Điền form 7 mục *"Câu chuyện kinh doanh"* (khối 12), lưu vào `bo-nao/3-Kien-thuc/Docs-Wiki/Cau-chuyen-kinh-doanh.md` và tick đủ checklist Học phần 2 (khối 20).
-   - **Bước 1 (`B1`):** Nhập tên business và chọn model cho **Trợ lý điều hành** → xem trước (`--dry-run`) → cài **4 phòng ban + đúng 1 bot Trợ lý điều hành** (tự đổi tên bot `MausBot` mặc định nếu có, kèm mô tả vai khối 15, chưa tạo bot khác và chưa tạo lịch).
-   - **Bước 2 (`B2`):** Bấm **Gửi cho Trợ lý** (xác nhận toàn văn = Câu chuyện kinh doanh + khối 13 nguyên văn) → đọc lại `Docs-Wiki/Ho-so-doanh-nghiep.md` Trợ lý vừa lưu rồi tick duyệt.
-   - **Bước 3 (`B3`):** Mô tả ủy quyền đã nằm sẵn trong `SOUL` từ Bước 1 (tự kiểm); Chủ ghim Trợ lý lên đầu danh sách trong OpenMausBot rồi tick xác nhận.
-   - **Bước 4 (`B4`):** Bấm **Gửi cho Trợ lý** khối 14 nguyên văn để Trợ lý đề xuất đội → tích chọn các vai (mặc định đủ 10 vai còn lại kèm mô tả khối 15), điền `{SẢN PHẨM}`, `{KHÁCH}`, 2 mức Ads và chọn model → xem trước rồi bấm **Tạo đội** (một lần duy nhất, chưa tạo lịch).
-   - **Bước 5 (`B5`):** Kiểm tra bảng trạng thái 8 trang `Docs-Wiki` (`trống` / `có nội dung`) và tick xác nhận khi Trí nhớ chung đã đủ.
-   - **Bước 6 (`B6`):** Huấn luyện từng nhân sự mở theo đúng thứ tự khối 16: **Media** (có sẵn mẫu khối 17 với nút **Sao chép**, không tự gửi) → **Nghiên cứu thị trường** → **Content và Copywriter** (mở cùng lúc) → **Chốt sale** → các vai còn lại khi dây chuyền cần tới.
-   - **Bước 7 (`B7`):** Quy tắc ghi chép (khối 01) đã nằm sẵn trong brief cả 4 phòng ban từ Bước 1 (tự kiểm).
-   - **Bước 8 (`B8`):** Kiểm tra đội bằng 3 bài test (khối 18): Test 1 gửi cho Trợ lý (`"Viết giúp anh một kịch bản video về <chủ đề>"`); Test 2 và Test 3 sao chép câu hỏi để dán cho Chốt sale và Quảng cáo; đánh dấu Đạt / Trượt cho từng bài.
-   - **Xong Học phần 3 (`HP3-XONG`):** Rà checklist khối 19 (tự kiểm các mục xác minh được bằng file/API, còn lại Chủ tick).
-   - **Học phần 6 (`HP6-LICH` — khoá cho tới khi `HP3-XONG`):** Rà 6 điều Nền móng (khối 11) rồi tạo 5 lịch chuẩn ebook (mặc định **ĐANG TẮT**; chỉ bật khi Chủ chủ động tích **Bật ngay**).
+2. **Khung chat ngay bên phải sàn 3D:**
+   - Danh sách bot gọn bên cạnh cuộc trò chuyện; bấm vào một bot trong danh sách **hoặc bấm trực tiếp vào robot trên sàn 3D** để mở cuộc trò chuyện hiện tại của bot đó.
+   - Hiển thị tin của Chủ, chữ trả lời của bot có định dạng Markdown cơ bản (in đậm, danh sách, bảng, liên kết file), dòng hoạt động thu gọn (`Đang dùng: …`) và thẻ đang chờ.
+   - Cập nhật trực tiếp qua cầu nối SSE của OpenMausBot (kèm dự phòng `GET` tối đa 1 lần mỗi 2 giây cho bot đang mở).
+   - **Gợi ý dạng nút bấm:** Brief cả 4 phòng ban bổ sung khối `CÁCH HỎI CHỦ` (ghi rõ do VanPhongAI thêm, không thuộc ebook) để bot kèm dòng `GỢI Ý: … | … | …` ngay sau mỗi câu hỏi. Khung chat tự tách thành nút bấm ngay dưới từng câu hỏi: bấm nút chép vào ô gõ để Chủ sửa trước khi Gửi, có nút **"Gộp các câu đã chọn"** để gửi nhiều câu một lần.
+   - **An toàn gửi tin (Luật 2):** `POST /api/chat/gui` giới hạn tối đa 8.000 ký tự, bắt buộc `Origin`, `X-VanPhongAI: 1`, `x-vanphongai-token`, chạy 1 lượt mỗi lúc, tạo `--send-id` ngẫu nhiên cho từng cú bấm, xoá ngay file tạm sau khi gửi, và không ghi nội dung tin ra log.
 
-- **Quy tắc an toàn "Gửi cho Trợ lý" (Luật 2):** API `POST /api/lo-trinh/gui` chỉ nhận mã bước (`B2`, `B4`, `B8`) và tự dựng nội dung từ `ebook/khoi/` + dữ liệu Chủ đã lưu (từ chối mọi văn bản tự do từ trình duyệt), chỉ gửi tới đúng bot có `chiefOfStaff=true` và tên `"Trợ lý điều hành"`, dùng `--send-id` theo mã băm để bấm hai lần không gửi trùng, và xoá ngay file tạm sau khi gửi.
+3. **Trả lời thẻ ngay trên 3D (Luật 2 — Trả lời thẻ):**
+   - Thẻ đang chờ (`Approval needed`, câu hỏi, thẻ lựa chọn `options`) hiện trực tiếp trong khung chat của bot kèm nút **Duyệt**, **Từ chối**, nút lựa chọn hoặc ô trả lời.
+   - Robot có thẻ đang chờ hiện **chấm đỏ** trên nhãn 3D, và góc màn hình 3D hiện ô đếm **"N việc chờ bạn"** (bấm vào mở ngay cuộc trò chuyện đang chờ).
+   - Trước khi chuyển sang `POST /api/bots/:id/respond`, máy chủ luôn đọc lại tin nhắn mới nhất để xác nhận thẻ đúng `requestId` và vẫn đang chờ; không có đường tự trả lời hay "trả lời tất cả".
+
+4. **Thanh tiến độ Lộ trình ngay trên trang 3D:**
+   - Thanh công cụ hiện nút tiến độ gọn (ví dụ **`Bước 2/8 · Phỏng vấn`**); bấm vào mở bảng các bước dựng đội theo đúng thứ tự Học phần 3 (lưu tại `bo-nao/2-Doi-bot/Lo-trinh.md`):
+     - **Bước 1 (`B1`):** Cài **Trợ lý điều hành** (chỉ hỏi tên business và model, tự đổi tên `MausBot` mặc định nếu có). Mọi bot mới cài đặt mức quyền `full` (*"Mọi bot chạy Tự động toàn quyền (Chủ chọn ngày 2026-11-28)"*); cài lại bot đã có vẫn giữ nguyên mức quyền trong OpenMausBot.
+     - **Bước 2 (`B2`):** Bấm **"Bắt đầu phỏng vấn"** để mở khung chat với Trợ lý và gửi lời mở đầu (gồm 7 tiêu đề mục khối 12 + khối 13 nguyên văn). Sau khi Trợ lý lưu `Docs-Wiki/Ho-so-doanh-nghiep.md`, Chủ đọc ngay trên bảng bước rồi bấm **"Duyệt Hồ sơ"** (gửi `"Hồ sơ doanh nghiệp đã duyệt."`) hoặc **"Cần sửa"** để nhắn chỗ cần chỉnh.
+     - **Bước 3–8 (`B3`–`B8`), `HP3-XONG`, `HP6-LICH`:** Giữ đủ quy tắc khoá/mở tuần tự của ebook (tạo đội ở B4, kiểm 8 trang Trí nhớ chung ở B5, huấn luyện theo đúng thứ tự khối 16 ở B6 với nút **Gửi cho Media**, 3 bài test ở B8 với nút **Gửi cho Trợ lý / Chốt sale / Quảng cáo**, và tạo 5 lịch tự động mặc định ĐANG TẮT ở Học phần 6).
+
 - Bạn vẫn có thể sinh nhanh file đội qua CLI bằng `npm run doi:sinh` (dựa trên `workspace/doi/thong-tin.json`, hoặc `doi/thong-tin.mau.json` khi chạy thử cục bộ).
 
 ## Ghép robot
@@ -106,7 +110,7 @@ npm run bo-nao:tao
 - Bấm nút **Ghép robot** trên thanh công cụ để đổi robot cho từng bot hoặc chọn **"Không gắn robot"**, rồi bấm **Lưu**.
 - Bảng ghép lưu theo `botId` tại `workspace/mausbot-robots.json`.
 
-## Phạm vi hiện tại (Giai đoạn 3)
+## Phạm vi hiện tại (Giai đoạn 4)
 
-- VanPhongAI hướng dẫn dựng đội đúng thứ tự Học phần 2–3 qua trang **Lộ trình** (`/lo-trinh.html`), lưu tiến độ tại `bo-nao/2-Doi-bot/Lo-trinh.md`, cài Trợ lý (B1) và đội (B4) bằng `openmausbot team apply` (không `--prune`), gửi nội dung chuẩn ebook cho riêng **Trợ lý điều hành** khi Chủ xác nhận, và mở khoá tạo 5 lịch ebook ở Học phần 6 sau khi qua đủ checklist Học phần 3.
-- Chưa tự gửi tin nhắn theo lịch, chưa bật cổng duyệt bài / công cụ đăng bài & Ads qua MCP (thuộc các giai đoạn sau).
+- Văn phòng 3D gộp đủ chat với mọi bot, nút gợi ý trả lời (`GỢI Ý:`), trả lời thẻ (`Approval needed` / câu hỏi / `options`), chấm đỏ robot + ô đếm việc chờ, và thanh tiến độ Lộ trình từ Bước 1 tới Học phần 6 ngay trên một màn hình duy nhất.
+- Mọi bot mới đặt mức quyền `full` khi cài; cổng duyệt Luật 3 (đăng bài, chạy Ads, chi tiền) chỉ mở khi tích hợp khoá cách ly qua MCP riêng ở giai đoạn sau. Chưa tự gửi tin theo lịch, chưa bật đăng nhập từ xa hay nói bằng giọng.

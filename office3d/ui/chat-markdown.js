@@ -195,10 +195,15 @@ export function renderBasicMarkdown(rawText, doc = document) {
       continue;
     }
 
-    // Ordered list
-    if (/^\d+\.\s+/.test(trimmed)) {
+    // Ordered list (preserve starting number when split across suggestion blocks)
+    const olStartMatch = trimmed.match(/^(\d+)\.\s+/);
+    if (olStartMatch) {
       const ol = doc.createElement('ol');
       ol.className = 'md-list';
+      const startNum = Number(olStartMatch[1]);
+      if (Number.isInteger(startNum) && startNum > 1) {
+        ol.start = startNum;
+      }
       while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
         const li = doc.createElement('li');
         appendInlineMarkdown(li, lines[i].trim().replace(/^\d+\.\s+/, ''), doc);
