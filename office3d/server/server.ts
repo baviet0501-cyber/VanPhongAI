@@ -8,11 +8,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   MausBotBridge,
+  readVanPhongConfig,
   type MausBotBridgeOptions,
   type MausBotServerFrame,
   type MausBotStatusEvent,
   type MausBotWireBot
 } from "./mausbot-bridge.js";
+import { BoNaoBackupService } from "./sao-luu-bo-nao.js";
 import {
   ROBOT_ROSTER,
   mergeRobotMapForSave,
@@ -97,6 +99,7 @@ export interface Office3dServerOptions {
   initialEvents?: () => OfficeBusEvent[];
   handleApiRoute?: RouteHandler;
   enableMausBotBridge?: boolean;
+  enableBoNaoBackup?: boolean;
   mausbotBridgeOptions?: Omit<MausBotBridgeOptions, "onStatus" | "onBotsSnapshot" | "onFrame">;
   /** Optional static bot provider for isolated API testing without a live bridge. */
   getBotsOverride?: () => MausBotWireBot[];
@@ -110,6 +113,7 @@ export interface RunningOffice3dServer {
   eventBus: OfficeEventBus;
   server: http.Server;
   bridge: MausBotBridge | null;
+  boNaoBackup: BoNaoBackupService | null;
   close: () => Promise<void>;
 }
 
@@ -328,6 +332,20 @@ export async function createOffice3dServer(
   } else {
     lastBotMeta = buildBotMetaSnapshot(getCurrentBots());
     refreshEffectiveMap();
+  }
+
+  let boNaoBackup: BoNaoBackupService | null = null;
+  if (options.enableBoNaoBackup !== false) {
+    const cfg = await readVanPhongConfig(rootDir);
+    if (cfg.boNao?.dir) {
+      boNaoBackup = new BoNaoBackupService({
+        boNao: cfg.boNao,
+        mausbotDataDir: cfg.mausbot.dataDir,
+        getBots: getCurrentBots,
+        eventBus
+      });
+      boNaoBackup.start();
+    }
   }
 
   const sseClients = new Set<{
@@ -564,7 +582,9 @@ export async function createOffice3dServer(
     eventBus,
     server,
     bridge,
+    boNaoBackup,
     close: async () => {
+      boNaoBackup?.stop();
       if (bridge) {
         await bridge.stop();
       }
