@@ -69,11 +69,17 @@ export interface SinhFileDoiOptions {
   rootDir?: string;
   thongTinPath?: string;
   thongTin?: ThongTinDoi;
+  thongTinTroLy?: {
+    business: string;
+    model: string;
+  };
   boNaoDir?: string;
   outDir?: string;
   existingBotNames?: ReadonlySet<string>;
   capNhatChiDan?: boolean;
   ghiBoNao?: boolean;
+  chiTroLy?: boolean;
+  vaiChon?: readonly string[];
 }
 
 export interface KetQuaSinhDoi {
@@ -116,6 +122,22 @@ function findKhoiRequired(khoiList: readonly KhoiEbook[], id: string): KhoiEbook
     throw new Error(`Thiếu khối ebook "${id}" trong ebook/khoi/`);
   }
   return found;
+}
+
+export function parseMoTaVaiEbook(khoi15NoiDung: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const rawLine of khoi15NoiDung.replace(/\r\n?/g, "\n").split("\n")) {
+    const line = rawLine.trim();
+    if (!line.startsWith("- ")) continue;
+    const m = line.match(/^-\s+(.+?)\s+·\s+(.+?):\s+(.+)$/);
+    if (!m) continue;
+    const vai = m[1]!.trim();
+    const moTa = m[3]!.trim();
+    if (vai && moTa) {
+      out.set(vai.toLowerCase(), moTa);
+    }
+  }
+  return out;
 }
 
 function thayBienSoul(rawSoul: string, hoSo: HoSoNhanSu, info: ThongTinDoi): string {
@@ -345,7 +367,26 @@ async function loadThongTin(rootDir: string, explicitPath?: string): Promise<Tho
 
 export async function sinhFileDoi(options: SinhFileDoiOptions = {}): Promise<KetQuaSinhDoi> {
   const rootDir = path.resolve(options.rootDir ?? REPO_ROOT);
-  const info = options.thongTin ?? (await loadThongTin(rootDir, options.thongTinPath));
+  const chiTroLy = options.chiTroLy === true;
+
+  let info: ThongTinDoi;
+  if (chiTroLy && options.thongTinTroLy) {
+    const biz = options.thongTinTroLy.business.trim();
+    const mod = options.thongTinTroLy.model.trim();
+    if (!biz) throw new Error('Thiếu hoặc rỗng trường "business" để sinh file Trợ lý.');
+    if (!MODEL_SELECTION_RX.test(mod)) {
+      throw new Error(`Trường "model" phải có dạng INSTANCE/MODEL, nhận được: ${mod}`);
+    }
+    info = {
+      business: biz,
+      sanPham: "",
+      khach: "",
+      nganSachQuangCao: "",
+      model: mod
+    };
+  } else {
+    info = options.thongTin ?? (await loadThongTin(rootDir, options.thongTinPath));
+  }
 
   let boNaoDir = options.boNaoDir;
   if (!boNaoDir) {
@@ -370,6 +411,8 @@ export async function sinhFileDoi(options: SinhFileDoiOptions = {}): Promise<Ket
   const khoiTuChamLop1 = findKhoiRequired(khoiList, "tu-cham-lop-1");
   const khoiKichBanHop = findKhoiRequired(khoiList, "kich-ban-hop");
   const khoiKhiCoLoi = findKhoiRequired(khoiList, "khi-co-loi");
+  const khoiMoTaVai = findKhoiRequired(khoiList, "mo-ta-vai");
+  const moTaVaiMap = parseMoTaVaiEbook(khoiMoTaVai.noiDung);
 
   const baseBrief = `${taoBriefQuyDoiBoNao(resolvedBoNaoDir)}\n\n${khoiQuyTacGhiChep.noiDung}`;
   const teamsPayload = TEAM_ORDER.map((name) => {
@@ -410,7 +453,18 @@ export async function sinhFileDoi(options: SinhFileDoiOptions = {}): Promise<Ket
   let doiTenMausBot = false;
   let canhBaoTrungMausBot = false;
 
-  for (const h of ebook.hoSo) {
+  const selectedVaiSet = options.vaiChon
+    ? new Set(options.vaiChon.map((v) => v.trim().toLowerCase()))
+    : null;
+  const targetProfiles = ebook.hoSo.filter((h) => {
+    if (chiTroLy) return h.so === 1;
+    if (selectedVaiSet) {
+      return h.so === 1 || selectedVaiSet.has(h.vai.trim().toLowerCase());
+    }
+    return true;
+  });
+
+  for (const h of targetProfiles) {
     const so2 = String(h.so).padStart(2, "0");
     const slug = toAsciiSlug(h.vai);
     const isChief = h.so === 1;
@@ -478,10 +532,12 @@ export async function sinhFileDoi(options: SinhFileDoiOptions = {}): Promise<Ket
       canhBaoTrungMausBot = true;
     }
 
+    const moTaVai = moTaVaiMap.get(h.vai.trim().toLowerCase());
     const botEntry: Record<string, unknown> = {
       name: h.vai,
       ...(shouldRenameMausBot ? { was: MAUSBOT_DEFAULT_BOT_NAME } : {}),
       team: h.phong,
+      ...(moTaVai ? { description: moTaVai } : {}),
       ...(isChief ? { chief: true, manages: otherTeams } : {}),
       cwd: resolvedBoNaoDir
     };

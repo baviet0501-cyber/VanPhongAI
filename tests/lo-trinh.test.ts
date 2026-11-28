@@ -1,8 +1,10 @@
 import fs from "node:fs/promises";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { docKhoiEbook } from "../doi/ebook.js";
+import type { CaiDoiWriterLike } from "../office3d/server/cai-doi.js";
 import {
   B4_MAC_DINH_VAI,
   B6_VAI_BAT_BUOC,
@@ -15,12 +17,23 @@ import {
   parseLoTrinhMarkdown,
   serializeLoTrinhMarkdown
 } from "../office3d/server/lo-trinh.js";
+import type { MausBotWireBot } from "../office3d/server/mausbot-bridge.js";
+import {
+  TOKEN_HEADER,
+  createOffice3dServer,
+  type RunningOffice3dServer
+} from "../office3d/server/server.js";
 import { taoBoNao } from "../scripts/bo-nao-tao.js";
 
 describe("[G1] office3d/server/lo-trinh.ts", () => {
   const tempDirs: string[] = [];
+  const servers: RunningOffice3dServer[] = [];
 
   afterEach(async () => {
+    while (servers.length > 0) {
+      const s = servers.pop();
+      if (s) await s.close();
+    }
     while (tempDirs.length > 0) {
       const dir = tempDirs.pop();
       if (dir) await fs.rm(dir, { recursive: true, force: true });
@@ -234,5 +247,165 @@ describe("[G1] office3d/server/lo-trinh.ts", () => {
     expect(r4.buoc["HP3-XONG"].trangThai).toBe("xong");
     expect(r4.buoc["HP6-LICH"].moKhoa).toBe(true);
     expect(r4.buoc["HP6-LICH"].trangThai).toBe("chua");
+  });
+
+  it("[G2] serves /lo-trinh.html, replaces 3D link to Lộ trình, blocks locked API steps, and runs B1 without creating schedules", async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vp-g2-api-"));
+    tempDirs.push(tmpRoot);
+    await fs.cp(path.join(process.cwd(), "ebook"), path.join(tmpRoot, "ebook"), { recursive: true });
+    await fs.cp(path.join(process.cwd(), "mau-bo-nao"), path.join(tmpRoot, "mau-bo-nao"), {
+      recursive: true
+    });
+    const boNaoDir = path.join(tmpRoot, "bo-nao");
+    await taoBoNao({ rootDir: tmpRoot, targetDir: boNaoDir });
+    const tokenFile = path.join(tmpRoot, "data", "mausbot.token");
+    await fs.mkdir(path.dirname(tokenFile), { recursive: true });
+    await fs.writeFile(tokenFile, "tok-g2", "utf8");
+    await fs.mkdir(path.join(tmpRoot, "workspace"), { recursive: true });
+    await fs.writeFile(
+      path.join(tmpRoot, "workspace", "vanphongai.config.json"),
+      JSON.stringify({ mausbot: { enabled: true, port: 8799, tokenFile }, boNao: { dir: boNaoDir } }),
+      "utf8"
+    );
+
+    const bots: MausBotWireBot[] = [
+      { id: "b-maus", threadId: "t-maus", name: "MausBot", defaultBot: true }
+    ];
+    let taoLichCalls = 0;
+    const applyPayloads: Array<Record<string, unknown>> = [];
+
+    const writer: CaiDoiWriterLike = {
+      docBot: async () => bots,
+      docBotMoi: async () => bots,
+      docModel: async () => [
+        {
+          id: "claude/claude-sonnet-5",
+          instanceId: "claude",
+          modelId: "claude-sonnet-5",
+          label: "Claude Sonnet 5",
+          engineName: "Claude",
+          available: true,
+          isDefault: true
+        }
+      ],
+      docLich: async () => [],
+      taoLich: async () => {
+        taoLichCalls += 1;
+        throw new Error("should not create routine in B1");
+      },
+      teamApply: async (file, opts) => {
+        const parsed = JSON.parse(await fs.readFile(file, "utf8")) as Record<string, unknown>;
+        applyPayloads.push(parsed);
+        if (!opts.dryRun) {
+          bots[0] = {
+            id: "b-maus",
+            threadId: "t-maus",
+            name: "Trợ lý điều hành",
+            chiefOfStaff: true
+          };
+        }
+        return {
+          ok: true,
+          dryRun: opts.dryRun,
+          file,
+          plan: ['bot "Trợ lý điều hành": update renamed from "MausBot"'],
+          created: 0,
+          changed: 1,
+          unchanged: 0,
+          deleted: 0,
+          applied: !opts.dryRun,
+          writes: opts.dryRun ? 0 : 1,
+          warnings: []
+        };
+      }
+    };
+
+    const srv = await createOffice3dServer({
+      rootDir: tmpRoot,
+      port: 0,
+      uiDir: path.join(process.cwd(), "office3d", "ui"),
+      threeDir: path.join(process.cwd(), "node_modules", "three"),
+      enableMausBotBridge: false,
+      enableBoNaoBackup: false,
+      loTrinhOptions: { writer }
+    });
+    servers.push(srv);
+
+    const postApi = (urlPath: string, payload: unknown) =>
+      new Promise<{ status: number; json: Record<string, unknown> }>((resolve, reject) => {
+        const req = http.request(
+          {
+            host: "127.0.0.1",
+            port: srv.port,
+            method: "POST",
+            path: urlPath,
+            headers: {
+              Host: `127.0.0.1:${srv.port}`,
+              Origin: `http://127.0.0.1:${srv.port}`,
+              [TOKEN_HEADER]: srv.token,
+              "X-VanPhongAI": "1",
+              "Content-Type": "application/json"
+            }
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on("data", (c: Buffer) => chunks.push(c));
+            res.on("end", () =>
+              resolve({
+                status: res.statusCode ?? 0,
+                json: JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>
+              })
+            );
+          }
+        );
+        req.on("error", reject);
+        req.write(JSON.stringify(payload));
+        req.end();
+      });
+
+    // 3D page links to /lo-trinh.html; /lo-trinh.html injects startup token
+    const indexHtml = await (await fetch(`${srv.baseUrl}/`)).text();
+    expect(indexHtml).toContain('href="/lo-trinh.html"');
+    const ltHtml = await (await fetch(`${srv.baseUrl}/lo-trinh.html`)).text();
+    expect(ltHtml).toContain(`<meta name="vanphongai-token" content="${srv.token}" />`);
+
+    // B1 and HP6 blocked while HP2 not finished
+    const b1Blocked = await postApi("/api/lo-trinh/b1/xem-truoc", {
+      business: "Xưởng Nhựa Tiến Phát",
+      model: "claude/claude-sonnet-5"
+    });
+    expect(b1Blocked.status).toBe(400);
+
+    const hp6Blocked = await postApi("/api/lo-trinh/hp6/tao-lich", {
+      mucDungQuangCao: "600.000đ"
+    });
+    expect(hp6Blocked.status).toBe(400);
+
+    // Finish HP2 -> B1 unlocks -> B1 preview + apply creates ONLY 1 bot and 0 schedules
+    const ccRes = await postApi("/api/lo-trinh/cau-chuyen", {
+      traLoi: ["M1", "M2", "M3", "M4", "M5", "M6", "M7"]
+    });
+    expect(ccRes.status).toBe(200);
+    const tickHp2 = await postApi("/api/lo-trinh/tick", {
+      hp2Checks: [true, true, true, true, true]
+    });
+    expect(tickHp2.status).toBe(200);
+
+    const b1Prev = await postApi("/api/lo-trinh/b1/xem-truoc", {
+      business: "Xưởng Nhựa Tiến Phát",
+      model: "claude/claude-sonnet-5"
+    });
+    expect(b1Prev.status).toBe(200);
+    expect(b1Prev.json.soBot).toBe(1);
+    expect(b1Prev.json.doiTenMausBot).toBe(true);
+    expect((applyPayloads[0]!.bots as unknown[]).length).toBe(1);
+    expect((applyPayloads[0]!.teams as unknown[]).length).toBe(4);
+
+    const b1Apply = await postApi("/api/lo-trinh/b1/cai", {
+      teamFileSha256: b1Prev.json.teamFileSha256
+    });
+    expect(b1Apply.status).toBe(200);
+    expect(taoLichCalls).toBe(0);
+    expect((b1Apply.json.buocB1 as { trangThai: string }).trangThai).toBe("xong");
   });
 });

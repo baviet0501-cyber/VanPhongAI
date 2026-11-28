@@ -431,4 +431,65 @@ describe("[B4/C0/C1] doi/sinh-file-doi.ts", () => {
       expect(soulText).not.toContain("do VanPhongAI thêm");
     }
   });
+
+  it("[G2] attaches block 15 description to every bot and supports B1 chiTroLy (4 teams + 1 bot) & B4 vaiChon subset", async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vp-g2-gen-"));
+    tempDirs.push(tmpRoot);
+    const boNaoDir = path.join(tmpRoot, "bo-nao");
+
+    // B1 mode: ONLY business + model, 4 teams + 1 bot Trợ lý điều hành with was: "MausBot" & description
+    const outB1 = path.join(tmpRoot, "ban-sinh-b1");
+    const resB1 = await sinhFileDoi({
+      rootDir: process.cwd(),
+      thongTinTroLy: { business: "Xưởng Nhựa Tiến Phát", model: "claude/claude-sonnet-5" },
+      boNaoDir,
+      outDir: outB1,
+      existingBotNames: new Set(["MausBot"]),
+      chiTroLy: true,
+      ghiBoNao: false
+    });
+    expect(resB1.soTeam).toBe(4);
+    expect(resB1.soBot).toBe(1);
+    expect(resB1.doiTenMausBot).toBe(true);
+    const tfB1 = JSON.parse(await fs.readFile(resB1.teamFilePath, "utf8")) as {
+      teams: Array<{ name: string }>;
+      bots: Array<Record<string, unknown>>;
+    };
+    expect(tfB1.teams).toHaveLength(4);
+    expect(tfB1.bots).toHaveLength(1);
+    expect(tfB1.bots[0]!.name).toBe("Trợ lý điều hành");
+    expect(tfB1.bots[0]!.was).toBe("MausBot");
+    expect(tfB1.bots[0]!.chief).toBe(true);
+    expect(tfB1.bots[0]!.description).toBe(
+      "Nhận mọi yêu cầu của chủ, chia việc cho đúng người, theo dõi và báo cáo — không tự làm việc chuyên môn"
+    );
+
+    // B4 mode: subset vaiChon -> Trợ lý (existing, keeps approval/model/computer untouched) + selected roles with descriptions
+    const mauPath = path.join(process.cwd(), "doi", "thong-tin.mau.json");
+    const outB4 = path.join(tmpRoot, "ban-sinh-b4");
+    const resB4 = await sinhFileDoi({
+      rootDir: process.cwd(),
+      thongTinPath: mauPath,
+      boNaoDir,
+      outDir: outB4,
+      existingBotNames: new Set(["Trợ lý điều hành"]),
+      vaiChon: ["Media", "Content"],
+      ghiBoNao: false
+    });
+    expect(resB4.soBot).toBe(3);
+    const tfB4 = JSON.parse(await fs.readFile(resB4.teamFilePath, "utf8")) as {
+      bots: Array<Record<string, unknown>>;
+    };
+    expect(tfB4.bots.map((b) => b.name)).toEqual(["Trợ lý điều hành", "Content", "Media"]);
+    expect(tfB4.bots[0]!.approval).toBeUndefined();
+    expect(tfB4.bots[0]!.description).toBe(
+      "Nhận mọi yêu cầu của chủ, chia việc cho đúng người, theo dõi và báo cáo — không tự làm việc chuyên môn"
+    );
+    expect(tfB4.bots[1]!.description).toBe(
+      "Viết kịch bản video ngắn và bài đăng từ nỗi đau đã nghiên cứu"
+    );
+    expect(tfB4.bots[2]!.description).toBe(
+      "Thiết kế hình ảnh và dựng video theo đúng bộ nhận diện thương hiệu"
+    );
+  });
 });

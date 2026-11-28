@@ -15,6 +15,7 @@ import {
   type MausBotWireBot
 } from "./mausbot-bridge.js";
 import { createCaiDoiHandler, type CaiDoiHandlerOptions } from "./cai-doi.js";
+import { createLoTrinhHandler, type LoTrinhHandlerOptions } from "./lo-trinh-api.js";
 import { BoNaoBackupService } from "./sao-luu-bo-nao.js";
 import {
   ROBOT_ROSTER,
@@ -109,6 +110,8 @@ export interface Office3dServerOptions {
   getBotsOverride?: () => MausBotWireBot[];
   /** Optional overrides for Cài đội routes (used in isolated tests). */
   caiDoiOptions?: Omit<CaiDoiHandlerOptions, "rootDir" | "eventBus">;
+  /** Optional overrides for Lộ trình routes (used in isolated tests). */
+  loTrinhOptions?: Omit<LoTrinhHandlerOptions, "rootDir" | "eventBus">;
 }
 
 export interface RunningOffice3dServer {
@@ -304,6 +307,13 @@ export async function createOffice3dServer(
     eventBus,
     getCurrentBots,
     ...options.caiDoiOptions
+  });
+
+  const handleLoTrinhRoute = createLoTrinhHandler({
+    rootDir,
+    eventBus,
+    getCurrentBots,
+    ...(options.loTrinhOptions ?? options.caiDoiOptions)
   });
 
   const refreshEffectiveMap = (): RobotMapRecord => {
@@ -517,6 +527,11 @@ export async function createOffice3dServer(
       if (url.pathname.startsWith("/api/cai-doi/")) {
         const handledCaiDoi = await handleCaiDoiRoute(req, res, url);
         if (handledCaiDoi) return;
+      }
+
+      if (url.pathname.startsWith("/api/lo-trinh/")) {
+        const handledLoTrinh = await handleLoTrinhRoute(req, res, url);
+        if (handledLoTrinh) return;
       }
 
       if (url.pathname.startsWith("/api/") && options.handleApiRoute) {
