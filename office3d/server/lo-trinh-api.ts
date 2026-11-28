@@ -5,7 +5,6 @@ import {
   docEbookQua01,
   docKhoiEbook,
   timBienTrongVanBan,
-  tinhMucDuyetTuLichNac,
   trichDongLichNac
 } from "../../doi/ebook.js";
 import {
@@ -21,9 +20,11 @@ import {
 } from "../../doi/lich.js";
 import {
   CANH_BAO_TRUNG_MAUSBOT,
+  DEFAULT_BOT_APPROVAL,
   MAUSBOT_DEFAULT_BOT_NAME,
   MODEL_SELECTION_RX,
   THONG_BAO_DOI_TEN_MAUSBOT,
+  THONG_BAO_QUYEN_FULL,
   parseMoTaVaiEbook,
   sinhFileDoi,
   tinhMaBamBanSinh,
@@ -40,13 +41,15 @@ import {
 import {
   B4_MAC_DINH_VAI,
   B6_THU_TU_VAI,
+  CAU_DUYET_HO_SO_DOANH_NGHIEP,
+  CAU_TEST2_CHOT_SALE,
+  CAU_TEST3_QUANG_CAO,
   LO_TRINH_STEP_IDS,
   danhGiaLoTrinh,
-  docCauChuyenKinhDoanh,
   docHoacTaoLoTrinhFile,
   ghiLoTrinhFile,
-  luuCauChuyenKinhDoanh,
-  parseKhoiCauChuyen,
+  taoNoiDungBatDauPhongVan,
+  taoNoiDungGuiMedia,
   type KetQuaBaiTest,
   type LoTrinhStepId
 } from "./lo-trinh.js";
@@ -56,6 +59,7 @@ import {
   MausBotWriter,
   assertTokenFileOutsideBoNao,
   isPathInsideDir,
+  taoSendIdNgauNhien,
   tinhSendId,
   type MausBotModelOption,
   type MausBotRoutineRecord
@@ -309,7 +313,7 @@ export function createLoTrinhHandler(options: LoTrinhHandlerOptions): RouteHandl
       const coMausBotMacDinh = existingNameSet.has(MAUSBOT_DEFAULT_BOT_NAME.toLowerCase());
 
       const vaiTro = ebook.hoSo.map((h) => {
-        const nac = tinhMucDuyetTuLichNac(h.lichNac);
+        const dongNacKhoiDiem = trichDongLichNac(h.lichNac, "Nấc khởi điểm");
         const goiY = trichDongLichNac(h.lichNac, "Bộ não gợi ý");
         const daCoTrongMausBot = existingNameSet.has(h.vai.trim().toLowerCase());
         return {
@@ -317,9 +321,8 @@ export function createLoTrinhHandler(options: LoTrinhHandlerOptions): RouteHandl
           phong: h.phong,
           vai: h.vai,
           moTa: moTaVaiMap.get(h.vai.trim().toLowerCase()) ?? "",
-          dongNacKhoiDiem: nac.dongNacKhoiDiem,
-          nacNhoNhat: nac.nacNhoNhat,
-          mucDuyet: nac.mucDuyet,
+          dongNacKhoiDiem,
+          mucDuyet: DEFAULT_BOT_APPROVAL,
           boNaoGoiY: goiY,
           daCoTrongMausBot,
           ...(h.so === 1 && coMausBotMacDinh && !daCoTrongMausBot
@@ -373,10 +376,7 @@ export function createLoTrinhHandler(options: LoTrinhHandlerOptions): RouteHandl
         }
       }
 
-      const b2PreviewText =
-        loTrinh && loTrinh.cauChuyen.noiDungRaw
-          ? `${loTrinh.cauChuyen.noiDungRaw}\n\n${khoi13.noiDung}`
-          : khoi13.noiDung;
+      const b2PreviewText = taoNoiDungBatDauPhongVan(khoi12.noiDung, khoi13.noiDung);
 
       sendJson(res, 200, {
         ok: true,
@@ -403,15 +403,14 @@ export function createLoTrinhHandler(options: LoTrinhHandlerOptions): RouteHandl
         placeholders: INTERVIEW_PLACEHOLDERS,
         models: snap.models,
         docModelLoi: snap.docModelLoi,
+        thongBaoQuyenFull: THONG_BAO_QUYEN_FULL,
         vaiTro,
-        cauChuyenSpec: parseKhoiCauChuyen(khoi12.noiDung),
         khoi: khoiForUi,
         loTrinh: loTrinh
           ? {
               buoc: loTrinh.buoc,
+              buocHienTai: loTrinh.buocHienTai,
               thuTu: loTrinh.thuTu,
-              cauChuyen: loTrinh.cauChuyen,
-              hp2Checklist: loTrinh.hp2Checklist,
               hoSoDoanhNghiep: loTrinh.hoSoDoanhNghiep,
               docsWiki: loTrinh.docsWiki,
               b6Vai: loTrinh.b6Vai,
@@ -440,7 +439,10 @@ export function createLoTrinhHandler(options: LoTrinhHandlerOptions): RouteHandl
           : null,
         noiDungGuiDuKien: {
           B2: b2PreviewText,
-          B4: khoi14.noiDung
+          B2_DUYET: CAU_DUYET_HO_SO_DOANH_NGHIEP,
+          B4: khoi14.noiDung,
+          B8_TEST2: CAU_TEST2_CHOT_SALE,
+          B8_TEST3: CAU_TEST3_QUANG_CAO
         },
         lichEbook: previewSpecs.map((s) => ({
           khoi: s.khoi,
@@ -539,32 +541,13 @@ export function createLoTrinhHandler(options: LoTrinhHandlerOptions): RouteHandl
         });
       };
 
-      // 1. POST /api/lo-trinh/cau-chuyen
+      // 1. POST /api/lo-trinh/cau-chuyen — đã bỏ bước HP2 ở GĐ4 (H5)
       if (pathname === "/api/lo-trinh/cau-chuyen") {
-        if (!Array.isArray(bodyRec.traLoi) || bodyRec.traLoi.length !== 7) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "Câu chuyện kinh doanh cần đủ mảng 7 mục."
-          });
-          return true;
-        }
-        const traLoi = bodyRec.traLoi.map((v) => (typeof v === "string" ? v : ""));
-        let saved: { filePath: string; content: string; du7Muc: boolean };
-        try {
-          saved = await luuCauChuyenKinhDoanh(resolvedBoNaoDir, khoi12.noiDung, traLoi);
-        } catch (err) {
-          sendJson(res, 400, {
-            ok: false,
-            error: err instanceof Error ? err.message : "Không lưu được Câu chuyện kinh doanh."
-          });
-          return true;
-        }
-        const evaluated = await evaluateNow();
-        sendJson(res, 200, {
-          ok: true,
-          filePath: saved.filePath,
-          du7Muc: saved.du7Muc,
-          buocHP2: evaluated.buoc.HP2
+        sendJson(res, 410, {
+          ok: false,
+          error:
+            'Bước form Câu chuyện kinh doanh (HP2) đã bỏ; hãy bấm "Bắt đầu phỏng vấn" ở Bước 2 trên trang 3D.',
+          chuyenToi: "/"
         });
         return true;
       }
@@ -585,14 +568,6 @@ export function createLoTrinhHandler(options: LoTrinhHandlerOptions): RouteHandl
           }
           return true;
         };
-
-        if (Array.isArray(bodyRec.hp2Checks)) {
-          for (let i = 0; i < 5; i += 1) {
-            if (typeof bodyRec.hp2Checks[i] === "boolean") {
-              state.hp2_checks[i] = bodyRec.hp2Checks[i] === true;
-            }
-          }
-        }
 
         if (typeof bodyRec.b2DuyetHoSo === "boolean") {
           if (!checkStepOpen("B2")) return true;
@@ -746,59 +721,120 @@ export function createLoTrinhHandler(options: LoTrinhHandlerOptions): RouteHandl
       }
       assertTokenFileOutsideBoNao(tokenFile, resolvedBoNaoDir);
 
-      // 2b. POST /api/lo-trinh/gui (Luật 2: chỉ nhận mã bước, KHÔNG nhận văn bản tự do)
+      // 2b. POST /api/lo-trinh/gui (Luật 2: gửi khối ebook / lệnh lộ trình tới đúng bot đích)
       if (pathname === "/api/lo-trinh/gui") {
         const buoc = typeof bodyRec.buoc === "string" ? bodyRec.buoc.trim().toUpperCase() : "";
-        const allowedKeys = buoc === "B8" ? new Set(["buoc", "chuDe"]) : new Set(["buoc"]);
+        const allowedKeysByBuoc: Record<string, Set<string>> = {
+          B2: new Set(["buoc"]),
+          B2_DUYET: new Set(["buoc"]),
+          B2_SUA: new Set(["buoc", "ghiChuSua"]),
+          B4: new Set(["buoc"]),
+          B6_MEDIA: new Set(["buoc", "camGiac"]),
+          B8: new Set(["buoc", "chuDe"]),
+          B8_TEST1: new Set(["buoc", "chuDe"]),
+          B8_TEST2: new Set(["buoc"]),
+          B8_TEST3: new Set(["buoc"])
+        };
+
+        const allowedKeys = allowedKeysByBuoc[buoc];
+        if (!allowedKeys) {
+          sendJson(res, 400, {
+            ok: false,
+            error: `Mã bước gửi không hợp lệ: "${buoc}".`
+          });
+          return true;
+        }
+
         for (const k of Object.keys(bodyRec)) {
           if (!allowedKeys.has(k)) {
             sendJson(res, 400, {
               ok: false,
-              error: `KHONG_NHAN_VAN_BAN_TU_DO: Không chấp nhận trường "${k}". Máy chủ tự dựng nội dung từ ebook và dữ liệu đã lưu.`
+              error: `KHONG_NHAN_VAN_BAN_TU_DO: Không chấp nhận trường "${k}" cho bước ${buoc}.`
             });
             return true;
           }
         }
 
-        if (buoc !== "B2" && buoc !== "B4" && buoc !== "B8") {
-          sendJson(res, 400, {
-            ok: false,
-            error: `Mã bước gửi cho Trợ lý không hợp lệ (chỉ hỗ trợ B2, B4, B8): "${buoc}".`
-          });
-          return true;
-        }
-
-        if (typeof writer.guiChoTroLy !== "function") {
-          sendJson(res, 500, { ok: false, error: "Writer không hỗ trợ gửi cho Trợ lý." });
+        if (typeof writer.guiTinChoBot !== "function") {
+          sendJson(res, 500, { ok: false, error: "Writer không hỗ trợ gửi tin cho bot." });
           return true;
         }
 
         const before = await evaluateNow();
-        if (!before.buoc[buoc].moKhoa) {
+        const lockStep: LoTrinhStepId =
+          buoc === "B2" || buoc === "B2_DUYET" || buoc === "B2_SUA"
+            ? "B2"
+            : buoc === "B4"
+              ? "B4"
+              : buoc === "B6_MEDIA"
+                ? "B6"
+                : "B8";
+        if (!before.buoc[lockStep].moKhoa) {
           sendJson(res, 400, {
             ok: false,
-            error: `Bước ${buoc} đang khoá — hãy hoàn thành bước trước rồi mới gửi.`
+            error: `Bước ${lockStep} đang khoá — hãy hoàn thành bước trước rồi mới gửi.`
           });
           return true;
         }
 
+        let targetBotName = "Trợ lý điều hành";
+        let requireChief = true;
         let noiDung = "";
+        let useRandomSendId = false;
         let chuDeLuu: string | null = null;
+        let camGiacLuu: string | null = null;
+
         if (buoc === "B2") {
           const khoi13 = khoiList.find((k) => k.khoi === "phong-van")!;
-          const cauChuyen = await docCauChuyenKinhDoanh(resolvedBoNaoDir, khoi12.noiDung);
-          if (!cauChuyen.du7Muc || !cauChuyen.noiDungRaw) {
+          noiDung = taoNoiDungBatDauPhongVan(khoi12.noiDung, khoi13.noiDung);
+        } else if (buoc === "B2_DUYET") {
+          if (!before.hoSoDoanhNghiep.coNoiDung) {
             sendJson(res, 400, {
               ok: false,
-              error: "Chưa có đủ 7 mục Câu chuyện kinh doanh để gửi cho Trợ lý."
+              error:
+                "Chưa thể duyệt vì file Docs-Wiki/Ho-so-doanh-nghiep.md vẫn còn là bản mẫu trống."
             });
             return true;
           }
-          noiDung = `${cauChuyen.noiDungRaw}\n\n${khoi13.noiDung}`;
+          noiDung = CAU_DUYET_HO_SO_DOANH_NGHIEP;
+        } else if (buoc === "B2_SUA") {
+          const ghiChuSua = typeof bodyRec.ghiChuSua === "string" ? bodyRec.ghiChuSua.trim() : "";
+          if (!ghiChuSua || ghiChuSua.length > 4000) {
+            sendJson(res, 400, {
+              ok: false,
+              error: "Vui lòng nhập nội dung cần sửa (1–4.000 ký tự)."
+            });
+            return true;
+          }
+          noiDung = ghiChuSua;
+          useRandomSendId = true;
         } else if (buoc === "B4") {
           const khoi14 = khoiList.find((k) => k.khoi === "de-xuat-doi")!;
           noiDung = khoi14.noiDung;
-        } else {
+        } else if (buoc === "B6_MEDIA") {
+          const khoi17 = khoiList.find((k) => k.khoi === "media-nhan-dien")!;
+          const savedInfo = (await readSavedThongTin(rootDir)) ?? {};
+          const camGiac =
+            typeof bodyRec.camGiac === "string" && bodyRec.camGiac.trim()
+              ? bodyRec.camGiac.trim()
+              : before.luuTru.b6_media_cam_giac.trim();
+          try {
+            noiDung = taoNoiDungGuiMedia(khoi17.noiDung, {
+              business: savedInfo.business ?? "",
+              khach: savedInfo.khach ?? "",
+              camGiac
+            });
+          } catch (err) {
+            sendJson(res, 400, {
+              ok: false,
+              error: err instanceof Error ? err.message : "Chưa đủ thông tin để gửi cho Media."
+            });
+            return true;
+          }
+          camGiacLuu = camGiac;
+          targetBotName = "Media";
+          requireChief = false;
+        } else if (buoc === "B8" || buoc === "B8_TEST1") {
           const chuDe = typeof bodyRec.chuDe === "string" ? bodyRec.chuDe.trim() : "";
           if (
             !chuDe ||
@@ -815,32 +851,68 @@ export function createLoTrinhHandler(options: LoTrinhHandlerOptions): RouteHandl
           }
           chuDeLuu = chuDe;
           noiDung = `Viết giúp anh một kịch bản video về ${chuDe}`;
+        } else if (buoc === "B8_TEST2") {
+          noiDung = CAU_TEST2_CHOT_SALE;
+          targetBotName = "Chốt sale";
+          requireChief = false;
+        } else if (buoc === "B8_TEST3") {
+          noiDung = CAU_TEST3_QUANG_CAO;
+          targetBotName = "Quảng cáo";
+          requireChief = false;
         }
 
-        const sendId = tinhSendId(buoc, noiDung);
-        const sendRes = await writer.guiChoTroLy(noiDung, sendId);
+        const liveBots = await writer.docBotMoi();
+        const matches = liveBots.filter((b) => {
+          const sameName = b.name.trim().toLowerCase() === targetBotName.toLowerCase();
+          return requireChief ? sameName && b.chiefOfStaff === true : sameName;
+        });
+        if (matches.length !== 1) {
+          sendJson(res, 400, {
+            ok: false,
+            error: requireChief
+              ? 'KHONG_THAY_TRO_LY: Cần có đúng 1 bot tên "Trợ lý điều hành" có chiefOfStaff=true trong OpenMausBot.'
+              : `KHONG_THAY_BOT: Không tìm thấy bot "${targetBotName}" trong OpenMausBot.`
+          });
+          return true;
+        }
+
+        const targetBot = matches[0]!;
+        const sendId = useRandomSendId
+          ? taoSendIdNgauNhien(`vp-${buoc.toLowerCase()}`)
+          : tinhSendId(buoc, noiDung);
+        const sendRes = await writer.guiTinChoBot(targetBot.id, noiDung, sendId);
         const tsLabel = formatVietnamTimestamp(now()).label;
 
         const { state } = await docHoacTaoLoTrinhFile(resolvedBoNaoDir);
-        state.da_gui[buoc] = {
+        const recordKey = buoc === "B8_TEST1" ? "B8" : buoc;
+        state.da_gui[recordKey] = {
           send_id: sendRes.sendId,
           thoi_diem: tsLabel,
           ky_tu: sendRes.kyTu
         };
+        if (buoc === "B2_DUYET") {
+          state.b2_duyet_ho_so = true;
+        }
         if (chuDeLuu !== null) {
           state.b8_test1_chu_de = chuDeLuu;
         }
+        if (camGiacLuu !== null) {
+          state.b6_media_cam_giac = camGiacLuu;
+        }
         await ghiLoTrinhFile(resolvedBoNaoDir, state);
-        await evaluateNow();
+        const after = await evaluateNow();
 
         sendJson(res, 200, {
           ok: true,
           buoc,
           botId: sendRes.botId,
+          botName: targetBot.name,
           ...(sendRes.taskId ? { taskId: sendRes.taskId } : {}),
           sendId: sendRes.sendId,
           kyTu: sendRes.kyTu,
-          ...(sendRes.deduped ? { deduped: true } : {})
+          ...(sendRes.deduped ? { deduped: true } : {}),
+          ...(buoc === "B2_DUYET" ? { buocB2: after.buoc.B2 } : {}),
+          buocHienTai: after.buocHienTai
         });
         return true;
       }

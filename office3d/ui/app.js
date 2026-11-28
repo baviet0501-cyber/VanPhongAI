@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { buildDaylightGlassOffice } from './scene-architecture.js';
 import { OFFICE_ROSTER, createOfficeRobotsController } from './robots-and-motion.js';
+import { createChatPanelController } from './chat-panel.js';
+import { createRoadmapPanelController } from './lo-trinh-panel.js';
 
 const TOKEN =
   document.querySelector('meta[name="vanphongai-token"]')?.getAttribute('content') || '';
@@ -36,6 +38,64 @@ let currentBots = [];
 let currentMap = {};
 let currentRobotsMeta = OFFICE_ROSTER.map((r) => ({ id: r.id, shortName: r.shortName }));
 let isConnectedToMausBot = false;
+let chatCtrl = null;
+let roadmapCtrl = null;
+let pendingByBotCounts = {};
+
+function updatePendingIndicators() {
+  const counterBtn = document.getElementById('pending-counter-btn');
+  const counterText = document.getElementById('pending-counter-text');
+  let total = 0;
+  for (const cnt of Object.values(pendingByBotCounts)) {
+    total += Number(cnt) || 0;
+  }
+  if (counterBtn && counterText) {
+    if (total > 0) {
+      counterText.textContent = `${total} việc chờ bạn`;
+      counterBtn.classList.remove('hidden');
+    } else {
+      counterBtn.classList.add('hidden');
+    }
+  }
+
+  for (const item of robotDomItems) {
+    const botId = findBotIdForRobot(item.id);
+    const hasPending = Boolean(botId && (Number(pendingByBotCounts[botId]) || 0) > 0);
+    item.el.classList.toggle('has-pending', hasPending);
+    if (item.pendingDotEl) {
+      item.pendingDotEl.classList.toggle('hidden', !hasPending);
+    }
+  }
+}
+
+function findBotIdForRobot(robotId) {
+  for (const bot of currentBots) {
+    if (currentMap[bot.id] === robotId) {
+      return bot.id;
+    }
+  }
+  return null;
+}
+
+function handleRobotClicked(robotId, fallbackLabel) {
+  const botId = findBotIdForRobot(robotId);
+  if (botId && chatCtrl) {
+    void chatCtrl.selectBot(botId, { openDrawer: true, focusInput: true });
+    return;
+  }
+  const bot = robotsCtrl?.robots.get(robotId);
+  if (bot) {
+    setBanner(`${fallbackLabel || bot.spec.shortName} — ${bot.statusBubble}`);
+  }
+}
+
+function resize3DStage() {
+  if (!renderer || !camera) return;
+  const size = getStageSize();
+  camera.aspect = size.w / size.h;
+  camera.updateProjectionMatrix();
+  renderer.setSize(size.w, size.h);
+}
 
 let toastTimer = null;
 function setBanner(text, durationMs = 4500) {
@@ -131,8 +191,13 @@ function init3DScene() {
         nameTextEl.className = 'r-text';
         nameTextEl.textContent = spec.shortName;
 
+        const pendingDotEl = document.createElement('span');
+        pendingDotEl.className = 'robot-pending-dot hidden';
+        pendingDotEl.title = 'Có thẻ đang chờ bạn trả lời';
+
         namePill.appendChild(pipEl);
         namePill.appendChild(nameTextEl);
+        namePill.appendChild(pendingDotEl);
 
         const bubbleEl = document.createElement('div');
         bubbleEl.className = 'robot-bubble-pill hidden';
@@ -142,14 +207,11 @@ function init3DScene() {
 
         el.addEventListener('click', (ev) => {
           ev.stopPropagation();
-          const bot = robotsCtrl?.robots.get(spec.id);
-          if (bot) {
-            setBanner(`${nameTextEl.textContent} — ${bot.statusBubble}`);
-          }
+          handleRobotClicked(spec.id, nameTextEl.textContent);
         });
 
         labelsLayer.appendChild(el);
-        const item = { id: spec.id, spec, el, nameTextEl, bubbleEl, mapped: false };
+        const item = { id: spec.id, spec, el, nameTextEl, pendingDotEl, bubbleEl, mapped: false };
         robotDomItems.push(item);
         robotDomById.set(spec.id, item);
       }
@@ -174,22 +236,16 @@ function init3DScene() {
         const info = hits[0].object.userData.clickable;
         if (info?.kind === 'robot') {
           const item = robotDomById.get(info.agentId);
-          const bot = robotsCtrl?.robots.get(info.agentId);
-          if (bot) {
-            const label = item?.nameTextEl.textContent || bot.spec.shortName;
-            setBanner(`${label} — ${bot.statusBubble}`);
-          }
+          handleRobotClicked(info.agentId, item?.nameTextEl.textContent);
         }
       }
     });
 
-    window.addEventListener('resize', () => {
-      if (!renderer || !camera) return;
-      const size = getStageSize();
-      camera.aspect = size.w / size.h;
-      camera.updateProjectionMatrix();
-      renderer.setSize(size.w, size.h);
-    });
+    window.addEventListener('resize', resize3DStage);
+    if (typeof ResizeObserver !== 'undefined' && canvasWrap) {
+      const stageResizeObserver = new ResizeObserver(() => resize3DStage());
+      stageResizeObserver.observe(canvasWrap);
+    }
 
     const projVec = new THREE.Vector3();
     function updateProjectedLabels() {
@@ -317,6 +373,7 @@ function applyRobotMappingsToScene() {
   if (robotsCtrl) {
     robotsCtrl.setActiveRobots(activeRobotIds);
   }
+  updatePendingIndicators();
 }
 
 async function refreshRobotsState() {
@@ -330,6 +387,10 @@ async function refreshRobotsState() {
       currentRobotsMeta = data.robots;
     }
     applyRobotMappingsToScene();
+    chatCtrl?.updateBots(currentBots, isConnectedToMausBot || currentBots.length > 0);
+    if (isConnectedToMausBot || currentBots.length > 0) {
+      void chatCtrl?.refreshAllPendingCards();
+    }
   } catch {
     // Wait for next SSE update
   }
@@ -346,19 +407,25 @@ function updateMausBotStatusBar(payload) {
     isConnectedToMausBot = true;
     const count = Number.isFinite(Number(payload.botCount)) ? Number(payload.botCount) : 0;
     pill.classList.add('status-connected');
-    txt.textContent = `Đã nối · ${count} bot`;
+    pill.title = `Đã nối OpenMausBot · ${count} bot đang trực`;
+    txt.textContent = `${count} bot`;
     officeArch?.drawDefaultSignage?.(`Đã nối OpenMausBot · ${count} bot đang trực`);
+    chatCtrl?.setConnected(true);
     void refreshRobotsState();
   } else if (payload?.status === 'disconnected') {
     isConnectedToMausBot = false;
     pill.classList.add('status-disconnected');
-    txt.textContent = 'Mất kết nối';
+    pill.title = 'Mất kết nối OpenMausBot · Đang thử nối lại…';
+    txt.textContent = 'Mất nối';
     officeArch?.drawDefaultSignage?.('Mất kết nối OpenMausBot · Đang thử nối lại…');
+    chatCtrl?.setConnected(false);
   } else {
     isConnectedToMausBot = false;
     pill.classList.add('status-idle');
-    txt.textContent = 'MausBot chưa mở';
+    pill.title = 'OpenMausBot chưa mở trên máy này';
+    txt.textContent = 'Chưa mở';
     officeArch?.drawDefaultSignage?.('MausBot chưa mở · Hãy mở OpenMausBot trên máy này');
+    chatCtrl?.setConnected(false);
   }
 }
 
@@ -407,9 +474,28 @@ function handleServerEvent(evt) {
 
     case 'cai_doi': {
       void refreshRobotsState();
+      void roadmapCtrl?.loadStatus();
       const soBot = Number.isFinite(Number(payload?.soBot)) ? Number(payload.soBot) : 11;
       const soLich = Number.isFinite(Number(payload?.soLichTao)) ? Number(payload.soLichTao) : 0;
       setBanner(`Đã cài đội: ${soBot} bot, ${soLich} lịch mới.`, 6000);
+      break;
+    }
+
+    case 'chat_message': {
+      chatCtrl?.handleChatMessageEvent(payload);
+      break;
+    }
+
+    case 'chat_activity': {
+      chatCtrl?.handleChatActivityEvent(payload);
+      if (payload?.phase === 'request.opened') {
+        void chatCtrl?.refreshAllPendingCards();
+      }
+      break;
+    }
+
+    case 'the_da_tra_loi': {
+      void chatCtrl?.refreshAllPendingCards();
       break;
     }
 
@@ -590,6 +676,31 @@ async function saveRobotMapFromModal() {
   }
 }
 
+const sceneToolsWrap = document.getElementById('scene-tools');
+const sceneToolsBtn = document.getElementById('btn-scene-tools');
+const sceneToolsMenu = document.getElementById('scene-tools-menu');
+
+function setSceneToolsOpen(nextOpen) {
+  if (!sceneToolsMenu || !sceneToolsBtn) return;
+  const open = Boolean(nextOpen);
+  sceneToolsMenu.classList.toggle('hidden', !open);
+  sceneToolsBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  sceneToolsBtn.classList.toggle('active-toggle', open);
+}
+
+sceneToolsBtn?.addEventListener('click', (ev) => {
+  ev.stopPropagation();
+  const isHidden = sceneToolsMenu?.classList.contains('hidden');
+  setSceneToolsOpen(Boolean(isHidden));
+});
+
+document.addEventListener('click', (ev) => {
+  if (!sceneToolsWrap || sceneToolsMenu?.classList.contains('hidden')) return;
+  if (!sceneToolsWrap.contains(ev.target)) {
+    setSceneToolsOpen(false);
+  }
+});
+
 document.getElementById('cam-select')?.addEventListener('change', (ev) => {
   flyCameraTo(ev.target.value);
 });
@@ -601,6 +712,7 @@ document.getElementById('btn-toggle-labels')?.addEventListener('click', (ev) => 
 });
 
 document.getElementById('btn-map-robots')?.addEventListener('click', () => {
+  setSceneToolsOpen(false);
   void openRobotMapModal();
 });
 
@@ -616,10 +728,35 @@ document.getElementById('btn-close-toast')?.addEventListener('click', () => {
 
 document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape') {
+    setSceneToolsOpen(false);
     closeRobotMapModal();
+    roadmapCtrl?.closeModal();
   }
 });
 
+document.getElementById('pending-counter-btn')?.addEventListener('click', () => {
+  chatCtrl?.openFirstPendingBot();
+});
+
+chatCtrl = createChatPanelController({
+  token: TOKEN,
+  onBanner: (msg, ms) => setBanner(msg, ms),
+  onOpenChanged: () => requestAnimationFrame(resize3DStage),
+  onPendingChanged: ({ byBotCounts }) => {
+    pendingByBotCounts = byBotCounts || {};
+    updatePendingIndicators();
+  }
+});
+roadmapCtrl = createRoadmapPanelController({
+  token: TOKEN,
+  onBanner: (msg, ms) => setBanner(msg, ms),
+  onOpenBotChat: (botId) => {
+    void chatCtrl?.selectBot(botId, { openDrawer: true, focusInput: true, force: true });
+  },
+  onRobotsChanged: () => {
+    void refreshRobotsState();
+  }
+});
 init3DScene();
 void refreshRobotsState();
 connectEventStream();

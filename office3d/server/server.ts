@@ -15,6 +15,11 @@ import {
   type MausBotWireBot
 } from "./mausbot-bridge.js";
 import { createCaiDoiHandler, type CaiDoiHandlerOptions } from "./cai-doi.js";
+import {
+  createChatHandler,
+  sanitizeWireMessage,
+  type ChatHandlerOptions
+} from "./chat-api.js";
 import { createLoTrinhHandler, type LoTrinhHandlerOptions } from "./lo-trinh-api.js";
 import { BoNaoBackupService } from "./sao-luu-bo-nao.js";
 import {
@@ -31,7 +36,9 @@ import {
   createTranslatorState,
   createWaitingOwnerDebouncer,
   seedTranslatorStateFromSnapshot,
+  stripMcpPrefix,
   translateFrame,
+  truncateLabel,
   type TranslatorState
 } from "./translate.js";
 
@@ -112,6 +119,8 @@ export interface Office3dServerOptions {
   caiDoiOptions?: Omit<CaiDoiHandlerOptions, "rootDir" | "eventBus">;
   /** Optional overrides for Lộ trình routes (used in isolated tests). */
   loTrinhOptions?: Omit<LoTrinhHandlerOptions, "rootDir" | "eventBus">;
+  /** Optional overrides for Chat routes (used in isolated tests). */
+  chatOptions?: Omit<ChatHandlerOptions, "rootDir" | "eventBus">;
 }
 
 export interface RunningOffice3dServer {
@@ -316,6 +325,13 @@ export async function createOffice3dServer(
     ...(options.loTrinhOptions ?? options.caiDoiOptions)
   });
 
+  const handleChatRoute = createChatHandler({
+    rootDir,
+    eventBus,
+    getCurrentBots,
+    ...options.chatOptions
+  });
+
   const refreshEffectiveMap = (): RobotMapRecord => {
     effectiveRobotMap = resolveRobotMap(getCurrentBots(), savedRobotMap);
     return effectiveRobotMap;
@@ -350,6 +366,80 @@ export async function createOffice3dServer(
         }
         const activeBridge = bridge;
         if (!activeBridge) return;
+        if (
+          (frame.kind === "message" || frame.kind === "message.patch") &&
+          "threadId" in frame &&
+          typeof frame.threadId === "string" &&
+          "message" in frame &&
+          frame.message &&
+          typeof frame.message === "object"
+        ) {
+          const msgBotId = activeBridge.getBotIdForThread(frame.threadId) ?? null;
+          eventBus.emit("chat_message", {
+            botId: msgBotId,
+            threadId: frame.threadId,
+            patch: frame.kind === "message.patch",
+            message: sanitizeWireMessage(
+              frame.message as Parameters<typeof sanitizeWireMessage>[0]
+            )
+          });
+          return;
+        }
+        if (frame.kind === "runtime" && "event" in frame && frame.event && typeof frame.event === "object") {
+          const ev = frame.event as {
+            type?: string;
+            threadId?: string;
+            botId?: string;
+            itemType?: string;
+            title?: string;
+            ok?: boolean;
+          };
+          const botId =
+            ev.type === "content.delta" && typeof ev.botId === "string" && ev.botId.length > 0
+              ? ev.botId
+              : typeof ev.threadId === "string"
+                ? activeBridge.getBotIdForThread(ev.threadId)
+                : undefined;
+          if (botId) {
+            let chatLabel = "";
+            let busy = true;
+            if (ev.type === "turn.started") {
+              chatLabel = "Đang nhận việc…";
+            } else if (ev.type === "item.started" && ev.itemType === "reasoning") {
+              chatLabel = "Đang suy nghĩ…";
+            } else if (ev.type === "item.started" && ev.itemType === "tool") {
+              const toolName = stripMcpPrefix(typeof ev.title === "string" ? ev.title : "");
+              chatLabel = truncateLabel(`Đang dùng: ${toolName || "tool"}`);
+            } else if (ev.type === "content.delta") {
+              chatLabel = "Đang trả lời…";
+            } else if (ev.type === "request.opened") {
+              chatLabel = "Chờ Chủ duyệt";
+              busy = false;
+            } else if (ev.type === "turn.completed") {
+              chatLabel = ev.ok === false ? "Lượt xử lý gặp lỗi" : "";
+              busy = false;
+            } else if (ev.type === "runtime.error") {
+              chatLabel = "Lượt xử lý gặp sự cố";
+              busy = false;
+            }
+            if (
+              ev.type === "turn.started" ||
+              ev.type === "item.started" ||
+              ev.type === "content.delta" ||
+              ev.type === "request.opened" ||
+              ev.type === "turn.completed" ||
+              ev.type === "runtime.error"
+            ) {
+              eventBus.emit("chat_activity", {
+                botId,
+                threadId: ev.threadId ?? "",
+                phase: ev.type,
+                label: chatLabel,
+                busy
+              });
+            }
+          }
+        }
         const result = translateFrame(translatorState, frame, {
           getBotIdForThread: (tid) => activeBridge.getBotIdForThread(tid),
           getRobotIdForBot: (bid) => effectiveRobotMap[bid] ?? null
@@ -534,6 +624,11 @@ export async function createOffice3dServer(
         if (handledLoTrinh) return;
       }
 
+      if (url.pathname.startsWith("/api/chat/") || url.pathname.startsWith("/api/the/")) {
+        const handledChat = await handleChatRoute(req, res, url);
+        if (handledChat) return;
+      }
+
       if (url.pathname.startsWith("/api/") && options.handleApiRoute) {
         const handled = await options.handleApiRoute(req, res, url);
         if (handled) return;
@@ -553,6 +648,16 @@ export async function createOffice3dServer(
       if (rawPathOnly === "/cai-doi.html") {
         res.writeHead(302, {
           Location: "/lo-trinh.html",
+          "Cache-Control": "no-store"
+        });
+        res.end();
+        return;
+      }
+
+      // [H5] Bỏ trang Lộ trình riêng: chuyển hướng 302 về trang văn phòng 3D
+      if (rawPathOnly === "/lo-trinh.html") {
+        res.writeHead(302, {
+          Location: "/",
           "Cache-Control": "no-store"
         });
         res.end();

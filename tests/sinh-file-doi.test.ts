@@ -4,10 +4,13 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { docEbookQua01, docKhoiEbook, timBienTrongVanBan } from "../doi/ebook.js";
 import {
+  BRIEF_CACH_HOI_CHU,
   BRIEF_GIAO_VIEC_BAN_DIEU_HANH,
   BRIEF_PHOI_HOP_PHONG_BAN,
+  DEFAULT_BOT_APPROVAL,
   DEFAULT_BOT_COMPUTER,
   MAX_SOUL_OR_BRIEF_BYTES,
+  THONG_BAO_QUYEN_FULL,
   sinhFileDoi,
   TEAM_ORDER,
   type ThongTinDoi
@@ -94,24 +97,13 @@ describe("[B4/C0/C1] doi/sinh-file-doi.ts", () => {
       expect(timBienTrongVanBan(team.brief)).toEqual([]);
     }
 
-    const expectedApprovalBySo: Record<number, string> = {
-      1: "ask",
-      2: "edits",
-      3: "ask",
-      4: "ask",
-      5: "ask",
-      6: "ask",
-      7: "ask",
-      8: "edits",
-      9: "ask",
-      10: "edits",
-      11: "edits"
-    };
-
     expect(teamFile.bots).toHaveLength(11);
     const chiefs = teamFile.bots.filter((b) => b.chief === true);
     expect(chiefs).toHaveLength(1);
     expect(chiefs[0]!.name).toBe("Trợ lý điều hành");
+    expect(THONG_BAO_QUYEN_FULL).toBe(
+      "Mọi bot chạy Tự động toàn quyền (Chủ chọn ngày 2026-11-28)"
+    );
 
     for (let i = 0; i < ebook.hoSo.length; i++) {
       const src = ebook.hoSo[i]!;
@@ -120,8 +112,8 @@ describe("[B4/C0/C1] doi/sinh-file-doi.ts", () => {
       expect(bot.name).toBe(src.vai);
       expect(bot.team).toBe(src.phong);
       expect(bot.cwd).toBe(path.resolve(boNaoDir));
-      expect(bot.approval).toBe(expectedApprovalBySo[src.so]);
-      expect(bot.approval).not.toBe("full");
+      expect(bot.approval).toBe(DEFAULT_BOT_APPROVAL);
+      expect(bot.approval).toBe("full");
       expect(bot.computer).toBe(DEFAULT_BOT_COMPUTER);
       expect(bot.computer).toBe("off");
 
@@ -265,9 +257,9 @@ describe("[B4/C0/C1] doi/sinh-file-doi.ts", () => {
       expect(chief.chief).toBe(true);
       expect(Array.isArray(chief.manages)).toBe(true);
 
-      // New bots keep full fields including computer, approval, model
+      // New bots keep full fields including computer, approval="full", model
       expect(freshBot.computer).toBe("off");
-      expect(freshBot.approval).toBe("edits");
+      expect(freshBot.approval).toBe("full");
       expect(typeof freshBot.model).toBe("string");
     }
   });
@@ -301,7 +293,7 @@ describe("[B4/C0/C1] doi/sinh-file-doi.ts", () => {
     expect(chiefRename.soul).toBeDefined();
     expect(chiefRename.skills).toBeDefined();
     expect(typeof chiefRename.model).toBe("string");
-    expect(chiefRename.approval).toBe("ask");
+    expect(chiefRename.approval).toBe("full");
     expect(chiefRename.computer).toBe("off");
     expect(chiefRename.cwd).toBe(path.resolve(boNaoDir));
     for (const other of tfRename.bots.filter((b) => b.name !== "Trợ lý điều hành")) {
@@ -402,9 +394,20 @@ describe("[B4/C0/C1] doi/sinh-file-doi.ts", () => {
     ].join("\n");
     expect(BRIEF_GIAO_VIEC_BAN_DIEU_HANH).toBe(expectedChiefBlock);
 
+    const expectedAskOwnerBlock = [
+      "CÁCH HỎI CHỦ (do VanPhongAI thêm, không thuộc ebook).",
+      "Chủ đọc và trả lời bạn trên văn phòng 3D, không rành công nghệ.",
+      "Mỗi khi hỏi Chủ, hỏi tối đa 3 câu, và ngay sau MỖI câu viết thêm đúng một dòng:",
+      "GỢI Ý: <câu trả lời mẫu 1> | <câu trả lời mẫu 2> | <câu trả lời mẫu 3>",
+      "Câu trả lời mẫu viết bằng lời của Chủ, sát với business đã biết, mỗi câu dưới 20 chữ."
+    ].join("\n");
+    expect(BRIEF_CACH_HOI_CHU).toBe(expectedAskOwnerBlock);
+
     const banDieuHanh = teamFile.teams.find((t) => t.name === "Ban Điều hành")!;
-    expect(banDieuHanh.brief).toContain(`\n\n${quyTacGhiChep}\n\n${expectedChiefBlock}`);
-    expect(banDieuHanh.brief.endsWith(`\n\n${expectedChiefBlock}`)).toBe(true);
+    expect(banDieuHanh.brief).toContain(
+      `\n\n${quyTacGhiChep}\n\n${expectedChiefBlock}\n\n${expectedAskOwnerBlock}`
+    );
+    expect(banDieuHanh.brief.endsWith(`\n\n${expectedAskOwnerBlock}`)).toBe(true);
     expect(Buffer.byteLength(banDieuHanh.brief, "utf8")).toBeLessThanOrEqual(
       MAX_SOUL_OR_BRIEF_BYTES
     );
@@ -412,7 +415,10 @@ describe("[B4/C0/C1] doi/sinh-file-doi.ts", () => {
     const otherTeams = teamFile.teams.filter((t) => t.name !== "Ban Điều hành");
     expect(otherTeams).toHaveLength(3);
     for (const team of otherTeams) {
-      expect(team.brief).toContain(`\n\n${quyTacGhiChep}\n\n${BRIEF_PHOI_HOP_PHONG_BAN}`);
+      expect(team.brief).toContain(
+        `\n\n${quyTacGhiChep}\n\n${BRIEF_PHOI_HOP_PHONG_BAN}\n\n${expectedAskOwnerBlock}`
+      );
+      expect(team.brief.endsWith(`\n\n${expectedAskOwnerBlock}`)).toBe(true);
       expect(team.brief).toContain("(do VanPhongAI thêm, không thuộc ebook)");
       expect(team.brief).toContain(
         "Khi Trợ lý điều hành giao việc, bạn làm, ghi vào Tasks theo Quy tắc ghi chép, rồi báo kết quả lại cho Trợ lý."
@@ -428,6 +434,7 @@ describe("[B4/C0/C1] doi/sinh-file-doi.ts", () => {
       const soulText = await fs.readFile(path.join(outDir, bot.soul.file), "utf8");
       expect(soulText).not.toContain("coordinate_bots");
       expect(soulText).not.toContain("CÁCH GIAO VIỆC TRONG MAUSBOT");
+      expect(soulText).not.toContain("CÁCH HỎI CHỦ");
       expect(soulText).not.toContain("do VanPhongAI thêm");
     }
   });
@@ -460,6 +467,7 @@ describe("[B4/C0/C1] doi/sinh-file-doi.ts", () => {
     expect(tfB1.bots[0]!.name).toBe("Trợ lý điều hành");
     expect(tfB1.bots[0]!.was).toBe("MausBot");
     expect(tfB1.bots[0]!.chief).toBe(true);
+    expect(tfB1.bots[0]!.approval).toBe("full");
     expect(tfB1.bots[0]!.description).toBe(
       "Nhận mọi yêu cầu của chủ, chia việc cho đúng người, theo dõi và báo cáo — không tự làm việc chuyên môn"
     );
@@ -482,6 +490,8 @@ describe("[B4/C0/C1] doi/sinh-file-doi.ts", () => {
     };
     expect(tfB4.bots.map((b) => b.name)).toEqual(["Trợ lý điều hành", "Content", "Media"]);
     expect(tfB4.bots[0]!.approval).toBeUndefined();
+    expect(tfB4.bots[1]!.approval).toBe("full");
+    expect(tfB4.bots[2]!.approval).toBe("full");
     expect(tfB4.bots[0]!.description).toBe(
       "Nhận mọi yêu cầu của chủ, chia việc cho đúng người, theo dõi và báo cáo — không tự làm việc chuyên môn"
     );

@@ -69,11 +69,23 @@ describe("[C3] office3d/server/mausbot-ghi.ts", () => {
     expect(() => assertAllowedWriteHttp("POST", "http://127.0.0.1:8799/api/bots")).toThrow(
       "HTTP_REQUEST_FORBIDDEN"
     );
+    expect(() =>
+      assertAllowedWriteHttp("GET", "http://127.0.0.1:8799/api/bots/b1/respond")
+    ).toThrow("HTTP_REQUEST_FORBIDDEN");
+    expect(() =>
+      assertAllowedWriteHttp("POST", "http://127.0.0.1:8799/api/bots/b1/messages")
+    ).toThrow("HTTP_REQUEST_FORBIDDEN");
+    expect(() =>
+      assertAllowedWriteHttp("POST", "http://evil.example:8799/api/bots/b1/respond")
+    ).toThrow("HTTP_REQUEST_FORBIDDEN");
     expect(() => assertAllowedWriteHttp("POST", "http://evil.example:8799/api/routines")).toThrow(
       "HTTP_REQUEST_FORBIDDEN"
     );
     expect(() => assertAllowedWriteHttp("GET", "http://127.0.0.1:8799/api/routines")).not.toThrow();
     expect(() => assertAllowedWriteHttp("POST", "http://127.0.0.1:8799/api/routines")).not.toThrow();
+    expect(() =>
+      assertAllowedWriteHttp("POST", "http://127.0.0.1:8799/api/bots/b-chief-1/respond")
+    ).not.toThrow();
 
     expect(() =>
       assertTokenFileOutsideBoNao(
@@ -307,7 +319,7 @@ describe("[C3] office3d/server/mausbot-ghi.ts", () => {
     expect(loadedCfg.mausbot.tokenFile).toBe(tokenFile);
   });
 
-  it("[G3] enforces Law 2 on send allowlist & guiChoTroLy: blocks wrong targets/flags, deduplicates send-id, passes exact CLI flags, and deletes temp file", async () => {
+  it("[G3/H2] enforces Law 2 on send allowlist & guiTinChoBot: blocks unknown botId/flags/send-channel, passes exact CLI flags, deletes temp file, and allows sending to any existing bot", async () => {
     // Disallowed send shapes & send-channel
     for (const badSend of [
       ["send-channel", "ch-1", "--message-file", "a.txt", "--task", "current", "--send-id", "s1", "--url", "http://127.0.0.1:8799", "--token-file", "t", "--json"],
@@ -329,8 +341,9 @@ describe("[C3] office3d/server/mausbot-ghi.ts", () => {
     await fs.mkdir(path.dirname(tokenFile), { recursive: true });
     await fs.writeFile(tokenFile, "tok_g3_secret", "utf8");
 
-    let liveBots: Array<Record<string, unknown>> = [
-      { id: "b-other", threadId: "t-1", name: "Content", chiefOfStaff: true }
+    const liveBots: Array<Record<string, unknown>> = [
+      { id: "b-chief-99", threadId: "t-1", name: "Trợ lý điều hành", chiefOfStaff: true },
+      { id: "b-media-06", threadId: "t-6", name: "Media", chiefOfStaff: false }
     ];
 
     const fakeMaus = http.createServer((req, res) => {
@@ -373,22 +386,16 @@ describe("[C3] office3d/server/mausbot-ghi.ts", () => {
       }
     });
 
-    const msg = "Nội dung kiểm thử gửi cho Trợ lý";
+    const msg = "Nội dung kiểm thử gửi cho bot";
     const sendId = tinhSendId("B2", msg);
 
-    // Wrong targets rejected:
-    // 1. chiefOfStaff=true but wrong name ("Content")
-    await expect(writer.guiChoTroLy(msg, sendId)).rejects.toThrow("KHONG_THAY_TRO_LY");
-    // 2. Right name ("Trợ lý điều hành") but chiefOfStaff=false
-    liveBots = [{ id: "b-troly", threadId: "t-1", name: "Trợ lý điều hành", chiefOfStaff: false }];
-    await expect(writer.guiChoTroLy(msg, sendId)).rejects.toThrow("KHONG_THAY_TRO_LY");
-    // 3. Default "MausBot" not renamed yet
-    liveBots = [{ id: "b-maus", threadId: "t-1", name: "MausBot", defaultBot: true }];
-    await expect(writer.guiChoTroLy(msg, sendId)).rejects.toThrow("KHONG_THAY_TRO_LY");
+    // Unknown or invalid botId rejected before calling CLI
+    await expect(writer.guiTinChoBot("b-khong-ton-tai", msg, sendId)).rejects.toThrow("KHONG_THAY_BOT");
+    await expect(writer.guiTinChoBot("--bad-id", msg, sendId)).rejects.toThrow("KHONG_THAY_BOT");
+    expect(seenCliArgs).toHaveLength(0);
 
-    // Exact valid target: chiefOfStaff=true AND name="Trợ lý điều hành"
-    liveBots = [{ id: "b-chief-99", threadId: "t-1", name: "Trợ lý điều hành", chiefOfStaff: true }];
-    const first = await writer.guiChoTroLy(msg, sendId);
+    // Valid target: Trợ lý điều hành
+    const first = await writer.guiTinChoBot("b-chief-99", msg, sendId);
     expect(first.ok).toBe(true);
     expect(first.botId).toBe("b-chief-99");
     expect(first.sendId).toBe(sendId);
@@ -412,16 +419,23 @@ describe("[C3] office3d/server/mausbot-ghi.ts", () => {
     expect(cliTail).toContain("--json");
 
     // Calling again with same sendId sends only once (deduped)
-    const second = await writer.guiChoTroLy(msg, sendId);
+    const second = await writer.guiTinChoBot("b-chief-99", msg, sendId);
     expect(second.ok).toBe(true);
     expect(second.deduped).toBe(true);
+
+    // Can also send to non-chief existing bot ("Media") with a fresh sendId
+    const mediaSend = await writer.guiTinChoBot("b-media-06", "Dựng bộ nhận diện", "vp-chat-media-1");
+    expect(mediaSend.ok).toBe(true);
+    expect(mediaSend.botId).toBe("b-media-06");
 
     const delivered = (await fs.readFile(sentLogFile, "utf8"))
       .trim()
       .split("\n")
       .map((l) => JSON.parse(l) as { botId: string; sendId: string; text: string });
-    expect(delivered).toHaveLength(1);
+    expect(delivered).toHaveLength(2);
     expect(delivered[0]!.botId).toBe("b-chief-99");
     expect(delivered[0]!.text).toBe(msg);
+    expect(delivered[1]!.botId).toBe("b-media-06");
+    expect(delivered[1]!.text).toBe("Dựng bộ nhận diện");
   });
 });

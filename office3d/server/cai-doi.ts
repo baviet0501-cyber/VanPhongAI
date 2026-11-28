@@ -7,6 +7,7 @@ import {
 } from "../../doi/lich.js";
 import type { MausBotWireBot } from "./mausbot-bridge.js";
 import type {
+  BotMessagesSnapshot,
   MausBotModelOption,
   MausBotRoutineRecord,
   MausBotSendResult,
@@ -50,7 +51,9 @@ export interface CaiDoiWriterLike {
   docModel(): Promise<MausBotModelOption[]>;
   docBot(): Promise<MausBotWireBot[]>;
   docBotMoi(): Promise<MausBotWireBot[]>;
-  guiChoTroLy?(
+  docTinNhanBot?(botId: string, limit?: number): Promise<BotMessagesSnapshot>;
+  guiTinChoBot?(
+    botId: string,
     text: string,
     sendId: string,
     opts?: { dryRun?: boolean }

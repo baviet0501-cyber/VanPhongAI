@@ -8,7 +8,6 @@ import {
   docEbookQua01,
   docKhoiEbook,
   timBienTrongVanBan,
-  tinhMucDuyetTuLichNac,
   type HoSoNhanSu,
   type KhoiEbook
 } from "./ebook.js";
@@ -19,6 +18,9 @@ const REPO_ROOT = path.resolve(MODULE_DIR, "..");
 export const MAX_SOUL_OR_BRIEF_BYTES = 24_000;
 export const MODEL_SELECTION_RX = /^[\w.-]+\/\S.*$/;
 export const DEFAULT_BOT_COMPUTER = "off" as const;
+export const DEFAULT_BOT_APPROVAL = "full" as const;
+export const THONG_BAO_QUYEN_FULL =
+  "Mọi bot chạy Tự động toàn quyền (Chủ chọn ngày 2026-11-28)";
 export const MAUSBOT_DEFAULT_BOT_NAME = "MausBot";
 export const THONG_BAO_DOI_TEN_MAUSBOT =
   'Đổi tên "MausBot" → "Trợ lý điều hành" (giữ nguyên lịch sử chat)';
@@ -37,6 +39,14 @@ export const BRIEF_GIAO_VIEC_BAN_DIEU_HANH = [
 export const BRIEF_PHOI_HOP_PHONG_BAN = [
   "CÁCH PHỐI HỢP TRONG MAUSBOT (do VanPhongAI thêm, không thuộc ebook).",
   "Khi Trợ lý điều hành giao việc, bạn làm, ghi vào Tasks theo Quy tắc ghi chép, rồi báo kết quả lại cho Trợ lý."
+].join("\n");
+
+export const BRIEF_CACH_HOI_CHU = [
+  "CÁCH HỎI CHỦ (do VanPhongAI thêm, không thuộc ebook).",
+  "Chủ đọc và trả lời bạn trên văn phòng 3D, không rành công nghệ.",
+  "Mỗi khi hỏi Chủ, hỏi tối đa 3 câu, và ngay sau MỖI câu viết thêm đúng một dòng:",
+  "GỢI Ý: <câu trả lời mẫu 1> | <câu trả lời mẫu 2> | <câu trả lời mẫu 3>",
+  "Câu trả lời mẫu viết bằng lời của Chủ, sát với business đã biết, mỗi câu dưới 20 chữ."
 ].join("\n");
 
 export const TEAM_ORDER = [
@@ -420,7 +430,7 @@ export async function sinhFileDoi(options: SinhFileDoiOptions = {}): Promise<Ket
       name === "Ban Điều hành" ? BRIEF_GIAO_VIEC_BAN_DIEU_HANH : BRIEF_PHOI_HOP_PHONG_BAN;
     return {
       name,
-      brief: `${baseBrief}\n\n${extraBlock}`,
+      brief: `${baseBrief}\n\n${extraBlock}\n\n${BRIEF_CACH_HOI_CHU}`,
       prune: false
     };
   });
@@ -523,7 +533,6 @@ export async function sinhFileDoi(options: SinhFileDoiOptions = {}): Promise<Ket
     if (!MODEL_SELECTION_RX.test(botModel)) {
       throw new Error(`Model cho ${h.vai} phải có dạng INSTANCE/MODEL, nhận được: ${botModel}`);
     }
-    const { mucDuyet } = tinhMucDuyetTuLichNac(h.lichNac);
     const isExistingBot = normalizedExistingNames.has(h.vai.trim().toLowerCase());
     const shouldRenameMausBot = isChief && hasMausBot && !isExistingBot;
     if (shouldRenameMausBot) {
@@ -543,9 +552,9 @@ export async function sinhFileDoi(options: SinhFileDoiOptions = {}): Promise<Ket
     };
 
     if (!isExistingBot) {
-      // Bot mới (hoặc đổi tên từ MausBot mặc định lần đầu): gửi đủ model, mức duyệt theo nấc khởi điểm ebook, computer, soul, skills
+      // Bot mới (hoặc đổi tên từ MausBot mặc định lần đầu): đặt mức quyền full (Luật 3), giữ nguyên computer=off
       botEntry.model = botModel;
-      botEntry.approval = mucDuyet;
+      botEntry.approval = DEFAULT_BOT_APPROVAL;
       botEntry.computer = DEFAULT_BOT_COMPUTER;
       botEntry.soul = { file: relSoulFile };
       botEntry.skills = skillRefs;
