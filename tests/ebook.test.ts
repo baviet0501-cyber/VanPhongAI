@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { docEbookQua01, timBienTrongVanBan } from "../doi/ebook.js";
+import { docEbookQua01, docKhoiEbook, timBienTrongVanBan } from "../doi/ebook.js";
 
 const EXPECTED_QUA_01_SHA256: Readonly<Record<string, string>> = {
   "00-cach-dung.md": "dbaa0867d4542f4c100d5b44ee57be6e176a7e7f45e40dd63be99e3550f7e002",
@@ -122,6 +122,29 @@ describe("[B1] ebook/qua-01 & doi/ebook.ts", () => {
       expect(sha256NormalizedLf(raw), `SHA-256 lệch ở ebook/khoi/${fileName}`).toBe(
         EXPECTED_KHOI_SHA256[fileName]
       );
+    }
+  });
+
+  it("[C1] loads all 11 ebook blocks from ebook/khoi/*.md with exact frontmatter and verbatim body", async () => {
+    const khoiList = await docKhoiEbook(process.cwd());
+    expect(khoiList).toHaveLength(11);
+    expect(khoiList.map((k) => k.khoi)).toEqual([
+      "quy-tac-ghi-chep",
+      "mo-ta-uy-quyen",
+      "tu-cham-lop-1",
+      "kich-ban-hop",
+      "khi-co-loi",
+      "lich-quet-tasks",
+      "lich-nghien-cuu-0800",
+      "lich-tong-ket-2100",
+      "lich-soat-doi-chu-nhat",
+      "lich-quang-cao-do-so",
+      "nen-mong"
+    ]);
+    for (const k of khoiList) {
+      expect(k.dich.length).toBeGreaterThan(0);
+      expect(k.nguon.length).toBeGreaterThan(0);
+      expect(k.noiDung.length).toBeGreaterThan(0);
     }
   });
 });
