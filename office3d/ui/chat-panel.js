@@ -9,6 +9,20 @@ const CHAR_COUNT_WARN_THRESHOLD = 7000;
 const MIN_GET_INTERVAL_MS = 2000;
 const FALLBACK_POLL_INTERVAL_MS = 3500;
 export const GAN_CUOI_NGUONG_PX = 80;
+export const CHAT_FONT_STEPS = [13, 14.5, 16, 18];
+export const DEFAULT_CHAT_FONT_SIZE = 14.5;
+export const DEFAULT_CHAT_WIDTH_PX = 484;
+export const MIN_CHAT_WIDTH_PX = 360;
+const PREF_FONT_KEY = 'vanphongai.chat.fontSize';
+const PREF_WIDTH_KEY = 'vanphongai.chat.widthPx';
+const PREF_EXPANDED_KEY = 'vanphongai.chat.expanded';
+
+export function clampChatWidth(rawWidth, viewportWidth = 1280) {
+  const vw = Math.max(MIN_CHAT_WIDTH_PX, Number(viewportWidth) || 1280);
+  const maxWidth = Math.max(MIN_CHAT_WIDTH_PX, Math.floor(vw * 0.8));
+  const num = Math.round(Number(rawWidth) || DEFAULT_CHAT_WIDTH_PX);
+  return Math.min(Math.max(MIN_CHAT_WIDTH_PX, num), maxWidth);
+}
 
 export function dangOGanCuoi(metrics, nguongPx = GAN_CUOI_NGUONG_PX) {
   const scrollHeight = Number(metrics?.scrollHeight) || 0;
@@ -275,6 +289,30 @@ export function createChatPanelController(options) {
   const doc = options?.doc || document;
   const win = options?.win || window;
   const fetchFn = options?.fetchImpl || fetch;
+  const getStorage = () => {
+    if (options && 'storage' in options) return options.storage;
+    try {
+      return win?.localStorage || null;
+    } catch {
+      return null;
+    }
+  };
+  const readPref = (key) => {
+    try {
+      const st = getStorage();
+      return st ? st.getItem(key) : null;
+    } catch {
+      return null;
+    }
+  };
+  const writePref = (key, val) => {
+    try {
+      const st = getStorage();
+      if (st) st.setItem(key, String(val));
+    } catch {
+      // Ignore storage quota or security errors
+    }
+  };
 
   const token = options?.token || '';
   const onBanner = options?.onBanner || (() => undefined);
@@ -283,8 +321,12 @@ export function createChatPanelController(options) {
   const onAnswerCard = options?.onAnswerCard || null;
 
   const drawerEl = doc.getElementById('chat-drawer');
+  const resizeHandleEl = doc.getElementById('chat-resize-handle');
   const toggleBtn = doc.getElementById('btn-toggle-chat');
   const closeBtn = doc.getElementById('btn-close-chat');
+  const fontDecBtn = doc.getElementById('btn-chat-font-dec');
+  const fontIncBtn = doc.getElementById('btn-chat-font-inc');
+  const expandBtn = doc.getElementById('btn-chat-expand');
   const botListEl = doc.getElementById('chat-bot-list');
   const activeBotNameEl = doc.getElementById('chat-active-bot-name');
   const activeActivityEl = doc.getElementById('chat-active-activity');
@@ -303,6 +345,43 @@ export function createChatPanelController(options) {
   let sending = false;
   let pendingSwitchScrollBotId = null;
   let hasUnreadBelow = false;
+
+  const savedFontNum = Number(readPref(PREF_FONT_KEY));
+  let fontIndex = CHAT_FONT_STEPS.indexOf(savedFontNum);
+  if (fontIndex === -1) {
+    fontIndex = CHAT_FONT_STEPS.indexOf(DEFAULT_CHAT_FONT_SIZE);
+  }
+
+  let chatWidthPx = clampChatWidth(
+    readPref(PREF_WIDTH_KEY) ?? DEFAULT_CHAT_WIDTH_PX,
+    win?.innerWidth ?? 1280
+  );
+  let isExpanded = readPref(PREF_EXPANDED_KEY) === '1';
+  let isDraggingWidth = false;
+
+  function applyFontPreference(persist = false) {
+    const size = CHAT_FONT_STEPS[fontIndex] ?? DEFAULT_CHAT_FONT_SIZE;
+    drawerEl?.style?.setProperty?.('--chat-font-size', `${size}px`);
+    if (fontDecBtn) fontDecBtn.disabled = fontIndex <= 0;
+    if (fontIncBtn) fontIncBtn.disabled = fontIndex >= CHAT_FONT_STEPS.length - 1;
+    if (persist) {
+      writePref(PREF_FONT_KEY, size);
+    }
+  }
+
+  function applyWidthPreference(persist = false) {
+    chatWidthPx = clampChatWidth(chatWidthPx, win?.innerWidth ?? 1280);
+    drawerEl?.style?.setProperty?.('--chat-width', `${chatWidthPx}px`);
+    drawerEl?.classList.toggle('chat-expanded', isExpanded);
+    if (expandBtn) {
+      expandBtn.textContent = isExpanded ? 'Thu lại' : 'Mở rộng';
+    }
+    if (persist) {
+      writePref(PREF_WIDTH_KEY, chatWidthPx);
+      writePref(PREF_EXPANDED_KEY, isExpanded ? '1' : '0');
+    }
+    onOpenChanged(isOpen);
+  }
 
   const messagesByBot = new Map();
   const renderedSigByBot = new Map();
@@ -999,6 +1078,65 @@ export function createChatPanelController(options) {
     setUnreadBelow(false);
   });
 
+  fontDecBtn?.addEventListener('click', () => {
+    if (fontIndex > 0) {
+      fontIndex -= 1;
+      applyFontPreference(true);
+    }
+  });
+
+  fontIncBtn?.addEventListener('click', () => {
+    if (fontIndex < CHAT_FONT_STEPS.length - 1) {
+      fontIndex += 1;
+      applyFontPreference(true);
+    }
+  });
+
+  expandBtn?.addEventListener('click', () => {
+    isExpanded = !isExpanded;
+    applyWidthPreference(true);
+  });
+
+  const handlePointerMove = (ev) => {
+    if (!isDraggingWidth) return;
+    const vw = win?.innerWidth ?? 1280;
+    if (vw < 900) return;
+    const clientX = Number(ev?.clientX);
+    if (!Number.isFinite(clientX)) return;
+    isExpanded = false;
+    chatWidthPx = clampChatWidth(vw - clientX, vw);
+    applyWidthPreference(false);
+  };
+
+  const handlePointerUp = () => {
+    if (!isDraggingWidth) return;
+    isDraggingWidth = false;
+    resizeHandleEl?.classList.remove('dragging');
+    writePref(PREF_WIDTH_KEY, chatWidthPx);
+    writePref(PREF_EXPANDED_KEY, isExpanded ? '1' : '0');
+    onOpenChanged(isOpen);
+  };
+
+  const handleViewportResize = () => {
+    if ((win?.innerWidth ?? 1280) >= 900) {
+      chatWidthPx = clampChatWidth(chatWidthPx, win?.innerWidth ?? 1280);
+      drawerEl?.style?.setProperty?.('--chat-width', `${chatWidthPx}px`);
+    }
+    onOpenChanged(isOpen);
+  };
+
+  resizeHandleEl?.addEventListener('pointerdown', (ev) => {
+    if ((win?.innerWidth ?? 1280) < 900) return;
+    ev?.preventDefault?.();
+    isDraggingWidth = true;
+    resizeHandleEl.classList.add('dragging');
+  });
+
+  win?.addEventListener?.('pointermove', handlePointerMove);
+  win?.addEventListener?.('pointerup', handlePointerUp);
+  win?.addEventListener?.('pointercancel', handlePointerUp);
+  win?.addEventListener?.('resize', handleViewportResize);
+
   toggleBtn?.addEventListener('click', () => {
     setDrawerOpen(!isOpen);
     if (isOpen && selectedBotId) {
@@ -1023,6 +1161,8 @@ export function createChatPanelController(options) {
     void submitCurrentMessage();
   });
 
+  applyFontPreference(false);
+  applyWidthPreference(false);
   setDrawerOpen(isOpen);
   renderBotList();
   renderActiveHeader();
@@ -1052,6 +1192,10 @@ export function createChatPanelController(options) {
     getSelectedBotId: () => selectedBotId,
     destroy: () => {
       if (pollTimer) clearInterval(pollTimer);
+      win?.removeEventListener?.('pointermove', handlePointerMove);
+      win?.removeEventListener?.('pointerup', handlePointerUp);
+      win?.removeEventListener?.('pointercancel', handlePointerUp);
+      win?.removeEventListener?.('resize', handleViewportResize);
     }
   };
 }

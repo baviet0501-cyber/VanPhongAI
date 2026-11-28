@@ -139,8 +139,12 @@ export function createFakeChatDom(viewportWidth = 1280) {
   }
 
   makeElement("aside", "chat-drawer", "chat-drawer");
+  makeElement("div", "chat-resize-handle", "chat-resize-handle");
   makeElement("button", "btn-toggle-chat", "btn btn-outline active-toggle");
   makeElement("button", "btn-close-chat", "btn-icon");
+  makeElement("button", "btn-chat-font-dec", "btn-chat-tool");
+  makeElement("button", "btn-chat-font-inc", "btn-chat-tool");
+  makeElement("button", "btn-chat-expand", "btn-chat-tool");
   makeElement("nav", "chat-bot-list", "chat-bot-list");
   makeElement("strong", "chat-active-bot-name");
   makeElement("span", "chat-active-activity", "chat-activity-pill hidden");
@@ -166,8 +170,24 @@ export function createFakeChatDom(viewportWidth = 1280) {
     removeEventListener: () => undefined
   };
 
+  const winListeners = new Map<string, Array<(ev?: Record<string, unknown>) => void>>();
   const win = {
-    innerWidth: viewportWidth
+    innerWidth: viewportWidth,
+    addEventListener: (evName: string, fn: (ev?: Record<string, unknown>) => void) => {
+      const list = winListeners.get(evName) ?? [];
+      list.push(fn);
+      winListeners.set(evName, list);
+    },
+    removeEventListener: (evName: string, fn: (ev?: Record<string, unknown>) => void) => {
+      const list = winListeners.get(evName) ?? [];
+      winListeners.set(
+        evName,
+        list.filter((f) => f !== fn)
+      );
+    },
+    dispatch: (evName: string, ev: Record<string, unknown> = {}) => {
+      for (const fn of winListeners.get(evName) ?? []) fn(ev);
+    }
   };
 
   return { doc, win, byId };
@@ -349,5 +369,118 @@ describe("[U1] Chat scroll preservation & floating 'Tin mới ↓' button", () =
     expect(messagesEl.scrollHeight).toBe(8 * 120);
     expect(messagesEl.scrollTop).toBe(messagesEl.scrollHeight);
     expect(newMsgBtn.classList.contains("hidden")).toBe(true);
+  });
+
+  it("[U2] scales font across 13/14.5/16/18px, resizes width [360px..80vw], toggles 72vw expand, triggers 3D resize, and persists safely", async () => {
+    const modUrl = pathToFileURL(path.resolve(process.cwd(), "office3d", "ui", "chat-panel.js")).href;
+    const { createChatPanelController } = (await import(modUrl)) as {
+      createChatPanelController: (opts: Record<string, unknown>) => { destroy: () => void };
+    };
+
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      }
+    };
+
+    let stageResizeCount = 0;
+    const { doc, win, byId } = createFakeChatDom(1400);
+    const ctrl = createChatPanelController({
+      token: "tok",
+      doc,
+      win,
+      storage,
+      fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) }),
+      onOpenChanged: () => {
+        stageResizeCount += 1;
+      }
+    });
+    controllers.push(ctrl);
+
+    const drawer = byId.get("chat-drawer")!;
+    const decBtn = byId.get("btn-chat-font-dec")!;
+    const incBtn = byId.get("btn-chat-font-inc")!;
+    const expandBtn = byId.get("btn-chat-expand")!;
+    const handle = byId.get("chat-resize-handle")!;
+
+    // Default font is 14.5px
+    expect(drawer.style["--chat-font-size"]).toBe("14.5px");
+    expect(decBtn.disabled).toBe(false);
+    expect(incBtn.disabled).toBe(false);
+
+    // Step up to 16px, then 18px (max)
+    incBtn.dispatch("click");
+    expect(drawer.style["--chat-font-size"]).toBe("16px");
+    incBtn.dispatch("click");
+    expect(drawer.style["--chat-font-size"]).toBe("18px");
+    expect(incBtn.disabled).toBe(true);
+    expect(store.get("vanphongai.chat.fontSize")).toBe("18");
+
+    // Step down to 13px (min)
+    decBtn.dispatch("click"); // 16
+    decBtn.dispatch("click"); // 14.5
+    decBtn.dispatch("click"); // 13
+    expect(drawer.style["--chat-font-size"]).toBe("13px");
+    expect(decBtn.disabled).toBe(true);
+
+    // Expand toggle -> 72vw (.chat-expanded) & triggers 3D stage resize
+    const resizeBeforeExpand = stageResizeCount;
+    expect(expandBtn.textContent).toBe("Mở rộng");
+    expandBtn.dispatch("click");
+    expect(drawer.classList.contains("chat-expanded")).toBe(true);
+    expect(expandBtn.textContent).toBe("Thu lại");
+    expect(stageResizeCount).toBeGreaterThan(resizeBeforeExpand);
+
+    // Drag left edge -> clamps between 360px and 80vw (1120px on 1400px viewport) and exits expanded mode
+    handle.dispatch("pointerdown", { clientX: 900 });
+    win.dispatch("pointermove", { clientX: 1200 }); // 1400 - 1200 = 200 -> clamped to 360px
+    expect(drawer.style["--chat-width"]).toBe("360px");
+    expect(drawer.classList.contains("chat-expanded")).toBe(false);
+    expect(expandBtn.textContent).toBe("Mở rộng");
+
+    win.dispatch("pointermove", { clientX: 100 }); // 1400 - 100 = 1300 -> clamped to 80vw = 1120px
+    expect(drawer.style["--chat-width"]).toBe("1120px");
+    win.dispatch("pointerup");
+    expect(store.get("vanphongai.chat.widthPx")).toBe("1120");
+
+    // Restores saved prefs on reload, and ignores drag on narrow screen (< 900px)
+    const narrow = createFakeChatDom(800);
+    const ctrlNarrow = createChatPanelController({
+      token: "tok",
+      doc: narrow.doc,
+      win: narrow.win,
+      storage,
+      fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) })
+    });
+    controllers.push(ctrlNarrow);
+    expect(narrow.byId.get("chat-drawer")!.style["--chat-font-size"]).toBe("13px");
+    // Clamped to 80% of 800 = 640px
+    expect(narrow.byId.get("chat-drawer")!.style["--chat-width"]).toBe("640px");
+    narrow.byId.get("chat-resize-handle")!.dispatch("pointerdown", { clientX: 400 });
+    narrow.win.dispatch("pointermove", { clientX: 300 });
+    expect(narrow.byId.get("chat-drawer")!.style["--chat-width"]).toBe("640px");
+
+    // Broken localStorage falls back cleanly to defaults without throwing
+    const throwingStorage = {
+      getItem: () => {
+        throw new Error("SecurityError");
+      },
+      setItem: () => {
+        throw new Error("QuotaExceededError");
+      }
+    };
+    const brokenDom = createFakeChatDom(1280);
+    const ctrlFallback = createChatPanelController({
+      token: "tok",
+      doc: brokenDom.doc,
+      win: brokenDom.win,
+      storage: throwingStorage,
+      fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) })
+    });
+    controllers.push(ctrlFallback);
+    expect(brokenDom.byId.get("chat-drawer")!.style["--chat-font-size"]).toBe("14.5px");
+    expect(brokenDom.byId.get("chat-drawer")!.style["--chat-width"]).toBe("484px");
   });
 });
