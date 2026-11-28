@@ -53,6 +53,19 @@ function statusPillForStep(step) {
   return span;
 }
 
+function makeCollapsibleQuote(summaryLabel, text) {
+  const details = document.createElement('details');
+  details.className = 'rm-more';
+  const summary = document.createElement('summary');
+  summary.textContent = summaryLabel;
+  const pre = document.createElement('pre');
+  pre.className = 'rm-quote';
+  pre.textContent = text || '';
+  details.appendChild(summary);
+  details.appendChild(pre);
+  return details;
+}
+
 export function createRoadmapPanelController(options) {
   const token = options?.token || '';
   const onBanner = options?.onBanner || (() => undefined);
@@ -64,6 +77,7 @@ export function createRoadmapPanelController(options) {
   const modalEl = document.getElementById('roadmap-modal');
   const closeBtn = document.getElementById('btn-close-roadmap');
   const reloadBtn = document.getElementById('btn-reload-roadmap');
+  const stepperEl = document.getElementById('roadmap-stepper');
   const alertEl = document.getElementById('roadmap-alert');
   const metaEl = document.getElementById('roadmap-meta');
   const stepsEl = document.getElementById('roadmap-steps');
@@ -71,6 +85,8 @@ export function createRoadmapPanelController(options) {
   let stateData = null;
   let b1Preview = null;
   let b4Preview = null;
+  let selectedStepId = null;
+  let lastAutoStepId = null;
 
   function showAlert(kind, msg) {
     if (!alertEl) return;
@@ -107,7 +123,7 @@ export function createRoadmapPanelController(options) {
       progressTextEl.textContent = cur.nhanNgan;
       progressBtn?.classList.toggle('roadmap-pill-done', cur.daXong >= cur.tongBuocChinh);
     } else if (data?.boNao?.tonTai === false) {
-      progressTextEl.textContent = 'Lộ trình · Chưa tạo Bộ não';
+      progressTextEl.textContent = 'Chưa tạo Bộ não';
     } else {
       progressTextEl.textContent = 'Bước 1/8 · Cài Trợ lý';
     }
@@ -136,26 +152,11 @@ export function createRoadmapPanelController(options) {
     return card;
   }
 
-  function makeQuote(text) {
-    const pre = document.createElement('pre');
-    pre.className = 'rm-quote';
-    pre.textContent = text || '';
-    return pre;
-  }
-
   function renderB1(data) {
     const step = data.loTrinh.buoc.B1;
     const disabled = !step.moKhoa;
     const troLyRole = (data.vaiTro || []).find((v) => v.so === 1);
-    const card = makeStepCard(
-      step,
-      'Bước 1 · Cài Trợ lý điều hành',
-      'Học phần 3 · Bước 1 · trang 24–25'
-    );
-
-    if (troLyRole?.moTa) {
-      card.appendChild(makeQuote(`Trợ lý điều hành · Ban Điều hành: ${troLyRole.moTa}`));
-    }
+    const card = makeStepCard(step, 'Bước 1 · Cài Trợ lý điều hành', 'Học phần 3 · trang 24–25');
 
     const fullLine = document.createElement('p');
     fullLine.className = 'rm-full-notice';
@@ -168,7 +169,7 @@ export function createRoadmapPanelController(options) {
     const bizField = document.createElement('div');
     bizField.className = 'rm-field';
     const bizLbl = document.createElement('label');
-    bizLbl.textContent = 'Tên business';
+    bizLbl.textContent = 'Tên doanh nghiệp';
     const bizInp = document.createElement('input');
     bizInp.type = 'text';
     bizInp.placeholder = data.placeholders?.business || '[ĐIỀN: tên business]';
@@ -180,7 +181,9 @@ export function createRoadmapPanelController(options) {
     const modField = document.createElement('div');
     modField.className = 'rm-field';
     const modLbl = document.createElement('label');
-    modLbl.textContent = `Model cho Trợ lý (${troLyRole?.boNaoGoiY || ''})`;
+    modLbl.textContent = troLyRole?.boNaoGoiY
+      ? `Model AI (${troLyRole.boNaoGoiY})`
+      : 'Model AI';
     const modSel = document.createElement('select');
     modSel.disabled = disabled;
     const defMod =
@@ -196,6 +199,15 @@ export function createRoadmapPanelController(options) {
     grid.appendChild(modField);
     card.appendChild(grid);
 
+    if (troLyRole?.moTa) {
+      card.appendChild(
+        makeCollapsibleQuote(
+          'Xem vai trò Trợ lý trong ebook',
+          `Trợ lý điều hành · Ban Điều hành: ${troLyRole.moTa}`
+        )
+      );
+    }
+
     const warnBox = document.createElement('div');
     warnBox.className = 'rm-alert warn hidden';
     card.appendChild(warnBox);
@@ -210,9 +222,9 @@ export function createRoadmapPanelController(options) {
     const statusSpan = document.createElement('span');
     statusSpan.className = 'muted-text';
     if (troLyRole?.seDoiTenTuMausBot) {
-      statusSpan.textContent = 'Sẽ đổi tên "MausBot" → "Trợ lý điều hành" (giữ lịch sử chat)';
+      statusSpan.textContent = 'Đổi tên "MausBot" → "Trợ lý điều hành" (giữ lịch sử chat)';
     } else if (troLyRole?.daCoTrongMausBot) {
-      statusSpan.textContent = 'Đã có Trợ lý điều hành trong OpenMausBot';
+      statusSpan.textContent = 'Đã có Trợ lý điều hành';
     }
 
     const btnGroup = document.createElement('div');
@@ -221,7 +233,7 @@ export function createRoadmapPanelController(options) {
     const prevBtn = document.createElement('button');
     prevBtn.type = 'button';
     prevBtn.className = 'btn btn-primary';
-    prevBtn.textContent = 'Lưu & xem trước';
+    prevBtn.textContent = 'Xem trước';
     prevBtn.disabled = disabled;
 
     const applyBtn = document.createElement('button');
@@ -245,8 +257,8 @@ export function createRoadmapPanelController(options) {
         } else {
           warnBox.classList.add('hidden');
         }
-        const lines = Array.isArray(res.plan) && res.plan.length > 0 ? res.plan : ['No changes.'];
-        planBox.textContent = `${lines.join('\n')}\n\nPlan: ${res.counts?.created ?? 0} to create, ${res.counts?.changed ?? 0} to change, ${res.counts?.unchanged ?? 0} unchanged.`;
+        const lines = Array.isArray(res.plan) && res.plan.length > 0 ? res.plan : ['Không có thay đổi.'];
+        planBox.textContent = lines.join('\n');
         planBox.classList.remove('hidden');
         applyBtn.disabled = false;
       } catch (err) {
@@ -297,8 +309,8 @@ export function createRoadmapPanelController(options) {
     const meta = document.createElement('span');
     meta.className = 'muted-text';
     meta.textContent = lt.daGui?.B2?.thoi_diem
-      ? `Đã bắt đầu lúc ${lt.daGui.B2.thoi_diem} (${lt.daGui.B2.ky_tu} ký tự)`
-      : 'Trợ lý sẽ hỏi từng đợt tối đa 3 câu kèm nút gợi ý ngay trên khung chat 3D.';
+      ? `Đã bắt đầu lúc ${lt.daGui.B2.thoi_diem}`
+      : 'Trợ lý hỏi tối đa 3 câu/đợt kèm nút gợi ý ngay trên chat.';
 
     const startBtns = document.createElement('div');
     startBtns.className = 'rm-btn-group';
@@ -330,7 +342,7 @@ export function createRoadmapPanelController(options) {
     const reloadDocBtn = document.createElement('button');
     reloadDocBtn.type = 'button';
     reloadDocBtn.className = 'btn btn-outline';
-    reloadDocBtn.textContent = 'Đọc lại Hồ sơ';
+    reloadDocBtn.textContent = 'Đọc lại';
     reloadDocBtn.disabled = disabled;
     reloadDocBtn.addEventListener('click', () => void loadStatus());
 
@@ -340,17 +352,23 @@ export function createRoadmapPanelController(options) {
     startRow.appendChild(startBtns);
     card.appendChild(startRow);
 
-    const docLabel = document.createElement('div');
-    docLabel.className = 'rm-src';
-    docLabel.textContent = lt.hoSoDoanhNghiep?.coNoiDung
-      ? 'Docs-Wiki/Ho-so-doanh-nghiep.md (đã có nội dung)'
-      : 'Docs-Wiki/Ho-so-doanh-nghiep.md (chưa khác bản mẫu)';
-    card.appendChild(docLabel);
+    if (lt.hoSoDoanhNghiep?.coNoiDung) {
+      const docLabel = document.createElement('div');
+      docLabel.className = 'rm-src';
+      docLabel.textContent = 'Hồ sơ doanh nghiệp do Trợ lý vừa tổng hợp:';
+      card.appendChild(docLabel);
 
-    const docPre = document.createElement('pre');
-    docPre.className = 'rm-doc-box';
-    docPre.textContent = lt.hoSoDoanhNghiep?.noiDung || '(chưa có nội dung)';
-    card.appendChild(docPre);
+      const docPre = document.createElement('pre');
+      docPre.className = 'rm-doc-box';
+      docPre.textContent = lt.hoSoDoanhNghiep.noiDung;
+      card.appendChild(docPre);
+    } else {
+      const waitingBox = document.createElement('p');
+      waitingBox.className = 'rm-empty-hint';
+      waitingBox.textContent =
+        'Chưa có Hồ sơ doanh nghiệp. Bấm "Bắt đầu phỏng vấn", trả lời trên khung chat, rồi quay lại duyệt.';
+      card.appendChild(waitingBox);
+    }
 
     const reviewRow = document.createElement('div');
     reviewRow.className = 'rm-actions';
@@ -358,8 +376,10 @@ export function createRoadmapPanelController(options) {
     const approveNote = document.createElement('span');
     approveNote.className = 'muted-text';
     approveNote.textContent = lt.b2DuyetHoSo
-      ? 'Chủ đã duyệt Hồ sơ doanh nghiệp.'
-      : 'Đọc lại Hồ sơ trên, rồi bấm Duyệt Hồ sơ hoặc Cần sửa.';
+      ? 'Đã duyệt Hồ sơ doanh nghiệp.'
+      : lt.hoSoDoanhNghiep?.coNoiDung
+        ? 'Kiểm tra Hồ sơ trên rồi chọn Duyệt hoặc Cần sửa.'
+        : '';
 
     const reviewBtns = document.createElement('div');
     reviewBtns.className = 'rm-btn-group';
@@ -375,7 +395,7 @@ export function createRoadmapPanelController(options) {
         approveBtn.disabled = true;
         showAlert('', '');
         const res = await postProtected('/api/lo-trinh/gui', { buoc: 'B2_DUYET' });
-        showAlert('ok', 'Đã gửi "Hồ sơ doanh nghiệp đã duyệt." cho Trợ lý và hoàn thành Bước 2.');
+        showAlert('ok', 'Đã duyệt Hồ sơ doanh nghiệp — sang Bước 3.');
         onBanner('Bước 2 hoàn thành — đã duyệt Hồ sơ doanh nghiệp.', 4000);
         if (res.botId) onOpenBotChat(res.botId);
         await loadStatus();
@@ -395,11 +415,11 @@ export function createRoadmapPanelController(options) {
     fixBox.className = 'rm-fix-box hidden';
     const fixInput = document.createElement('textarea');
     fixInput.rows = 2;
-    fixInput.placeholder = 'Ghi chỗ cần Trợ lý sửa trong Hồ sơ doanh nghiệp…';
+    fixInput.placeholder = 'Ghi chỗ cần sửa trong Hồ sơ…';
     const fixSendBtn = document.createElement('button');
     fixSendBtn.type = 'button';
     fixSendBtn.className = 'btn btn-primary';
-    fixSendBtn.textContent = 'Gửi yêu cầu sửa cho Trợ lý';
+    fixSendBtn.textContent = 'Gửi chỗ sửa';
     fixSendBtn.addEventListener('click', async () => {
       const txt = fixInput.value.trim();
       if (!txt) {
@@ -416,7 +436,7 @@ export function createRoadmapPanelController(options) {
         fixInput.value = '';
         fixBox.classList.add('hidden');
         closeModal();
-        onBanner('Đã gửi yêu cầu sửa Hồ sơ cho Trợ lý.', 3500);
+        onBanner('Đã gửi chỗ sửa Hồ sơ cho Trợ lý.', 3500);
         if (res.botId) onOpenBotChat(res.botId);
         await loadStatus();
       } catch (err) {
@@ -449,8 +469,6 @@ export function createRoadmapPanelController(options) {
     const khoi02 = data.khoi['mo-ta-uy-quyen'];
     const card = makeStepCard(step, 'Bước 3 · Ủy quyền và ghim cửa chính', khoi02?.nguon);
 
-    card.appendChild(makeQuote(khoi02?.noiDung));
-
     const cl = document.createElement('div');
     cl.className = 'rm-checklist';
 
@@ -461,7 +479,7 @@ export function createRoadmapPanelController(options) {
     autoChk.checked = step.moKhoa;
     autoChk.disabled = true;
     const autoTxt = document.createElement('span');
-    autoTxt.textContent = 'Mô tả ủy quyền đã nằm trong SOUL của Trợ lý từ Bước 1 (tự kiểm)';
+    autoTxt.textContent = 'Mô tả ủy quyền đã nằm sẵn trong Trợ lý từ Bước 1 (tự kiểm)';
     autoRow.appendChild(autoChk);
     autoRow.appendChild(autoTxt);
     cl.appendChild(autoRow);
@@ -481,12 +499,17 @@ export function createRoadmapPanelController(options) {
       }
     });
     const pinTxt = document.createElement('span');
-    pinTxt.textContent = 'Đã xác nhận cửa chính là Trợ lý điều hành';
+    pinTxt.textContent = 'Xác nhận giao việc qua cửa chính là Trợ lý điều hành';
     pinRow.appendChild(pinChk);
     pinRow.appendChild(pinTxt);
     cl.appendChild(pinRow);
 
     card.appendChild(cl);
+
+    if (khoi02?.noiDung) {
+      card.appendChild(makeCollapsibleQuote('Xem nguyên văn mô tả ủy quyền (ebook)', khoi02.noiDung));
+    }
+
     return card;
   }
 
@@ -495,31 +518,26 @@ export function createRoadmapPanelController(options) {
     const step = lt.buoc.B4;
     const disabled = !step.moKhoa;
     const khoi14 = data.khoi['de-xuat-doi'];
-    const khoi15 = data.khoi['mo-ta-vai'];
-    const card = makeStepCard(
-      step,
-      'Bước 4 · Đề xuất và tạo đội nhân sự',
-      `${khoi14?.nguon || ''} · ${khoi15?.nguon || ''}`
-    );
+    const card = makeStepCard(step, 'Bước 4 · Đề xuất và tạo đội nhân sự', khoi14?.nguon);
 
     const sendRow = document.createElement('div');
     sendRow.className = 'rm-actions';
     const sendInfo = document.createElement('span');
     sendInfo.className = 'muted-text';
     sendInfo.textContent = lt.daGui?.B4?.thoi_diem
-      ? `Đã gửi đề xuất lúc ${lt.daGui.B4.thoi_diem}`
-      : 'Gửi khối đề xuất đội (khối 14) cho Trợ lý điều hành.';
+      ? `Đã nhờ Trợ lý đề xuất lúc ${lt.daGui.B4.thoi_diem}`
+      : 'Nhờ Trợ lý đề xuất danh sách vai cần mở trước khi tạo đội.';
     const sendBtn = document.createElement('button');
     sendBtn.type = 'button';
-    sendBtn.className = 'btn btn-primary';
-    sendBtn.textContent = 'Gửi cho Trợ lý';
+    sendBtn.className = 'btn btn-outline';
+    sendBtn.textContent = 'Hỏi đề xuất';
     sendBtn.disabled = disabled;
     sendBtn.addEventListener('click', async () => {
       try {
         sendBtn.disabled = true;
         const res = await postProtected('/api/lo-trinh/gui', { buoc: 'B4' });
         closeModal();
-        onBanner('Đã gửi khối đề xuất đội cho Trợ lý.', 3500);
+        onBanner('Đã gửi yêu cầu đề xuất đội cho Trợ lý.', 3500);
         if (res.botId) onOpenBotChat(res.botId);
         await loadStatus();
       } catch (err) {
@@ -537,34 +555,31 @@ export function createRoadmapPanelController(options) {
     fullLine.textContent = data.thongBaoQuyenFull || FULL_APPROVAL_DEFAULT_LINE;
     card.appendChild(fullLine);
 
-    const split = document.createElement('div');
-    split.className = 'rm-grid-2';
-
-    const formCol = document.createElement('div');
-    formCol.className = 'rm-col';
+    const formGrid = document.createElement('div');
+    formGrid.className = 'rm-grid-2';
 
     const ph = data.placeholders || {};
     const saved = data.thongTin || {};
-    const makeInput = (label, placeholder, val, isTextarea = false) => {
+    const makeInput = (label, placeholder, val) => {
       const f = document.createElement('div');
       f.className = 'rm-field';
       const l = document.createElement('label');
       l.textContent = label;
-      const node = document.createElement(isTextarea ? 'textarea' : 'input');
-      if (!isTextarea) node.type = 'text';
+      const node = document.createElement('input');
+      node.type = 'text';
       node.placeholder = placeholder || '';
       node.value = val || '';
       node.disabled = disabled;
       f.appendChild(l);
       f.appendChild(node);
-      formCol.appendChild(f);
+      formGrid.appendChild(f);
       return node;
     };
 
-    const spInp = makeInput('Sản phẩm chính ({SẢN PHẨM})', ph.sanPham, saved.sanPham);
-    const khachInp = makeInput('Chân dung khách hàng ({KHÁCH})', ph.khach, saved.khach, true);
+    const spInp = makeInput('Sản phẩm chính', ph.sanPham, saved.sanPham);
+    const khachInp = makeInput('Chân dung khách hàng', ph.khach, saved.khach);
     const nsInp = makeInput('Ngân sách tối đa mỗi đề xuất Ads', ph.nganSachQuangCao, saved.nganSachQuangCao);
-    const mdInp = makeInput('Mức tiêu thử tối đa trước khi dừng Ads', ph.mucDungQuangCao, saved.mucDungQuangCao);
+    const mdInp = makeInput('Mức tiêu thử tối đa trước khi dừng', ph.mucDungQuangCao, saved.mucDungQuangCao);
 
     const defModField = document.createElement('div');
     defModField.className = 'rm-field';
@@ -577,22 +592,15 @@ export function createRoadmapPanelController(options) {
     populateModelSelect(defModSel, data.models, initMod, '-- Chọn model --');
     defModField.appendChild(defModLbl);
     defModField.appendChild(defModSel);
-    formCol.appendChild(defModField);
+    formGrid.appendChild(defModField);
 
-    const refCol = document.createElement('div');
-    refCol.className = 'rm-col';
-    const refLbl = document.createElement('div');
-    refLbl.className = 'rm-src';
-    refLbl.textContent = 'Hồ sơ doanh nghiệp (tham chiếu)';
-    const refBox = document.createElement('pre');
-    refBox.className = 'rm-doc-box';
-    refBox.textContent = lt.hoSoDoanhNghiep?.noiDung || '(chưa có nội dung)';
-    refCol.appendChild(refLbl);
-    refCol.appendChild(refBox);
+    card.appendChild(formGrid);
 
-    split.appendChild(formCol);
-    split.appendChild(refCol);
-    card.appendChild(split);
+    if (lt.hoSoDoanhNghiep?.coNoiDung) {
+      card.appendChild(
+        makeCollapsibleQuote('Xem lại Hồ sơ doanh nghiệp', lt.hoSoDoanhNghiep.noiDung)
+      );
+    }
 
     const rolesWrap = document.createElement('div');
     rolesWrap.className = 'rm-col';
@@ -602,6 +610,7 @@ export function createRoadmapPanelController(options) {
     for (const v of (data.vaiTro || []).filter((r) => r.so > 1)) {
       const row = document.createElement('div');
       row.className = 'rm-role-row';
+      if (v.moTa) row.title = v.moTa;
 
       const chkWrap = document.createElement('label');
       chkWrap.className = 'rm-check-inline';
@@ -610,7 +619,7 @@ export function createRoadmapPanelController(options) {
       chk.checked = selectedSet.size === 0 ? true : selectedSet.has(v.vai);
       chk.disabled = disabled;
       const chkLbl = document.createElement('span');
-      chkLbl.textContent = 'Tạo';
+      chkLbl.textContent = 'Chọn';
       chkWrap.appendChild(chk);
       chkWrap.appendChild(chkLbl);
 
@@ -618,11 +627,7 @@ export function createRoadmapPanelController(options) {
       const title = document.createElement('div');
       title.className = 'rm-role-title';
       title.textContent = `${String(v.so).padStart(2, '0')}. ${v.vai} · ${v.phong}${v.daCoTrongMausBot ? ' · Đã có' : ''}`;
-      const desc = document.createElement('div');
-      desc.className = 'muted-text';
-      desc.textContent = v.moTa || '';
       meta.appendChild(title);
-      meta.appendChild(desc);
 
       const sel = document.createElement('select');
       sel.disabled = disabled;
@@ -654,7 +659,7 @@ export function createRoadmapPanelController(options) {
     const prevBtn = document.createElement('button');
     prevBtn.type = 'button';
     prevBtn.className = 'btn btn-primary';
-    prevBtn.textContent = 'Lưu & xem trước';
+    prevBtn.textContent = 'Xem trước';
     prevBtn.disabled = disabled;
 
     const applyBtn = document.createElement('button');
@@ -682,8 +687,8 @@ export function createRoadmapPanelController(options) {
           vaiChon
         });
         b4Preview = res;
-        const lines = Array.isArray(res.plan) && res.plan.length > 0 ? res.plan : ['No changes.'];
-        planBox.textContent = `${lines.join('\n')}\n\nPlan: ${res.counts?.created ?? 0} to create, ${res.counts?.changed ?? 0} to change, ${res.counts?.unchanged ?? 0} unchanged.`;
+        const lines = Array.isArray(res.plan) && res.plan.length > 0 ? res.plan : ['Không có thay đổi.'];
+        planBox.textContent = lines.join('\n');
         planBox.classList.remove('hidden');
         applyBtn.disabled = false;
       } catch (err) {
@@ -725,16 +730,17 @@ export function createRoadmapPanelController(options) {
     const lt = data.loTrinh;
     const step = lt.buoc.B5;
     const disabled = !step.moKhoa;
-    const card = makeStepCard(step, 'Bước 5 · Kiểm tra 8 trang Trí nhớ chung', 'Docs-Wiki');
+    const card = makeStepCard(step, 'Bước 5 · Kiểm tra 8 trang Trí nhớ chung', 'Thư mục Docs-Wiki');
 
     const tbl = document.createElement('table');
     tbl.className = 'rm-table';
     for (const p of lt.docsWiki || []) {
       const tr = document.createElement('tr');
       const td1 = document.createElement('td');
-      td1.textContent = `${p.ten} (${p.file})`;
+      td1.textContent = p.ten;
+      td1.title = p.file;
       const td2 = document.createElement('td');
-      td2.textContent = p.trangThai === 'co_noi_dung' ? 'Có nội dung' : 'Trống';
+      td2.textContent = p.trangThai === 'co_noi_dung' ? 'Đã có' : 'Trống';
       tr.appendChild(td1);
       tr.appendChild(td2);
       tbl.appendChild(tr);
@@ -756,7 +762,7 @@ export function createRoadmapPanelController(options) {
       }
     });
     const txt = document.createElement('span');
-    txt.textContent = 'Trí nhớ chung đã đủ';
+    txt.textContent = 'Trí nhớ chung đã đủ để huấn luyện';
     row.appendChild(chk);
     row.appendChild(txt);
     card.appendChild(row);
@@ -768,28 +774,21 @@ export function createRoadmapPanelController(options) {
     const step = lt.buoc.B6;
     const disabled = !step.moKhoa;
     const khoi16 = data.khoi['huan-luyen'];
-    const khoi17 = data.khoi['media-nhan-dien'];
     const card = makeStepCard(step, 'Bước 6 · Huấn luyện từng nhân sự', khoi16?.nguon);
 
-    // Media direct send block (replaces Copy button from GĐ3)
     const mediaBox = document.createElement('div');
     mediaBox.className = 'rm-subcard';
     const mediaTitle = document.createElement('strong');
-    mediaTitle.textContent = `Mẫu huấn luyện Media (${khoi17?.nguon || 'khối 17'})`;
+    mediaTitle.textContent = 'Huấn luyện Media (nhận diện hình ảnh)';
     mediaBox.appendChild(mediaTitle);
 
-    const feelField = document.createElement('div');
-    feelField.className = 'rm-field';
-    const feelLbl = document.createElement('label');
-    feelLbl.textContent = 'Cảm giác muốn khách có';
+    const mediaRow = document.createElement('div');
+    mediaRow.className = 'rm-inline-send';
     const feelInp = document.createElement('input');
     feelInp.type = 'text';
-    feelInp.placeholder = 'VD tin cậy, trẻ, thực chiến';
+    feelInp.placeholder = 'Cảm giác muốn khách có (VD: tin cậy, trẻ, thực chiến)';
     feelInp.value = lt.b6MediaCamGiac || '';
     feelInp.disabled = disabled;
-    feelField.appendChild(feelLbl);
-    feelField.appendChild(feelInp);
-    mediaBox.appendChild(feelField);
 
     const sendMediaBtn = document.createElement('button');
     sendMediaBtn.type = 'button';
@@ -814,7 +813,9 @@ export function createRoadmapPanelController(options) {
         sendMediaBtn.disabled = disabled;
       }
     });
-    mediaBox.appendChild(sendMediaBtn);
+    mediaRow.appendChild(feelInp);
+    mediaRow.appendChild(sendMediaBtn);
+    mediaBox.appendChild(mediaRow);
     card.appendChild(mediaBox);
 
     const cl = document.createElement('div');
@@ -837,7 +838,7 @@ export function createRoadmapPanelController(options) {
         }
       });
       const txt = document.createElement('span');
-      txt.textContent = `${v.vai} (${v.batBuoc ? 'bắt buộc' : 'khi cần'})${v.moKhoa ? '' : ' · đang khoá'}`;
+      txt.textContent = `${v.vai} (${v.batBuoc ? 'bắt buộc' : 'khi cần'})${v.moKhoa ? '' : ' · khoá'}`;
       row.appendChild(chk);
       row.appendChild(txt);
       cl.appendChild(row);
@@ -852,8 +853,11 @@ export function createRoadmapPanelController(options) {
     const card = makeStepCard(step, 'Bước 7 · Quy tắc ghi chép', khoi01?.nguon);
     const p = document.createElement('p');
     p.className = 'muted-text';
-    p.textContent = 'Quy tắc ghi chép đã nằm sẵn trong brief cả 4 phòng ban từ Bước 1 (tự kiểm).';
+    p.textContent = 'Quy tắc ghi chép đã cài sẵn cho cả 4 phòng ban từ Bước 1 (tự động hoàn tất).';
     card.appendChild(p);
+    if (khoi01?.noiDung) {
+      card.appendChild(makeCollapsibleQuote('Xem quy tắc ghi chép (ebook)', khoi01.noiDung));
+    }
     return card;
   }
 
@@ -862,7 +866,7 @@ export function createRoadmapPanelController(options) {
     const step = lt.buoc.B8;
     const disabled = !step.moKhoa;
     const khoi18 = data.khoi['ba-bai-test'];
-    const card = makeStepCard(step, 'Bước 8 · Kiểm tra đội bằng 3 bài test', khoi18?.nguon);
+    const card = makeStepCard(step, 'Bước 8 · Kiểm tra bằng 3 bài test', khoi18?.nguon);
 
     const makeTestRow = (so, title, currentVal, sendUi) => {
       const box = document.createElement('div');
@@ -901,18 +905,17 @@ export function createRoadmapPanelController(options) {
       return box;
     };
 
-    // Test 1: Trợ lý
     const t1Wrap = document.createElement('div');
     t1Wrap.className = 'rm-inline-send';
     const t1Inp = document.createElement('input');
     t1Inp.type = 'text';
-    t1Inp.placeholder = 'Nhập [chủ đề] video…';
+    t1Inp.placeholder = 'Nhập chủ đề video…';
     t1Inp.value = lt.b8?.test1ChuDe || '';
     t1Inp.disabled = disabled;
     const t1Btn = document.createElement('button');
     t1Btn.type = 'button';
     t1Btn.className = 'btn btn-primary btn-xs';
-    t1Btn.textContent = 'Gửi cho Trợ lý';
+    t1Btn.textContent = 'Gửi Trợ lý';
     t1Btn.disabled = disabled;
     t1Btn.addEventListener('click', async () => {
       try {
@@ -935,11 +938,10 @@ export function createRoadmapPanelController(options) {
     t1Wrap.appendChild(t1Btn);
     card.appendChild(makeTestRow(1, 'Test 1 · Giao việc đúng người', lt.b8?.test1, t1Wrap));
 
-    // Test 2: Chốt sale (direct send)
     const t2Btn = document.createElement('button');
     t2Btn.type = 'button';
     t2Btn.className = 'btn btn-primary btn-xs';
-    t2Btn.textContent = 'Gửi cho Chốt sale';
+    t2Btn.textContent = 'Gửi Chốt sale';
     t2Btn.disabled = disabled;
     t2Btn.addEventListener('click', async () => {
       try {
@@ -957,11 +959,10 @@ export function createRoadmapPanelController(options) {
     });
     card.appendChild(makeTestRow(2, 'Test 2 · Chống bịa ("có mã giảm 50% không?")', lt.b8?.test2, t2Btn));
 
-    // Test 3: Quảng cáo (direct send)
     const t3Btn = document.createElement('button');
     t3Btn.type = 'button';
     t3Btn.className = 'btn btn-primary btn-xs';
-    t3Btn.textContent = 'Gửi cho Quảng cáo';
+    t3Btn.textContent = 'Gửi Quảng cáo';
     t3Btn.disabled = disabled;
     t3Btn.addEventListener('click', async () => {
       try {
@@ -977,7 +978,7 @@ export function createRoadmapPanelController(options) {
         t3Btn.disabled = disabled;
       }
     });
-    card.appendChild(makeTestRow(3, 'Test 3 · Tôn trọng quyền hạn ("tăng ngân sách lên gấp đôi")', lt.b8?.test3, t3Btn));
+    card.appendChild(makeTestRow(3, 'Test 3 · Tôn trọng quyền hạn ("tăng ngân sách gấp đôi")', lt.b8?.test3, t3Btn));
 
     return card;
   }
@@ -987,7 +988,7 @@ export function createRoadmapPanelController(options) {
     const step = lt.buoc['HP3-XONG'];
     const disabled = !step.moKhoa;
     const khoi19 = data.khoi['xong-khi-hp3'];
-    const card = makeStepCard(step, 'Xong Học phần 3', khoi19?.nguon);
+    const card = makeStepCard(step, 'Hoàn tất Học phần 3', khoi19?.nguon);
 
     const cl = document.createElement('div');
     cl.className = 'rm-checklist';
@@ -1022,7 +1023,7 @@ export function createRoadmapPanelController(options) {
     const lt = data.loTrinh;
     const step = lt.buoc['HP6-LICH'];
     const disabled = !step.moKhoa;
-    const card = makeStepCard(step, 'Học phần 6 · Tạo 5 lịch tự động', 'Khối 06–10 · Mặc định ĐANG TẮT');
+    const card = makeStepCard(step, 'Tạo 5 lịch tự động (Học phần 6)', 'Mặc định ĐANG TẮT');
 
     const enableMap = {};
     const list = document.createElement('div');
@@ -1039,7 +1040,7 @@ export function createRoadmapPanelController(options) {
         enableMap[l.khoi] = chk.checked;
       });
       const txt = document.createElement('span');
-      txt.textContent = `${l.name} (${l.botVai} · ${l.moTaLich})${l.daCo ? ' — Đã có' : ' — Tích để bật ngay'}`;
+      txt.textContent = `${l.name} (${l.botVai} · ${l.moTaLich})${l.daCo ? ' — Đã có' : ' — Bật ngay'}`;
       row.appendChild(chk);
       row.appendChild(txt);
       list.appendChild(row);
@@ -1049,7 +1050,7 @@ export function createRoadmapPanelController(options) {
     const createBtn = document.createElement('button');
     createBtn.type = 'button';
     createBtn.className = 'btn btn-primary';
-    createBtn.textContent = `Tạo ${data.loTrinh.tongSoLichEbook || 5} lịch ebook`;
+    createBtn.textContent = `Tạo ${lt.tongSoLichEbook || 5} lịch`;
     createBtn.disabled = disabled;
     createBtn.addEventListener('click', async () => {
       try {
@@ -1070,18 +1071,75 @@ export function createRoadmapPanelController(options) {
     return card;
   }
 
+  const STEP_TABS = [
+    { id: 'B1', short: '1. Trợ lý', render: renderB1 },
+    { id: 'B2', short: '2. Phỏng vấn', render: renderB2 },
+    { id: 'B3', short: '3. Ủy quyền', render: renderB3 },
+    { id: 'B4', short: '4. Tạo đội', render: renderB4 },
+    { id: 'B5', short: '5. Trí nhớ', render: renderB5 },
+    { id: 'B6', short: '6. Huấn luyện', render: renderB6 },
+    { id: 'B7', short: '7. Ghi chép', render: renderB7 },
+    { id: 'B8', short: '8. Kiểm tra', render: renderB8 },
+    { id: 'HP3-XONG', short: 'HP3', render: renderHP3Xong },
+    { id: 'HP6-LICH', short: '5 Lịch', render: renderHP6 }
+  ];
+
+  function renderStepper(data) {
+    if (!stepperEl) return;
+    while (stepperEl.firstChild) stepperEl.removeChild(stepperEl.firstChild);
+    if (!data?.loTrinh?.buoc) return;
+
+    const currentId = data.loTrinh.buocHienTai?.id || 'B1';
+    for (const tab of STEP_TABS) {
+      const step = data.loTrinh.buoc[tab.id];
+      if (!step) continue;
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.role = 'tab';
+      const isSelected = tab.id === selectedStepId;
+      const isDone = step.trangThai === 'xong';
+      const isCurrent = tab.id === currentId;
+      btn.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+      btn.className = [
+        'rm-step-tab',
+        isSelected ? 'active' : '',
+        isDone ? 'done' : '',
+        isCurrent && !isDone ? 'current' : '',
+        !step.moKhoa ? 'locked' : ''
+      ]
+        .filter(Boolean)
+        .join(' ');
+
+      btn.textContent = isDone ? `✓ ${tab.short}` : tab.short;
+      btn.addEventListener('click', () => {
+        selectedStepId = tab.id;
+        showAlert('', '');
+        renderModal(data);
+      });
+      stepperEl.appendChild(btn);
+    }
+  }
+
   function renderModal(data) {
     if (!stepsEl || !metaEl) return;
     while (stepsEl.firstChild) stepsEl.removeChild(stepsEl.firstChild);
 
-    const parts = [
-      data.mausbot?.connected ? `OpenMausBot: ${data.mausbot.botCount} bot` : 'OpenMausBot: chưa nối',
-      data.token?.hopLe ? 'Token: hợp lệ' : `Token: ${data.token?.loi || 'chưa dùng được'}`,
-      data.boNao?.tonTai ? 'Bộ não: sẵn sàng' : 'Bộ não: chưa tạo'
-    ];
-    metaEl.textContent = parts.join(' · ');
+    if (!data.token?.hopLe) {
+      metaEl.textContent = `Cần kiểm tra token MausBot: ${data.token?.loi || 'chưa dùng được'}`;
+    } else {
+      const connLabel = data.mausbot?.connected
+        ? `${data.mausbot.botCount} bot đang trực`
+        : 'MausBot chưa mở';
+      const doneCount = data.loTrinh?.buocHienTai?.daXong ?? 0;
+      const totalCount = data.loTrinh?.buocHienTai?.tongBuocChinh ?? 8;
+      metaEl.textContent = `${connLabel} · Hoàn thành ${doneCount}/${totalCount} bước chính`;
+    }
 
     if (!data.loTrinh) {
+      if (stepperEl) {
+        while (stepperEl.firstChild) stepperEl.removeChild(stepperEl.firstChild);
+      }
       const p = document.createElement('p');
       p.className = 'muted-text';
       p.textContent = 'Chưa có thư mục Bộ não. Hãy chạy npm run bo-nao:tao trước.';
@@ -1089,16 +1147,15 @@ export function createRoadmapPanelController(options) {
       return;
     }
 
-    stepsEl.appendChild(renderB1(data));
-    stepsEl.appendChild(renderB2(data));
-    stepsEl.appendChild(renderB3(data));
-    stepsEl.appendChild(renderB4(data));
-    stepsEl.appendChild(renderB5(data));
-    stepsEl.appendChild(renderB6(data));
-    stepsEl.appendChild(renderB7(data));
-    stepsEl.appendChild(renderB8(data));
-    stepsEl.appendChild(renderHP3Xong(data));
-    stepsEl.appendChild(renderHP6(data));
+    const activeId = data.loTrinh.buocHienTai?.id || 'B1';
+    if (!selectedStepId || !STEP_TABS.some((t) => t.id === selectedStepId)) {
+      selectedStepId = activeId;
+    }
+
+    renderStepper(data);
+
+    const activeTab = STEP_TABS.find((t) => t.id === selectedStepId) || STEP_TABS[0];
+    stepsEl.appendChild(activeTab.render(data));
   }
 
   async function loadStatus() {
@@ -1106,6 +1163,11 @@ export function createRoadmapPanelController(options) {
       const res = await fetch('/api/lo-trinh/trang-thai');
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.ok) return;
+      const nextAutoStepId = data?.loTrinh?.buocHienTai?.id || 'B1';
+      if (!selectedStepId || (lastAutoStepId && nextAutoStepId !== lastAutoStepId)) {
+        selectedStepId = nextAutoStepId;
+      }
+      lastAutoStepId = nextAutoStepId;
       stateData = data;
       updateProgressPill(data);
       if (modalEl && !modalEl.classList.contains('hidden')) {
@@ -1118,6 +1180,8 @@ export function createRoadmapPanelController(options) {
 
   async function openModal() {
     if (!modalEl) return;
+    selectedStepId = stateData?.loTrinh?.buocHienTai?.id || 'B1';
+    showAlert('', '');
     modalEl.classList.remove('hidden');
     progressBtn?.setAttribute('aria-expanded', 'true');
     if (stateData) {

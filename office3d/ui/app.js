@@ -407,20 +407,23 @@ function updateMausBotStatusBar(payload) {
     isConnectedToMausBot = true;
     const count = Number.isFinite(Number(payload.botCount)) ? Number(payload.botCount) : 0;
     pill.classList.add('status-connected');
-    txt.textContent = `Đã nối · ${count} bot`;
+    pill.title = `Đã nối OpenMausBot · ${count} bot đang trực`;
+    txt.textContent = `${count} bot`;
     officeArch?.drawDefaultSignage?.(`Đã nối OpenMausBot · ${count} bot đang trực`);
     chatCtrl?.setConnected(true);
     void refreshRobotsState();
   } else if (payload?.status === 'disconnected') {
     isConnectedToMausBot = false;
     pill.classList.add('status-disconnected');
-    txt.textContent = 'Mất kết nối';
+    pill.title = 'Mất kết nối OpenMausBot · Đang thử nối lại…';
+    txt.textContent = 'Mất nối';
     officeArch?.drawDefaultSignage?.('Mất kết nối OpenMausBot · Đang thử nối lại…');
     chatCtrl?.setConnected(false);
   } else {
     isConnectedToMausBot = false;
     pill.classList.add('status-idle');
-    txt.textContent = 'MausBot chưa mở';
+    pill.title = 'OpenMausBot chưa mở trên máy này';
+    txt.textContent = 'Chưa mở';
     officeArch?.drawDefaultSignage?.('MausBot chưa mở · Hãy mở OpenMausBot trên máy này');
     chatCtrl?.setConnected(false);
   }
@@ -673,6 +676,31 @@ async function saveRobotMapFromModal() {
   }
 }
 
+const sceneToolsWrap = document.getElementById('scene-tools');
+const sceneToolsBtn = document.getElementById('btn-scene-tools');
+const sceneToolsMenu = document.getElementById('scene-tools-menu');
+
+function setSceneToolsOpen(nextOpen) {
+  if (!sceneToolsMenu || !sceneToolsBtn) return;
+  const open = Boolean(nextOpen);
+  sceneToolsMenu.classList.toggle('hidden', !open);
+  sceneToolsBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  sceneToolsBtn.classList.toggle('active-toggle', open);
+}
+
+sceneToolsBtn?.addEventListener('click', (ev) => {
+  ev.stopPropagation();
+  const isHidden = sceneToolsMenu?.classList.contains('hidden');
+  setSceneToolsOpen(Boolean(isHidden));
+});
+
+document.addEventListener('click', (ev) => {
+  if (!sceneToolsWrap || sceneToolsMenu?.classList.contains('hidden')) return;
+  if (!sceneToolsWrap.contains(ev.target)) {
+    setSceneToolsOpen(false);
+  }
+});
+
 document.getElementById('cam-select')?.addEventListener('change', (ev) => {
   flyCameraTo(ev.target.value);
 });
@@ -684,6 +712,7 @@ document.getElementById('btn-toggle-labels')?.addEventListener('click', (ev) => 
 });
 
 document.getElementById('btn-map-robots')?.addEventListener('click', () => {
+  setSceneToolsOpen(false);
   void openRobotMapModal();
 });
 
@@ -699,6 +728,7 @@ document.getElementById('btn-close-toast')?.addEventListener('click', () => {
 
 document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape') {
+    setSceneToolsOpen(false);
     closeRobotMapModal();
     roadmapCtrl?.closeModal();
   }

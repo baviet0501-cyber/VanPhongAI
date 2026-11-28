@@ -5,6 +5,7 @@ import {
 } from './chat-suggestions.js';
 
 const MAX_CHAT_CHARS = 8000;
+const CHAR_COUNT_WARN_THRESHOLD = 7000;
 const MIN_GET_INTERVAL_MS = 2000;
 const FALLBACK_POLL_INTERVAL_MS = 3500;
 
@@ -54,7 +55,6 @@ export function createChatPanelController(options) {
   const closeBtn = document.getElementById('btn-close-chat');
   const botListEl = document.getElementById('chat-bot-list');
   const activeBotNameEl = document.getElementById('chat-active-bot-name');
-  const activeBotSubEl = document.getElementById('chat-active-bot-sub');
   const activeActivityEl = document.getElementById('chat-active-activity');
   const messagesEl = document.getElementById('chat-messages');
   const errorEl = document.getElementById('chat-error');
@@ -204,7 +204,7 @@ export function createChatPanelController(options) {
     if (list.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'chat-empty-rail';
-      empty.textContent = isConnected ? 'Chưa có bot.' : 'Chờ nối MausBot…';
+      empty.textContent = isConnected ? 'Chưa có bot' : 'Chưa mở';
       botListEl.appendChild(empty);
       return;
     }
@@ -215,39 +215,45 @@ export function createChatPanelController(options) {
       item.className = `chat-bot-item${bot.id === selectedBotId ? ' active' : ''}`;
       item.dataset.botId = bot.id;
 
-      const top = document.createElement('div');
-      top.className = 'chat-bot-item-top';
+      const pending = pendingCountByBot.get(bot.id) || 0;
+      const act = activityByBot.get(bot.id);
+      const isWaiting = pending > 0 || bot.activity === 'waiting-on-you';
+      const isWorking = Boolean(act?.busy) || bot.activity === 'working';
+
+      let dotClass = 'dot-ready';
+      let statusHint = bot.chiefOfStaff ? 'Cửa chính · Sẵn sàng' : 'Sẵn sàng';
+      if (isWaiting) {
+        dotClass = 'dot-pending';
+        statusHint = pending > 0 ? `${pending} thẻ chờ bạn trả lời` : 'Chờ bạn duyệt';
+      } else if (isWorking) {
+        dotClass = 'dot-working';
+        statusHint = act?.label || 'Đang làm việc…';
+      } else if (bot.chiefOfStaff) {
+        dotClass = 'dot-chief';
+      }
+
+      item.title = `${bot.name || bot.id} — ${statusHint}`;
+
+      const row = document.createElement('div');
+      row.className = 'chat-bot-item-row';
+
+      const stateDot = document.createElement('span');
+      stateDot.className = `chat-state-dot ${dotClass}`;
+      row.appendChild(stateDot);
 
       const nameSpan = document.createElement('span');
       nameSpan.className = 'chat-bot-item-name';
       nameSpan.textContent = bot.name || bot.id;
-      top.appendChild(nameSpan);
+      row.appendChild(nameSpan);
 
-      const pending = pendingCountByBot.get(bot.id) || 0;
       if (pending > 0) {
-        const dot = document.createElement('span');
-        dot.className = 'chat-pending-dot';
-        dot.title = `${pending} thẻ đang chờ`;
-        top.appendChild(dot);
+        const badge = document.createElement('span');
+        badge.className = 'chat-pending-count';
+        badge.textContent = String(pending);
+        row.appendChild(badge);
       }
 
-      item.appendChild(top);
-
-      const act = activityByBot.get(bot.id);
-      const statusText =
-        act?.label ||
-        (bot.activity === 'waiting-on-you'
-          ? 'Chờ Chủ duyệt'
-          : bot.activity === 'working'
-            ? 'Đang làm việc…'
-            : bot.chiefOfStaff
-              ? 'Cửa chính'
-              : 'Sẵn sàng');
-      const sub = document.createElement('span');
-      sub.className = 'chat-bot-item-sub';
-      sub.textContent = statusText;
-      item.appendChild(sub);
-
+      item.appendChild(row);
       item.addEventListener('click', () => {
         void selectBot(bot.id);
       });
@@ -258,21 +264,16 @@ export function createChatPanelController(options) {
   function renderActiveHeader() {
     const bot = bots.find((b) => b.id === selectedBotId);
     if (activeBotNameEl) {
-      activeBotNameEl.textContent = bot ? bot.name : 'Chọn nhân sự để chat';
-    }
-    if (activeBotSubEl) {
-      activeBotSubEl.textContent = bot
-        ? bot.title || (bot.chiefOfStaff ? 'Trợ lý điều hành · Cửa chính' : 'Nhân sự OpenMausBot')
-        : 'Bấm vào một bot bên trái hoặc bấm robot trên sàn 3D';
+      activeBotNameEl.textContent = bot ? bot.name : 'Chọn nhân sự';
     }
     if (activeActivityEl) {
       const act = selectedBotId ? activityByBot.get(selectedBotId) : null;
       const label =
         act?.label ||
         (bot?.activity === 'waiting-on-you'
-          ? 'Chờ Chủ duyệt'
+          ? 'Chờ bạn'
           : bot?.activity === 'working'
-            ? 'Đang làm việc…'
+            ? 'Đang làm…'
             : '');
       if (label) {
         activeActivityEl.textContent = label;
@@ -293,11 +294,11 @@ export function createChatPanelController(options) {
     const head = document.createElement('div');
     head.className = 'chat-card-head';
     const title = document.createElement('strong');
-    title.textContent = card.title || (card.requestType === 'question' ? 'Câu hỏi' : 'Approval needed');
+    title.textContent = card.title || (card.requestType === 'question' ? 'Câu hỏi' : 'Cần duyệt');
     const badge = document.createElement('span');
     badge.className = `chat-card-badge${isPending ? ' pending' : ''}`;
     badge.textContent = isPending
-      ? 'Đang chờ bạn'
+      ? 'Chờ bạn'
       : card.answeredText || card.answered || (card.dismissed ? 'Đã bỏ qua' : 'Đã xử lý');
     head.appendChild(title);
     head.appendChild(badge);
@@ -453,14 +454,13 @@ export function createChatPanelController(options) {
       selectedSuggestionsByMsg.set(msgKey, selMap);
     }
 
-    const mergeButtons = [];
-    const syncMergeButtons = () => {
+    let mergeBtn = null;
+    const syncMergeButton = () => {
+      if (!mergeBtn) return;
       const count = selMap.size;
-      for (const mb of mergeButtons) {
-        mb.disabled = count === 0;
-        mb.textContent =
-          count > 0 ? `Gộp các câu đã chọn (${count})` : 'Gộp các câu đã chọn';
-      }
+      mergeBtn.disabled = count === 0;
+      mergeBtn.textContent =
+        count > 0 ? `Gộp ${count} câu đã chọn` : 'Gộp các câu đã chọn';
     };
 
     for (const seg of parsed.segments) {
@@ -485,7 +485,7 @@ export function createChatPanelController(options) {
             for (const b of groupBtns) {
               b.classList.toggle('selected', b === btn);
             }
-            syncMergeButtons();
+            syncMergeButton();
             setInputText(opt);
           });
           groupBtns.push(btn);
@@ -493,24 +493,23 @@ export function createChatPanelController(options) {
         }
 
         groupBox.appendChild(btnRow);
-
-        const mergeBtn = document.createElement('button');
-        mergeBtn.type = 'button';
-        mergeBtn.className = 'chat-merge-btn';
-        mergeBtn.addEventListener('click', () => {
-          const combined = mergeSelectedSuggestions(selMap);
-          if (combined) {
-            setInputText(combined);
-          }
-        });
-        mergeButtons.push(mergeBtn);
-        groupBox.appendChild(mergeBtn);
-
         bubble.appendChild(groupBox);
       }
     }
 
-    syncMergeButtons();
+    if (parsed.suggestionGroupCount >= 2) {
+      mergeBtn = document.createElement('button');
+      mergeBtn.type = 'button';
+      mergeBtn.className = 'chat-merge-btn';
+      mergeBtn.addEventListener('click', () => {
+        const combined = mergeSelectedSuggestions(selMap);
+        if (combined) {
+          setInputText(combined);
+        }
+      });
+      syncMergeButton();
+      bubble.appendChild(mergeBtn);
+    }
   }
 
   function renderMessages(scrollToBottom = true) {
@@ -520,7 +519,7 @@ export function createChatPanelController(options) {
     if (!selectedBotId) {
       const empty = document.createElement('div');
       empty.className = 'chat-empty-state';
-      empty.textContent = 'Chọn một bot trong danh sách hoặc bấm vào robot trên văn phòng 3D để bắt đầu chat.';
+      empty.textContent = 'Chọn nhân sự bên trái hoặc bấm robot trên sàn 3D.';
       messagesEl.appendChild(empty);
       return;
     }
@@ -529,7 +528,7 @@ export function createChatPanelController(options) {
     if (list.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'chat-empty-state';
-      empty.textContent = 'Chưa có tin nhắn nào trong cuộc trò chuyện hiện tại.';
+      empty.textContent = 'Chưa có tin nhắn. Hãy gõ bên dưới để bắt đầu.';
       messagesEl.appendChild(empty);
       return;
     }
@@ -589,7 +588,8 @@ export function createChatPanelController(options) {
   function updateComposerState() {
     const val = inputEl ? inputEl.value : '';
     if (charCountEl) {
-      charCountEl.textContent = val.length > 0 ? `${val.length}/${MAX_CHAT_CHARS}` : '';
+      charCountEl.textContent =
+        val.length >= CHAR_COUNT_WARN_THRESHOLD ? `${val.length}/${MAX_CHAT_CHARS}` : '';
       charCountEl.classList.toggle('over-limit', val.length > MAX_CHAT_CHARS);
     }
     const disabled = !selectedBotId || sending || !isConnected;
@@ -821,8 +821,8 @@ export function createChatPanelController(options) {
   closeBtn?.addEventListener('click', () => setDrawerOpen(false));
   refreshBtn?.addEventListener('click', () => {
     if (selectedBotId) {
-      void fetchBotMessages(selectedBotId);
-      onBanner('Đã đọc lại cuộc trò chuyện.', 2000);
+      void fetchBotMessages(selectedBotId, { force: true });
+      onBanner('Đã đọc lại tin nhắn.', 2000);
     }
   });
   inputEl?.addEventListener('input', updateComposerState);

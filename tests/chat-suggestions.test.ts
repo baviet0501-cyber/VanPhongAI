@@ -98,4 +98,19 @@ describe("[H3] office3d/ui/chat-suggestions.js", () => {
       expect(parsed.segments[0]!.text).toContain("GỢI Ý: trong code | không tách nút");
     }
   });
+
+  it("maps Brain file paths to concise Vietnamese chip labels via friendlyFileLabel", async () => {
+    const mdModUrl = pathToFileURL(
+      path.resolve(process.cwd(), "office3d", "ui", "chat-markdown.js")
+    ).href;
+    const { friendlyFileLabel } = (await import(mdModUrl)) as {
+      friendlyFileLabel: (p: string) => string;
+    };
+
+    expect(friendlyFileLabel("3-Kien-thuc/Docs-Wiki/Ho-so-doanh-nghiep.md")).toBe(
+      "Hồ sơ doanh nghiệp"
+    );
+    expect(friendlyFileLabel("D:\\VanPhongAI-Data\\3-Kien-thuc\\Quyet-dinh.md")).toBe("Quyết định");
+    expect(friendlyFileLabel("1-Du-an/Tasks/viec-moi.md")).toBe("viec-moi.md");
+  });
 });

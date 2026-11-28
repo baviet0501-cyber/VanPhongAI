@@ -1,6 +1,33 @@
 const FILE_PATH_RX =
   /(?:[A-Za-z]:\\|\/)?(?:[\w.-]+\/)+[\w.-]+\.(?:md|json|txt|csv|pdf|png|jpg|jpeg|webp|mp4|ts|js)\b/g;
 
+const SINGLE_FILE_PATH_RX =
+  /^(?:[A-Za-z]:\\|\/)?(?:[\w.-]+[\/\\])+[\w.-]+\.(?:md|json|txt|csv|pdf|png|jpg|jpeg|webp|mp4|ts|js)$/;
+
+const FRIENDLY_FILE_NAMES = {
+  'ho-so-doanh-nghiep.md': 'Hồ sơ doanh nghiệp',
+  'san-pham.md': 'Sản phẩm',
+  'khach-hang.md': 'Khách hàng',
+  'thuong-hieu.md': 'Thương hiệu',
+  'bang-chung.md': 'Bằng chứng',
+  'faq-da-duyet.md': 'FAQ đã duyệt',
+  'nguon-nghien-cuu.md': 'Nguồn nghiên cứu',
+  'so-bai-hoc.md': 'Sổ bài học',
+  'quyet-dinh.md': 'Quyết định',
+  'lo-trinh.md': 'Lộ trình',
+  'bots.md': 'Sổ nhân sự',
+  'muc-tieu-okr.md': 'Mục tiêu OKR',
+  'cau-chuyen-kinh-doanh.md': 'Câu chuyện kinh doanh'
+};
+
+export function friendlyFileLabel(filePath) {
+  const norm = String(filePath ?? '').trim().replace(/\\/g, '/');
+  if (!norm) return '';
+  const parts = norm.split('/').filter(Boolean);
+  const base = parts[parts.length - 1] || norm;
+  return FRIENDLY_FILE_NAMES[base.toLowerCase()] || base;
+}
+
 function createFileLinkChip(label, filePath, doc) {
   const span = doc.createElement('button');
   span.type = 'button';
@@ -25,7 +52,7 @@ function appendTextWithFileLinks(container, rawText, doc) {
       container.appendChild(doc.createTextNode(rawText.slice(lastIndex, match.index)));
     }
     const found = match[0];
-    container.appendChild(createFileLinkChip(found, found, doc));
+    container.appendChild(createFileLinkChip(friendlyFileLabel(found), found, doc));
     lastIndex = match.index + found.length;
     match = FILE_PATH_RX.exec(rawText);
   }
@@ -48,10 +75,15 @@ function appendInlineMarkdown(container, text, doc) {
       strong.textContent = full.slice(2, -2);
       container.appendChild(strong);
     } else if (full.startsWith('`') && full.endsWith('`')) {
-      const code = doc.createElement('code');
-      code.className = 'md-inline-code';
-      code.textContent = full.slice(1, -1);
-      container.appendChild(code);
+      const inner = full.slice(1, -1).trim();
+      if (SINGLE_FILE_PATH_RX.test(inner)) {
+        container.appendChild(createFileLinkChip(friendlyFileLabel(inner), inner, doc));
+      } else {
+        const code = doc.createElement('code');
+        code.className = 'md-inline-code';
+        code.textContent = full.slice(1, -1);
+        container.appendChild(code);
+      }
     } else if (match[2] !== undefined && match[3] !== undefined) {
       const label = match[2];
       const href = match[3];
@@ -64,7 +96,10 @@ function appendInlineMarkdown(container, text, doc) {
         a.textContent = label;
         container.appendChild(a);
       } else {
-        container.appendChild(createFileLinkChip(label, href, doc));
+        const displayLabel = SINGLE_FILE_PATH_RX.test(label.trim())
+          ? friendlyFileLabel(label)
+          : label;
+        container.appendChild(createFileLinkChip(displayLabel, href, doc));
       }
     }
     lastIndex = match.index + full.length;
