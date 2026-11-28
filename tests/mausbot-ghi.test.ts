@@ -12,6 +12,7 @@ import {
   MausBotHttpError,
   MausBotWriter,
   redactToken,
+  tinhSendId,
   type CliRunner
 } from "../office3d/server/mausbot-ghi.js";
 import { readVanPhongConfig } from "../office3d/server/mausbot-bridge.js";
@@ -21,6 +22,7 @@ describe("[C3] office3d/server/mausbot-ghi.ts", () => {
 
   afterEach(async () => {
     delete process.env.FAKE_CLI_RECORD_FILE;
+    delete process.env.FAKE_CLI_SENT_LOG;
     while (cleanups.length > 0) {
       const fn = cleanups.pop();
       if (fn) await fn();
@@ -303,5 +305,123 @@ describe("[C3] office3d/server/mausbot-ghi.ts", () => {
     const loadedCfg = await readVanPhongConfig(tmpRoot);
     expect(loadedCfg.mausbot.cli).toEqual(["node", fixtureCli]);
     expect(loadedCfg.mausbot.tokenFile).toBe(tokenFile);
+  });
+
+  it("[G3] enforces Law 2 on send allowlist & guiChoTroLy: blocks wrong targets/flags, deduplicates send-id, passes exact CLI flags, and deletes temp file", async () => {
+    // Disallowed send shapes & send-channel
+    for (const badSend of [
+      ["send-channel", "ch-1", "--message-file", "a.txt", "--task", "current", "--send-id", "s1", "--url", "http://127.0.0.1:8799", "--token-file", "t", "--json"],
+      ["send", "b1", "positional text", "--task", "current", "--send-id", "s1", "--url", "http://127.0.0.1:8799", "--token-file", "t", "--json"],
+      ["send", "b1", "--text", "inline", "--task", "current", "--send-id", "s1", "--url", "http://127.0.0.1:8799", "--token-file", "t", "--json"],
+      ["send", "b1", "--message-file", "a.txt", "--task", "new", "--send-id", "s1", "--url", "http://127.0.0.1:8799", "--token-file", "t", "--json"],
+      ["send", "--channel", "ch-1", "--message-file", "a.txt", "--task", "current", "--send-id", "s1", "--url", "http://127.0.0.1:8799", "--token-file", "t", "--json"],
+      ["send", "b1", "--message-file", "a.txt", "--task", "current", "--send-id", "s1", "--url", "http://evil.example:8799", "--token-file", "t", "--json"]
+    ]) {
+      expect(() => assertAllowedCliArgs(badSend)).toThrow("CLI_COMMAND_FORBIDDEN");
+    }
+
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vp-g3-send-"));
+    cleanups.push(() => fs.rm(tmpRoot, { recursive: true, force: true }));
+    const boNaoDir = path.join(tmpRoot, "bo-nao");
+    const tokenFile = path.join(tmpRoot, "data", "mausbot.token");
+    const sentLogFile = path.join(tmpRoot, "sent.jsonl");
+    await fs.mkdir(boNaoDir, { recursive: true });
+    await fs.mkdir(path.dirname(tokenFile), { recursive: true });
+    await fs.writeFile(tokenFile, "tok_g3_secret", "utf8");
+
+    let liveBots: Array<Record<string, unknown>> = [
+      { id: "b-other", threadId: "t-1", name: "Content", chiefOfStaff: true }
+    ];
+
+    const fakeMaus = http.createServer((req, res) => {
+      const u = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (u.pathname === "/api/health") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ app: "openmausbot" }));
+        return;
+      }
+      if (u.pathname === "/api/bots") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ bots: liveBots }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => fakeMaus.listen(0, "127.0.0.1", resolve));
+    const port = (fakeMaus.address() as AddressInfo).port;
+    cleanups.push(async () => {
+      fakeMaus.closeAllConnections();
+      await new Promise<void>((resolve) => fakeMaus.close(() => resolve()));
+    });
+
+    process.env.FAKE_CLI_SENT_LOG = sentLogFile;
+    const fixtureCli = path.resolve(process.cwd(), "tests", "fixtures", "fake-openmausbot-cli.mjs");
+    const seenCliArgs: string[][] = [];
+    const seenTempFiles: string[] = [];
+
+    const writer = new MausBotWriter({
+      config: {
+        mausbot: { enabled: true, port, cli: ["node", fixtureCli], tokenFile },
+        boNao: { dir: boNaoDir }
+      },
+      candidatePorts: [port],
+      cliRunner: async (cmd, args, opts) => {
+        seenCliArgs.push([...args]);
+        const mfIdx = args.indexOf("--message-file");
+        if (mfIdx !== -1 && args[mfIdx + 1]) seenTempFiles.push(args[mfIdx + 1]!);
+        return defaultCliRunner(cmd, args, opts);
+      }
+    });
+
+    const msg = "Nội dung kiểm thử gửi cho Trợ lý";
+    const sendId = tinhSendId("B2", msg);
+
+    // Wrong targets rejected:
+    // 1. chiefOfStaff=true but wrong name ("Content")
+    await expect(writer.guiChoTroLy(msg, sendId)).rejects.toThrow("KHONG_THAY_TRO_LY");
+    // 2. Right name ("Trợ lý điều hành") but chiefOfStaff=false
+    liveBots = [{ id: "b-troly", threadId: "t-1", name: "Trợ lý điều hành", chiefOfStaff: false }];
+    await expect(writer.guiChoTroLy(msg, sendId)).rejects.toThrow("KHONG_THAY_TRO_LY");
+    // 3. Default "MausBot" not renamed yet
+    liveBots = [{ id: "b-maus", threadId: "t-1", name: "MausBot", defaultBot: true }];
+    await expect(writer.guiChoTroLy(msg, sendId)).rejects.toThrow("KHONG_THAY_TRO_LY");
+
+    // Exact valid target: chiefOfStaff=true AND name="Trợ lý điều hành"
+    liveBots = [{ id: "b-chief-99", threadId: "t-1", name: "Trợ lý điều hành", chiefOfStaff: true }];
+    const first = await writer.guiChoTroLy(msg, sendId);
+    expect(first.ok).toBe(true);
+    expect(first.botId).toBe("b-chief-99");
+    expect(first.sendId).toBe(sendId);
+    expect(first.kyTu).toBe(msg.length);
+    expect(first.deduped).toBeUndefined();
+
+    // Temp file created inside os.tmpdir() and deleted immediately after send
+    expect(seenTempFiles).toHaveLength(1);
+    expect(path.dirname(seenTempFiles[0]!)).toBe(os.tmpdir());
+    await expect(fs.access(seenTempFiles[0]!)).rejects.toThrow();
+
+    // Exact flags passed to fake CLI
+    const cliTail = seenCliArgs[0]!.slice(1); // after fixtureCli path
+    expect(cliTail[0]).toBe("send");
+    expect(cliTail[1]).toBe("b-chief-99");
+    expect(cliTail).toContain("--message-file");
+    expect(cliTail[cliTail.indexOf("--task") + 1]).toBe("current");
+    expect(cliTail[cliTail.indexOf("--send-id") + 1]).toBe(sendId);
+    expect(cliTail[cliTail.indexOf("--url") + 1]).toBe(`http://127.0.0.1:${port}`);
+    expect(cliTail[cliTail.indexOf("--token-file") + 1]).toBe(tokenFile);
+    expect(cliTail).toContain("--json");
+
+    // Calling again with same sendId sends only once (deduped)
+    const second = await writer.guiChoTroLy(msg, sendId);
+    expect(second.ok).toBe(true);
+    expect(second.deduped).toBe(true);
+
+    const delivered = (await fs.readFile(sentLogFile, "utf8"))
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as { botId: string; sendId: string; text: string });
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]!.botId).toBe("b-chief-99");
+    expect(delivered[0]!.text).toBe(msg);
   });
 });

@@ -39,6 +39,7 @@ import {
   isPathInsideDir,
   type MausBotModelOption,
   type MausBotRoutineRecord,
+  type MausBotSendResult,
   type TeamApplyResult
 } from "./mausbot-ghi.js";
 import { formatVietnamTimestamp } from "./sao-luu-bo-nao.js";
@@ -74,6 +75,11 @@ export interface CaiDoiWriterLike {
   docModel(): Promise<MausBotModelOption[]>;
   docBot(): Promise<MausBotWireBot[]>;
   docBotMoi(): Promise<MausBotWireBot[]>;
+  guiChoTroLy?(
+    text: string,
+    sendId: string,
+    opts?: { dryRun?: boolean }
+  ): Promise<MausBotSendResult>;
 }
 
 export interface CaiDoiHandlerOptions {

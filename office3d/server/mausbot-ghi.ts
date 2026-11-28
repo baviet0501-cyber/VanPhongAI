@@ -1,6 +1,8 @@
 import { execFile } from "node:child_process";
+import crypto from "node:crypto";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import type { MausBotRoutineCreateBody } from "../../doi/lich.js";
 import {
@@ -54,6 +56,21 @@ export interface MausBotModelOption {
   engineName: string;
   available: boolean;
   isDefault: boolean;
+}
+
+export interface MausBotSendResult {
+  ok: boolean;
+  botId: string;
+  taskId?: string;
+  sendId: string;
+  kyTu: number;
+  dryRun: boolean;
+  deduped?: boolean;
+}
+
+export function tinhSendId(buoc: string, text: string): string {
+  const hash = crypto.createHash("sha256").update(`${buoc}\n${text}`, "utf8").digest("hex");
+  return `vp-${buoc.toLowerCase()}-${hash.slice(0, 32)}`;
 }
 
 export class MausBotHttpError extends Error {
@@ -136,8 +153,9 @@ function isLoopbackUrl(raw: string): boolean {
 }
 
 /**
- * CLI allowlist (Luật 2): ONLY `team apply` (optional `--dry-run`) and `models`.
- * Explicitly forbids `--prune`, `--rotate-secrets`, `bots delete`, `set-model`, `engine set`, `send`, etc.
+ * CLI allowlist (Luật 2): ONLY `team apply` (optional `--dry-run`), `models`, and
+ * `send <botId> --message-file <file> --task current --send-id <id> [--dry-run] --url <loopback> --token-file <file> --json`.
+ * Explicitly forbids `--prune`, `--rotate-secrets`, `bots delete`, `set-model`, `engine set`, `send-channel`, positional send text, etc.
  */
 export function assertAllowedCliArgs(args: readonly string[]): void {
   if (args.length === 0) {
@@ -190,6 +208,72 @@ export function assertAllowedCliArgs(args: readonly string[]): void {
         continue;
       }
       throw new Error(`CLI_COMMAND_FORBIDDEN: disallowed team apply arg ${f}`);
+    }
+    return;
+  }
+
+  if (args[0] === "send" && args.length >= 3) {
+    const targetBotId = args[1]!;
+    if (!targetBotId || targetBotId.startsWith("-")) {
+      throw new Error("CLI_COMMAND_FORBIDDEN: missing send botId");
+    }
+    let hasMessageFile = false;
+    let hasTaskCurrent = false;
+    let hasSendId = false;
+    let hasUrl = false;
+    let hasTokenFile = false;
+    let hasJson = false;
+
+    let i = 2;
+    while (i < args.length) {
+      const f = args[i]!;
+      if (f === "--json") {
+        hasJson = true;
+        i += 1;
+        continue;
+      }
+      if (f === "--dry-run") {
+        i += 1;
+        continue;
+      }
+      if (
+        (f === "--message-file" ||
+          f === "--task" ||
+          f === "--send-id" ||
+          f === "--url" ||
+          f === "--token-file") &&
+        i + 1 < args.length
+      ) {
+        const val = args[i + 1]!;
+        if (!val || val.startsWith("-")) {
+          throw new Error(`CLI_COMMAND_FORBIDDEN: invalid value for ${f}`);
+        }
+        if (f === "--message-file") {
+          if (hasMessageFile) throw new Error("CLI_COMMAND_FORBIDDEN: duplicate --message-file");
+          hasMessageFile = true;
+        } else if (f === "--task") {
+          if (val !== "current") {
+            throw new Error(`CLI_COMMAND_FORBIDDEN: send --task must be current`);
+          }
+          hasTaskCurrent = true;
+        } else if (f === "--send-id") {
+          hasSendId = true;
+        } else if (f === "--url") {
+          if (!isLoopbackUrl(val)) {
+            throw new Error("CLI_COMMAND_FORBIDDEN: non-loopback url");
+          }
+          hasUrl = true;
+        } else if (f === "--token-file") {
+          hasTokenFile = true;
+        }
+        i += 2;
+        continue;
+      }
+      throw new Error(`CLI_COMMAND_FORBIDDEN: disallowed send arg ${f}`);
+    }
+
+    if (!hasMessageFile || !hasTaskCurrent || !hasSendId || !hasUrl || !hasTokenFile || !hasJson) {
+      throw new Error("CLI_COMMAND_FORBIDDEN: send missing required flags");
     }
     return;
   }
@@ -544,5 +628,94 @@ export class MausBotWriter {
       return this.options.getBots();
     }
     return this.docBotMoi();
+  }
+
+  /**
+   * Luật 2: chỉ được gửi tới bot có đồng thời chiefOfStaff=true VÀ tên "Trợ lý điều hành"
+   * đọc trực tiếp từ GET /api/bots ngay trước khi gửi. File tạm nằm trong os.tmpdir() và bị xoá sau khi gửi.
+   */
+  async guiChoTroLy(
+    text: string,
+    sendId: string,
+    opts?: { dryRun?: boolean }
+  ): Promise<MausBotSendResult> {
+    if (typeof text !== "string" || text.trim().length === 0) {
+      throw new Error("Nội dung gửi cho Trợ lý không được rỗng.");
+    }
+    const cleanSendId = sendId.trim();
+    if (!cleanSendId || cleanSendId.startsWith("-") || /\s/.test(cleanSendId)) {
+      throw new Error("Mã chống gửi trùng (send-id) không hợp lệ.");
+    }
+
+    const liveBots = await this.docBotMoi();
+    const matched = liveBots.filter(
+      (b) => b.chiefOfStaff === true && b.name.trim().toLowerCase() === "trợ lý điều hành"
+    );
+    if (matched.length !== 1) {
+      throw new Error(
+        'KHONG_THAY_TRO_LY: Chỉ được gửi tới đúng 1 bot tên "Trợ lý điều hành" có chiefOfStaff=true.'
+      );
+    }
+    const targetBot = matched[0]!;
+    if (!targetBot.id || targetBot.id.startsWith("-")) {
+      throw new Error("KHONG_THAY_TRO_LY: Mã bot Trợ lý điều hành không hợp lệ.");
+    }
+
+    const { tokenFile, token } = await this.readToken();
+    const port = await this.resolvePort();
+    const tmpFile = path.join(
+      os.tmpdir(),
+      `vp-send-${process.pid}-${crypto.randomBytes(8).toString("hex")}.txt`
+    );
+
+    await fs.writeFile(tmpFile, text, { encoding: "utf8", mode: 0o600 });
+    try {
+      const args = [
+        "send",
+        targetBot.id,
+        "--message-file",
+        tmpFile,
+        "--task",
+        "current",
+        "--send-id",
+        cleanSendId,
+        ...(opts?.dryRun ? ["--dry-run"] : []),
+        "--url",
+        `http://127.0.0.1:${port}`,
+        "--token-file",
+        tokenFile,
+        "--json"
+      ];
+
+      const res = await this.runCli(args, token);
+      let parsed: Record<string, unknown> | null = null;
+      try {
+        parsed = JSON.parse(res.stdout) as Record<string, unknown>;
+      } catch {
+        parsed = null;
+      }
+
+      if (res.exitCode !== 0 || !parsed || parsed.ok === false) {
+        const rawErr =
+          (parsed && typeof parsed.error === "string" ? parsed.error : "") ||
+          res.stderr.trim() ||
+          `CLI thoát mã ${res.exitCode}`;
+        throw new Error(`Lỗi gửi cho Trợ lý (${text.length} ký tự): ${redactToken(rawErr, token)}`);
+      }
+
+      const taskId = typeof parsed.taskId === "string" ? parsed.taskId : undefined;
+      const deduped = parsed.deduped === true || parsed.duplicate === true;
+      return {
+        ok: true,
+        botId: targetBot.id,
+        ...(taskId ? { taskId } : {}),
+        sendId: cleanSendId,
+        kyTu: text.length,
+        dryRun: Boolean(opts?.dryRun),
+        ...(deduped ? { deduped: true } : {})
+      };
+    } finally {
+      await fs.rm(tmpFile, { force: true }).catch(() => undefined);
+    }
   }
 }

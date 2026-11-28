@@ -89,5 +89,56 @@ if (args[0] === "team" && args[1] === "apply") {
   process.exit(0);
 }
 
+if (args[0] === "send") {
+  const botId = args[1];
+  const tokenFile = flagVal("--token-file");
+  const msgFile = flagVal("--message-file");
+  const sendId = flagVal("--send-id");
+  const task = flagVal("--task");
+  const dryRun = args.includes("--dry-run");
+  if (!tokenFile || !fs.existsSync(tokenFile)) {
+    process.stdout.write(JSON.stringify({ ok: false, error: "missing token file" }));
+    process.exit(4);
+  }
+  if (!msgFile || !fs.existsSync(msgFile)) {
+    process.stdout.write(JSON.stringify({ ok: false, error: "missing message file" }));
+    process.exit(2);
+  }
+  const text = fs.readFileSync(msgFile, "utf8");
+  const sentLogFile = process.env.FAKE_CLI_SENT_LOG;
+  let deduped = false;
+  if (sentLogFile && !dryRun) {
+    let existing = [];
+    if (fs.existsSync(sentLogFile)) {
+      existing = fs
+        .readFileSync(sentLogFile, "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+    }
+    if (sendId && existing.some((entry) => entry.sendId === sendId)) {
+      deduped = true;
+    } else {
+      fs.appendFileSync(
+        sentLogFile,
+        JSON.stringify({ botId, task, sendId, text, args }) + "\n",
+        "utf8"
+      );
+    }
+  }
+  process.stdout.write(
+    JSON.stringify({
+      ok: true,
+      botId,
+      taskId: "t-current-1",
+      sendId,
+      dryRun,
+      deduped,
+      sent: !dryRun && !deduped
+    })
+  );
+  process.exit(0);
+}
+
 process.stdout.write(JSON.stringify({ ok: false, error: "unsupported command" }));
 process.exit(2);

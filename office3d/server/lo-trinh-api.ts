@@ -42,6 +42,7 @@ import {
   B6_THU_TU_VAI,
   LO_TRINH_STEP_IDS,
   danhGiaLoTrinh,
+  docCauChuyenKinhDoanh,
   docHoacTaoLoTrinhFile,
   ghiLoTrinhFile,
   luuCauChuyenKinhDoanh,
@@ -55,6 +56,7 @@ import {
   MausBotWriter,
   assertTokenFileOutsideBoNao,
   isPathInsideDir,
+  tinhSendId,
   type MausBotModelOption,
   type MausBotRoutineRecord
 } from "./mausbot-ghi.js";
@@ -276,6 +278,7 @@ export function createLoTrinhHandler(options: LoTrinhHandlerOptions): RouteHandl
       "GET /api/lo-trinh/trang-thai",
       "POST /api/lo-trinh/cau-chuyen",
       "POST /api/lo-trinh/tick",
+      "POST /api/lo-trinh/gui",
       "POST /api/lo-trinh/b1/xem-truoc",
       "POST /api/lo-trinh/b1/cai",
       "POST /api/lo-trinh/b4/xem-truoc",
@@ -742,6 +745,105 @@ export function createLoTrinhHandler(options: LoTrinhHandlerOptions): RouteHandl
         return true;
       }
       assertTokenFileOutsideBoNao(tokenFile, resolvedBoNaoDir);
+
+      // 2b. POST /api/lo-trinh/gui (Luật 2: chỉ nhận mã bước, KHÔNG nhận văn bản tự do)
+      if (pathname === "/api/lo-trinh/gui") {
+        const buoc = typeof bodyRec.buoc === "string" ? bodyRec.buoc.trim().toUpperCase() : "";
+        const allowedKeys = buoc === "B8" ? new Set(["buoc", "chuDe"]) : new Set(["buoc"]);
+        for (const k of Object.keys(bodyRec)) {
+          if (!allowedKeys.has(k)) {
+            sendJson(res, 400, {
+              ok: false,
+              error: `KHONG_NHAN_VAN_BAN_TU_DO: Không chấp nhận trường "${k}". Máy chủ tự dựng nội dung từ ebook và dữ liệu đã lưu.`
+            });
+            return true;
+          }
+        }
+
+        if (buoc !== "B2" && buoc !== "B4" && buoc !== "B8") {
+          sendJson(res, 400, {
+            ok: false,
+            error: `Mã bước gửi cho Trợ lý không hợp lệ (chỉ hỗ trợ B2, B4, B8): "${buoc}".`
+          });
+          return true;
+        }
+
+        if (typeof writer.guiChoTroLy !== "function") {
+          sendJson(res, 500, { ok: false, error: "Writer không hỗ trợ gửi cho Trợ lý." });
+          return true;
+        }
+
+        const before = await evaluateNow();
+        if (!before.buoc[buoc].moKhoa) {
+          sendJson(res, 400, {
+            ok: false,
+            error: `Bước ${buoc} đang khoá — hãy hoàn thành bước trước rồi mới gửi.`
+          });
+          return true;
+        }
+
+        let noiDung = "";
+        let chuDeLuu: string | null = null;
+        if (buoc === "B2") {
+          const khoi13 = khoiList.find((k) => k.khoi === "phong-van")!;
+          const cauChuyen = await docCauChuyenKinhDoanh(resolvedBoNaoDir, khoi12.noiDung);
+          if (!cauChuyen.du7Muc || !cauChuyen.noiDungRaw) {
+            sendJson(res, 400, {
+              ok: false,
+              error: "Chưa có đủ 7 mục Câu chuyện kinh doanh để gửi cho Trợ lý."
+            });
+            return true;
+          }
+          noiDung = `${cauChuyen.noiDungRaw}\n\n${khoi13.noiDung}`;
+        } else if (buoc === "B4") {
+          const khoi14 = khoiList.find((k) => k.khoi === "de-xuat-doi")!;
+          noiDung = khoi14.noiDung;
+        } else {
+          const chuDe = typeof bodyRec.chuDe === "string" ? bodyRec.chuDe.trim() : "";
+          if (
+            !chuDe ||
+            chuDe.length > 200 ||
+            /[\r\n]/.test(chuDe) ||
+            chuDe.includes("[chủ đề]") ||
+            timBienTrongVanBan(chuDe).length > 0
+          ) {
+            sendJson(res, 400, {
+              ok: false,
+              error: "Vui lòng nhập [chủ đề] ngắn gọn (1 dòng, ≤ 200 ký tự) cho Test 1."
+            });
+            return true;
+          }
+          chuDeLuu = chuDe;
+          noiDung = `Viết giúp anh một kịch bản video về ${chuDe}`;
+        }
+
+        const sendId = tinhSendId(buoc, noiDung);
+        const sendRes = await writer.guiChoTroLy(noiDung, sendId);
+        const tsLabel = formatVietnamTimestamp(now()).label;
+
+        const { state } = await docHoacTaoLoTrinhFile(resolvedBoNaoDir);
+        state.da_gui[buoc] = {
+          send_id: sendRes.sendId,
+          thoi_diem: tsLabel,
+          ky_tu: sendRes.kyTu
+        };
+        if (chuDeLuu !== null) {
+          state.b8_test1_chu_de = chuDeLuu;
+        }
+        await ghiLoTrinhFile(resolvedBoNaoDir, state);
+        await evaluateNow();
+
+        sendJson(res, 200, {
+          ok: true,
+          buoc,
+          botId: sendRes.botId,
+          ...(sendRes.taskId ? { taskId: sendRes.taskId } : {}),
+          sendId: sendRes.sendId,
+          kyTu: sendRes.kyTu,
+          ...(sendRes.deduped ? { deduped: true } : {})
+        });
+        return true;
+      }
 
       // 3. POST /api/lo-trinh/b1/xem-truoc
       if (pathname === "/api/lo-trinh/b1/xem-truoc") {

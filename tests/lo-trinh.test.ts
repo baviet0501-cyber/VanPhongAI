@@ -408,4 +408,172 @@ describe("[G1] office3d/server/lo-trinh.ts", () => {
     expect(taoLichCalls).toBe(0);
     expect((b1Apply.json.buocB1 as { trangThai: string }).trangThai).toBe("xong");
   });
+
+  it("[G3] POST /api/lo-trinh/gui rejects free text, builds exact verbatim ebook content for B2/B4/B8, and deduplicates by send-id", async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vp-g3-gui-api-"));
+    tempDirs.push(tmpRoot);
+    await fs.cp(path.join(process.cwd(), "ebook"), path.join(tmpRoot, "ebook"), { recursive: true });
+    await fs.cp(path.join(process.cwd(), "mau-bo-nao"), path.join(tmpRoot, "mau-bo-nao"), {
+      recursive: true
+    });
+    const boNaoDir = path.join(tmpRoot, "bo-nao");
+    await taoBoNao({ rootDir: tmpRoot, targetDir: boNaoDir });
+    const tokenFile = path.join(tmpRoot, "data", "mausbot.token");
+    await fs.mkdir(path.dirname(tokenFile), { recursive: true });
+    await fs.writeFile(tokenFile, "tok-g3-api", "utf8");
+    await fs.mkdir(path.join(tmpRoot, "workspace"), { recursive: true });
+    await fs.writeFile(
+      path.join(tmpRoot, "workspace", "vanphongai.config.json"),
+      JSON.stringify({ mausbot: { enabled: true, port: 8799, tokenFile }, boNao: { dir: boNaoDir } }),
+      "utf8"
+    );
+
+    const khoiList = await docKhoiEbook(tmpRoot);
+    const khoi12 = khoiList.find((k) => k.khoi === "cau-chuyen-kinh-doanh")!;
+    const khoi13 = khoiList.find((k) => k.khoi === "phong-van")!;
+    const khoi14 = khoiList.find((k) => k.khoi === "de-xuat-doi")!;
+
+    await luuCauChuyenKinhDoanh(boNaoDir, khoi12.noiDung, [
+      "Mục 1 thật",
+      "Mục 2 thật",
+      "Mục 3 thật",
+      "Mục 4 thật",
+      "Mục 5 thật",
+      "Mục 6 thật",
+      "Mục 7 thật"
+    ]);
+    await fs.writeFile(
+      path.join(boNaoDir, "3-Kien-thuc", "Docs-Wiki", "Ho-so-doanh-nghiep.md"),
+      "# Hồ sơ doanh nghiệp\n\nĐã phỏng vấn xong.\n",
+      "utf8"
+    );
+
+    // Pre-unlock B2, B4, B8 for focused send testing
+    const st = (await docHoacTaoLoTrinhFile(boNaoDir)).state;
+    st.hp2_checks = [true, true, true, true, true];
+    st.b2_duyet_ho_so = true;
+    st.b3_ghim_tro_ly = true;
+    st.b5_du_tri_nho = true;
+    for (const vai of B6_VAI_BAT_BUOC) {
+      const entry = Object.values(st.b6_vai).find((v) => v.vai === vai)!;
+      entry.trang_thai = "xong";
+    }
+    await ghiLoTrinhFile(boNaoDir, st);
+
+    const allBots: MausBotWireBot[] = [
+      { id: "b-chief", threadId: "t-1", name: "Trợ lý điều hành", chiefOfStaff: true },
+      ...B4_MAC_DINH_VAI.map((vai, idx) => ({
+        id: `b-${idx + 2}`,
+        threadId: `t-${idx + 2}`,
+        name: vai
+      }))
+    ];
+
+    const sentRecords: Array<{ text: string; sendId: string }> = [];
+    const seenSendIds = new Set<string>();
+
+    const writer: CaiDoiWriterLike = {
+      docBot: async () => allBots,
+      docBotMoi: async () => allBots,
+      docModel: async () => [],
+      docLich: async () => [],
+      taoLich: async () => {
+        throw new Error("unused");
+      },
+      teamApply: async () => {
+        throw new Error("unused");
+      },
+      guiChoTroLy: async (text, sendId) => {
+        const deduped = seenSendIds.has(sendId);
+        if (!deduped) {
+          seenSendIds.add(sendId);
+          sentRecords.push({ text, sendId });
+        }
+        return {
+          ok: true,
+          botId: "b-chief",
+          taskId: "t-1",
+          sendId,
+          kyTu: text.length,
+          dryRun: false,
+          ...(deduped ? { deduped: true } : {})
+        };
+      }
+    };
+
+    const srv = await createOffice3dServer({
+      rootDir: tmpRoot,
+      port: 0,
+      uiDir: path.join(process.cwd(), "office3d", "ui"),
+      threeDir: path.join(process.cwd(), "node_modules", "three"),
+      enableMausBotBridge: false,
+      enableBoNaoBackup: false,
+      loTrinhOptions: { writer }
+    });
+    servers.push(srv);
+
+    const postGui = (payload: unknown) =>
+      new Promise<{ status: number; json: Record<string, unknown> }>((resolve, reject) => {
+        const req = http.request(
+          {
+            host: "127.0.0.1",
+            port: srv.port,
+            method: "POST",
+            path: "/api/lo-trinh/gui",
+            headers: {
+              Host: `127.0.0.1:${srv.port}`,
+              Origin: `http://127.0.0.1:${srv.port}`,
+              [TOKEN_HEADER]: srv.token,
+              "X-VanPhongAI": "1",
+              "Content-Type": "application/json"
+            }
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on("data", (c: Buffer) => chunks.push(c));
+            res.on("end", () =>
+              resolve({
+                status: res.statusCode ?? 0,
+                json: JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>
+              })
+            );
+          }
+        );
+        req.on("error", reject);
+        req.write(JSON.stringify(payload));
+        req.end();
+      });
+
+    // Rejects free text or unknown step
+    expect((await postGui({ buoc: "B2", text: "nội dung tự do" })).status).toBe(400);
+    expect((await postGui({ text: "chỉ gửi tự do" })).status).toBe(400);
+    expect((await postGui({ buoc: "B4", prompt: "hack" })).status).toBe(400);
+    expect((await postGui({ buoc: "HP2" })).status).toBe(400);
+
+    // B2: exact saved story + blank line + verbatim block 13; duplicate click dedupes via same sendId
+    const storySaved = await docCauChuyenKinhDoanh(boNaoDir, khoi12.noiDung);
+    const b2First = await postGui({ buoc: "B2" });
+    expect(b2First.status).toBe(200);
+    expect(b2First.json.deduped).toBeUndefined();
+    const b2Second = await postGui({ buoc: "B2" });
+    expect(b2Second.status).toBe(200);
+    expect(b2Second.json.sendId).toBe(b2First.json.sendId);
+    expect(b2Second.json.deduped).toBe(true);
+    expect(sentRecords).toHaveLength(1);
+    expect(sentRecords[0]!.text).toBe(`${storySaved.noiDungRaw}\n\n${khoi13.noiDung}`);
+
+    // B4: exact verbatim block 14
+    const b4Res = await postGui({ buoc: "B4" });
+    expect(b4Res.status).toBe(200);
+    expect(sentRecords).toHaveLength(2);
+    expect(sentRecords[1]!.text).toBe(khoi14.noiDung);
+
+    // B8 Test 1: exact sentence with topic
+    const b8Res = await postGui({ buoc: "B8", chuDe: "hộp thực phẩm chịu nhiệt" });
+    expect(b8Res.status).toBe(200);
+    expect(sentRecords).toHaveLength(3);
+    expect(sentRecords[2]!.text).toBe(
+      "Viết giúp anh một kịch bản video về hộp thực phẩm chịu nhiệt"
+    );
+  });
 });
