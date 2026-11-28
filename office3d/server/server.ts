@@ -25,7 +25,9 @@ import {
   type RobotMapRecord
 } from "./robot-map.js";
 import {
+  DEFAULT_WAITING_OWNER_DELAY_MS,
   createTranslatorState,
+  createWaitingOwnerDebouncer,
   seedTranslatorStateFromSnapshot,
   translateFrame,
   type TranslatorState
@@ -95,6 +97,7 @@ export interface Office3dServerOptions {
   uiDir?: string;
   threeDir?: string;
   pingIntervalMs?: number;
+  waitingOwnerDelayMs?: number;
   eventBus?: OfficeEventBus;
   initialEvents?: () => OfficeBusEvent[];
   handleApiRoute?: RouteHandler;
@@ -281,6 +284,12 @@ export async function createOffice3dServer(
   let translatorState: TranslatorState = createTranslatorState();
   let latestMausBotStatus: MausBotStatusEvent | null = null;
   let bridge: MausBotBridge | null = null;
+  const waitingDebouncer = createWaitingOwnerDebouncer({
+    delayMs: options.waitingOwnerDelayMs ?? DEFAULT_WAITING_OWNER_DELAY_MS,
+    onEmit: (evt) => {
+      eventBus.emit(evt.type, evt.payload);
+    }
+  });
 
   const getCurrentBots = (): MausBotWireBot[] => {
     if (options.getBotsOverride) return options.getBotsOverride();
@@ -298,6 +307,9 @@ export async function createOffice3dServer(
       ...options.mausbotBridgeOptions,
       onStatus: (status) => {
         latestMausBotStatus = status;
+        if (status.status !== "connected") {
+          waitingDebouncer.cancelAll();
+        }
         eventBus.emit("mausbot_status", status);
       },
       onBotsSnapshot: (bots) => {
@@ -324,7 +336,7 @@ export async function createOffice3dServer(
         });
         translatorState = result.state;
         for (const evt of result.events) {
-          eventBus.emit(evt.type, evt.payload);
+          waitingDebouncer.handle(evt);
         }
       }
     });
@@ -584,6 +596,7 @@ export async function createOffice3dServer(
     bridge,
     boNaoBackup,
     close: async () => {
+      waitingDebouncer.cancelAll();
       boNaoBackup?.stop();
       if (bridge) {
         await bridge.stop();
