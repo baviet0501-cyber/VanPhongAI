@@ -188,4 +188,16 @@ describe("[K6] office3d/ui controller contract, moods, active robots, and clean 
     expect(sceneSrc).toContain("TẦNG 3 · BROWSER & META ADS");
     expect(sceneSrc).toContain("TẦNG 4 · ALL1 CHAT HÌNH NƠ");
   });
+
+  it("[N3] translates 403 and other English server errors into Vietnamese in saveRobotMapFromModal", async () => {
+    const appSource = await fs.readFile(path.join(UI_DIR, "app.js"), "utf8");
+    expect(appSource).toContain("status === 403");
+    expect(appSource).toContain(
+      "Máy chủ VanPhongAI vừa khởi động lại. Hãy tải lại trang (F5) rồi lưu lại."
+    );
+    expect(appSource).toContain("formatSaveRobotMapError(res.status, data.error)");
+    expect(appSource).toContain("INTERNAL_ERROR:");
+    expect(appSource).toContain("NOT_FOUND:");
+    expect(appSource).toContain("METHOD_NOT_ALLOWED:");
+  });
 });
