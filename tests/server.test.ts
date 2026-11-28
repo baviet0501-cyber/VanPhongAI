@@ -8,17 +8,32 @@ import {
   createOffice3dServer,
   resolveSafeStaticPath,
   TOKEN_HEADER,
+  type OfficeBusEvent,
   type RunningOffice3dServer
 } from "../office3d/server/server.js";
 
-function rawHttpGet(port: number, rawPath: string): Promise<{ statusCode: number; body: string }> {
+async function waitFor(predicate: () => boolean, timeoutMs = 4000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  throw new Error("Timed out waiting for condition");
+}
+
+function rawHttpGet(
+  port: number,
+  rawPath: string,
+  headers?: http.OutgoingHttpHeaders
+): Promise<{ statusCode: number; body: string }> {
   return new Promise((resolve, reject) => {
     const req = http.request(
       {
         host: "127.0.0.1",
         port,
         method: "GET",
-        path: rawPath
+        path: rawPath,
+        ...(headers ? { headers } : {})
       },
       (res) => {
         const chunks: Buffer[] = [];
@@ -176,5 +191,170 @@ describe("[K2] office3d/server/server.ts", () => {
     expect(collected).toContain(": ping");
     expect(collected).toContain('"type":"mausbot_status"');
     expect(collected).toContain('"status":"not_running"');
+  });
+
+  it("[N2] emits robots_map_updated when bot name/title changes, and NOT when only activity or tasks change", async () => {
+    const uiDir = await makeFixtureUiDir();
+    let sseRes: http.ServerResponse | null = null;
+
+    const mockMaus = http.createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/api/health") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ app: "openmausbot" }));
+        return;
+      }
+      if (url.pathname === "/api/bots") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            bots: [
+              {
+                id: "b1",
+                name: "Nội dung",
+                title: "",
+                threadId: "t1",
+                activity: "working",
+                tasks: []
+              }
+            ],
+            groups: []
+          })
+        );
+        return;
+      }
+      if (url.pathname === "/api/events") {
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache"
+        });
+        sseRes = res;
+        res.write(`data: ${JSON.stringify({ kind: "hello", cursor: "c:1", resumed: false })}\n\n`);
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => mockMaus.listen(0, "127.0.0.1", resolve));
+    const mockPort = (mockMaus.address() as AddressInfo).port;
+    runningServers.push({
+      close: async () => {
+        mockMaus.closeAllConnections();
+        await new Promise<void>((resolve) => mockMaus.close(() => resolve()));
+      }
+    } as unknown as RunningOffice3dServer);
+
+    const srv = await createOffice3dServer({
+      port: 0,
+      uiDir,
+      enableMausBotBridge: true,
+      mausbotBridgeOptions: {
+        candidatePorts: [mockPort],
+        retryIntervalMs: 40
+      }
+    });
+    runningServers.push(srv);
+
+    const events: OfficeBusEvent[] = [];
+    const unsubscribe = srv.eventBus.subscribe((evt) => events.push(evt));
+
+    try {
+      await waitFor(
+        () =>
+          sseRes !== null &&
+          events.some(
+            (e) =>
+              e.type === "mausbot_status" &&
+              (e.payload as { status?: string }).status === "connected"
+          )
+      );
+
+      const writeBotFrame = (bot: Record<string, unknown>) => {
+        sseRes!.write(`data: ${JSON.stringify({ kind: "bot", bot })}\n\n`);
+      };
+
+      // 1. Chỉ đổi activity và tasks -> không phát robots_map_updated
+      writeBotFrame({
+        id: "b1",
+        name: "Nội dung",
+        title: "",
+        threadId: "t1",
+        activity: "idle",
+        tasks: [{ threadId: "t-task-1", title: "Nháp" }]
+      });
+      await waitFor(() =>
+        events.some(
+          (e) =>
+            e.type === "agent_activity" &&
+            (e.payload as { phase?: string }).phase === "idle"
+        )
+      );
+      expect(events.filter((e) => e.type === "robots_map_updated")).toHaveLength(0);
+
+      // 2. Đổi tên bot -> phát đúng 1 robots_map_updated và /api/robots cập nhật tên mới
+      writeBotFrame({
+        id: "b1",
+        name: "Biên kịch mới",
+        title: "",
+        threadId: "t1",
+        activity: "idle",
+        tasks: [{ threadId: "t-task-1", title: "Nháp" }]
+      });
+      await waitFor(() => events.filter((e) => e.type === "robots_map_updated").length === 1);
+
+      const robotsRes = await fetch(`${srv.baseUrl}/api/robots`);
+      expect(robotsRes.status).toBe(200);
+      const robotsJson = (await robotsRes.json()) as {
+        bots: Array<{ id: string; name: string; title: string }>;
+      };
+      expect(robotsJson.bots[0]?.name).toBe("Biên kịch mới");
+
+      // 3. Đổi chức danh (title) -> phát thêm 1 robots_map_updated
+      writeBotFrame({
+        id: "b1",
+        name: "Biên kịch mới",
+        title: "Trưởng Content",
+        threadId: "t1",
+        activity: "idle",
+        tasks: [{ threadId: "t-task-1", title: "Nháp" }]
+      });
+      await waitFor(() => events.filter((e) => e.type === "robots_map_updated").length === 2);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("[N4] rejects requests with non-loopback or mismatched-port Host header (403) and allows 127.0.0.1:<port> & localhost:<port>", async () => {
+    const uiDir = await makeFixtureUiDir();
+    const srv = await createOffice3dServer({
+      port: 0,
+      uiDir,
+      enableMausBotBridge: false
+    });
+    runningServers.push(srv);
+
+    const evilHealth = await rawHttpGet(srv.port, "/api/health", {
+      Host: "evil.example:4173"
+    });
+    expect(evilHealth.statusCode).toBe(403);
+
+    const evilRobots = await rawHttpGet(srv.port, "/api/robots", {
+      Host: `evil.example:${srv.port}`
+    });
+    expect(evilRobots.statusCode).toBe(403);
+
+    const wrongPort = await rawHttpGet(srv.port, "/api/health", {
+      Host: `127.0.0.1:${srv.port + 1}`
+    });
+    expect(wrongPort.statusCode).toBe(403);
+
+    const okIp = await rawHttpGet(srv.port, "/api/health", {
+      Host: `127.0.0.1:${srv.port}`
+    });
+    expect(okIp.statusCode).toBe(200);
+
+    const okLocalhost = await rawHttpGet(srv.port, "/api/robots", {
+      Host: `localhost:${srv.port}`
+    });
+    expect(okLocalhost.statusCode).toBe(200);
   });
 });

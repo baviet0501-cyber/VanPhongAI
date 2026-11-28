@@ -152,8 +152,8 @@ export function guessRobotIdForBot(
 
 /**
  * Resolves effective botId -> robotId|null mapping:
- * - Preserves explicit entries from savedMap (including explicit null)
- * - Auto-guesses bots not present in savedMap
+ * - Only bots currently present in `bots` keep saved mappings or claim robots
+ * - Auto-guesses any current bot not present in savedMap
  * - Guarantees 1 robot per bot; collisions leave later bot as null
  */
 export function resolveRobotMap(
@@ -162,9 +162,13 @@ export function resolveRobotMap(
 ): RobotMapRecord {
   const effective: RobotMapRecord = {};
   const usedRobots = new Set<string>();
+  const currentBotIds = new Set(bots.map((b) => b.id));
 
-  // First pass: lock in valid saved mappings
+  // First pass: lock in valid saved mappings ONLY for bots currently present
   for (const [botId, robotId] of Object.entries(savedMap)) {
+    if (!currentBotIds.has(botId)) {
+      continue;
+    }
     if (robotId === null) {
       effective[botId] = null;
     } else if (isValidRobotId(robotId) && !usedRobots.has(robotId)) {
@@ -190,6 +194,42 @@ export function resolveRobotMap(
   }
 
   return effective;
+}
+
+/**
+ * Merges an owner-submitted map with existing saved entries on disk:
+ * - Every entry in incomingMap is written as submitted
+ * - Absent bots (not in incomingMap and not in currentBotIds) keep their saved robotId
+ *   only if not claimed by incomingMap; otherwise cleared to null
+ */
+export function mergeRobotMapForSave(
+  savedMap: Readonly<RobotMapRecord>,
+  incomingMap: Readonly<RobotMapRecord>,
+  currentBotIds: ReadonlySet<string> = new Set()
+): RobotMapRecord {
+  const merged: RobotMapRecord = {};
+  const usedRobots = new Set<string>();
+
+  for (const [botId, robotId] of Object.entries(incomingMap)) {
+    merged[botId] = robotId;
+    if (robotId !== null && isValidRobotId(robotId)) {
+      usedRobots.add(robotId);
+    }
+  }
+
+  for (const [botId, prevRobotId] of Object.entries(savedMap)) {
+    if (Object.prototype.hasOwnProperty.call(merged, botId) || currentBotIds.has(botId)) {
+      continue;
+    }
+    if (prevRobotId !== null && isValidRobotId(prevRobotId) && !usedRobots.has(prevRobotId)) {
+      merged[botId] = prevRobotId;
+      usedRobots.add(prevRobotId);
+    } else {
+      merged[botId] = null;
+    }
+  }
+
+  return merged;
 }
 
 export type ValidateMapResult =

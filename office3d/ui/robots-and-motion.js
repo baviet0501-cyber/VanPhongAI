@@ -1210,6 +1210,7 @@ export function createOfficeRobotsController(scene, interactables) {
   function setActiveRobots(robotIds) {
     const activeSet = new Set(Array.isArray(robotIds) ? robotIds : []);
     for (const [id, bot] of robots.entries()) {
+      const wasActive = bot.activeInBrand;
       const enabled = activeSet.has(id);
       bot.activeInBrand = enabled;
       if (!enabled) {
@@ -1224,7 +1225,7 @@ export function createOfficeRobotsController(scene, interactables) {
         bot.ws.screenMat.emissiveIntensity = 0.05;
         bot.rig.visor.draw('STANDBY');
       } else {
-        if (bot.state === 'STANDBY') {
+        if (!wasActive) {
           bot.state = 'DESK_TYPING';
           bot.statusBubble = 'Đang chờ việc';
           bot.currentMood = 'FOCUS';

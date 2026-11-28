@@ -498,6 +498,29 @@ function closeRobotMapModal() {
   document.getElementById('robot-map-modal')?.classList.add('hidden');
 }
 
+const SERVER_ERROR_MESSAGES_VI = {
+  FORBIDDEN: 'Máy chủ VanPhongAI vừa khởi động lại. Hãy tải lại trang (F5) rồi lưu lại.',
+  INVALID_PATH: 'Đường dẫn yêu cầu không hợp lệ.',
+  NOT_FOUND: 'Không tìm thấy đường dẫn lưu bảng ghép trên máy chủ.',
+  METHOD_NOT_ALLOWED: 'Phương thức gửi yêu cầu không được máy chủ hỗ trợ.',
+  BODY_TOO_LARGE: 'Dữ liệu bảng ghép quá lớn.',
+  INTERNAL_ERROR: 'Máy chủ VanPhongAI gặp lỗi nội bộ khi lưu bảng ghép.'
+};
+
+function formatSaveRobotMapError(status, rawError) {
+  if (status === 403) {
+    return 'Máy chủ VanPhongAI vừa khởi động lại. Hãy tải lại trang (F5) rồi lưu lại.';
+  }
+  const code = typeof rawError === 'string' ? rawError.trim() : '';
+  if (code && Object.prototype.hasOwnProperty.call(SERVER_ERROR_MESSAGES_VI, code)) {
+    return SERVER_ERROR_MESSAGES_VI[code];
+  }
+  if (code && !/^[A-Z0-9_]+$/.test(code)) {
+    return code;
+  }
+  return 'Không lưu được cấu hình ghép robot.';
+}
+
 async function saveRobotMapFromModal() {
   const errEl = document.getElementById('robot-map-error');
   const saveBtn = document.getElementById('btn-save-map');
@@ -507,7 +530,7 @@ async function saveRobotMapFromModal() {
   }
 
   const selects = document.querySelectorAll('#robot-map-list select.map-select');
-  const nextMap = { ...currentMap };
+  const nextMap = {};
   const chosen = new Set();
 
   for (const sel of selects) {
@@ -540,7 +563,7 @@ async function saveRobotMapFromModal() {
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       if (errEl) {
-        errEl.textContent = data.error || 'Không lưu được cấu hình ghép robot.';
+        errEl.textContent = formatSaveRobotMapError(res.status, data.error);
         errEl.classList.remove('hidden');
       }
       return;
