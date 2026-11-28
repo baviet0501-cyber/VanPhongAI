@@ -507,7 +507,7 @@ async function saveRobotMapFromModal() {
   }
 
   const selects = document.querySelectorAll('#robot-map-list select.map-select');
-  const nextMap = { ...currentMap };
+  const nextMap = {};
   const chosen = new Set();
 
   for (const sel of selects) {

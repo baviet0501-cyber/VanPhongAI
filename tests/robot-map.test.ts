@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   getRobotMapFilePath,
   guessRobotIdForBot,
+  mergeRobotMapForSave,
   readRobotMapFile,
   resolveRobotMap,
   ROBOT_IDS,
@@ -192,5 +193,93 @@ describe("[K5] office3d/server/robot-map.ts & /api/robots", () => {
         "bot-2": "agent_tin_tuc"
       }
     });
+  });
+
+  it("[S1] ignores absent bots in resolveRobotMap and /api/robots, and clears conflicting absent robots on save", async () => {
+    // 1. file { old: Biên Kịch }, bot hiện có [new "Nội dung"] -> new được đoán Biên Kịch, old không xuất hiện
+    const resolved = resolveRobotMap(
+      [{ id: "new", name: "Nội dung" }],
+      { old: "agent_03_content_matrix" }
+    );
+    expect(resolved).toEqual({ new: "agent_03_content_matrix" });
+    expect("old" in resolved).toBe(false);
+
+    // 2. mergeRobotMapForSave giữ absent bot không trùng, xoá (null) absent bot trùng robot
+    expect(
+      mergeRobotMapForSave(
+        { old: "agent_03_content_matrix", otherOld: "cao" },
+        { new: "agent_03_content_matrix" },
+        new Set(["new"])
+      )
+    ).toEqual({
+      new: "agent_03_content_matrix",
+      old: null,
+      otherOld: "cao"
+    });
+
+    // 3. Tích hợp GET /api/robots + POST /api/robots/save khi file còn bot cũ
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vp-s1-root-"));
+    cleanups.push(() => fs.rm(tmpRoot, { recursive: true, force: true }));
+
+    await writeRobotMapFileAtomic(tmpRoot, {
+      old: "agent_03_content_matrix",
+      otherOld: "cao"
+    });
+
+    const srv: RunningOffice3dServer = await createOffice3dServer({
+      rootDir: tmpRoot,
+      port: 0,
+      enableMausBotBridge: false,
+      getBotsOverride: () => [{ id: "new", name: "Nội dung", threadId: "t-new" }]
+    });
+    cleanups.push(() => srv.close());
+
+    const getRes = await fetch(`${srv.baseUrl}/api/robots`);
+    expect(getRes.status).toBe(200);
+    const getBody = (await getRes.json()) as {
+      bots: Array<{ id: string }>;
+      map: Record<string, string | null>;
+    };
+    expect(getBody.bots.map((b) => b.id)).toEqual(["new"]);
+    expect(getBody.map).toEqual({ new: "agent_03_content_matrix" });
+    expect("old" in getBody.map).toBe(false);
+    expect("otherOld" in getBody.map).toBe(false);
+
+    const saveRes = await fetch(`${srv.baseUrl}/api/robots/save`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        [TOKEN_HEADER]: srv.token
+      },
+      body: JSON.stringify({ map: { new: "agent_03_content_matrix" } })
+    });
+    expect(saveRes.status).toBe(200);
+    const saveBody = (await saveRes.json()) as { ok: boolean; map: Record<string, string | null> };
+    expect(saveBody).toEqual({
+      ok: true,
+      map: { new: "agent_03_content_matrix" }
+    });
+
+    const diskContent = JSON.parse(
+      await fs.readFile(getRobotMapFilePath(tmpRoot), "utf8")
+    ) as { version: number; map: Record<string, string | null> };
+    expect(diskContent).toEqual({
+      version: 1,
+      map: {
+        new: "agent_03_content_matrix",
+        old: null,
+        otherOld: "cao"
+      }
+    });
+
+    // 4. UI saveRobotMapFromModal chỉ gửi các bot đang hiện trong bảng, không trộn currentMap
+    const appSource = await fs.readFile(
+      path.resolve(process.cwd(), "office3d", "ui", "app.js"),
+      "utf8"
+    );
+    const fnMatch = appSource.match(/async function saveRobotMapFromModal\s*\([\s\S]*?\n\}/);
+    expect(fnMatch).not.toBeNull();
+    expect(fnMatch![0]).toContain("const nextMap = {};");
+    expect(fnMatch![0]).not.toContain("{ ...currentMap }");
   });
 });

@@ -15,6 +15,7 @@ import {
 } from "./mausbot-bridge.js";
 import {
   ROBOT_ROSTER,
+  mergeRobotMapForSave,
   readRobotMapFile,
   resolveRobotMap,
   validateRobotMapInput,
@@ -223,7 +224,7 @@ export async function createOffice3dServer(
   const token = crypto.randomBytes(24).toString("hex");
 
   let savedRobotMap: RobotMapRecord = await readRobotMapFile(rootDir);
-  let effectiveRobotMap: RobotMapRecord = { ...savedRobotMap };
+  let effectiveRobotMap: RobotMapRecord = {};
   let translatorState: TranslatorState = createTranslatorState();
   let latestMausBotStatus: MausBotStatusEvent | null = null;
   let bridge: MausBotBridge | null = null;
@@ -350,8 +351,10 @@ export async function createOffice3dServer(
           return;
         }
 
-        await writeRobotMapFileAtomic(rootDir, validation.map);
-        savedRobotMap = { ...validation.map };
+        const currentBotIds = new Set(getCurrentBots().map((b) => b.id));
+        const mergedMap = mergeRobotMapForSave(savedRobotMap, validation.map, currentBotIds);
+        await writeRobotMapFileAtomic(rootDir, mergedMap);
+        savedRobotMap = { ...mergedMap };
         const effective = refreshEffectiveMap();
         eventBus.emit("robots_map_updated", { map: effective });
         sendJson(res, 200, { ok: true, map: effective });
