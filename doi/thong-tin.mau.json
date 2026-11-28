@@ -3,5 +3,12 @@
   "sanPham": "Bộ sản phẩm mẫu dùng để chạy thử đội nhân sự AI",
   "khach": "Chủ doanh nghiệp nhỏ muốn xây đội AI vận hành mỗi ngày (mẫu)",
   "nganSachQuangCao": "500.000đ/ngày (mẫu)",
-  "model": "claude/claude-sonnet-5"
+  "mucDungQuangCao": "1.000.000đ (mẫu)",
+  "model": "claude/claude-sonnet-5",
+  "gioLamViec": {
+    "batDau": "08:00",
+    "ketThuc": "20:00"
+  },
+  "gioSoatDoi": "20:00",
+  "gioDocSoQuangCao": "09:00"
 }

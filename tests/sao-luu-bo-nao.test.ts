@@ -8,6 +8,7 @@ import {
   assertAllowedGitArgs,
   BoNaoBackupService,
   defaultGitRunner,
+  maskGitRemoteUrl,
   scanSecretInText,
   type GitRunner
 } from "../office3d/server/sao-luu-bo-nao.js";
@@ -225,6 +226,151 @@ describe("[B3] office3d/server/sao-luu-bo-nao.ts", () => {
 
     for (const cmd of recorded) {
       expect(() => assertAllowedGitArgs(cmd)).not.toThrow();
+    }
+  });
+
+  it("[C0] masks user:token@ in remote URLs, retries failed push on next backup, and catches up on startup", async () => {
+    expect(
+      maskGitRemoteUrl("https://vanphong:ghp_SuperSecretToken123@github.com/org/bo-nao.git")
+    ).toBe("https://***@github.com/org/bo-nao.git");
+
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vp-c0-retry-"));
+    tempDirs.push(tmpRoot);
+    const boNaoDir = path.join(tmpRoot, "bo-nao");
+    await taoBoNao({ rootDir: process.cwd(), targetDir: boNaoDir });
+
+    const remoteUrlWithSecret = "https://botuser:tok_verySecretPass99@github.com/org/bo-nao.git";
+    const logs: string[] = [];
+    const bus = new OfficeEventBus();
+    const events: unknown[] = [];
+    const unsub = bus.subscribe((e) => events.push(e));
+
+    let pushCalls = 0;
+    let shouldFailPush = true;
+
+    const fakeGit: GitRunner = async (args, opts) => {
+      assertAllowedGitArgs(args);
+      if (args[0] === "push") {
+        pushCalls += 1;
+        if (shouldFailPush) {
+          throw new Error(`fatal: unable to access '${remoteUrlWithSecret}'`);
+        }
+        return { stdout: "", stderr: "" };
+      }
+      return defaultGitRunner(args, opts);
+    };
+
+    try {
+      const svc = new BoNaoBackupService({
+        boNao: { dir: boNaoDir, gitRemote: remoteUrlWithSecret, pushTime: "23:30" },
+        getBots: () => [],
+        eventBus: bus,
+        gitRunner: fakeGit,
+        now: () => new Date("2026-11-28T16:40:00Z"), // 23:40 VN
+        log: (line) => logs.push(line)
+      });
+
+      await svc.runBackupOnce();
+
+      // First push fails -> does NOT mark today as pushed
+      const firstTry = await svc.runPushIfDue("schedule");
+      expect(firstTry).toBe(false);
+      expect(pushCalls).toBe(1);
+
+      // Next scheduled minute tick skips until next backup cycle
+      const minuteTick = await svc.runPushIfDue("schedule");
+      expect(minuteTick).toBe(false);
+      expect(pushCalls).toBe(1);
+
+      // Next backup cycle retries push (still fails)
+      await svc.runBackupOnce();
+      expect(pushCalls).toBe(2);
+
+      // Network recovers -> following backup cycle retries and succeeds
+      shouldFailPush = false;
+      await svc.runBackupOnce();
+      expect(pushCalls).toBe(3);
+
+      // Later cycles on same day do NOT push again
+      await svc.runBackupOnce();
+      expect(pushCalls).toBe(3);
+
+      // Token in remote URL never appears in logs or events
+      const joinedLogs = logs.join("\n");
+      const joinedEvents = JSON.stringify(events);
+      expect(joinedLogs).not.toContain("tok_verySecretPass99");
+      expect(joinedLogs).not.toContain("botuser:");
+      expect(joinedLogs).toContain("https://***@github.com/org/bo-nao.git");
+      expect(joinedEvents).not.toContain("tok_verySecretPass99");
+
+      // Startup catch-up push if already past pushTime and not pushed today
+      let startupPushes = 0;
+      const startupSvc = new BoNaoBackupService({
+        boNao: { dir: boNaoDir, gitRemote: remoteUrlWithSecret, pushTime: "23:30" },
+        getBots: () => [],
+        gitRunner: async (args, opts) => {
+          if (args[0] === "push") {
+            startupPushes += 1;
+            return { stdout: "", stderr: "" };
+          }
+          return defaultGitRunner(args, opts);
+        },
+        now: () => new Date("2026-11-28T16:50:00Z"), // 23:50 VN
+        log: () => undefined
+      });
+      startupSvc.start();
+      await new Promise((r) => setTimeout(r, 60));
+      startupSvc.stop();
+      expect(startupPushes).toBe(1);
+    } finally {
+      unsub();
+    }
+  });
+
+  it("[C0] allows 40-char commit/sha hashes and github commit URLs, while blocking raw 40-hex tokens with goiY", async () => {
+    const hash40 = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+    expect(scanSecretInText(`Đã gộp commit ${hash40}`)).toBeNull();
+    expect(scanSecretInText(`sha: ${hash40}`)).toBeNull();
+    expect(scanSecretInText(`Xem https://github.com/baviet/VanPhongAI/commit/${hash40}`)).toBeNull();
+    expect(scanSecretInText(`api_key = ${hash40}`)).toBe("HEX_40");
+    expect(scanSecretInText(hash40)).toBe("HEX_40");
+
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vp-c0-goiy-"));
+    tempDirs.push(tmpRoot);
+    const boNaoDir = path.join(tmpRoot, "bo-nao");
+    await taoBoNao({ rootDir: process.cwd(), targetDir: boNaoDir });
+
+    const bus = new OfficeEventBus();
+    const events: unknown[] = [];
+    const unsub = bus.subscribe((e) => events.push(e));
+    try {
+      const svc = new BoNaoBackupService({
+        boNao: { dir: boNaoDir },
+        getBots: () => [],
+        eventBus: bus,
+        log: () => undefined
+      });
+      await svc.runBackupOnce();
+
+      const badRel = path.join("1-Du-an", "Muc-tieu-OKR.md");
+      await fs.writeFile(path.join(boNaoDir, badRel), `secret=${hash40}\n`, "utf8");
+
+      const blocked = await svc.runBackupOnce();
+      expect(blocked.ok).toBe(false);
+      expect(blocked.lyDo).toBe("co_khoa");
+      expect(blocked.goiY).toBe("Mở file 1-Du-an/Muc-tieu-OKR.md, xoá khoá rồi chờ lượt tự lưu sau");
+      expect(JSON.stringify(events)).not.toContain(hash40);
+      expect(events[events.length - 1]).toMatchObject({
+        type: "bo_nao_sao_luu",
+        payload: {
+          ok: false,
+          lyDo: "co_khoa",
+          file: "1-Du-an/Muc-tieu-OKR.md",
+          goiY: "Mở file 1-Du-an/Muc-tieu-OKR.md, xoá khoá rồi chờ lượt tự lưu sau"
+        }
+      });
+    } finally {
+      unsub();
     }
   });
 });

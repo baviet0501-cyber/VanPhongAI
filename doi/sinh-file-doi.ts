@@ -1,14 +1,23 @@
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { readVanPhongConfig } from "../office3d/server/mausbot-bridge.js";
 import { toAsciiSlug } from "../office3d/server/sao-luu-bo-nao.js";
-import { docEbookQua01, timBienTrongVanBan, type HoSoNhanSu } from "./ebook.js";
+import {
+  docEbookQua01,
+  docKhoiEbook,
+  timBienTrongVanBan,
+  tinhMucDuyetTuLichNac,
+  type HoSoNhanSu,
+  type KhoiEbook
+} from "./ebook.js";
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(MODULE_DIR, "..");
 
 export const MAX_SOUL_OR_BRIEF_BYTES = 24_000;
+export const MODEL_SELECTION_RX = /^[\w.-]+\/\S.*$/;
 
 export const TEAM_ORDER = [
   "Ban Điều hành",
@@ -17,12 +26,23 @@ export const TEAM_ORDER = [
   "Phòng Vận hành"
 ] as const;
 
+export interface GioLamViec {
+  batDau: string;
+  ketThuc: string;
+}
+
 export interface ThongTinDoi {
   business: string;
   sanPham: string;
   khach: string;
   nganSachQuangCao: string;
+  mucDungQuangCao?: string;
   model: string;
+  modelTheoBot?: Record<string, string>;
+  gioLamViec?: GioLamViec;
+  gioSoatDoi?: string;
+  gioDocSoQuangCao?: string;
+  lichBatNgay?: Record<string, boolean>;
 }
 
 export interface SinhFileDoiOptions {
@@ -31,11 +51,15 @@ export interface SinhFileDoiOptions {
   thongTin?: ThongTinDoi;
   boNaoDir?: string;
   outDir?: string;
+  existingBotNames?: ReadonlySet<string>;
+  capNhatChiDan?: boolean;
+  ghiBoNao?: boolean;
 }
 
 export interface KetQuaSinhDoi {
   outDir: string;
   teamFilePath: string;
+  teamFileSha256: string;
   boNaoDir: string;
   soBot: number;
   soTeam: number;
@@ -43,6 +67,7 @@ export interface KetQuaSinhDoi {
   maxBriefBytes: number;
   boNaoDaGhi: string[];
   boNaoDaBoQua: string[];
+  botsMdDaSuaTay?: boolean;
 }
 
 export function taoBriefQuyDoiBoNao(boNaoDir: string): string {
@@ -61,6 +86,14 @@ export function taoBriefQuyDoiBoNao(boNaoDir: string): string {
     "- bảng Quyết định            = 3-Kien-thuc/Quyet-dinh.md",
     "- Nhật ký / Báo cáo          = 4-Nhat-ky/Nhat-ky-Bao-cao/"
   ].join("\n");
+}
+
+function findKhoiRequired(khoiList: readonly KhoiEbook[], id: string): KhoiEbook {
+  const found = khoiList.find((k) => k.khoi === id);
+  if (!found) {
+    throw new Error(`Thiếu khối ebook "${id}" trong ebook/khoi/`);
+  }
+  return found;
 }
 
 function thayBienSoul(rawSoul: string, hoSo: HoSoNhanSu, info: ThongTinDoi): string {
@@ -99,6 +132,19 @@ function buildSkillMarkdown(hoSo: HoSoNhanSu, slug: string): string {
     "",
     "## TIÊU CHÍ TỰ CHẤM",
     hoSo.tieuChi,
+    ""
+  ].join("\n");
+}
+
+function buildErrorHandlingSkillMarkdown(khiCoLoi: KhoiEbook): string {
+  const description = "Quy trình xử lý khi có lỗi và cập nhật Sổ bài học theo ebook";
+  return [
+    "---",
+    "name: xu-ly-loi",
+    `description: ${formatSkillYamlValue(description)}`,
+    "---",
+    "",
+    khiCoLoi.noiDung,
     ""
   ].join("\n");
 }
@@ -157,6 +203,66 @@ async function writeIfMissing(
   }
 }
 
+async function writeBotsMdIfMissingOrTemplate(params: {
+  rootDir: string;
+  absPath: string;
+  content: string;
+  boNaoDir: string;
+  daGhi: string[];
+  daBoQua: string[];
+}): Promise<boolean> {
+  const { rootDir, absPath, content, boNaoDir, daGhi, daBoQua } = params;
+  await fs.mkdir(path.dirname(absPath), { recursive: true });
+  const rel = path.relative(boNaoDir, absPath).replace(/\\/g, "/");
+
+  let existingRaw: string | null = null;
+  try {
+    existingRaw = await fs.readFile(absPath, "utf8");
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code !== "ENOENT") throw err;
+  }
+
+  if (existingRaw === null) {
+    await fs.writeFile(absPath, content, "utf8");
+    daGhi.push(rel);
+    return false;
+  }
+
+  const templatePath = path.join(rootDir, "mau-bo-nao", "2-Doi-bot", "Bots.md");
+  const templateNorm = (await fs.readFile(templatePath, "utf8")).replace(/\r\n/g, "\n");
+  const existingNorm = existingRaw.replace(/\r\n/g, "\n");
+
+  if (existingNorm === templateNorm) {
+    await fs.writeFile(absPath, content, "utf8");
+    daGhi.push(rel);
+    return false;
+  }
+
+  daBoQua.push(rel);
+  return existingNorm.replace(/\n+$/, "") !== content.replace(/\r\n/g, "\n").replace(/\n+$/, "");
+}
+
+export async function tinhMaBamBanSinh(teamFilePath: string): Promise<string> {
+  const bytes = await fs.readFile(path.resolve(teamFilePath));
+  return crypto.createHash("sha256").update(bytes).digest("hex");
+}
+
+function cleanModelTheoBot(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === "string" && v.trim().length > 0) {
+      const cleaned = v.trim();
+      if (!MODEL_SELECTION_RX.test(cleaned)) {
+        throw new Error(`Model cho "${k}" phải có dạng INSTANCE/MODEL, nhận được: ${cleaned}`);
+      }
+      out[k.trim()] = cleaned;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 async function loadThongTin(rootDir: string, explicitPath?: string): Promise<ThongTinDoi> {
   const candidates = explicitPath
     ? [path.resolve(explicitPath)]
@@ -181,7 +287,7 @@ async function loadThongTin(rootDir: string, explicitPath?: string): Promise<Tho
   }
 
   const parsed = JSON.parse(await fs.readFile(chosenPath, "utf8")) as Partial<ThongTinDoi>;
-  const fields: Array<keyof ThongTinDoi> = [
+  const fields: Array<"business" | "sanPham" | "khach" | "nganSachQuangCao" | "model"> = [
     "business",
     "sanPham",
     "khach",
@@ -193,16 +299,25 @@ async function loadThongTin(rootDir: string, explicitPath?: string): Promise<Tho
       throw new Error(`Thiếu hoặc rỗng trường "${f}" trong ${chosenPath}`);
     }
   }
-  if (!/^[\w.-]+\/\S.*$/.test(parsed.model!.trim())) {
+  if (!MODEL_SELECTION_RX.test(parsed.model!.trim())) {
     throw new Error(`Trường "model" phải có dạng INSTANCE/MODEL, nhận được: ${parsed.model}`);
   }
 
+  const modelTheoBot = cleanModelTheoBot(parsed.modelTheoBot);
   return {
     business: parsed.business!.trim(),
     sanPham: parsed.sanPham!.trim(),
     khach: parsed.khach!.trim(),
     nganSachQuangCao: parsed.nganSachQuangCao!.trim(),
-    model: parsed.model!.trim()
+    ...(typeof parsed.mucDungQuangCao === "string" && parsed.mucDungQuangCao.trim()
+      ? { mucDungQuangCao: parsed.mucDungQuangCao.trim() }
+      : {}),
+    model: parsed.model!.trim(),
+    ...(modelTheoBot ? { modelTheoBot } : {}),
+    ...(parsed.gioLamViec ? { gioLamViec: parsed.gioLamViec } : {}),
+    ...(parsed.gioSoatDoi ? { gioSoatDoi: parsed.gioSoatDoi } : {}),
+    ...(parsed.gioDocSoQuangCao ? { gioDocSoQuangCao: parsed.gioDocSoQuangCao } : {}),
+    ...(parsed.lichBatNgay ? { lichBatNgay: parsed.lichBatNgay } : {})
   };
 }
 
@@ -223,8 +338,18 @@ export async function sinhFileDoi(options: SinhFileDoiOptions = {}): Promise<Ket
   const resolvedBoNaoDir = path.resolve(boNaoDir);
   const outDir = path.resolve(options.outDir ?? path.join(rootDir, "workspace", "doi", "ban-sinh"));
 
-  const ebook = await docEbookQua01(rootDir);
-  const brief = taoBriefQuyDoiBoNao(resolvedBoNaoDir);
+  const [ebook, khoiList] = await Promise.all([
+    docEbookQua01(rootDir),
+    docKhoiEbook(rootDir)
+  ]);
+
+  const khoiQuyTacGhiChep = findKhoiRequired(khoiList, "quy-tac-ghi-chep");
+  const khoiMoTaUyQuyen = findKhoiRequired(khoiList, "mo-ta-uy-quyen");
+  const khoiTuChamLop1 = findKhoiRequired(khoiList, "tu-cham-lop-1");
+  const khoiKichBanHop = findKhoiRequired(khoiList, "kich-ban-hop");
+  const khoiKhiCoLoi = findKhoiRequired(khoiList, "khi-co-loi");
+
+  const brief = `${taoBriefQuyDoiBoNao(resolvedBoNaoDir)}\n\n${khoiQuyTacGhiChep.noiDung}`;
   const maxBriefBytes = Buffer.byteLength(brief, "utf8");
   if (maxBriefBytes > MAX_SOUL_OR_BRIEF_BYTES) {
     throw new Error(`Brief phòng ban vượt quá ${MAX_SOUL_OR_BRIEF_BYTES} byte.`);
@@ -240,13 +365,30 @@ export async function sinhFileDoi(options: SinhFileDoiOptions = {}): Promise<Ket
 
   let maxSoulBytes = 0;
   const botsPayload: Array<Record<string, unknown>> = [];
+  const ghiBoNao = options.ghiBoNao !== false;
+  const capNhatChiDan = options.capNhatChiDan === true;
 
   for (const h of ebook.hoSo) {
     const so2 = String(h.so).padStart(2, "0");
     const slug = toAsciiSlug(h.vai);
+    const isChief = h.so === 1;
 
     const replacedSoul = thayBienSoul(h.soul, h, info);
-    const fullSoul = `${replacedSoul}\n\n${ebook.luatChung}\n`;
+    const soulParts: string[] = [replacedSoul];
+    if (isChief) {
+      const uyQuyen = khoiMoTaUyQuyen.noiDung.replaceAll("[ĐIỀN: tên business]", info.business);
+      soulParts.push(uyQuyen, khoiKichBanHop.noiDung);
+    }
+    soulParts.push(khoiTuChamLop1.noiDung, ebook.luatChung);
+
+    const fullSoul = `${soulParts.join("\n\n")}\n`;
+    const remainingSoulVars = timBienTrongVanBan(fullSoul);
+    if (remainingSoulVars.length > 0) {
+      throw new Error(
+        `SOUL đầy đủ của ${h.vai} vẫn còn biến chưa thay: ${remainingSoulVars.join(", ")}`
+      );
+    }
+
     const soulBytes = Buffer.byteLength(fullSoul.trimEnd(), "utf8");
     if (soulBytes > maxSoulBytes) maxSoulBytes = soulBytes;
     if (soulBytes > MAX_SOUL_OR_BRIEF_BYTES) {
@@ -263,35 +405,67 @@ export async function sinhFileDoi(options: SinhFileDoiOptions = {}): Promise<Ket
     await fs.mkdir(path.dirname(absSkillFile), { recursive: true });
     await fs.writeFile(absSkillFile, buildSkillMarkdown(h, slug), "utf8");
 
-    // Copy SOP & Self-check to bo-nao/3-Kien-thuc/Quy-trinh-SOP/<vai>.md if not already present
-    const sopPath = path.join(resolvedBoNaoDir, "3-Kien-thuc", "Quy-trinh-SOP", `${slug}.md`);
-    await writeIfMissing(sopPath, buildSopMarkdown(h), resolvedBoNaoDir, boNaoDaGhi, boNaoDaBoQua);
+    const skillRefs: Array<{ file: string; enabled: boolean }> = [
+      { file: relSkillFile, enabled: true }
+    ];
 
-    const isChief = h.so === 1;
+    if (isChief) {
+      const relErrSkillFile = "skills/xu-ly-loi/SKILL.md";
+      const absErrSkillFile = path.join(outDir, relErrSkillFile);
+      await fs.mkdir(path.dirname(absErrSkillFile), { recursive: true });
+      await fs.writeFile(absErrSkillFile, buildErrorHandlingSkillMarkdown(khoiKhiCoLoi), "utf8");
+      skillRefs.push({ file: relErrSkillFile, enabled: true });
+    }
+
+    if (ghiBoNao) {
+      const sopPath = path.join(resolvedBoNaoDir, "3-Kien-thuc", "Quy-trinh-SOP", `${slug}.md`);
+      await writeIfMissing(sopPath, buildSopMarkdown(h), resolvedBoNaoDir, boNaoDaGhi, boNaoDaBoQua);
+    }
+
     const otherTeams = TEAM_ORDER.filter((t) => t !== h.phong);
+    const botModel = (info.modelTheoBot?.[h.vai]?.trim() || info.model).trim();
+    if (!MODEL_SELECTION_RX.test(botModel)) {
+      throw new Error(`Model cho ${h.vai} phải có dạng INSTANCE/MODEL, nhận được: ${botModel}`);
+    }
+    const { mucDuyet } = tinhMucDuyetTuLichNac(h.lichNac);
+    const isExistingBot = options.existingBotNames?.has(h.vai.trim().toLowerCase()) ?? false;
 
-    botsPayload.push({
+    const botEntry: Record<string, unknown> = {
       name: h.vai,
       team: h.phong,
       ...(isChief ? { chief: true, manages: otherTeams } : {}),
-      soul: { file: relSoulFile },
-      model: info.model,
-      approval: "ask",
-      computer: "local",
-      cwd: resolvedBoNaoDir,
-      skills: [{ file: relSkillFile, enabled: true }]
-    });
+      cwd: resolvedBoNaoDir
+    };
+
+    if (!isExistingBot) {
+      // Bot mới: gửi đủ model, mức duyệt theo nấc khởi điểm ebook và computer
+      botEntry.model = botModel;
+      botEntry.approval = mucDuyet;
+      botEntry.computer = "local";
+      botEntry.soul = { file: relSoulFile };
+      botEntry.skills = skillRefs;
+    } else if (capNhatChiDan) {
+      // Cài lại bot đã có & Chủ tích chọn cập nhật chỉ dẫn: giữ nguyên computer, approval và model trong MausBot (Luật 2)
+      botEntry.soul = { file: relSoulFile };
+      botEntry.skills = skillRefs;
+    }
+    // Cài lại bot đã có & KHÔNG tích cập nhật chỉ dẫn: bỏ qua computer, soul, skills, approval, model để giữ nguyên cấu hình Chủ sửa tay
+
+    botsPayload.push(botEntry);
   }
 
-  // Copy 11-role schedule & authority level table into bo-nao/2-Doi-bot/Bots.md if missing
-  const botsMdPath = path.join(resolvedBoNaoDir, "2-Doi-bot", "Bots.md");
-  await writeIfMissing(
-    botsMdPath,
-    buildBotsTableMarkdown(ebook.hoSo),
-    resolvedBoNaoDir,
-    boNaoDaGhi,
-    boNaoDaBoQua
-  );
+  let botsMdDaSuaTay = false;
+  if (ghiBoNao) {
+    const botsMdPath = path.join(resolvedBoNaoDir, "2-Doi-bot", "Bots.md");
+    botsMdDaSuaTay = await writeBotsMdIfMissingOrTemplate({
+      rootDir,
+      absPath: botsMdPath,
+      content: buildBotsTableMarkdown(ebook.hoSo),
+      boNaoDir: resolvedBoNaoDir,
+      daGhi: boNaoDaGhi,
+      daBoQua: boNaoDaBoQua
+    });
+  }
 
   const teamFileObj = {
     version: 1,
@@ -306,17 +480,20 @@ export async function sinhFileDoi(options: SinhFileDoiOptions = {}): Promise<Ket
 
   const teamFilePath = path.join(outDir, "vanphongai-doi.json");
   await fs.writeFile(teamFilePath, `${JSON.stringify(teamFileObj, null, 2)}\n`, "utf8");
+  const teamFileSha256 = await tinhMaBamBanSinh(teamFilePath);
 
   return {
     outDir,
     teamFilePath,
+    teamFileSha256,
     boNaoDir: resolvedBoNaoDir,
     soBot: botsPayload.length,
     soTeam: TEAM_ORDER.length,
     maxSoulBytes,
     maxBriefBytes,
     boNaoDaGhi,
-    boNaoDaBoQua
+    boNaoDaBoQua,
+    botsMdDaSuaTay
   };
 }
 
@@ -333,6 +510,9 @@ if (isDirectEntry) {
       console.log(
         `  Bộ não (${res.boNaoDir}): ghi mới ${res.boNaoDaGhi.length} file, giữ nguyên ${res.boNaoDaBoQua.length} file đã có`
       );
+      if (res.botsMdDaSuaTay) {
+        console.log("  Lưu ý: 2-Doi-bot/Bots.md đã được sửa tay trước đó nên giữ nguyên.");
+      }
     })
     .catch((err: unknown) => {
       console.error(

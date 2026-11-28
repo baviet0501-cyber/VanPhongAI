@@ -1,7 +1,42 @@
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { docEbookQua01, timBienTrongVanBan } from "../doi/ebook.js";
+import { docEbookQua01, docKhoiEbook, timBienTrongVanBan } from "../doi/ebook.js";
+
+const EXPECTED_QUA_01_SHA256: Readonly<Record<string, string>> = {
+  "00-cach-dung.md": "dbaa0867d4542f4c100d5b44ee57be6e176a7e7f45e40dd63be99e3550f7e002",
+  "00-luat-chung.md": "a3dbac9d26baa9bd079f6ae276fc563eba0d38e95560d0077566dc552a94d664",
+  "01-tro-ly-dieu-hanh.md": "d74fd0defde5777358488b71fdcbcf4684c5a6eba62ceec6da4c8271383ecc5b",
+  "02-nghien-cuu-thi-truong.md": "cd2d828c950899eff76658bcddc798f44c52d52b073021dd8eb10945bd10be42",
+  "03-product-maker.md": "9c343b3a39bdca8431df044e20f8755f3224e614adf0f0dfdf89e07cbb55c8e1",
+  "04-content.md": "6dc99c2553ce27161f5003b9e9ffd825354265e364498db5cb8b2132cde9855a",
+  "05-copywriter.md": "c73c4ba7fef0fb88a123d29787186e0bfb788cf1e78637e05bf5a0752fdef640",
+  "06-media.md": "9dae0bddf1dcba6c86e207b9b02eaf92b07661f9b91e72cf20988165555eab3c",
+  "07-social-media.md": "864fe29542af4591e00e62c3f1ed106bfb1ec03164d7153658d6be4b7ea31824",
+  "08-quang-cao.md": "e6d434ad4dcdae7af1c6d7bed3b221ce7d072223b70b834f77a1f148b1e13e0d",
+  "09-chot-sale.md": "2a48d59eeb96cf9300a3f1e91d9bef6101b1d56a18aeac995073cebb0cc993e0",
+  "10-ke-toan.md": "b30460ee8948e41005144e189d7fb3d3a74aa3016ef5929d3a3ad416946cc4e8",
+  "11-tech.md": "38d1700d0c352049d1e73a21a8bae0bd9c7114c53abaf0fc471a0b3987bfb1da"
+};
+
+const EXPECTED_KHOI_SHA256: Readonly<Record<string, string>> = {
+  "01-quy-tac-ghi-chep.md": "6f8493a5a3523513df0120feb4fde1bf89b53458ff8e0f1b85bbc874a682df89",
+  "02-mo-ta-uy-quyen.md": "68c6648f81c3ea54b9eb9577c73e0ce5a7ad20ae85f4fcb07583491151cc3519",
+  "03-tu-cham-lop-1.md": "c645aed93e3ad7df3f3b594032485883d4f8cfa58f7338697d307d712d101638",
+  "04-kich-ban-hop.md": "7e7c0edf0522f009abcd8f2b2a025acded16210bd3c4ff8ce11ce35dd31a7e33",
+  "05-khi-co-loi.md": "bdc92fbbed458beb8cdc6010d7836755c7ad34a213aa5193bf702bf1bcd7ef3c",
+  "06-lich-quet-tasks.md": "423443c6afe14402a8fef52caaa0b21a189866e81c9fdd2129ff655a8d07927c",
+  "07-lich-nghien-cuu-0800.md": "6757c64bdac75e8d2435fc51ed73275185abef3a70ae83fc999b23ccbce7b3d1",
+  "08-lich-tong-ket-2100.md": "437864d88b979aa291d47a3476b1765e6f6c75b9532ad894f07073b702154163",
+  "09-lich-soat-doi-chu-nhat.md": "a4b5afd65da4b32c2e4ec4e4883b267dee3874abbfc1061381dbe6d8038449fb",
+  "10-lich-quang-cao-do-so.md": "3d46f101df0b3e0e50888ab6b72bd2999e8642a023db39ba0c897d2cf067d1d1",
+  "11-nen-mong.md": "621e298e2d92495906949c2a55e5a40e817237d5fdb518c39f7ad46eefccd958"
+};
+
+function sha256NormalizedLf(raw: string): string {
+  return crypto.createHash("sha256").update(raw.replace(/\r\n/g, "\n"), "utf8").digest("hex");
+}
 
 describe("[B1] ebook/qua-01 & doi/ebook.ts", () => {
   it("loads all 11 profiles numbered 1..11 without duplicates and with all 4 non-empty sections", async () => {
@@ -64,5 +99,52 @@ describe("[B1] ebook/qua-01 & doi/ebook.ts", () => {
     expect(ebook.cachDung).toContain("{BUSINESS}");
     expect(ebook.cachDung).toContain("{SẢN PHẨM}");
     expect(ebook.cachDung).toContain("{KHÁCH}");
+  });
+
+  it("[C0] verifies exact SHA-256 hashes (CRLF->LF) for all 13 qua-01 files and 11 khoi files", async () => {
+    const qua01Dir = path.join(process.cwd(), "ebook", "qua-01");
+    const qua01Files = (await fs.readdir(qua01Dir)).filter((f) => f.endsWith(".md")).sort();
+    expect(qua01Files).toEqual(Object.keys(EXPECTED_QUA_01_SHA256).sort());
+
+    for (const fileName of qua01Files) {
+      const raw = await fs.readFile(path.join(qua01Dir, fileName), "utf8");
+      expect(sha256NormalizedLf(raw), `SHA-256 lệch ở ebook/qua-01/${fileName}`).toBe(
+        EXPECTED_QUA_01_SHA256[fileName]
+      );
+    }
+
+    const khoiDir = path.join(process.cwd(), "ebook", "khoi");
+    const khoiFiles = (await fs.readdir(khoiDir)).filter((f) => f.endsWith(".md")).sort();
+    expect(khoiFiles).toEqual(Object.keys(EXPECTED_KHOI_SHA256).sort());
+
+    for (const fileName of khoiFiles) {
+      const raw = await fs.readFile(path.join(khoiDir, fileName), "utf8");
+      expect(sha256NormalizedLf(raw), `SHA-256 lệch ở ebook/khoi/${fileName}`).toBe(
+        EXPECTED_KHOI_SHA256[fileName]
+      );
+    }
+  });
+
+  it("[C1] loads all 11 ebook blocks from ebook/khoi/*.md with exact frontmatter and verbatim body", async () => {
+    const khoiList = await docKhoiEbook(process.cwd());
+    expect(khoiList).toHaveLength(11);
+    expect(khoiList.map((k) => k.khoi)).toEqual([
+      "quy-tac-ghi-chep",
+      "mo-ta-uy-quyen",
+      "tu-cham-lop-1",
+      "kich-ban-hop",
+      "khi-co-loi",
+      "lich-quet-tasks",
+      "lich-nghien-cuu-0800",
+      "lich-tong-ket-2100",
+      "lich-soat-doi-chu-nhat",
+      "lich-quang-cao-do-so",
+      "nen-mong"
+    ]);
+    for (const k of khoiList) {
+      expect(k.dich.length).toBeGreaterThan(0);
+      expect(k.nguon.length).toBeGreaterThan(0);
+      expect(k.noiDung.length).toBeGreaterThan(0);
+    }
   });
 });

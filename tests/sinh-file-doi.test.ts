@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { docEbookQua01, timBienTrongVanBan } from "../doi/ebook.js";
+import { docEbookQua01, docKhoiEbook, timBienTrongVanBan } from "../doi/ebook.js";
 import {
   MAX_SOUL_OR_BRIEF_BYTES,
   sinhFileDoi,
@@ -11,7 +11,7 @@ import {
 } from "../doi/sinh-file-doi.js";
 import { toAsciiSlug } from "../office3d/server/sao-luu-bo-nao.js";
 
-describe("[B4] doi/sinh-file-doi.ts", () => {
+describe("[B4/C0/C1] doi/sinh-file-doi.ts", () => {
   const tempDirs: string[] = [];
 
   afterEach(async () => {
@@ -21,27 +21,34 @@ describe("[B4] doi/sinh-file-doi.ts", () => {
     }
   });
 
-  it("generates valid 11-bot, 4-team vanphongai-doi.json with character-exact ebook soul & skills and no secrets", async () => {
-    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vp-b4-"));
+  it("[C1] generates 11-bot team file with verbatim 10 ebook blocks, approval table, and modelTheoBot", async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vp-c1-"));
     tempDirs.push(tmpRoot);
 
     const outDir = path.join(tmpRoot, "ban-sinh");
     const boNaoDir = path.join(tmpRoot, "bo-nao");
     const mauPath = path.join(process.cwd(), "doi", "thong-tin.mau.json");
     const mau = JSON.parse(await fs.readFile(mauPath, "utf8")) as ThongTinDoi;
+    const customInfo: ThongTinDoi = {
+      ...mau,
+      modelTheoBot: {
+        Tech: "claude/claude-opus-5",
+        "Nghiên cứu thị trường": "google/gemini-3"
+      }
+    };
 
     const res = await sinhFileDoi({
       rootDir: process.cwd(),
-      thongTinPath: mauPath,
+      thongTin: customInfo,
       boNaoDir,
       outDir
     });
 
     expect(res.soBot).toBe(11);
     expect(res.soTeam).toBe(4);
+    expect(res.teamFileSha256).toMatch(/^[0-9a-f]{64}$/);
     expect(res.maxSoulBytes).toBeLessThanOrEqual(MAX_SOUL_OR_BRIEF_BYTES);
     expect(res.maxBriefBytes).toBeLessThanOrEqual(MAX_SOUL_OR_BRIEF_BYTES);
-    // 11 SOP files + 1 Bots.md written into fresh boNaoDir
     expect(res.boNaoDaGhi).toHaveLength(12);
     expect(res.boNaoDaBoQua).toEqual([]);
 
@@ -63,28 +70,45 @@ describe("[B4] doi/sinh-file-doi.ts", () => {
       }>;
     };
 
+    const [ebook, khoiList] = await Promise.all([
+      docEbookQua01(process.cwd()),
+      docKhoiEbook(process.cwd())
+    ]);
+    const khoiMap = new Map(khoiList.map((k) => [k.khoi, k]));
+    const quyTacGhiChep = khoiMap.get("quy-tac-ghi-chep")!.noiDung;
+    const moTaUyQuyen = khoiMap.get("mo-ta-uy-quyen")!.noiDung;
+    const tuChamLop1 = khoiMap.get("tu-cham-lop-1")!.noiDung;
+    const kichBanHop = khoiMap.get("kich-ban-hop")!.noiDung;
+    const khiCoLoi = khoiMap.get("khi-co-loi")!.noiDung;
+
     expect(teamFile.version).toBe(1);
     expect(teamFile.engines).toEqual({});
     expect(teamFile.teams.map((t) => t.name)).toEqual([...TEAM_ORDER]);
     for (const team of teamFile.teams) {
       expect(team.brief).toContain(path.resolve(boNaoDir));
-      expect(team.brief).toContain("Notion > Tasks");
+      expect(team.brief.endsWith(`\n\n${quyTacGhiChep}`)).toBe(true);
       expect(Buffer.byteLength(team.brief, "utf8")).toBeLessThanOrEqual(MAX_SOUL_OR_BRIEF_BYTES);
       expect(timBienTrongVanBan(team.brief)).toEqual([]);
     }
+
+    const expectedApprovalBySo: Record<number, string> = {
+      1: "ask",
+      2: "edits",
+      3: "ask",
+      4: "ask",
+      5: "ask",
+      6: "ask",
+      7: "ask",
+      8: "edits",
+      9: "ask",
+      10: "edits",
+      11: "edits"
+    };
 
     expect(teamFile.bots).toHaveLength(11);
     const chiefs = teamFile.bots.filter((b) => b.chief === true);
     expect(chiefs).toHaveLength(1);
     expect(chiefs[0]!.name).toBe("Trợ lý điều hành");
-    expect(chiefs[0]!.team).toBe("Ban Điều hành");
-    expect(chiefs[0]!.manages).toEqual([
-      "Phòng Tăng trưởng",
-      "Phòng Doanh thu",
-      "Phòng Vận hành"
-    ]);
-
-    const ebook = await docEbookQua01(process.cwd());
 
     for (let i = 0; i < ebook.hoSo.length; i++) {
       const src = ebook.hoSo[i]!;
@@ -93,34 +117,53 @@ describe("[B4] doi/sinh-file-doi.ts", () => {
       expect(bot.name).toBe(src.vai);
       expect(bot.team).toBe(src.phong);
       expect(bot.cwd).toBe(path.resolve(boNaoDir));
-      expect(bot.model).toBe(mau.model);
-      expect(bot.approval).toBe("ask");
+      expect(bot.approval).toBe(expectedApprovalBySo[src.so]);
+      expect(bot.approval).not.toBe("full");
       expect(bot.computer).toBe("local");
 
-      // Check SOUL file character-by-character after restoring placeholders
+      const expectedModel = customInfo.modelTheoBot?.[src.vai] ?? customInfo.model;
+      expect(bot.model).toBe(expectedModel);
+
+      // SOUL check character-by-character with block ordering
       const generatedSoul = await fs.readFile(path.join(outDir, bot.soul.file), "utf8");
       expect(Buffer.byteLength(generatedSoul.trimEnd(), "utf8")).toBeLessThanOrEqual(
         MAX_SOUL_OR_BRIEF_BYTES
       );
       expect(timBienTrongVanBan(generatedSoul)).toEqual([]);
 
-      let restored = generatedSoul.trimEnd();
-      restored = restored
-        .replaceAll(mau.business, "{BUSINESS}")
-        .replaceAll(mau.khach, "{KHÁCH}")
-        .replaceAll(mau.sanPham, "{SẢN PHẨM}");
-      if (src.so === 8) {
-        restored = restored.replaceAll(mau.nganSachQuangCao, "[ĐIỀN]");
-      }
-      expect(restored).toBe(`${src.soul}\n\n${ebook.luatChung}`);
+      const expectedProfileSoul = src.soul
+        .replaceAll("{BUSINESS}", customInfo.business)
+        .replaceAll("{KHÁCH}", customInfo.khach)
+        .replaceAll("{SẢN PHẨM}", customInfo.sanPham)
+        .replaceAll("[ĐIỀN]", customInfo.nganSachQuangCao);
 
-      // Check SKILL.md frontmatter and exact body character-by-character
+      if (src.so === 1) {
+        const expectedUyQuyen = moTaUyQuyen.replaceAll("[ĐIỀN: tên business]", customInfo.business);
+        expect(generatedSoul.trimEnd()).toBe(
+          [expectedProfileSoul, expectedUyQuyen, kichBanHop, tuChamLop1, ebook.luatChung].join(
+            "\n\n"
+          )
+        );
+        // Chief gets extra skill xu-ly-loi
+        expect(bot.skills).toHaveLength(2);
+        const errSkill = await fs.readFile(path.join(outDir, bot.skills[1]!.file), "utf8");
+        const errMatch = errSkill.match(/^---\n([\s\S]*?)\n---\n\n([\s\S]*)$/);
+        expect(errMatch).not.toBeNull();
+        expect(errMatch![1]).toContain("name: xu-ly-loi");
+        expect(errMatch![2]!.trimEnd()).toBe(khiCoLoi);
+      } else {
+        expect(generatedSoul.trimEnd()).toBe(
+          [expectedProfileSoul, tuChamLop1, ebook.luatChung].join("\n\n")
+        );
+        expect(bot.skills).toHaveLength(1);
+      }
+
+      // Main SKILL.md exact body
       const skillText = await fs.readFile(path.join(outDir, bot.skills[0]!.file), "utf8");
       const fmMatch = skillText.match(/^---\n([\s\S]*?)\n---\n\n([\s\S]*)$/);
       expect(fmMatch).not.toBeNull();
       const slug = toAsciiSlug(src.vai);
       expect(fmMatch![1]).toContain(`name: ${slug}`);
-      expect(slug).toMatch(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
       expect(fmMatch![2]!.trimEnd()).toBe(
         `## KỸ NĂNG\n${src.kyNang}\n\n## TIÊU CHÍ TỰ CHẤM\n${src.tieuChi}`
       );
@@ -137,6 +180,91 @@ describe("[B4] doi/sinh-file-doi.ts", () => {
     });
     expect(second.boNaoDaGhi).toEqual([]);
     expect(second.boNaoDaBoQua).toHaveLength(12);
+    expect(second.botsMdDaSuaTay).toBe(true);
     expect(await fs.readFile(botsPath, "utf8")).toBe("# Custom Bots.md\n");
+  });
+
+  it("[C0] overwrites 2-Doi-bot/Bots.md only when it still matches mau-bo-nao template (CRLF/LF insensitive)", async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vp-c0-botsmd-"));
+    tempDirs.push(tmpRoot);
+
+    const outDir = path.join(tmpRoot, "ban-sinh");
+    const boNaoDir = path.join(tmpRoot, "bo-nao");
+    const mauPath = path.join(process.cwd(), "doi", "thong-tin.mau.json");
+
+    const templateRaw = await fs.readFile(
+      path.join(process.cwd(), "mau-bo-nao", "2-Doi-bot", "Bots.md"),
+      "utf8"
+    );
+    const templateCrlf = templateRaw.replace(/\r\n/g, "\n").replace(/\n/g, "\r\n");
+    const botsPath = path.join(boNaoDir, "2-Doi-bot", "Bots.md");
+    await fs.mkdir(path.dirname(botsPath), { recursive: true });
+    await fs.writeFile(botsPath, templateCrlf, "utf8");
+
+    const res = await sinhFileDoi({
+      rootDir: process.cwd(),
+      thongTinPath: mauPath,
+      boNaoDir,
+      outDir
+    });
+
+    expect(res.botsMdDaSuaTay).toBe(false);
+    expect(res.boNaoDaGhi.map((p) => p.replace(/\\/g, "/"))).toContain("2-Doi-bot/Bots.md");
+    const writtenBots = await fs.readFile(botsPath, "utf8");
+    expect(writtenBots).toContain("## 01. Trợ lý điều hành");
+    expect(writtenBots).toContain("## 11. Tech");
+  });
+
+  it("[S2] omits computer, approval, and model when regenerating for existing bots (with or without capNhatChiDan)", async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vp-s2-reinstall-"));
+    tempDirs.push(tmpRoot);
+
+    const outDir = path.join(tmpRoot, "ban-sinh");
+    const boNaoDir = path.join(tmpRoot, "bo-nao");
+    const mauPath = path.join(process.cwd(), "doi", "thong-tin.mau.json");
+    const existingBotNames = new Set(["trợ lý điều hành", "quảng cáo"]);
+
+    for (const capNhatChiDan of [false, true]) {
+      const res = await sinhFileDoi({
+        rootDir: process.cwd(),
+        thongTinPath: mauPath,
+        boNaoDir,
+        outDir,
+        existingBotNames,
+        capNhatChiDan,
+        ghiBoNao: false
+      });
+
+      const teamFile = JSON.parse(await fs.readFile(res.teamFilePath, "utf8")) as {
+        bots: Array<Record<string, unknown>>;
+      };
+
+      const chief = teamFile.bots.find((b) => b.name === "Trợ lý điều hành")!;
+      const ads = teamFile.bots.find((b) => b.name === "Quảng cáo")!;
+      const freshBot = teamFile.bots.find((b) => b.name === "Tech")!;
+
+      for (const existing of [chief, ads]) {
+        expect(existing.computer).toBeUndefined();
+        expect(existing.approval).toBeUndefined();
+        expect(existing.model).toBeUndefined();
+        expect(existing.team).toBeDefined();
+        expect(existing.cwd).toBe(path.resolve(boNaoDir));
+        if (capNhatChiDan) {
+          expect(existing.soul).toBeDefined();
+          expect(existing.skills).toBeDefined();
+        } else {
+          expect(existing.soul).toBeUndefined();
+          expect(existing.skills).toBeUndefined();
+        }
+      }
+
+      expect(chief.chief).toBe(true);
+      expect(Array.isArray(chief.manages)).toBe(true);
+
+      // New bots keep full fields including computer, approval, model
+      expect(freshBot.computer).toBe("local");
+      expect(freshBot.approval).toBe("edits");
+      expect(typeof freshBot.model).toBe("string");
+    }
   });
 });

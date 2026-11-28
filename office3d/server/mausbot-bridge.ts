@@ -148,6 +148,8 @@ export interface VanPhongConfig {
     enabled: boolean;
     port?: number;
     dataDir?: string;
+    cli?: string[];
+    tokenFile?: string;
   };
   boNao?: BoNaoConfig;
 }
@@ -212,7 +214,13 @@ export async function readVanPhongConfig(rootDir: string): Promise<VanPhongConfi
   try {
     const raw = await fs.readFile(configPath, "utf8");
     const parsed = JSON.parse(raw) as {
-      mausbot?: { enabled?: unknown; port?: unknown; dataDir?: unknown };
+      mausbot?: {
+        enabled?: unknown;
+        port?: unknown;
+        dataDir?: unknown;
+        cli?: unknown;
+        tokenFile?: unknown;
+      };
       boNao?: {
         dir?: unknown;
         gitRemote?: unknown;
@@ -231,6 +239,18 @@ export async function readVanPhongConfig(rootDir: string): Promise<VanPhongConfi
     const dataDir =
       typeof rawDataDir === "string" && rawDataDir.trim().length > 0
         ? rawDataDir.trim()
+        : undefined;
+    const rawCli = parsed?.mausbot?.cli;
+    const cli =
+      Array.isArray(rawCli) &&
+      rawCli.length > 0 &&
+      rawCli.every((item) => typeof item === "string" && item.trim().length > 0)
+        ? rawCli.map((item) => (item as string).trim())
+        : undefined;
+    const rawTokenFile = parsed?.mausbot?.tokenFile;
+    const tokenFile =
+      typeof rawTokenFile === "string" && rawTokenFile.trim().length > 0
+        ? rawTokenFile.trim()
         : undefined;
 
     let boNao: BoNaoConfig | undefined;
@@ -266,7 +286,9 @@ export async function readVanPhongConfig(rootDir: string): Promise<VanPhongConfi
       mausbot: {
         enabled,
         ...(port !== undefined ? { port } : {}),
-        ...(dataDir !== undefined ? { dataDir } : {})
+        ...(dataDir !== undefined ? { dataDir } : {}),
+        ...(cli !== undefined ? { cli } : {}),
+        ...(tokenFile !== undefined ? { tokenFile } : {})
       },
       ...(boNao !== undefined ? { boNao } : {})
     };
