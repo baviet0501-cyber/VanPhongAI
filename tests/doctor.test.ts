@@ -146,4 +146,106 @@ describe("[K7] scripts/doctor.ts", () => {
     expect(warnReport).toContain("[CẢNH BÁO] boNao.gitRemote chưa cấu hình");
     expect(warnReport).toContain("[CẢNH BÁO] Thư mục mausbot.dataDir chưa tồn tại");
   });
+
+  it("[C5] checks mausbot.cli, tokenFile outside Brain, GET /api/routines (200 & 401), and GMT+7 timezone without leaking token", async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vp-c5-doc-"));
+    cleanups.push(() => fs.rm(tmpRoot, { recursive: true, force: true }));
+
+    const boNaoDir = path.join(tmpRoot, "bo-nao");
+    const tokenOutside = path.join(tmpRoot, "data", "mausbot.token");
+    const tokenInside = path.join(boNaoDir, "mausbot.token");
+    const secretVal = "tok_c5_must_never_leak_12345";
+
+    await taoBoNao({ rootDir: process.cwd(), targetDir: boNaoDir });
+    await fs.mkdir(path.dirname(tokenOutside), { recursive: true });
+    await fs.writeFile(tokenOutside, secretVal, "utf8");
+    await fs.writeFile(tokenInside, secretVal, "utf8");
+    await fs.mkdir(path.join(tmpRoot, "workspace"), { recursive: true });
+
+    let routineStatus = 200;
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/api/health") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ app: "openmausbot" }));
+        return;
+      }
+      if (url.pathname === "/api/routines") {
+        res.writeHead(routineStatus, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(routineStatus === 200 ? { routines: [] } : { error: "unauthorized" }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+    cleanups.push(async () => {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+
+    await fs.writeFile(
+      path.join(tmpRoot, "workspace", "vanphongai.config.json"),
+      JSON.stringify({
+        mausbot: { enabled: true, port, cli: ["openmausbot"], tokenFile: tokenOutside },
+        boNao: { dir: boNaoDir }
+      }),
+      "utf8"
+    );
+
+    // 1. Valid CLI, tokenFile outside Brain, GET /api/routines = 200, GMT+7
+    const okRes = await runDoctorChecks({
+      rootDir: tmpRoot,
+      candidatePorts: [port],
+      checkCli: async () => true,
+      timezoneOffsetMinutes: -420
+    });
+    expect(okRes.mausbotCliOk).toBe(true);
+    expect(okRes.tokenOutsideBoNao).toBe(true);
+    expect(okRes.tokenState).toBe("valid");
+    expect(okRes.isGmtPlus7).toBe(true);
+    const okRep = formatDoctorReport(okRes);
+    expect(okRep).toContain("[ĐẠT] Chạy được mausbot.cli");
+    expect(okRep).toContain("[ĐẠT] tokenFile nằm ngoài thư mục Bộ não");
+    expect(okRep).toContain("[ĐẠT] Token OpenMausBot còn hiệu lực (GET /api/routines trả 200)");
+    expect(okRep).toContain("[ĐẠT] Múi giờ máy là GMT+7");
+    expect(okRep).not.toContain(secretVal);
+
+    // 2. Expired token (401) + non-GMT+7 timezone + failing CLI -> warns & prints exact 2 recreate commands
+    routineStatus = 401;
+    const expRes = await runDoctorChecks({
+      rootDir: tmpRoot,
+      candidatePorts: [port],
+      checkCli: async () => false,
+      timezoneOffsetMinutes: 0
+    });
+    expect(expRes.mausbotCliOk).toBe(false);
+    expect(expRes.tokenState).toBe("expired");
+    expect(expRes.isGmtPlus7).toBe(false);
+    const expRep = formatDoctorReport(expRes);
+    expect(expRep).toContain("[CẢNH BÁO] Không chạy được mausbot.cli");
+    expect(expRep).toContain("openmausbot login");
+    expect(expRep).toContain(`openmausbot token create vanphongai --scope admin --expires 180d --out ${tokenOutside}`);
+    expect(expRep).toContain("[CẢNH BÁO] Múi giờ máy hiện là GMT+0");
+    expect(expRep).not.toContain(secretVal);
+
+    // 3. tokenFile inside Brain -> error
+    await fs.writeFile(
+      path.join(tmpRoot, "workspace", "vanphongai.config.json"),
+      JSON.stringify({
+        mausbot: { enabled: true, port, cli: ["openmausbot"], tokenFile: tokenInside },
+        boNao: { dir: boNaoDir }
+      }),
+      "utf8"
+    );
+    const insideRes = await runDoctorChecks({
+      rootDir: tmpRoot,
+      candidatePorts: [port],
+      checkCli: async () => true,
+      timezoneOffsetMinutes: -420
+    });
+    expect(insideRes.tokenOutsideBoNao).toBe(false);
+    expect(insideRes.tokenState).toBe("inside_bo_nao");
+    expect(formatDoctorReport(insideRes)).toContain("[LỖI] tokenFile nằm BÊN TRONG thư mục Bộ não");
+  });
 });
