@@ -914,6 +914,7 @@ describe("[C4] office3d/server/cai-doi.ts & cai-doi UI", () => {
     expect(chiefDisk.skills).toBeDefined();
     expect(chiefDisk.model).toBe("claude/claude-sonnet-5");
     expect(chiefDisk.approval).toBe("ask");
+    expect(chiefDisk.computer).toBe("off");
 
     // Subcase B: Both "MausBot" and "Trợ lý điều hành" exist -> NO was, Vietnamese warning present
     const envBoth = await setupTestEnv({

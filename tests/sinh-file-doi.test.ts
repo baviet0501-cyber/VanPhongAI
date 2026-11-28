@@ -6,6 +6,7 @@ import { docEbookQua01, docKhoiEbook, timBienTrongVanBan } from "../doi/ebook.js
 import {
   BRIEF_GIAO_VIEC_BAN_DIEU_HANH,
   BRIEF_PHOI_HOP_PHONG_BAN,
+  DEFAULT_BOT_COMPUTER,
   MAX_SOUL_OR_BRIEF_BYTES,
   sinhFileDoi,
   TEAM_ORDER,
@@ -121,7 +122,8 @@ describe("[B4/C0/C1] doi/sinh-file-doi.ts", () => {
       expect(bot.cwd).toBe(path.resolve(boNaoDir));
       expect(bot.approval).toBe(expectedApprovalBySo[src.so]);
       expect(bot.approval).not.toBe("full");
-      expect(bot.computer).toBe("local");
+      expect(bot.computer).toBe(DEFAULT_BOT_COMPUTER);
+      expect(bot.computer).toBe("off");
 
       const expectedModel = customInfo.modelTheoBot?.[src.vai] ?? customInfo.model;
       expect(bot.model).toBe(expectedModel);
@@ -264,7 +266,7 @@ describe("[B4/C0/C1] doi/sinh-file-doi.ts", () => {
       expect(Array.isArray(chief.manages)).toBe(true);
 
       // New bots keep full fields including computer, approval, model
-      expect(freshBot.computer).toBe("local");
+      expect(freshBot.computer).toBe("off");
       expect(freshBot.approval).toBe("edits");
       expect(typeof freshBot.model).toBe("string");
     }
@@ -300,7 +302,7 @@ describe("[B4/C0/C1] doi/sinh-file-doi.ts", () => {
     expect(chiefRename.skills).toBeDefined();
     expect(typeof chiefRename.model).toBe("string");
     expect(chiefRename.approval).toBe("ask");
-    expect(chiefRename.computer).toBe("local");
+    expect(chiefRename.computer).toBe("off");
     expect(chiefRename.cwd).toBe(path.resolve(boNaoDir));
     for (const other of tfRename.bots.filter((b) => b.name !== "Trợ lý điều hành")) {
       expect(other.was).toBeUndefined();

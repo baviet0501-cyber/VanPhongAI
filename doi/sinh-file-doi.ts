@@ -18,6 +18,7 @@ const REPO_ROOT = path.resolve(MODULE_DIR, "..");
 
 export const MAX_SOUL_OR_BRIEF_BYTES = 24_000;
 export const MODEL_SELECTION_RX = /^[\w.-]+\/\S.*$/;
+export const DEFAULT_BOT_COMPUTER = "off" as const;
 export const MAUSBOT_DEFAULT_BOT_NAME = "MausBot";
 export const THONG_BAO_DOI_TEN_MAUSBOT =
   'Đổi tên "MausBot" → "Trợ lý điều hành" (giữ nguyên lịch sử chat)';
@@ -489,7 +490,7 @@ export async function sinhFileDoi(options: SinhFileDoiOptions = {}): Promise<Ket
       // Bot mới (hoặc đổi tên từ MausBot mặc định lần đầu): gửi đủ model, mức duyệt theo nấc khởi điểm ebook, computer, soul, skills
       botEntry.model = botModel;
       botEntry.approval = mucDuyet;
-      botEntry.computer = "local";
+      botEntry.computer = DEFAULT_BOT_COMPUTER;
       botEntry.soul = { file: relSoulFile };
       botEntry.skills = skillRefs;
     } else if (capNhatChiDan) {
