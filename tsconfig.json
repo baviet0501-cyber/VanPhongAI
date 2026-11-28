@@ -12,5 +12,5 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["office3d/**/*.ts", "scripts/**/*.ts", "tests/**/*.ts"]
+  "include": ["office3d/**/*.ts", "scripts/**/*.ts", "doi/**/*.ts", "tests/**/*.ts"]
 }

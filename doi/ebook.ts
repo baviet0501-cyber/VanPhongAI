@@ -1,0 +1,163 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+
+export interface HoSoNhanSu {
+  readonly so: number;
+  readonly phong: string;
+  readonly vai: string;
+  readonly nguon: string;
+  readonly file: string;
+  readonly soul: string;
+  readonly kyNang: string;
+  readonly tieuChi: string;
+  readonly lichNac: string;
+}
+
+export interface EbookQua01 {
+  readonly cachDung: string;
+  readonly luatChung: string;
+  readonly hoSo: readonly HoSoNhanSu[];
+}
+
+const EBOOK_REL_DIR = path.join("ebook", "qua-01");
+const REQUIRED_HEADINGS = [
+  "## SOUL",
+  "## KỸ NĂNG",
+  "## TIÊU CHÍ TỰ CHẤM",
+  "## LỊCH & NẤC QUYỀN"
+] as const;
+
+function normalizeLf(raw: string): string {
+  return raw.replace(/\r\n?/g, "\n");
+}
+
+function unquoteScalar(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length >= 2) {
+    const first = trimmed[0];
+    const last = trimmed[trimmed.length - 1];
+    if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
+      return trimmed.slice(1, -1);
+    }
+  }
+  return trimmed;
+}
+
+function parseFrontmatter(content: string, fileName: string): {
+  fields: Record<string, string>;
+  body: string;
+} {
+  const normalized = normalizeLf(content);
+  const match = normalized.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
+  if (!match) {
+    throw new Error(`Hồ sơ ${fileName} thiếu khối frontmatter ---`);
+  }
+  const fields: Record<string, string> = {};
+  for (const line of match[1]!.split("\n")) {
+    const kv = line.match(/^([A-Za-z0-9_]+):\s*(.*)$/);
+    if (!kv) continue;
+    fields[kv[1]!] = unquoteScalar(kv[2]!);
+  }
+  return { fields, body: match[2]! };
+}
+
+function extractSections(body: string, fileName: string): Record<(typeof REQUIRED_HEADINGS)[number], string> {
+  const lines = body.split("\n");
+  const buckets = new Map<string, string[]>();
+  let currentHeading: string | null = null;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if ((REQUIRED_HEADINGS as readonly string[]).includes(trimmed)) {
+      if (buckets.has(trimmed)) {
+        throw new Error(`Hồ sơ ${fileName} lặp lại mục ${trimmed}`);
+      }
+      currentHeading = trimmed;
+      buckets.set(trimmed, []);
+      continue;
+    }
+    if (currentHeading !== null) {
+      buckets.get(currentHeading)!.push(line);
+    }
+  }
+
+  const out = {} as Record<(typeof REQUIRED_HEADINGS)[number], string>;
+  for (const heading of REQUIRED_HEADINGS) {
+    const collected = buckets.get(heading);
+    if (!collected) {
+      throw new Error(`Hồ sơ ${fileName} thiếu mục ${heading}`);
+    }
+    const text = collected.join("\n").trim();
+    if (!text) {
+      throw new Error(`Hồ sơ ${fileName} có mục ${heading} rỗng`);
+    }
+    out[heading] = text;
+  }
+  return out;
+}
+
+export function timBienTrongVanBan(text: string): string[] {
+  const matches = text.match(/\{[^}\n]+\}|\[ĐIỀN\]/g);
+  return matches ? [...matches] : [];
+}
+
+export async function docEbookQua01(rootDir = process.cwd()): Promise<EbookQua01> {
+  const ebookDir = path.join(path.resolve(rootDir), EBOOK_REL_DIR);
+  const entries = await fs.readdir(ebookDir, { withFileTypes: true });
+  const mdFiles = entries
+    .filter((e) => e.isFile() && e.name.endsWith(".md"))
+    .map((e) => e.name)
+    .sort();
+
+  const cachDungRaw = await fs.readFile(path.join(ebookDir, "00-cach-dung.md"), "utf8");
+  const luatChungRaw = await fs.readFile(path.join(ebookDir, "00-luat-chung.md"), "utf8");
+
+  const profileFiles = mdFiles.filter((name) => /^(0[1-9]|1[01])-.+\.md$/.test(name));
+  if (profileFiles.length !== 11) {
+    throw new Error(`Cần đủ 11 file hồ sơ 01..11, hiện tìm thấy ${profileFiles.length}`);
+  }
+
+  const hoSo: HoSoNhanSu[] = [];
+  const seenNumbers = new Set<number>();
+
+  for (const fileName of profileFiles) {
+    const raw = await fs.readFile(path.join(ebookDir, fileName), "utf8");
+    const { fields, body } = parseFrontmatter(raw, fileName);
+    const so = Number(fields.so);
+    if (!Number.isInteger(so) || so < 1 || so > 11) {
+      throw new Error(`Hồ sơ ${fileName} có số thứ tự không hợp lệ: ${fields.so ?? ""}`);
+    }
+    if (seenNumbers.has(so)) {
+      throw new Error(`Trùng số thứ tự hồ sơ ${so} tại ${fileName}`);
+    }
+    seenNumbers.add(so);
+
+    const phong = (fields.phong ?? "").trim();
+    const vai = (fields.vai ?? "").trim();
+    const nguon = (fields.nguon ?? "").trim();
+    if (!phong || !vai) {
+      throw new Error(`Hồ sơ ${fileName} thiếu phong hoặc vai`);
+    }
+
+    const sections = extractSections(body, fileName);
+    hoSo.push({
+      so,
+      phong,
+      vai,
+      nguon,
+      file: fileName,
+      soul: sections["## SOUL"],
+      kyNang: sections["## KỸ NĂNG"],
+      tieuChi: sections["## TIÊU CHÍ TỰ CHẤM"],
+      lichNac: sections["## LỊCH & NẤC QUYỀN"]
+    });
+  }
+
+  hoSo.sort((a, b) => a.so - b.so);
+
+  return {
+    cachDung: normalizeLf(cachDungRaw).trimEnd(),
+    luatChung: normalizeLf(luatChungRaw).trimEnd(),
+    hoSo
+  };
+}
