@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VanPhongAI — Văn phòng 3D chạy cùng OpenMausBot</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/vendor/three/build/three.module.js",
+        "three/addons/": "/vendor/three/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-title">
+      <span class="app-dot"></span>
+      <div class="title-meta">
+        <strong>VanPhongAI</strong>
+        <span class="muted-text">Văn phòng 3D · chạy cùng OpenMausBot</span>
+      </div>
+    </div>
+
+    <div class="topbar-controls">
+      <span id="mausbot-status" class="status-pill status-idle" aria-live="polite">
+        <span id="mausbot-status-dot" class="status-dot"></span>
+        <span id="mausbot-status-text">MausBot chưa mở</span>
+      </span>
+
+      <label class="cam-label" for="cam-select">Góc nhìn:</label>
+      <select id="cam-select" aria-label="Chọn góc nhìn 3D">
+        <option value="overview">Toàn cảnh</option>
+        <option value="atrium">Sảnh CAO</option>
+        <option value="tier1">Tầng 1 · Brain</option>
+        <option value="tier2">Tầng 2 · Studio</option>
+        <option value="tier3">Tầng 3 · Ads</option>
+        <option value="tier4">Tầng 4 · Chat</option>
+      </select>
+
+      <button id="btn-toggle-labels" type="button" class="btn btn-outline active-toggle">
+        Nhãn tên
+      </button>
+
+      <button id="btn-map-robots" type="button" class="btn btn-primary">
+        Ghép robot
+      </button>
+    </div>
+  </header>
+
+  <main class="stage-main">
+    <div id="canvas-wrap" aria-label="Không gian văn phòng 3D"></div>
+    <div id="labels-layer"></div>
+    <div id="scene-fallback" class="scene-fallback hidden">
+      <p id="scene-fallback-text">Trình duyệt không hỗ trợ WebGL 3D.</p>
+    </div>
+  </main>
+
+  <div id="live-banner" class="live-toast hidden" role="status" aria-live="polite">
+    <span class="pulse-dot"></span>
+    <span id="live-banner-text"></span>
+    <button id="btn-close-toast" type="button" class="toast-close" aria-label="Ẩn thông báo">✕</button>
+  </div>
+
+  <div id="robot-map-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="robot-map-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="robot-map-title">Ghép bot OpenMausBot với robot 3D</h2>
+        <button id="btn-close-map-modal" type="button" class="btn btn-outline">Đóng</button>
+      </div>
+      <p class="muted-text">
+        Mỗi robot 3D ghép với tối đa một bot. Robot chưa ghép sẽ giữ tên gốc và hiển thị mờ.
+      </p>
+      <div id="robot-map-list" class="map-list"></div>
+      <p id="robot-map-error" class="error-text hidden"></p>
+      <div class="modal-actions">
+        <button id="btn-cancel-map" type="button" class="btn btn-outline">Hủy</button>
+        <button id="btn-save-map" type="button" class="btn btn-primary">Lưu</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
