@@ -75,7 +75,7 @@ export function renderCardNode(msg, opts = {}) {
     box.appendChild(sub);
   }
 
-  if (card.tool) {
+  if (card.tool && !card.loaiDeXuat) {
     const toolEl = doc.createElement('div');
     toolEl.className = 'chat-card-tool';
     toolEl.textContent = `Công cụ: ${card.tool}`;
@@ -83,7 +83,30 @@ export function renderCardNode(msg, opts = {}) {
   }
 
   if (isPending) {
-    if (card.requestType === 'question') {
+    if (card.loaiDeXuat) {
+      const noteEl = doc.createElement('p');
+      noteEl.className = 'chat-card-mausbot-note';
+      noteEl.textContent = 'Đề xuất này cần mở OpenMausBot để xem đủ và duyệt';
+      box.appendChild(noteEl);
+
+      const actions = doc.createElement('div');
+      actions.className = 'chat-card-actions';
+      const denyBtn = doc.createElement('button');
+      denyBtn.type = 'button';
+      denyBtn.className = 'btn-card-deny';
+      denyBtn.textContent = 'Từ chối';
+      denyBtn.disabled = busy;
+      denyBtn.addEventListener('click', () => {
+        void onSubmit({
+          botId,
+          threadId,
+          requestId: card.requestId,
+          behavior: 'deny'
+        });
+      });
+      actions.appendChild(denyBtn);
+      box.appendChild(actions);
+    } else if (card.requestType === 'question') {
       const hasOptions = Array.isArray(card.options) && card.options.length > 0;
       if (hasOptions) {
         const optsRow = doc.createElement('div');

@@ -1,7 +1,9 @@
 import path from "node:path";
 import { hasValidCaiDoiPostHeaders } from "./cai-doi.js";
 import {
+  detectLoaiDeXuat,
   readVanPhongConfig,
+  type LoaiDeXuat,
   type MausBotOptionCardData,
   type MausBotWireBot,
   type MausBotWireBotWithMessages,
@@ -56,12 +58,14 @@ export interface PendingCardSummary {
   tool?: string;
   options: string[];
   fixedOptions?: boolean;
+  loaiDeXuat?: LoaiDeXuat;
 }
 
 export function sanitizeOptionCard(
   raw: MausBotOptionCardData | undefined | null
 ): MausBotOptionCardData | undefined {
   if (!raw || typeof raw !== "object") return undefined;
+  const loaiDeXuat = detectLoaiDeXuat(raw);
   return {
     ...(typeof raw.title === "string" ? { title: raw.title } : {}),
     ...(typeof raw.subtitle === "string" ? { subtitle: raw.subtitle } : {}),
@@ -80,7 +84,8 @@ export function sanitizeOptionCard(
     ...(raw.expired === true ? { expired: true } : {}),
     ...(raw.stopped === true ? { stopped: true } : {}),
     ...(raw.autoApplied === true ? { autoApplied: true } : {}),
-    ...(raw.fixedOptions === true ? { fixedOptions: true } : {})
+    ...(raw.fixedOptions === true ? { fixedOptions: true } : {}),
+    ...(loaiDeXuat ? { loaiDeXuat } : {})
   };
 }
 
@@ -141,7 +146,8 @@ export function extractPendingCards(
       subtitle: m.card.subtitle || "",
       ...(m.card.tool ? { tool: m.card.tool } : {}),
       options: Array.isArray(m.card.options) ? m.card.options : [],
-      ...(m.card.fixedOptions === true ? { fixedOptions: true } : {})
+      ...(m.card.fixedOptions === true ? { fixedOptions: true } : {}),
+      ...(m.card.loaiDeXuat ? { loaiDeXuat: m.card.loaiDeXuat } : {})
     });
   }
   return out;
@@ -270,18 +276,12 @@ export function createChatHandler(options: ChatHandlerOptions): RouteHandler {
         });
         return true;
       }
-      if (behavior === "answer") {
-        if (!message) {
-          sendJson(res, 400, { ok: false, error: "Cần nhập câu trả lời cho thẻ." });
-          return true;
-        }
-        if (message.length > MAX_CARD_ANSWER_LENGTH) {
-          sendJson(res, 400, {
-            ok: false,
-            error: `Câu trả lời thẻ vượt quá ${MAX_CARD_ANSWER_LENGTH} ký tự.`
-          });
-          return true;
-        }
+      if (behavior === "answer" && message && message.length > MAX_CARD_ANSWER_LENGTH) {
+        sendJson(res, 400, {
+          ok: false,
+          error: `Câu trả lời thẻ vượt quá ${MAX_CARD_ANSWER_LENGTH} ký tự.`
+        });
+        return true;
       }
 
       dangTraLoi = true;
@@ -321,15 +321,16 @@ export function createChatHandler(options: ChatHandlerOptions): RouteHandler {
         sendJson(res, 200, result);
       } catch (err) {
         const msg = err instanceof Error ? err.message : "Không trả lời được thẻ.";
-        const status = msg.startsWith("THE_DA_XU_LY")
-          ? 409
-          : msg.startsWith("THE_KHONG_HO_TRO_ANSWER")
-            ? 400
-            : msg.startsWith("THE_KHONG_TON_TAI") || msg.startsWith("KHONG_THAY_BOT")
-              ? 404
-              : err instanceof MausBotHttpError
-                ? err.status
-                : 500;
+        const status =
+          msg.startsWith("THE_DA_XU_LY") || msg.startsWith("THE_CAN_MO_MAUSBOT")
+            ? 409
+            : msg.startsWith("THE_KHONG_HO_TRO_ANSWER") || msg.startsWith("THE_THIEU_CAU_TRA_LOI")
+              ? 400
+              : msg.startsWith("THE_KHONG_TON_TAI") || msg.startsWith("KHONG_THAY_BOT")
+                ? 404
+                : err instanceof MausBotHttpError
+                  ? err.status
+                  : 500;
         sendJson(res, status, { ok: false, error: msg });
       } finally {
         dangTraLoi = false;

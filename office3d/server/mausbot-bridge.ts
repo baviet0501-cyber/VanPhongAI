@@ -110,6 +110,36 @@ export type MausBotRuntimeEvent = MausBotRuntimeEventBase &
     | { type: string; [key: string]: unknown }
   );
 
+export const LOAI_DE_XUAT_FIELDS = [
+  "teamSetupRequest",
+  "mcpRequest",
+  "routineRequest",
+  "profileRequest",
+  "modelRequest",
+  "skillRequest",
+  "webhookRequest",
+  "appTriggerRequest"
+] as const;
+
+export type LoaiDeXuat = (typeof LOAI_DE_XUAT_FIELDS)[number];
+
+export function detectLoaiDeXuat(raw: unknown): LoaiDeXuat | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const rec = raw as Record<string, unknown>;
+  for (const key of LOAI_DE_XUAT_FIELDS) {
+    if (rec[key] !== undefined && rec[key] !== null) {
+      return key;
+    }
+  }
+  if (
+    typeof rec.loaiDeXuat === "string" &&
+    (LOAI_DE_XUAT_FIELDS as readonly string[]).includes(rec.loaiDeXuat)
+  ) {
+    return rec.loaiDeXuat as LoaiDeXuat;
+  }
+  return undefined;
+}
+
 export interface MausBotOptionCardData {
   title?: string;
   subtitle?: string;
@@ -126,6 +156,7 @@ export interface MausBotOptionCardData {
   autoApplied?: boolean;
   fixedOptions?: boolean;
   questionRequest?: unknown;
+  loaiDeXuat?: LoaiDeXuat;
 }
 
 export interface MausBotWireMessage {

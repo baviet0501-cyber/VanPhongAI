@@ -8,6 +8,7 @@ import type { MausBotRoutineCreateBody } from "../../doi/lich.js";
 import {
   DEFAULT_MAUSBOT_PORTS,
   buildCandidatePorts,
+  detectLoaiDeXuat,
   discoverMausBotPort,
   mausbotGet,
   type MausBotBotsResponse,
@@ -793,13 +794,8 @@ export class MausBotWriter {
       throw new Error('Hành động trả lời thẻ không hợp lệ (chỉ chấp nhận "allow", "deny", "answer").');
     }
     const cleanMessage = typeof input.message === "string" ? input.message.trim() : "";
-    if (input.behavior === "answer") {
-      if (!cleanMessage) {
-        throw new Error("Cần nhập câu trả lời khi chọn behavior='answer'.");
-      }
-      if (cleanMessage.length > MAX_CARD_ANSWER_LENGTH) {
-        throw new Error(`Câu trả lời thẻ vượt quá ${MAX_CARD_ANSWER_LENGTH} ký tự.`);
-      }
+    if (input.behavior === "answer" && cleanMessage.length > MAX_CARD_ANSWER_LENGTH) {
+      throw new Error(`Câu trả lời thẻ vượt quá ${MAX_CARD_ANSWER_LENGTH} ký tự.`);
     }
 
     // Luôn đọc lại tin nhắn mới nhất ngay trước khi gửi để xác nhận thẻ còn đang chờ
@@ -838,10 +834,19 @@ export class MausBotWriter {
     if (!isCardPending(matchedMsg.card)) {
       throw new Error(`THE_DA_XU_LY: Thẻ "${cleanReqId}" đã được trả lời hoặc không còn chờ.`);
     }
+    const loaiDeXuat = detectLoaiDeXuat(matchedMsg.card);
+    if (loaiDeXuat && input.behavior !== "deny") {
+      throw new Error(
+        `THE_CAN_MO_MAUSBOT: Đề xuất (${loaiDeXuat}) cần mở OpenMausBot để xem đủ và duyệt.`
+      );
+    }
     if (input.behavior === "answer" && matchedMsg.card.requestType !== "question") {
       throw new Error(
         `THE_KHONG_HO_TRO_ANSWER: Thẻ xin phép "${cleanReqId}" chỉ nhận "allow" hoặc "deny", không nhận "answer".`
       );
+    }
+    if (input.behavior === "answer" && !cleanMessage) {
+      throw new Error("THE_THIEU_CAU_TRA_LOI: Cần nhập câu trả lời khi chọn behavior='answer'.");
     }
 
     const { token } = await this.readToken();

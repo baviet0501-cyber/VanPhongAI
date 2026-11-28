@@ -941,6 +941,16 @@ body {
   font-family: ui-monospace, Consolas, monospace;
 }
 
+.chat-card-mausbot-note {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #92400e;
+  background: #fef3c7;
+  border: 1px solid #fcd34d;
+  border-radius: 6px;
+  padding: 5px 8px;
+}
+
 .chat-card-options {
   display: flex;
   flex-wrap: wrap;

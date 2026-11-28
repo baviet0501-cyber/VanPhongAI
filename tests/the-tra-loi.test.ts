@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { sanitizeOptionCard } from "../office3d/server/chat-api.js";
+import { LOAI_DE_XUAT_FIELDS, type LoaiDeXuat } from "../office3d/server/mausbot-bridge.js";
 import { MausBotWriter } from "../office3d/server/mausbot-ghi.js";
 import {
   TOKEN_HEADER,
@@ -440,5 +442,267 @@ describe("[H4] POST /api/the/tra-loi & GET /api/the/cho (Law 2 — Trả lời t
     ]);
     expect(collectByClass(questionDom, "btn-card-allow")).toHaveLength(0);
     expect(collectByClass(questionDom, "btn-card-deny")).toHaveLength(1);
+  });
+
+  it("[S2] blocks allow/answer (409 THE_CAN_MO_MAUSBOT) without calling /respond for all 8 proposal card types, allows deny, strips proposal body, and renders MausBot notice in UI", async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vp-s2-the-"));
+    cleanups.push(() => fs.rm(tmpRoot, { recursive: true, force: true }));
+
+    const boNaoDir = path.join(tmpRoot, "bo-nao");
+    const tokenFile = path.join(tmpRoot, "data", "mausbot.token");
+    const secretToken = "tok-s2-respond-secret";
+    await fs.mkdir(boNaoDir, { recursive: true });
+    await fs.mkdir(path.dirname(tokenFile), { recursive: true });
+    await fs.writeFile(tokenFile, secretToken, "utf8");
+
+    expect(LOAI_DE_XUAT_FIELDS).toEqual([
+      "teamSetupRequest",
+      "mcpRequest",
+      "routineRequest",
+      "profileRequest",
+      "modelRequest",
+      "skillRequest",
+      "webhookRequest",
+      "appTriggerRequest"
+    ]);
+
+    const messages: Array<{
+      id: string;
+      role: string;
+      kind: string;
+      card: Record<string, unknown>;
+    }> = LOAI_DE_XUAT_FIELDS.map((field: LoaiDeXuat, idx) => ({
+      id: `m-prop-${idx + 1}`,
+      role: "bot",
+      kind: "options",
+      card: {
+        title: `Đề xuất ${field}`,
+        subtitle: `Chi tiết tóm tắt cho ${field}`,
+        options: ["Allow", "Deny"],
+        requestType: "permission",
+        requestId: `req-prop-${field}`,
+        [field]: { secretInternalPayload: `sensitive-${field}`, serverUrl: "https://example.invalid" }
+      }
+    }));
+
+    // Verify sanitizeOptionCard sets loaiDeXuat and strips raw proposal payload
+    for (const m of messages) {
+      const clean = sanitizeOptionCard(m.card as Parameters<typeof sanitizeOptionCard>[0]) as Record<
+        string,
+        unknown
+      >;
+      const expectedField = String(m.card.requestId).replace("req-prop-", "");
+      expect(clean.loaiDeXuat).toBe(expectedField);
+      expect(clean[expectedField]).toBeUndefined();
+      expect(JSON.stringify(clean)).not.toContain("secretInternalPayload");
+    }
+
+    const respondCalls: Array<{ botId: string; body: Record<string, unknown> }> = [];
+    const fakeMaus = http.createServer(async (req, res) => {
+      const u = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (u.pathname === "/api/health") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ app: "openmausbot" }));
+        return;
+      }
+      if (u.pathname === "/api/bots") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            bots: [{ id: "b-chief", threadId: "t-chief", name: "Trợ lý điều hành", messages }]
+          })
+        );
+        return;
+      }
+      if (u.pathname === "/api/bots/b-chief" && req.method === "GET") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            bot: { id: "b-chief", threadId: "t-chief", name: "Trợ lý điều hành", messages }
+          })
+        );
+        return;
+      }
+      const respondMatch = u.pathname.match(/^\/api\/bots\/([\w-]+)\/respond$/);
+      if (respondMatch && req.method === "POST") {
+        if (req.headers.authorization !== `Bearer ${secretToken}`) {
+          res.writeHead(401).end();
+          return;
+        }
+        const chunks: Buffer[] = [];
+        for await (const c of req) chunks.push(c as Buffer);
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+        respondCalls.push({ botId: respondMatch[1]!, body });
+        const target = messages.find((m) => m.card.requestId === body.requestId);
+        if (!target || target.card.answered) {
+          res.writeHead(409).end();
+          return;
+        }
+        target.card.answered = String(body.behavior);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, outcome: "delivered" }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => fakeMaus.listen(0, "127.0.0.1", resolve));
+    const mausPort = (fakeMaus.address() as AddressInfo).port;
+    cleanups.push(async () => {
+      fakeMaus.closeAllConnections();
+      await new Promise<void>((resolve) => fakeMaus.close(() => resolve()));
+    });
+
+    const writer = new MausBotWriter({
+      config: { mausbot: { enabled: true, port: mausPort, tokenFile }, boNao: { dir: boNaoDir } },
+      candidatePorts: [mausPort]
+    });
+    const srv: RunningOffice3dServer = await createOffice3dServer({
+      rootDir: tmpRoot,
+      port: 0,
+      uiDir: path.join(process.cwd(), "office3d", "ui"),
+      threeDir: path.join(process.cwd(), "node_modules", "three"),
+      enableMausBotBridge: false,
+      enableBoNaoBackup: false,
+      chatOptions: { writer }
+    });
+    cleanups.push(() => srv.close());
+
+    // All 8 still count toward "N việc chờ bạn"
+    const pendingBefore = (await (await fetch(`${srv.baseUrl}/api/the/cho`)).json()) as {
+      total: number;
+      cards: Array<{ requestId: string; loaiDeXuat?: string }>;
+    };
+    expect(pendingBefore.total).toBe(8);
+    expect(pendingBefore.cards.map((c) => c.loaiDeXuat)).toEqual([...LOAI_DE_XUAT_FIELDS]);
+
+    // GET /api/chat/bot exposes loaiDeXuat without leaking raw proposal fields
+    const chatBotText = await (await fetch(`${srv.baseUrl}/api/chat/bot?botId=b-chief`)).text();
+    expect(chatBotText).not.toContain("secretInternalPayload");
+
+    const headers = {
+      Host: `127.0.0.1:${srv.port}`,
+      Origin: `http://127.0.0.1:${srv.port}`,
+      [TOKEN_HEADER]: srv.token,
+      "X-VanPhongAI": "1",
+      "Content-Type": "application/json"
+    };
+
+    // 1. Every one of the 8 types rejects "allow" (and "answer") with 409 THE_CAN_MO_MAUSBOT and 0 /respond calls
+    for (const field of LOAI_DE_XUAT_FIELDS) {
+      const allowRes = await postRaw(
+        srv.port,
+        "/api/the/tra-loi",
+        JSON.stringify({
+          botId: "b-chief",
+          threadId: "t-chief",
+          requestId: `req-prop-${field}`,
+          behavior: "allow"
+        }),
+        headers
+      );
+      expect(allowRes.status, `allow status for ${field}`).toBe(409);
+      expect(String(allowRes.json.error)).toContain("THE_CAN_MO_MAUSBOT");
+
+      const answerRes = await postRaw(
+        srv.port,
+        "/api/the/tra-loi",
+        JSON.stringify({
+          botId: "b-chief",
+          threadId: "t-chief",
+          requestId: `req-prop-${field}`,
+          behavior: "answer",
+          message: "Allow"
+        }),
+        headers
+      );
+      expect(answerRes.status, `answer status for ${field}`).toBe(409);
+      expect(String(answerRes.json.error)).toContain("THE_CAN_MO_MAUSBOT");
+    }
+    expect(respondCalls).toHaveLength(0);
+
+    // 2. Every one of the 8 types accepts "deny" and calls /respond with behavior="deny"
+    for (const field of LOAI_DE_XUAT_FIELDS) {
+      const denyRes = await postRaw(
+        srv.port,
+        "/api/the/tra-loi",
+        JSON.stringify({
+          botId: "b-chief",
+          threadId: "t-chief",
+          requestId: `req-prop-${field}`,
+          behavior: "deny"
+        }),
+        headers
+      );
+      expect(denyRes.status, `deny status for ${field}`).toBe(200);
+    }
+    expect(respondCalls).toHaveLength(8);
+    expect(respondCalls.every((c) => c.body.behavior === "deny")).toBe(true);
+
+    const pendingAfter = (await (await fetch(`${srv.baseUrl}/api/the/cho`)).json()) as {
+      total: number;
+    };
+    expect(pendingAfter.total).toBe(0);
+
+    // 3. UI renderCardNode shows title, subtitle, exact MausBot note, and ONLY Từ chối button (no Duyệt, no options)
+    interface FakeEl {
+      tagName: string;
+      className: string;
+      textContent: string;
+      children: FakeEl[];
+      appendChild: (child: FakeEl) => FakeEl;
+      addEventListener: () => void;
+    }
+    const fakeDoc = {
+      createElement: (tag: string): FakeEl => {
+        const el: FakeEl = {
+          tagName: tag.toUpperCase(),
+          className: "",
+          textContent: "",
+          children: [],
+          appendChild: (child) => {
+            el.children.push(child);
+            return child;
+          },
+          addEventListener: () => undefined
+        };
+        return el;
+      }
+    };
+    const collectByClass = (root: FakeEl, cls: string): FakeEl[] => {
+      const found: FakeEl[] = [];
+      const walk = (n: FakeEl) => {
+        if (n.className.split(/\s+/).includes(cls)) found.push(n);
+        for (const c of n.children) walk(c);
+      };
+      walk(root);
+      return found;
+    };
+    const modUrl = pathToFileURL(path.resolve(process.cwd(), "office3d", "ui", "chat-panel.js")).href;
+    const { renderCardNode } = (await import(modUrl)) as {
+      renderCardNode: (msg: unknown, opts: { doc: typeof fakeDoc; botId: string; threadId: string }) => FakeEl;
+    };
+
+    const mcpDom = renderCardNode(
+      {
+        id: "m-mcp-ui",
+        role: "bot",
+        kind: "options",
+        card: {
+          title: "Gắn MCP mới",
+          subtitle: "Đề xuất thêm kết nối MCP",
+          options: ["Allow", "Deny"],
+          requestType: "permission",
+          requestId: "req-mcp-ui",
+          loaiDeXuat: "mcpRequest"
+        }
+      },
+      { doc: fakeDoc, botId: "b-chief", threadId: "t-chief" }
+    );
+    expect(collectByClass(mcpDom, "btn-card-allow")).toHaveLength(0);
+    expect(collectByClass(mcpDom, "chat-card-opt-btn")).toHaveLength(0);
+    expect(collectByClass(mcpDom, "btn-card-deny")).toHaveLength(1);
+    expect(collectByClass(mcpDom, "chat-card-mausbot-note")[0]?.textContent).toBe(
+      "Đề xuất này cần mở OpenMausBot để xem đủ và duyệt"
+    );
   });
 });
