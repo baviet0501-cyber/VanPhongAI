@@ -576,4 +576,357 @@ describe("[G1] office3d/server/lo-trinh.ts", () => {
       "Viết giúp anh một kịch bản video về hộp thực phẩm chịu nhiệt"
     );
   });
+
+  it("[S1] protects /api/lo-trinh/* POST routes with Origin, X-VanPhongAI: 1, Content-Type JSON, preview 10m TTL, and SHA integrity", async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vp-s1-sec-"));
+    tempDirs.push(tmpRoot);
+    await fs.cp(path.join(process.cwd(), "ebook"), path.join(tmpRoot, "ebook"), { recursive: true });
+    await fs.cp(path.join(process.cwd(), "mau-bo-nao"), path.join(tmpRoot, "mau-bo-nao"), {
+      recursive: true
+    });
+    const boNaoDir = path.join(tmpRoot, "bo-nao");
+    await taoBoNao({ rootDir: tmpRoot, targetDir: boNaoDir });
+    const tokenFile = path.join(tmpRoot, "data", "mausbot.token");
+    await fs.mkdir(path.dirname(tokenFile), { recursive: true });
+    await fs.writeFile(tokenFile, "tok-sec", "utf8");
+    await fs.mkdir(path.join(tmpRoot, "workspace"), { recursive: true });
+    await fs.writeFile(
+      path.join(tmpRoot, "workspace", "vanphongai.config.json"),
+      JSON.stringify({ mausbot: { enabled: true, port: 8799, tokenFile }, boNao: { dir: boNaoDir } }),
+      "utf8"
+    );
+
+    const khoi12 = (await docKhoiEbook(tmpRoot)).find((k) => k.khoi === "cau-chuyen-kinh-doanh")!;
+    await luuCauChuyenKinhDoanh(boNaoDir, khoi12.noiDung, ["1", "2", "3", "4", "5", "6", "7"]);
+    const st = (await docHoacTaoLoTrinhFile(boNaoDir)).state;
+    st.hp2_checks = [true, true, true, true, true];
+    await ghiLoTrinhFile(boNaoDir, st);
+
+    let fakeNow = 1_764_300_000_000;
+    const writer: CaiDoiWriterLike = {
+      docBot: async () => [],
+      docBotMoi: async () => [],
+      docModel: async () => [],
+      docLich: async () => [],
+      taoLich: async () => {
+        throw new Error("unused");
+      },
+      teamApply: async (file, opts) => ({
+        ok: true,
+        dryRun: opts.dryRun,
+        file,
+        plan: ['bot "Trợ lý điều hành": create'],
+        created: opts.dryRun ? 0 : 1,
+        changed: 0,
+        unchanged: 0,
+        deleted: 0,
+        applied: !opts.dryRun,
+        writes: opts.dryRun ? 0 : 1,
+        warnings: []
+      })
+    };
+
+    const srv = await createOffice3dServer({
+      rootDir: tmpRoot,
+      port: 0,
+      uiDir: path.join(process.cwd(), "office3d", "ui"),
+      threeDir: path.join(process.cwd(), "node_modules", "three"),
+      enableMausBotBridge: false,
+      enableBoNaoBackup: false,
+      loTrinhOptions: { writer, now: () => new Date(fakeNow) }
+    });
+    servers.push(srv);
+
+    const postRaw = (
+      urlPath: string,
+      bodyStr: string,
+      headers: Record<string, string | undefined>
+    ) =>
+      new Promise<{ status: number; json: Record<string, unknown> }>((resolve, reject) => {
+        const clean: Record<string, string> = {};
+        for (const [k, v] of Object.entries(headers)) {
+          if (v !== undefined) clean[k] = v;
+        }
+        const req = http.request(
+          { host: "127.0.0.1", port: srv.port, method: "POST", path: urlPath, headers: clean },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on("data", (c: Buffer) => chunks.push(c));
+            res.on("end", () =>
+              resolve({
+                status: res.statusCode ?? 0,
+                json: JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>
+              })
+            );
+          }
+        );
+        req.on("error", reject);
+        req.write(bodyStr);
+        req.end();
+      });
+
+    const baseHeaders = {
+      Host: `127.0.0.1:${srv.port}`,
+      Origin: `http://127.0.0.1:${srv.port}`,
+      [TOKEN_HEADER]: srv.token,
+      "X-VanPhongAI": "1",
+      "Content-Type": "application/json"
+    };
+    const b1Body = JSON.stringify({
+      business: "Xưởng Nhựa Tiến Phát",
+      model: "claude/claude-sonnet-5"
+    });
+
+    // Missing Origin, mismatched Origin, missing X-VanPhongAI: 1, wrong Content-Type -> 403
+    expect(
+      (await postRaw("/api/lo-trinh/b1/xem-truoc", b1Body, { ...baseHeaders, Origin: undefined }))
+        .status
+    ).toBe(403);
+    expect(
+      (
+        await postRaw("/api/lo-trinh/b1/xem-truoc", b1Body, {
+          ...baseHeaders,
+          Origin: "http://evil.example:4173"
+        })
+      ).status
+    ).toBe(403);
+    expect(
+      (
+        await postRaw("/api/lo-trinh/gui", JSON.stringify({ buoc: "B2" }), {
+          ...baseHeaders,
+          "X-VanPhongAI": undefined
+        })
+      ).status
+    ).toBe(403);
+    expect(
+      (
+        await postRaw("/api/lo-trinh/b1/xem-truoc", b1Body, {
+          ...baseHeaders,
+          "Content-Type": "text/plain"
+        })
+      ).status
+    ).toBe(403);
+
+    // Apply without preview -> 400
+    expect(
+      (await postRaw("/api/lo-trinh/b1/cai", JSON.stringify({ teamFileSha256: "abc" }), baseHeaders))
+        .status
+    ).toBe(400);
+
+    // Expired preview (> 10 minutes) -> 400
+    const p1 = await postRaw("/api/lo-trinh/b1/xem-truoc", b1Body, baseHeaders);
+    expect(p1.status).toBe(200);
+    fakeNow += 10 * 60_000 + 1;
+    expect(
+      (
+        await postRaw(
+          "/api/lo-trinh/b1/cai",
+          JSON.stringify({ teamFileSha256: p1.json.teamFileSha256 }),
+          baseHeaders
+        )
+      ).status
+    ).toBe(400);
+
+    // Disk file tampered after preview -> 400
+    const p2 = await postRaw("/api/lo-trinh/b1/xem-truoc", b1Body, baseHeaders);
+    expect(p2.status).toBe(200);
+    await fs.appendFile(
+      path.join(tmpRoot, "workspace", "doi", "ban-sinh-b1", "vanphongai-doi.json"),
+      "\n",
+      "utf8"
+    );
+    expect(
+      (
+        await postRaw(
+          "/api/lo-trinh/b1/cai",
+          JSON.stringify({ teamFileSha256: p2.json.teamFileSha256 }),
+          baseHeaders
+        )
+      ).status
+    ).toBe(400);
+  });
+
+  it("[S1] verifies B1 duplicate MausBot warning, B4 reinstall preserves model/approval/computer, and HP6 retries docBotMoi & logs partial schedules", async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vp-s1-hp6-"));
+    tempDirs.push(tmpRoot);
+    await fs.cp(path.join(process.cwd(), "ebook"), path.join(tmpRoot, "ebook"), { recursive: true });
+    await fs.cp(path.join(process.cwd(), "mau-bo-nao"), path.join(tmpRoot, "mau-bo-nao"), {
+      recursive: true
+    });
+    const boNaoDir = path.join(tmpRoot, "bo-nao");
+    await taoBoNao({ rootDir: tmpRoot, targetDir: boNaoDir });
+    const tokenFile = path.join(tmpRoot, "data", "mausbot.token");
+    await fs.mkdir(path.dirname(tokenFile), { recursive: true });
+    await fs.writeFile(tokenFile, "tok-hp6", "utf8");
+    await fs.mkdir(path.join(tmpRoot, "workspace"), { recursive: true });
+    await fs.writeFile(
+      path.join(tmpRoot, "workspace", "vanphongai.config.json"),
+      JSON.stringify({ mausbot: { enabled: true, port: 8799, tokenFile }, boNao: { dir: boNaoDir } }),
+      "utf8"
+    );
+
+    const khoi12 = (await docKhoiEbook(tmpRoot)).find((k) => k.khoi === "cau-chuyen-kinh-doanh")!;
+    await luuCauChuyenKinhDoanh(boNaoDir, khoi12.noiDung, ["1", "2", "3", "4", "5", "6", "7"]);
+    await fs.writeFile(
+      path.join(boNaoDir, "3-Kien-thuc", "Docs-Wiki", "Ho-so-doanh-nghiep.md"),
+      "# Hồ sơ doanh nghiệp\n\nNội dung thật.\n",
+      "utf8"
+    );
+
+    const st = (await docHoacTaoLoTrinhFile(boNaoDir)).state;
+    st.hp2_checks = [true, true, true, true, true];
+    st.b2_duyet_ho_so = true;
+    st.b3_ghim_tro_ly = true;
+    st.b5_du_tri_nho = true;
+    for (const vai of B6_VAI_BAT_BUOC) {
+      const entry = Object.values(st.b6_vai).find((v) => v.vai === vai)!;
+      entry.trang_thai = "xong";
+    }
+    st.b8_test1 = "dat";
+    st.b8_test2 = "dat";
+    st.b8_test3 = "dat";
+    st.hp3_checks = [true, true, true, true, true, true];
+    await ghiLoTrinhFile(boNaoDir, st);
+
+    let liveBots: MausBotWireBot[] = [
+      { id: "b-maus", threadId: "t-m", name: "MausBot", defaultBot: true },
+      { id: "b-chief", threadId: "t-1", name: "Trợ lý điều hành", chiefOfStaff: true },
+      ...B4_MAC_DINH_VAI.map((vai, idx) => ({
+        id: `b-${idx + 2}`,
+        threadId: `t-${idx + 2}`,
+        name: vai
+      }))
+    ];
+    const appliedPayloads: Array<Record<string, unknown>> = [];
+    const createdRoutines: Array<{ name: string; botId: string; enabled: boolean }> = [];
+    let docBotMoiCallsDuringHp6 = 0;
+
+    const writer: CaiDoiWriterLike = {
+      docBot: async () => [],
+      docBotMoi: async () => liveBots,
+      docModel: async () => [],
+      docLich: async () => [
+        { id: "r-existing", name: "VanPhongAI · Tổng kết 21:00", botId: "b-chief", enabled: true }
+      ],
+      taoLich: async (input) => {
+        createdRoutines.push({ name: input.name, botId: input.botId, enabled: input.enabled });
+        return {
+          id: `r-${createdRoutines.length}`,
+          name: input.name,
+          botId: input.botId,
+          enabled: input.enabled
+        };
+      },
+      teamApply: async (file, opts) => {
+        appliedPayloads.push(JSON.parse(await fs.readFile(file, "utf8")) as Record<string, unknown>);
+        return {
+          ok: true,
+          dryRun: opts.dryRun,
+          file,
+          plan: ["ok"],
+          created: 0,
+          changed: 0,
+          unchanged: 11,
+          deleted: 0,
+          applied: !opts.dryRun,
+          writes: 0,
+          warnings: []
+        };
+      }
+    };
+
+    const srv = await createOffice3dServer({
+      rootDir: tmpRoot,
+      port: 0,
+      uiDir: path.join(process.cwd(), "office3d", "ui"),
+      threeDir: path.join(process.cwd(), "node_modules", "three"),
+      enableMausBotBridge: false,
+      enableBoNaoBackup: false,
+      loTrinhOptions: { writer, botRetryAttempts: 3, botRetryDelayMs: 5 }
+    });
+    servers.push(srv);
+
+    const postApi = (urlPath: string, payload: unknown) =>
+      new Promise<{ status: number; json: Record<string, unknown> }>((resolve, reject) => {
+        const req = http.request(
+          {
+            host: "127.0.0.1",
+            port: srv.port,
+            method: "POST",
+            path: urlPath,
+            headers: {
+              Host: `127.0.0.1:${srv.port}`,
+              Origin: `http://127.0.0.1:${srv.port}`,
+              [TOKEN_HEADER]: srv.token,
+              "X-VanPhongAI": "1",
+              "Content-Type": "application/json"
+            }
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on("data", (c: Buffer) => chunks.push(c));
+            res.on("end", () =>
+              resolve({
+                status: res.statusCode ?? 0,
+                json: JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>
+              })
+            );
+          }
+        );
+        req.on("error", reject);
+        req.write(JSON.stringify(payload));
+        req.end();
+      });
+
+    // 1. B1 preview with BOTH MausBot and Trợ lý điều hành -> warns without was
+    const b1Dup = await postApi("/api/lo-trinh/b1/xem-truoc", {
+      business: "Xưởng Nhựa Tiến Phát",
+      model: "claude/claude-sonnet-5"
+    });
+    expect(b1Dup.status).toBe(200);
+    expect(b1Dup.json.doiTenMausBot).toBe(false);
+    expect(b1Dup.json.warnings).toContain(
+      "Có cả MausBot và Trợ lý điều hành. Hãy xoá hoặc đổi tên một bot trong MausBot rồi xem trước lại nếu muốn gộp"
+    );
+
+    // 2. B4 reinstall with existing bots -> omits approval, model, computer
+    const b4Re = await postApi("/api/lo-trinh/b4/xem-truoc", {
+      business: "Xưởng Nhựa Tiến Phát",
+      sanPham: "Hộp thực phẩm",
+      khach: "Mẹ bỉm 25-40 tuổi",
+      nganSachQuangCao: "300.000đ/ngày",
+      mucDungQuangCao: "600.000đ",
+      model: "claude/claude-sonnet-5",
+      vaiChon: [...B4_MAC_DINH_VAI],
+      capNhatChiDan: false
+    });
+    expect(b4Re.status).toBe(200);
+    const b4Bots = appliedPayloads[1]!.bots as Array<Record<string, unknown>>;
+    for (const b of b4Bots) {
+      expect(b.approval).toBeUndefined();
+      expect(b.model).toBeUndefined();
+      expect(b.computer).toBeUndefined();
+      expect(b.soul).toBeUndefined();
+    }
+
+    // 3. HP6 skips duplicate routine & retries docBotMoi -> partial report + Quyet-dinh.md
+    let calls = 0;
+    writer.docBotMoi = async () => {
+      calls += 1;
+      // 1st call is evaluateNow() checking HP6 unlocked; subsequent calls (1 initial + 3 retries + 1 final evaluateNow) see only Chief
+      if (calls === 1) return liveBots;
+      docBotMoiCallsDuringHp6 += 1;
+      return [{ id: "b-chief", threadId: "t-1", name: "Trợ lý điều hành", chiefOfStaff: true }];
+    };
+
+    const hp6Partial = await postApi("/api/lo-trinh/hp6/tao-lich", {
+      mucDungQuangCao: "600.000đ"
+    });
+    expect(hp6Partial.status).toBe(500);
+    expect(String(hp6Partial.json.error)).toContain("Đã tạo 2/5 lịch");
+    expect(docBotMoiCallsDuringHp6).toBe(5); // 1 initial + 3 retries + 1 post-sync evaluateNow
+    expect(createdRoutines.map((r) => r.name)).not.toContain("VanPhongAI · Tổng kết 21:00");
+    const qd = await fs.readFile(path.join(boNaoDir, "3-Kien-thuc", "Quyet-dinh.md"), "utf8");
+    expect(qd).toContain("Chủ tạo lịch (Học phần 6): 2 lịch mới (0 đang bật), bỏ qua 1 lịch đã có");
+  });
 });

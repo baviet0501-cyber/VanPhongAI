@@ -549,6 +549,16 @@ export async function createOffice3dServer(
         return;
       }
 
+      // [S1] Trang Cài đội cũ chuyển hướng 302 sang Lộ trình
+      if (rawPathOnly === "/cai-doi.html") {
+        res.writeHead(302, {
+          Location: "/lo-trinh.html",
+          "Cache-Control": "no-store"
+        });
+        res.end();
+        return;
+      }
+
       // Serve /vendor/three/* from node_modules/three
       if (rawPathOnly.startsWith("/vendor/three/")) {
         const rel = rawPathOnly.slice("/vendor/three/".length);

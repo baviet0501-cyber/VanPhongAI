@@ -1,8 +1,8 @@
 # VanPhongAI v2
 
-**VanPhongAI** là lớp tuỳ biến và văn phòng 3D chạy cùng **OpenMausBot**, đóng gói đúng ebook *"Đội quân AI Kiếm tiền"* (quan sát 11 robot 3D theo thời gian thực, quản lý Bộ não trên máy kèm sao lưu git, và cài đội 11 nhân sự AI nguyên văn ebook khi Chủ bấm nút).
+**VanPhongAI** là lớp tuỳ biến và văn phòng 3D chạy cùng **OpenMausBot**, đóng gói đúng ebook *"Đội quân AI Kiếm tiền"* (quan sát 11 robot 3D theo thời gian thực, quản lý Bộ não trên máy kèm sao lưu git, và dựng đội 11 nhân sự AI theo Lộ trình nguyên văn ebook khi Chủ bấm nút).
 
-VanPhongAI giao tiếp với OpenMausBot trên máy cục bộ (`127.0.0.1`). Mặc định cầu nối sự kiện chỉ đọc (`GET`); thao tác ghi duy nhất khi Chủ chủ động bấm nút là **Cài đội** (`team apply`, tạo 5 lịch ở Học phần 6) và **Gửi cho Trợ lý** (chỉ tới bot `Trợ lý điều hành`).
+VanPhongAI giao tiếp với OpenMausBot trên máy cục bộ (`127.0.0.1`). Mặc định cầu nối sự kiện chỉ đọc (`GET`); thao tác ghi duy nhất khi Chủ chủ động bấm nút là dựng đội theo **Lộ trình** (`team apply`, tạo 5 lịch ở Học phần 6) và **Gửi cho Trợ lý** (chỉ tới bot `Trợ lý điều hành`).
 
 > Lưu ý thương hiệu: OpenMausBot, MausBot và nhân vật mascot là thương hiệu của Supamaus Software. VanPhongAI là sản phẩm độc lập, chạy cùng OpenMausBot.
 
@@ -36,7 +36,7 @@ Lệnh này kiểm tra Node.js (`>= 22.12`), thư viện `three`, cổng OpenMau
 
 ### Tuỳ chọn cấu hình (`workspace/vanphongai.config.json`)
 
-Để cấu hình Bộ não trên máy, thư mục dữ liệu OpenMausBot, đường dẫn CLI và file token Cài đội, tạo file `workspace/vanphongai.config.json`:
+Để cấu hình Bộ não trên máy, thư mục dữ liệu OpenMausBot, đường dẫn CLI và file token OpenMausBot, tạo file `workspace/vanphongai.config.json`:
 
 ```json
 {
