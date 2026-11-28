@@ -654,6 +654,16 @@ export async function createOffice3dServer(
         return;
       }
 
+      // [H5] Bỏ trang Lộ trình riêng: chuyển hướng 302 về trang văn phòng 3D
+      if (rawPathOnly === "/lo-trinh.html") {
+        res.writeHead(302, {
+          Location: "/",
+          "Cache-Control": "no-store"
+        });
+        res.end();
+        return;
+      }
+
       // Serve /vendor/three/* from node_modules/three
       if (rawPathOnly.startsWith("/vendor/three/")) {
         const rel = rawPathOnly.slice("/vendor/three/".length);

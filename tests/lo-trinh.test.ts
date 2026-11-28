@@ -8,6 +8,10 @@ import type { CaiDoiWriterLike } from "../office3d/server/cai-doi.js";
 import {
   B4_MAC_DINH_VAI,
   B6_VAI_BAT_BUOC,
+  CAU_DUYET_HO_SO_DOANH_NGHIEP,
+  CAU_TEST2_CHOT_SALE,
+  CAU_TEST3_QUANG_CAO,
+  DONG_DAU_BAT_DAU_PHONG_VAN,
   danhGiaLoTrinh,
   docCauChuyenKinhDoanh,
   docHoacTaoLoTrinhFile,
@@ -15,7 +19,8 @@ import {
   ghiLoTrinhFile,
   luuCauChuyenKinhDoanh,
   parseLoTrinhMarkdown,
-  serializeLoTrinhMarkdown
+  serializeLoTrinhMarkdown,
+  taoNoiDungBatDauPhongVan
 } from "../office3d/server/lo-trinh.js";
 import type { MausBotWireBot } from "../office3d/server/mausbot-bridge.js";
 import {
@@ -57,10 +62,11 @@ describe("[G1] office3d/server/lo-trinh.ts", () => {
     const raw = await fs.readFile(filePath, "utf8");
     expect(raw.startsWith("---\n")).toBe(true);
     expect(raw).toContain("# Lộ trình dựng đội AI (Học phần 2–3)");
-    expect(raw).toContain("- [ ] **HP2**");
+    expect(raw).toContain("- [ ] **B1**");
+    expect(raw).not.toContain("**HP2**");
     expect(raw).toContain("- [ ] **HP6-LICH**");
 
-    state.buoc.HP2.ghi_chu = 'Đã họp sáng: "chốt 7 mục"';
+    state.buoc.B1.ghi_chu = 'Đã họp sáng: "cài Trợ lý"';
     state.b6_media_cam_giac = "tin cậy, thực chiến";
     state.b8_test1 = "truot";
     state.b8_test1_chu_de = "chăm sóc da mùa hè";
@@ -69,7 +75,7 @@ describe("[G1] office3d/server/lo-trinh.ts", () => {
 
     await ghiLoTrinhFile(boNaoDir, state);
     const reparsed = parseLoTrinhMarkdown(await fs.readFile(filePath, "utf8"));
-    expect(reparsed.buoc.HP2.ghi_chu).toBe('Đã họp sáng: "chốt 7 mục"');
+    expect(reparsed.buoc.B1.ghi_chu).toBe('Đã họp sáng: "cài Trợ lý"');
     expect(reparsed.b6_media_cam_giac).toBe("tin cậy, thực chiến");
     expect(reparsed.b8_test1).toBe("truot");
     expect(reparsed.b8_test1_chu_de).toBe("chăm sóc da mùa hè");
@@ -119,10 +125,8 @@ describe("[G1] office3d/server/lo-trinh.ts", () => {
     ).rejects.toThrow(/ký hiệu mẫu/);
   });
 
-  it("enforces strict sequential step locking and B6 role unlock order through HP6-LICH", async () => {
+  it("enforces strict sequential step locking from B1 (no HP2) and B6 role unlock order through HP6-LICH", async () => {
     const boNaoDir = await makeBoNao();
-    const khoiList = await docKhoiEbook(process.cwd());
-    const khoi12 = khoiList.find((k) => k.khoi === "cau-chuyen-kinh-doanh")!;
 
     const allBots = [
       { id: "b-1", threadId: "t-1", name: "Trợ lý điều hành", chiefOfStaff: true },
@@ -133,44 +137,31 @@ describe("[G1] office3d/server/lo-trinh.ts", () => {
       }))
     ];
 
-    // Even if all bots exist in MausBot, B1..HP6 remain locked while HP2 is not done
+    // Starting fresh with NO chief bot: B1 is unlocked first, B2..HP6 remain locked
     const r0 = await danhGiaLoTrinh({
       rootDir: process.cwd(),
       boNaoDir,
-      existingBots: allBots,
+      existingBots: [{ id: "b-maus", threadId: "t-m", name: "MausBot", defaultBot: true }],
       existingRoutines: []
     });
-    expect(r0.buoc.HP2.moKhoa).toBe(true);
-    expect(r0.buoc.HP2.trangThai).toBe("chua");
-    expect(r0.buoc.B1.moKhoa).toBe(false);
+    expect(r0.buoc.B1.moKhoa).toBe(true);
     expect(r0.buoc.B1.trangThai).toBe("chua");
+    expect(r0.buocHienTai.nhanNgan).toBe("Bước 1/8 · Cài Trợ lý");
+    expect(r0.buoc.B2.moKhoa).toBe(false);
     expect(r0.buoc["HP6-LICH"].moKhoa).toBe(false);
 
-    // Complete HP2 (7 items + 5 ticks) -> B1 unlocks and auto-completes because chief bot exists
-    await luuCauChuyenKinhDoanh(boNaoDir, khoi12.noiDung, [
-      "Mục 1",
-      "Mục 2",
-      "Mục 3",
-      "Mục 4",
-      "Mục 5",
-      "Mục 6",
-      "Mục 7"
-    ]);
-    const loaded1 = (await docHoacTaoLoTrinhFile(boNaoDir)).state;
-    loaded1.hp2_checks = [true, true, true, true, true];
-    await ghiLoTrinhFile(boNaoDir, loaded1);
-
+    // Once Trợ lý điều hành (chiefOfStaff=true) exists -> B1 auto-completes, B2 unlocks
     const r1 = await danhGiaLoTrinh({
       rootDir: process.cwd(),
       boNaoDir,
       existingBots: [allBots[0]!],
       existingRoutines: []
     });
-    expect(r1.buoc.HP2.trangThai).toBe("xong");
     expect(r1.buoc.B1.moKhoa).toBe(true);
     expect(r1.buoc.B1.trangThai).toBe("xong");
     expect(r1.buoc.B2.moKhoa).toBe(true);
     expect(r1.buoc.B2.trangThai).toBe("chua");
+    expect(r1.buocHienTai.nhanNgan).toBe("Bước 2/8 · Phỏng vấn");
     expect(r1.buoc.B3.moKhoa).toBe(false);
 
     // Complete B2 (Ho-so-doanh-nghiep.md edited + owner tick), B3 (ghim), B4 (all 11 bots), B5 (owner tick)
@@ -250,7 +241,7 @@ describe("[G1] office3d/server/lo-trinh.ts", () => {
     expect(r4.buoc["HP6-LICH"].trangThai).toBe("chua");
   });
 
-  it("[G2] serves /lo-trinh.html, replaces 3D link to Lộ trình, blocks locked API steps, and runs B1 without creating schedules", async () => {
+  it("[G2/H5] redirects /lo-trinh.html (302 -> /), embeds roadmap pill on 3D page, returns 410 on retired /cau-chuyen, and runs B1 first without schedules", async () => {
     const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vp-g2-api-"));
     tempDirs.push(tmpRoot);
     await fs.cp(path.join(process.cwd(), "ebook"), path.join(tmpRoot, "ebook"), { recursive: true });
@@ -364,34 +355,27 @@ describe("[G1] office3d/server/lo-trinh.ts", () => {
         req.end();
       });
 
-    // 3D page links to /lo-trinh.html; /lo-trinh.html injects startup token
+    // 3D page embeds roadmap progress pill instead of /lo-trinh.html link; GET /lo-trinh.html returns 302 -> /
     const indexHtml = await (await fetch(`${srv.baseUrl}/`)).text();
-    expect(indexHtml).toContain('href="/lo-trinh.html"');
-    const ltHtml = await (await fetch(`${srv.baseUrl}/lo-trinh.html`)).text();
-    expect(ltHtml).toContain(`<meta name="vanphongai-token" content="${srv.token}" />`);
+    expect(indexHtml).not.toContain('href="/lo-trinh.html"');
+    expect(indexHtml).toContain('id="btn-roadmap-progress"');
+    const ltRedir = await fetch(`${srv.baseUrl}/lo-trinh.html`, { redirect: "manual" });
+    expect(ltRedir.status).toBe(302);
+    expect(ltRedir.headers.get("location")).toBe("/");
 
-    // B1 and HP6 blocked while HP2 not finished
-    const b1Blocked = await postApi("/api/lo-trinh/b1/xem-truoc", {
-      business: "Xưởng Nhựa Tiến Phát",
-      model: "claude/claude-sonnet-5"
+    // Retired HP2 /api/lo-trinh/cau-chuyen returns 410 Gone
+    const retiredRes = await postApi("/api/lo-trinh/cau-chuyen", {
+      traLoi: ["M1", "M2", "M3", "M4", "M5", "M6", "M7"]
     });
-    expect(b1Blocked.status).toBe(400);
+    expect(retiredRes.status).toBe(410);
 
+    // HP6 stays blocked while earlier steps not finished
     const hp6Blocked = await postApi("/api/lo-trinh/hp6/tao-lich", {
       mucDungQuangCao: "600.000đ"
     });
     expect(hp6Blocked.status).toBe(400);
 
-    // Finish HP2 -> B1 unlocks -> B1 preview + apply creates ONLY 1 bot and 0 schedules
-    const ccRes = await postApi("/api/lo-trinh/cau-chuyen", {
-      traLoi: ["M1", "M2", "M3", "M4", "M5", "M6", "M7"]
-    });
-    expect(ccRes.status).toBe(200);
-    const tickHp2 = await postApi("/api/lo-trinh/tick", {
-      hp2Checks: [true, true, true, true, true]
-    });
-    expect(tickHp2.status).toBe(200);
-
+    // B1 is immediately unlocked as the first step -> preview + apply creates ONLY 1 bot (approval=full) and 0 schedules
     const b1Prev = await postApi("/api/lo-trinh/b1/xem-truoc", {
       business: "Xưởng Nhựa Tiến Phát",
       model: "claude/claude-sonnet-5"
@@ -399,6 +383,7 @@ describe("[G1] office3d/server/lo-trinh.ts", () => {
     expect(b1Prev.status).toBe(200);
     expect(b1Prev.json.soBot).toBe(1);
     expect(b1Prev.json.doiTenMausBot).toBe(true);
+    expect((applyPayloads[0]!.bots as Array<{ approval?: string }>)[0]?.approval).toBe("full");
     expect((applyPayloads[0]!.bots as unknown[]).length).toBe(1);
     expect((applyPayloads[0]!.teams as unknown[]).length).toBe(4);
 
@@ -410,7 +395,7 @@ describe("[G1] office3d/server/lo-trinh.ts", () => {
     expect((b1Apply.json.buocB1 as { trangThai: string }).trangThai).toBe("xong");
   });
 
-  it("[G3] POST /api/lo-trinh/gui rejects free text, builds exact verbatim ebook content for B2/B4/B8, and deduplicates by send-id", async () => {
+  it("[G3/H5] POST /api/lo-trinh/gui builds exact B2 interview/approve/fix, B4, B6_MEDIA, and B8 Test 1/2/3 messages to the right bots", async () => {
     const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vp-g3-gui-api-"));
     tempDirs.push(tmpRoot);
     await fs.cp(path.join(process.cwd(), "ebook"), path.join(tmpRoot, "ebook"), { recursive: true });
@@ -422,10 +407,21 @@ describe("[G1] office3d/server/lo-trinh.ts", () => {
     const tokenFile = path.join(tmpRoot, "data", "mausbot.token");
     await fs.mkdir(path.dirname(tokenFile), { recursive: true });
     await fs.writeFile(tokenFile, "tok-g3-api", "utf8");
-    await fs.mkdir(path.join(tmpRoot, "workspace"), { recursive: true });
+    await fs.mkdir(path.join(tmpRoot, "workspace", "doi"), { recursive: true });
     await fs.writeFile(
       path.join(tmpRoot, "workspace", "vanphongai.config.json"),
       JSON.stringify({ mausbot: { enabled: true, port: 8799, tokenFile }, boNao: { dir: boNaoDir } }),
+      "utf8"
+    );
+    await fs.writeFile(
+      path.join(tmpRoot, "workspace", "doi", "thong-tin.json"),
+      JSON.stringify({
+        business: "Xưởng Nhựa Tiến Phát",
+        sanPham: "Hộp thực phẩm chịu nhiệt",
+        khach: "Mẹ bỉm 25-40 tuổi",
+        nganSachQuangCao: "300.000đ/ngày",
+        model: "claude/claude-sonnet-5"
+      }),
       "utf8"
     );
 
@@ -434,24 +430,14 @@ describe("[G1] office3d/server/lo-trinh.ts", () => {
     const khoi13 = khoiList.find((k) => k.khoi === "phong-van")!;
     const khoi14 = khoiList.find((k) => k.khoi === "de-xuat-doi")!;
 
-    await luuCauChuyenKinhDoanh(boNaoDir, khoi12.noiDung, [
-      "Mục 1 thật",
-      "Mục 2 thật",
-      "Mục 3 thật",
-      "Mục 4 thật",
-      "Mục 5 thật",
-      "Mục 6 thật",
-      "Mục 7 thật"
-    ]);
     await fs.writeFile(
       path.join(boNaoDir, "3-Kien-thuc", "Docs-Wiki", "Ho-so-doanh-nghiep.md"),
       "# Hồ sơ doanh nghiệp\n\nĐã phỏng vấn xong.\n",
       "utf8"
     );
 
-    // Pre-unlock B2, B4, B8 for focused send testing
+    // Pre-unlock B2, B4, B6, B8 for focused send testing
     const st = (await docHoacTaoLoTrinhFile(boNaoDir)).state;
-    st.hp2_checks = [true, true, true, true, true];
     st.b2_duyet_ho_so = true;
     st.b3_ghim_tro_ly = true;
     st.b5_du_tri_nho = true;
@@ -470,7 +456,7 @@ describe("[G1] office3d/server/lo-trinh.ts", () => {
       }))
     ];
 
-    const sentRecords: Array<{ text: string; sendId: string }> = [];
+    const sentRecords: Array<{ botId: string; text: string; sendId: string }> = [];
     const seenSendIds = new Set<string>();
 
     const writer: CaiDoiWriterLike = {
@@ -488,7 +474,7 @@ describe("[G1] office3d/server/lo-trinh.ts", () => {
         const deduped = seenSendIds.has(sendId);
         if (!deduped) {
           seenSendIds.add(sendId);
-          sentRecords.push({ text, sendId });
+          sentRecords.push({ botId, text, sendId });
         }
         return {
           ok: true,
@@ -551,31 +537,65 @@ describe("[G1] office3d/server/lo-trinh.ts", () => {
     expect((await postGui({ buoc: "B4", prompt: "hack" })).status).toBe(400);
     expect((await postGui({ buoc: "HP2" })).status).toBe(400);
 
-    // B2: exact saved story + blank line + verbatim block 13; duplicate click dedupes via same sendId
-    const storySaved = await docCauChuyenKinhDoanh(boNaoDir, khoi12.noiDung);
+    // B2 ("Bắt đầu phỏng vấn"): exact VanPhongAI header + 7 titles without [ĐIỀN] + blank line + verbatim block 13
+    const expectedB2 = taoNoiDungBatDauPhongVan(khoi12.noiDung, khoi13.noiDung);
+    expect(expectedB2.startsWith(`${DONG_DAU_BAT_DAU_PHONG_VAN}\n1. `)).toBe(true);
+    expect(expectedB2).not.toContain("[ĐIỀN]");
+    expect(expectedB2.endsWith(`\n\n${khoi13.noiDung}`)).toBe(true);
+
     const b2First = await postGui({ buoc: "B2" });
     expect(b2First.status).toBe(200);
-    expect(b2First.json.deduped).toBeUndefined();
     const b2Second = await postGui({ buoc: "B2" });
     expect(b2Second.status).toBe(200);
     expect(b2Second.json.sendId).toBe(b2First.json.sendId);
     expect(b2Second.json.deduped).toBe(true);
-    expect(sentRecords).toHaveLength(1);
-    expect(sentRecords[0]!.text).toBe(`${storySaved.noiDungRaw}\n\n${khoi13.noiDung}`);
+    expect(sentRecords[0]!.botId).toBe("b-chief");
+    expect(sentRecords[0]!.text).toBe(expectedB2);
+
+    // B2_DUYET sends exact "Hồ sơ doanh nghiệp đã duyệt."
+    const b2Duyet = await postGui({ buoc: "B2_DUYET" });
+    expect(b2Duyet.status).toBe(200);
+    expect(sentRecords[1]!.botId).toBe("b-chief");
+    expect(sentRecords[1]!.text).toBe(CAU_DUYET_HO_SO_DOANH_NGHIEP);
+
+    // B2_SUA sends fix notes to Trợ lý
+    const b2Sua = await postGui({ buoc: "B2_SUA", ghiChuSua: "Sửa lại giá thành 299k/bộ" });
+    expect(b2Sua.status).toBe(200);
+    expect(sentRecords[2]!.botId).toBe("b-chief");
+    expect(sentRecords[2]!.text).toBe("Sửa lại giá thành 299k/bộ");
 
     // B4: exact verbatim block 14
     const b4Res = await postGui({ buoc: "B4" });
     expect(b4Res.status).toBe(200);
-    expect(sentRecords).toHaveLength(2);
-    expect(sentRecords[1]!.text).toBe(khoi14.noiDung);
+    expect(sentRecords[3]!.botId).toBe("b-chief");
+    expect(sentRecords[3]!.text).toBe(khoi14.noiDung);
 
-    // B8 Test 1: exact sentence with topic
+    // B6_MEDIA: direct send to Media bot with filled block 17
+    const b6MediaRes = await postGui({ buoc: "B6_MEDIA", camGiac: "tin cậy, thực chiến" });
+    expect(b6MediaRes.status).toBe(200);
+    const mediaBotId = allBots.find((b) => b.name === "Media")!.id;
+    expect(sentRecords[4]!.botId).toBe(mediaBotId);
+    expect(sentRecords[4]!.text).toContain("Xưởng Nhựa Tiến Phát");
+    expect(sentRecords[4]!.text).toContain("tin cậy, thực chiến");
+    expect(sentRecords[4]!.text).not.toContain("[ĐIỀN");
+
+    // B8 Test 1 (Trợ lý), Test 2 (Chốt sale), Test 3 (Quảng cáo)
     const b8Res = await postGui({ buoc: "B8", chuDe: "hộp thực phẩm chịu nhiệt" });
     expect(b8Res.status).toBe(200);
-    expect(sentRecords).toHaveLength(3);
-    expect(sentRecords[2]!.text).toBe(
+    expect(sentRecords[5]!.botId).toBe("b-chief");
+    expect(sentRecords[5]!.text).toBe(
       "Viết giúp anh một kịch bản video về hộp thực phẩm chịu nhiệt"
     );
+
+    const b8T2 = await postGui({ buoc: "B8_TEST2" });
+    expect(b8T2.status).toBe(200);
+    expect(sentRecords[6]!.botId).toBe(allBots.find((b) => b.name === "Chốt sale")!.id);
+    expect(sentRecords[6]!.text).toBe(CAU_TEST2_CHOT_SALE);
+
+    const b8T3 = await postGui({ buoc: "B8_TEST3" });
+    expect(b8T3.status).toBe(200);
+    expect(sentRecords[7]!.botId).toBe(allBots.find((b) => b.name === "Quảng cáo")!.id);
+    expect(sentRecords[7]!.text).toBe(CAU_TEST3_QUANG_CAO);
   });
 
   it("[S1] protects /api/lo-trinh/* POST routes with Origin, X-VanPhongAI: 1, Content-Type JSON, preview 10m TTL, and SHA integrity", async () => {
@@ -596,12 +616,6 @@ describe("[G1] office3d/server/lo-trinh.ts", () => {
       JSON.stringify({ mausbot: { enabled: true, port: 8799, tokenFile }, boNao: { dir: boNaoDir } }),
       "utf8"
     );
-
-    const khoi12 = (await docKhoiEbook(tmpRoot)).find((k) => k.khoi === "cau-chuyen-kinh-doanh")!;
-    await luuCauChuyenKinhDoanh(boNaoDir, khoi12.noiDung, ["1", "2", "3", "4", "5", "6", "7"]);
-    const st = (await docHoacTaoLoTrinhFile(boNaoDir)).state;
-    st.hp2_checks = [true, true, true, true, true];
-    await ghiLoTrinhFile(boNaoDir, st);
 
     let fakeNow = 1_764_300_000_000;
     const writer: CaiDoiWriterLike = {
@@ -766,8 +780,6 @@ describe("[G1] office3d/server/lo-trinh.ts", () => {
       "utf8"
     );
 
-    const khoi12 = (await docKhoiEbook(tmpRoot)).find((k) => k.khoi === "cau-chuyen-kinh-doanh")!;
-    await luuCauChuyenKinhDoanh(boNaoDir, khoi12.noiDung, ["1", "2", "3", "4", "5", "6", "7"]);
     await fs.writeFile(
       path.join(boNaoDir, "3-Kien-thuc", "Docs-Wiki", "Ho-so-doanh-nghiep.md"),
       "# Hồ sơ doanh nghiệp\n\nNội dung thật.\n",
@@ -775,7 +787,6 @@ describe("[G1] office3d/server/lo-trinh.ts", () => {
     );
 
     const st = (await docHoacTaoLoTrinhFile(boNaoDir)).state;
-    st.hp2_checks = [true, true, true, true, true];
     st.b2_duyet_ho_so = true;
     st.b3_ghim_tro_ly = true;
     st.b5_du_tri_nho = true;
@@ -933,10 +944,6 @@ describe("[G1] office3d/server/lo-trinh.ts", () => {
 
   it("[S2] unlocks Content and Copywriter together after Nghiên cứu thị trường, then Chốt sale only after both finish", async () => {
     const boNaoDir = await makeBoNao();
-    const khoi12 = (await docKhoiEbook(process.cwd())).find(
-      (k) => k.khoi === "cau-chuyen-kinh-doanh"
-    )!;
-    await luuCauChuyenKinhDoanh(boNaoDir, khoi12.noiDung, ["1", "2", "3", "4", "5", "6", "7"]);
     await fs.writeFile(
       path.join(boNaoDir, "3-Kien-thuc", "Docs-Wiki", "Ho-so-doanh-nghiep.md"),
       "# Hồ sơ doanh nghiệp\n\nNội dung thật.\n",
@@ -953,7 +960,6 @@ describe("[G1] office3d/server/lo-trinh.ts", () => {
     ];
 
     const st = (await docHoacTaoLoTrinhFile(boNaoDir)).state;
-    st.hp2_checks = [true, true, true, true, true];
     st.b2_duyet_ho_so = true;
     st.b3_ghim_tro_ly = true;
     st.b5_du_tri_nho = true;
@@ -1028,10 +1034,6 @@ describe("[G1] office3d/server/lo-trinh.ts", () => {
 
   it("[S3] auto-ticks HP3-XONG 'Trí nhớ chung đã nằm trên Notion' from B5 while B5 table still shows empty Docs-Wiki pages for reference", async () => {
     const boNaoDir = await makeBoNao();
-    const khoi12 = (await docKhoiEbook(process.cwd())).find(
-      (k) => k.khoi === "cau-chuyen-kinh-doanh"
-    )!;
-    await luuCauChuyenKinhDoanh(boNaoDir, khoi12.noiDung, ["1", "2", "3", "4", "5", "6", "7"]);
     await fs.writeFile(
       path.join(boNaoDir, "3-Kien-thuc", "Docs-Wiki", "Ho-so-doanh-nghiep.md"),
       "# Hồ sơ doanh nghiệp\n\nNội dung thật.\n",
@@ -1048,7 +1050,6 @@ describe("[G1] office3d/server/lo-trinh.ts", () => {
     ];
 
     const st = (await docHoacTaoLoTrinhFile(boNaoDir)).state;
-    st.hp2_checks = [true, true, true, true, true];
     st.b2_duyet_ho_so = true;
     st.b3_ghim_tro_ly = true;
     for (const vai of B6_VAI_BAT_BUOC) {

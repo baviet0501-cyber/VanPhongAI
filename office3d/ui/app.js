@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { buildDaylightGlassOffice } from './scene-architecture.js';
 import { OFFICE_ROSTER, createOfficeRobotsController } from './robots-and-motion.js';
 import { createChatPanelController } from './chat-panel.js';
+import { createRoadmapPanelController } from './lo-trinh-panel.js';
 
 const TOKEN =
   document.querySelector('meta[name="vanphongai-token"]')?.getAttribute('content') || '';
@@ -38,6 +39,7 @@ let currentMap = {};
 let currentRobotsMeta = OFFICE_ROSTER.map((r) => ({ id: r.id, shortName: r.shortName }));
 let isConnectedToMausBot = false;
 let chatCtrl = null;
+let roadmapCtrl = null;
 let pendingByBotCounts = {};
 
 function updatePendingIndicators() {
@@ -469,6 +471,7 @@ function handleServerEvent(evt) {
 
     case 'cai_doi': {
       void refreshRobotsState();
+      void roadmapCtrl?.loadStatus();
       const soBot = Number.isFinite(Number(payload?.soBot)) ? Number(payload.soBot) : 11;
       const soLich = Number.isFinite(Number(payload?.soLichTao)) ? Number(payload.soLichTao) : 0;
       setBanner(`Đã cài đội: ${soBot} bot, ${soLich} lịch mới.`, 6000);
@@ -697,6 +700,7 @@ document.getElementById('btn-close-toast')?.addEventListener('click', () => {
 document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape') {
     closeRobotMapModal();
+    roadmapCtrl?.closeModal();
   }
 });
 
@@ -711,6 +715,16 @@ chatCtrl = createChatPanelController({
   onPendingChanged: ({ byBotCounts }) => {
     pendingByBotCounts = byBotCounts || {};
     updatePendingIndicators();
+  }
+});
+roadmapCtrl = createRoadmapPanelController({
+  token: TOKEN,
+  onBanner: (msg, ms) => setBanner(msg, ms),
+  onOpenBotChat: (botId) => {
+    void chatCtrl?.selectBot(botId, { openDrawer: true, focusInput: true, force: true });
+  },
+  onRobotsChanged: () => {
+    void refreshRobotsState();
   }
 });
 init3DScene();

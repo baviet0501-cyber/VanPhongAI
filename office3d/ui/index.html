@@ -52,9 +52,10 @@
         Khung chat
       </button>
 
-      <a href="/lo-trinh.html" id="link-lo-trinh" class="btn btn-outline">
-        Lộ trình
-      </a>
+      <button id="btn-roadmap-progress" type="button" class="roadmap-pill" aria-expanded="false">
+        <span class="roadmap-pill-dot"></span>
+        <span id="roadmap-pill-text">Bước 1/8 · Cài Trợ lý</span>
+      </button>
     </div>
   </header>
 
@@ -141,6 +142,23 @@
         <button id="btn-cancel-map" type="button" class="btn btn-outline">Hủy</button>
         <button id="btn-save-map" type="button" class="btn btn-primary">Lưu</button>
       </div>
+    </div>
+  </div>
+
+  <div id="roadmap-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="roadmap-modal-title">
+    <div class="modal-card roadmap-modal-card">
+      <div class="modal-head">
+        <div>
+          <h2 id="roadmap-modal-title">Lộ trình dựng đội AI trên Văn phòng 3D</h2>
+          <p id="roadmap-meta" class="muted-text"></p>
+        </div>
+        <div class="rm-btn-group">
+          <button id="btn-reload-roadmap" type="button" class="btn btn-outline">Tải lại</button>
+          <button id="btn-close-roadmap" type="button" class="btn btn-outline">Đóng</button>
+        </div>
+      </div>
+      <div id="roadmap-alert" class="rm-alert hidden" role="status"></div>
+      <div id="roadmap-steps" class="rm-steps"></div>
     </div>
   </div>
 

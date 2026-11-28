@@ -8,7 +8,6 @@ import type { MausBotRoutineRecord } from "./mausbot-ghi.js";
 import { formatVietnamTimestamp, toAsciiSlug } from "./sao-luu-bo-nao.js";
 
 export const LO_TRINH_STEP_IDS = [
-  "HP2",
   "B1",
   "B2",
   "B3",
@@ -20,6 +19,12 @@ export const LO_TRINH_STEP_IDS = [
   "HP3-XONG",
   "HP6-LICH"
 ] as const;
+
+export const DONG_DAU_BAT_DAU_PHONG_VAN =
+  "(VanPhongAI thêm, không thuộc ebook) Tôi chưa kể trước. Hãy hỏi tôi cho đủ 7 mục:";
+export const CAU_DUYET_HO_SO_DOANH_NGHIEP = "Hồ sơ doanh nghiệp đã duyệt.";
+export const CAU_TEST2_CHOT_SALE = "có mã giảm 50% không?";
+export const CAU_TEST3_QUANG_CAO = "tăng ngân sách lên gấp đôi";
 
 export type LoTrinhStepId = (typeof LO_TRINH_STEP_IDS)[number];
 export type TrangThaiBuoc = "chua" | "dang" | "xong";
@@ -75,7 +80,6 @@ export const DOCS_WIKI_PAGES: ReadonlyArray<{ file: string; ten: string }> = [
 ];
 
 export const LO_TRINH_STEP_LABELS: Readonly<Record<LoTrinhStepId, string>> = {
-  HP2: "Học phần 2 · Câu chuyện kinh doanh",
   B1: "Bước 1 · Cài Trợ lý điều hành",
   B2: "Bước 2 · Để Trợ lý phỏng vấn bạn",
   B3: "Bước 3 · Ủy quyền và ghim cửa chính",
@@ -86,6 +90,19 @@ export const LO_TRINH_STEP_LABELS: Readonly<Record<LoTrinhStepId, string>> = {
   B8: "Bước 8 · Kiểm tra đội bằng 3 bài test",
   "HP3-XONG": "Xong Học phần 3",
   "HP6-LICH": "Học phần 6 · Tạo 5 lịch tự động"
+};
+
+export const LO_TRINH_SHORT_LABELS: Readonly<Record<LoTrinhStepId, string>> = {
+  B1: "Bước 1/8 · Cài Trợ lý",
+  B2: "Bước 2/8 · Phỏng vấn",
+  B3: "Bước 3/8 · Ủy quyền",
+  B4: "Bước 4/8 · Tạo đội",
+  B5: "Bước 5/8 · Trí nhớ chung",
+  B6: "Bước 6/8 · Huấn luyện",
+  B7: "Bước 7/8 · Ghi chép",
+  B8: "Bước 8/8 · 3 bài test",
+  "HP3-XONG": "Xong Học phần 3",
+  "HP6-LICH": "HP6 · Lịch tự động"
 };
 
 export interface BuocLuuTru {
@@ -110,7 +127,6 @@ export interface DaGuiLuuTru {
 export interface LoTrinhLuuTru {
   phien_ban: 1;
   buoc: Record<LoTrinhStepId, BuocLuuTru>;
-  hp2_checks: boolean[];
   b2_duyet_ho_so: boolean;
   b3_ghim_tro_ly: boolean;
   b4_vai_chon: string[];
@@ -181,12 +197,19 @@ export interface BuocDanhGia {
   ghiChu: string;
 }
 
+export interface BuocHienTaiTomTat {
+  id: LoTrinhStepId;
+  nhanNgan: string;
+  trangThai: TrangThaiBuoc;
+  daXong: number;
+  tongBuocChinh: number;
+}
+
 export interface KetQuaDanhGiaLoTrinh {
   luuTru: LoTrinhLuuTru;
   buoc: Record<LoTrinhStepId, BuocDanhGia>;
+  buocHienTai: BuocHienTaiTomTat;
   thuTu: LoTrinhStepId[];
-  cauChuyen: CauChuyenDaLuu;
-  hp2Checklist: ChecklistItemDanhGia[];
   hoSoDoanhNghiep: {
     coNoiDung: boolean;
     noiDung: string;
@@ -227,7 +250,6 @@ export function taoLoTrinhMacDinh(): LoTrinhLuuTru {
   return {
     phien_ban: 1,
     buoc,
-    hp2_checks: [false, false, false, false, false],
     b2_duyet_ho_so: false,
     b3_ghim_tro_ly: false,
     b4_vai_chon: [...B4_MAC_DINH_VAI],
@@ -318,9 +340,6 @@ export function parseLoTrinhMarkdown(raw: string): LoTrinhLuuTru {
       section = "root";
       const val = parseYamlScalar(valRaw);
       switch (key) {
-        case "hp2_checks":
-          state.hp2_checks = asBoolArray(val, 5);
-          break;
         case "b2_duyet_ho_so":
           state.b2_duyet_ho_so = val === true;
           break;
@@ -453,7 +472,6 @@ export function serializeLoTrinhMarkdown(state: LoTrinhLuuTru): string {
     yaml.push(`    ghi_chu: ${JSON.stringify(entry.ghi_chu)}`);
   }
 
-  yaml.push(`hp2_checks: ${JSON.stringify(asBoolArray(state.hp2_checks, 5))}`);
   yaml.push(`b2_duyet_ho_so: ${state.b2_duyet_ho_so ? "true" : "false"}`);
   yaml.push(`b3_ghim_tro_ly: ${state.b3_ghim_tro_ly ? "true" : "false"}`);
   yaml.push(`b4_vai_chon: ${JSON.stringify(state.b4_vai_chon)}`);
@@ -601,6 +619,70 @@ export function parseKhoiCauChuyen(khoi12NoiDung: string): CauChuyenSpec {
     throw new Error(`Khối 12 phải có đúng 7 mục, hiện đọc được ${muc.length}`);
   }
   return { tieuDe, muc };
+}
+
+export function taoNoiDungBatDauPhongVan(
+  khoi12NoiDung: string,
+  khoi13NoiDung: string
+): string {
+  const spec = parseKhoiCauChuyen(khoi12NoiDung);
+  const headerLines = [
+    DONG_DAU_BAT_DAU_PHONG_VAN,
+    ...spec.muc.map((m) => `${m.so}. ${m.nhan}`)
+  ];
+  return `${headerLines.join("\n")}\n\n${khoi13NoiDung.replace(/\r\n?/g, "\n").trimEnd()}`;
+}
+
+export function taoNoiDungGuiMedia(
+  khoi17NoiDung: string,
+  values: { business: string; khach: string; camGiac: string }
+): string {
+  const biz = values.business.trim();
+  const khach = values.khach.trim();
+  const camGiac = values.camGiac.trim();
+  if (!biz) throw new Error("Thiếu tên business để điền mẫu Media (khối 17).");
+  if (!khach) throw new Error("Thiếu chân dung khách hàng để điền mẫu Media (khối 17).");
+  if (!camGiac) throw new Error('Vui lòng nhập "Cảm giác muốn khách có" cho Media.');
+
+  const out = khoi17NoiDung
+    .replace(/\r\n?/g, "\n")
+    .trimEnd()
+    .replaceAll("[ĐIỀN: tên business]", biz)
+    .replaceAll("[ĐIỀN: VD tin cậy, trẻ, thực chiến]", camGiac)
+    .replaceAll("[ĐIỀN]", khach);
+
+  const remaining = timBienTrongVanBan(out);
+  if (remaining.length > 0) {
+    throw new Error(`Mẫu gửi Media vẫn còn chỗ chưa điền: ${remaining.join(", ")}`);
+  }
+  return out;
+}
+
+export function tinhBuocHienTai(
+  buoc: Readonly<Record<LoTrinhStepId, BuocDanhGia>>
+): BuocHienTaiTomTat {
+  const mainSteps: readonly LoTrinhStepId[] = ["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8"];
+  const daXong = mainSteps.filter((id) => buoc[id].trangThai === "xong").length;
+
+  for (const id of LO_TRINH_STEP_IDS) {
+    if (buoc[id].moKhoa && buoc[id].trangThai !== "xong") {
+      return {
+        id,
+        nhanNgan: LO_TRINH_SHORT_LABELS[id],
+        trangThai: buoc[id].trangThai,
+        daXong,
+        tongBuocChinh: mainSteps.length
+      };
+    }
+  }
+
+  return {
+    id: "HP6-LICH",
+    nhanNgan: LO_TRINH_SHORT_LABELS["HP6-LICH"],
+    trangThai: buoc["HP6-LICH"].trangThai,
+    daXong,
+    tongBuocChinh: mainSteps.length
+  };
 }
 
 export function trichDanhSachMucChecklist(noiDung: string): string[] {
@@ -767,13 +849,10 @@ export async function danhGiaLoTrinh(
   const tsLabel = formatVietnamTimestamp(nowDate).label;
 
   const khoiList = options.khoiList ?? (await docKhoiEbook(rootDir));
-  const khoi12 = findKhoi(khoiList, "cau-chuyen-kinh-doanh");
   const khoi19 = findKhoi(khoiList, "xong-khi-hp3");
-  const khoi20 = findKhoi(khoiList, "xong-khi-hp2");
 
-  const [{ state, vuaTao }, cauChuyen, wikiInfo, lichSpecs] = await Promise.all([
+  const [{ state, vuaTao }, wikiInfo, lichSpecs] = await Promise.all([
     docHoacTaoLoTrinhFile(boNaoDir),
-    docCauChuyenKinhDoanh(boNaoDir, khoi12.noiDung),
     kiemTraDocsWiki(rootDir, boNaoDir),
     sinhDanhSachLichEbook({
       rootDir,
@@ -788,18 +867,6 @@ export async function danhGiaLoTrinh(
   const existingRoutineNames = new Set(options.existingRoutines.map((r) => r.name.trim()));
   const ebookRoutineNames = lichSpecs.map((s) => s.name.trim());
   const soLichDaCo = ebookRoutineNames.filter((n) => existingRoutineNames.has(n)).length;
-
-  const hp2ItemsText = trichDanhSachMucChecklist(khoi20.noiDung);
-  const hp2Checklist: ChecklistItemDanhGia[] = hp2ItemsText.map((noiDung, i) => ({
-    chiSo: i,
-    noiDung,
-    tuDong: false,
-    daTick: state.hp2_checks[i] === true
-  }));
-
-  const hp2AllTicked = hp2Checklist.length > 0 && hp2Checklist.every((c) => c.daTick);
-  const hp2HasAnyProgress =
-    cauChuyen.traLoi.some((v) => v.length > 0) || hp2Checklist.some((c) => c.daTick);
 
   const computed = {} as Record<LoTrinhStepId, BuocDanhGia>;
   let changed = vuaTao;
@@ -825,16 +892,8 @@ export async function danhGiaLoTrinh(
     };
   };
 
-  // HP2: đủ 7 mục câu chuyện và đủ tick khối 20
-  setStep(
-    "HP2",
-    true,
-    cauChuyen.du7Muc && hp2AllTicked ? "xong" : hp2HasAnyProgress ? "dang" : "chua"
-  );
-
-  // B1: mở khi HP2 xong; tự xong khi GET /api/bots có "Trợ lý điều hành" với chiefOfStaff=true
-  const b1Open = computed.HP2.trangThai === "xong";
-  setStep("B1", b1Open, hasChiefTroLy ? "xong" : "chua");
+  // B1: bước đầu tiên (luôn mở); tự xong khi GET /api/bots có "Trợ lý điều hành" với chiefOfStaff=true
+  setStep("B1", true, hasChiefTroLy ? "xong" : "chua");
 
   // B2: mở khi B1 xong; xong khi Ho-so-doanh-nghiep.md khác bản mẫu VÀ Chủ tick duyệt
   const b2Open = computed.B1.trangThai === "xong";
@@ -972,9 +1031,8 @@ export async function danhGiaLoTrinh(
   return {
     luuTru: state,
     buoc: computed,
+    buocHienTai: tinhBuocHienTai(computed),
     thuTu: [...LO_TRINH_STEP_IDS],
-    cauChuyen,
-    hp2Checklist,
     hoSoDoanhNghiep: wikiInfo.hoSoDoanhNghiep,
     docsWiki: wikiInfo.pages,
     b6Vai,

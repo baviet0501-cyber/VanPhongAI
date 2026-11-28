@@ -196,27 +196,7 @@ describe("[G4] Full Lộ trình E2E (MausBot -> B1 -> B2..B3 -> B4 -> B5..B8 -> 
         req.end();
       });
 
-    // Step HP2: save 7 business story items + tick all 5 khối 20 checklist items
-    expect(
-      (
-        await postApi("/api/lo-trinh/cau-chuyen", {
-          traLoi: [
-            "Xưởng Nhựa Tiến Phát, hộp thực phẩm an toàn, mẹ bỉm 25-40t, 299k/bộ",
-            "Lo nhựa kém chất lượng khi đựng đồ nóng",
-            "Quay video ngắn -> khách inbox -> tư vấn chốt đơn -> giao hàng",
-            "TikTok, Facebook Page, Zalo OA",
-            "Kẹt kịch bản mỗi ngày và trả lời tin nhắn buổi tối",
-            "Đạt 150 đơn/tháng và có lịch nội dung đều",
-            "Không tự ý giảm giá, không bịa chứng nhận"
-          ]
-        })
-      ).status
-    ).toBe(200);
-    expect(
-      (await postApi("/api/lo-trinh/tick", { hp2Checks: [true, true, true, true, true] })).status
-    ).toBe(200);
-
-    // Step B1: install ONLY Trợ lý điều hành (renaming MausBot -> Trợ lý điều hành, 0 schedules)
+    // Step B1 (first step, no HP2): install ONLY Trợ lý điều hành (renaming MausBot -> Trợ lý điều hành, approval=full, 0 schedules)
     const b1Prev = await postApi("/api/lo-trinh/b1/xem-truoc", {
       business: "Xưởng Nhựa Tiến Phát",
       model: "claude/claude-sonnet-5"
@@ -306,9 +286,9 @@ describe("[G4] Full Lộ trình E2E (MausBot -> B1 -> B2..B3 -> B4 -> B5..B8 -> 
     expect(sentEntries[1]!.text).toBe(khoi14.noiDung);
     expect(sentEntries[2]!.text).toBe("Viết giúp anh một kịch bản video về hộp nhựa an toàn");
 
-    // Verify Lo-trinh.md shows every step checked
+    // Verify Lo-trinh.md shows every step checked (without retired HP2)
     const finalMd = await fs.readFile(getLoTrinhFilePath(boNaoDir), "utf8");
-    expect(finalMd).toContain("- [x] **HP2**");
+    expect(finalMd).not.toContain("**HP2**");
     expect(finalMd).toContain("- [x] **B1**");
     expect(finalMd).toContain("- [x] **B4**");
     expect(finalMd).toContain("- [x] **HP3-XONG**");
