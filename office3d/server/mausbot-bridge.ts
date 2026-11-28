@@ -136,11 +136,20 @@ export type MausBotStatusEvent =
   | { status: "not_running" }
   | { status: "disconnected"; port?: number };
 
+export interface BoNaoConfig {
+  dir: string;
+  gitRemote?: string;
+  backupIntervalMinutes?: number;
+  pushTime?: string;
+}
+
 export interface VanPhongConfig {
   mausbot: {
     enabled: boolean;
     port?: number;
+    dataDir?: string;
   };
+  boNao?: BoNaoConfig;
 }
 
 export interface MausBotGetOptions {
@@ -203,7 +212,13 @@ export async function readVanPhongConfig(rootDir: string): Promise<VanPhongConfi
   try {
     const raw = await fs.readFile(configPath, "utf8");
     const parsed = JSON.parse(raw) as {
-      mausbot?: { enabled?: unknown; port?: unknown };
+      mausbot?: { enabled?: unknown; port?: unknown; dataDir?: unknown };
+      boNao?: {
+        dir?: unknown;
+        gitRemote?: unknown;
+        backupIntervalMinutes?: unknown;
+        pushTime?: unknown;
+      };
     };
     const enabled =
       typeof parsed?.mausbot?.enabled === "boolean" ? parsed.mausbot.enabled : true;
@@ -212,7 +227,49 @@ export async function readVanPhongConfig(rootDir: string): Promise<VanPhongConfi
       typeof rawPort === "number" && Number.isInteger(rawPort) && rawPort > 0 && rawPort <= 65535
         ? rawPort
         : undefined;
-    return { mausbot: port !== undefined ? { enabled, port } : { enabled } };
+    const rawDataDir = parsed?.mausbot?.dataDir;
+    const dataDir =
+      typeof rawDataDir === "string" && rawDataDir.trim().length > 0
+        ? rawDataDir.trim()
+        : undefined;
+
+    let boNao: BoNaoConfig | undefined;
+    if (
+      parsed?.boNao &&
+      typeof parsed.boNao === "object" &&
+      typeof parsed.boNao.dir === "string" &&
+      parsed.boNao.dir.trim().length > 0
+    ) {
+      const gitRemote =
+        typeof parsed.boNao.gitRemote === "string" && parsed.boNao.gitRemote.trim().length > 0
+          ? parsed.boNao.gitRemote.trim()
+          : undefined;
+      const rawInterval = parsed.boNao.backupIntervalMinutes;
+      const backupIntervalMinutes =
+        typeof rawInterval === "number" && Number.isFinite(rawInterval) && rawInterval > 0
+          ? rawInterval
+          : undefined;
+      const rawPushTime = parsed.boNao.pushTime;
+      const pushTime =
+        typeof rawPushTime === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(rawPushTime.trim())
+          ? rawPushTime.trim()
+          : undefined;
+      boNao = {
+        dir: parsed.boNao.dir.trim(),
+        ...(gitRemote !== undefined ? { gitRemote } : {}),
+        ...(backupIntervalMinutes !== undefined ? { backupIntervalMinutes } : {}),
+        ...(pushTime !== undefined ? { pushTime } : {})
+      };
+    }
+
+    return {
+      mausbot: {
+        enabled,
+        ...(port !== undefined ? { port } : {}),
+        ...(dataDir !== undefined ? { dataDir } : {})
+      },
+      ...(boNao !== undefined ? { boNao } : {})
+    };
   } catch {
     return { mausbot: { enabled: true } };
   }
