@@ -1,11 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MausBotServerFrame } from "../office3d/server/mausbot-bridge.js";
 import {
   createTranslatorState,
+  createWaitingOwnerDebouncer,
+  DEFAULT_WAITING_OWNER_DELAY_MS,
   stripMcpPrefix,
   translateFrame,
   truncateLabel,
-  type TranslateContext
+  type TranslateContext,
+  type TranslatedEvent
 } from "../office3d/server/translate.js";
 
 function makeContext(): TranslateContext {
@@ -76,9 +79,12 @@ describe("[K4] office3d/server/translate.ts — section 2.2 table & privacy", ()
     ]);
   });
 
-  it("Row 3: item.started tool strips mcp__<server>__ prefix and formats Đang dùng: <tool>", () => {
+  it("Row 3: item.started tool strips Run + mcp__<server>__ and mcp_<server>_ prefixes and formats Đang dùng: <tool>", () => {
     expect(stripMcpPrefix("mcp__vanphongai-mcp__lint_copy")).toBe("lint_copy");
     expect(stripMcpPrefix("mcp__notion_docs__search_pages")).toBe("search_pages");
+    expect(stripMcpPrefix("Run mcp_agents_coordinate_bots")).toBe("coordinate_bots");
+    expect(stripMcpPrefix("mcp_agents_coordinate_bots")).toBe("coordinate_bots");
+    expect(stripMcpPrefix("Run mcp__vanphongai-mcp__lint_copy")).toBe("lint_copy");
     expect(stripMcpPrefix("WebSearch")).toBe("WebSearch");
 
     const res = translateFrame(
@@ -89,7 +95,7 @@ describe("[K4] office3d/server/translate.ts — section 2.2 table & privacy", ()
           type: "item.started",
           itemType: "tool",
           threadId: "t-content",
-          title: "mcp__vanphongai__score_article"
+          title: "Run mcp_agents_coordinate_bots"
         }
       },
       makeContext(),
@@ -102,7 +108,7 @@ describe("[K4] office3d/server/translate.ts — section 2.2 table & privacy", ()
           source: "mausbot",
           robotId: "agent_03_content_matrix",
           phase: "tool",
-          label: "Đang dùng: score_article",
+          label: "Đang dùng: coordinate_bots",
           ok: true,
           mood: "FOCUS"
         }
@@ -540,5 +546,82 @@ describe("[K4] office3d/server/translate.ts — section 2.2 table & privacy", ()
         expect(evt.payload.topic.length).toBeLessThanOrEqual(60);
       }
     }
+  });
+});
+
+describe("[B5] createWaitingOwnerDebouncer (3s delay with fake timers)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("cancels waitingOwner if the same robot receives another event within 3s, and emits after 3s otherwise", () => {
+    vi.useFakeTimers();
+    const emitted: TranslatedEvent[] = [];
+    const debouncer = createWaitingOwnerDebouncer({
+      delayMs: DEFAULT_WAITING_OWNER_DELAY_MS,
+      onEmit: (evt) => emitted.push(evt)
+    });
+
+    const waitingCao: TranslatedEvent = {
+      type: "agent_activity",
+      payload: {
+        source: "mausbot",
+        robotId: "cao",
+        phase: "waiting_owner",
+        label: "Chờ Chủ duyệt",
+        ok: true,
+        mood: "ALERT",
+        waitingOwner: true
+      }
+    };
+
+    // Case 1: waitingOwner arrives, then 1s later cao gets another event -> waitingOwner is cancelled
+    debouncer.handle(waitingCao);
+    expect(emitted).toHaveLength(0);
+
+    vi.advanceTimersByTime(1_000);
+    expect(emitted).toHaveLength(0);
+
+    debouncer.handle({
+      type: "agent_activity",
+      payload: {
+        source: "mausbot",
+        robotId: "cao",
+        phase: "tool",
+        label: "Đang dùng: coordinate_bots",
+        ok: true,
+        mood: "FOCUS"
+      }
+    });
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0]?.payload).toMatchObject({ phase: "tool" });
+
+    vi.advanceTimersByTime(5_000);
+    expect(emitted).toHaveLength(1);
+
+    // Case 2: waitingOwner arrives and an unrelated robot gets an event -> cao's timer still fires at 3000ms
+    debouncer.handle(waitingCao);
+    vi.advanceTimersByTime(1_500);
+    debouncer.handle({
+      type: "agent_activity",
+      payload: {
+        source: "mausbot",
+        robotId: "agent_03_content_matrix",
+        phase: "turn.started",
+        label: "Đang nhận việc…",
+        ok: true,
+        mood: "FOCUS"
+      }
+    });
+    expect(emitted).toHaveLength(2);
+
+    vi.advanceTimersByTime(1_499);
+    expect(emitted).toHaveLength(2);
+
+    vi.advanceTimersByTime(1);
+    expect(emitted).toHaveLength(3);
+    expect(emitted[2]).toEqual(waitingCao);
+
+    debouncer.cancelAll();
   });
 });

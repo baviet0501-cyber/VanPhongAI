@@ -10,6 +10,8 @@
   "scripts": {
     "start": "tsx office3d/server/server.ts --open",
     "doctor": "tsx scripts/doctor.ts",
+    "bo-nao:tao": "tsx scripts/bo-nao-tao.ts",
+    "doi:sinh": "tsx doi/sinh-file-doi.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

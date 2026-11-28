@@ -8,6 +8,7 @@ import type {
 
 export const MAX_LABEL_LENGTH = 60;
 export const CONTENT_DELTA_THROTTLE_MS = 1_000;
+export const DEFAULT_WAITING_OWNER_DELAY_MS = 3_000;
 
 export type RobotMood = "FOCUS" | "HAPPY" | "ALERT" | "STANDBY";
 
@@ -98,8 +99,80 @@ export function truncateLabel(raw: string, maxLen = MAX_LABEL_LENGTH): string {
 }
 
 export function stripMcpPrefix(toolTitle: string): string {
-  const cleaned = toolTitle.replace(/\s+/g, " ").trim();
-  return cleaned.replace(/^mcp__.+?__/i, "");
+  const withoutRun = toolTitle.replace(/\s+/g, " ").trim().replace(/^Run\s+/i, "");
+  if (/^mcp__.+?__/i.test(withoutRun)) {
+    return withoutRun.replace(/^mcp__.+?__/i, "");
+  }
+  return withoutRun.replace(/^mcp_[^_\s]+_/i, "");
+}
+
+export interface WaitingOwnerDebouncer {
+  handle(evt: TranslatedEvent): void;
+  cancelAll(): void;
+}
+
+/**
+ * Delays `waitingOwner: true` events by `delayMs` (default 3s) so transient approval
+ * states during task delegation do not send `cao` to the approval pillar.
+ * Any subsequent event for that robot within `delayMs` cancels the pending walk.
+ */
+export function createWaitingOwnerDebouncer(options: {
+  delayMs?: number;
+  onEmit: (evt: TranslatedEvent) => void;
+}): WaitingOwnerDebouncer {
+  const delayMs = options.delayMs ?? DEFAULT_WAITING_OWNER_DELAY_MS;
+  const pendingByRobot = new Map<string, NodeJS.Timeout>();
+
+  const cancelRobot = (robotId: string) => {
+    const timer = pendingByRobot.get(robotId);
+    if (timer) {
+      clearTimeout(timer);
+      pendingByRobot.delete(robotId);
+    }
+  };
+
+  return {
+    handle(evt: TranslatedEvent) {
+      if (evt.type === "agent_activity" && evt.payload.waitingOwner === true) {
+        const robotId = evt.payload.robotId;
+        if (delayMs <= 0) {
+          cancelRobot(robotId);
+          options.onEmit(evt);
+          return;
+        }
+        if (pendingByRobot.has(robotId)) {
+          return;
+        }
+        const timer = setTimeout(() => {
+          pendingByRobot.delete(robotId);
+          options.onEmit(evt);
+        }, delayMs);
+        timer.unref();
+        pendingByRobot.set(robotId, timer);
+        return;
+      }
+
+      if (evt.type === "agent_activity") {
+        cancelRobot(evt.payload.robotId);
+      } else if (evt.type === "mausbot_handoff") {
+        cancelRobot(evt.payload.fromRobotId);
+        cancelRobot(evt.payload.toRobotId);
+      } else if (evt.type === "mausbot_meeting") {
+        for (const rid of evt.payload.robotIds) {
+          cancelRobot(rid);
+        }
+      }
+
+      options.onEmit(evt);
+    },
+
+    cancelAll() {
+      for (const timer of pendingByRobot.values()) {
+        clearTimeout(timer);
+      }
+      pendingByRobot.clear();
+    }
+  };
 }
 
 function sanitizeEngineName(provider: string | undefined): string {
