@@ -359,6 +359,12 @@ function renderB1(data) {
     card.appendChild(makeEbookQuote(`Trợ lý điều hành · Ban Điều hành: ${troLyRole.moTa}`));
   }
 
+  const fullNoticeB1 = document.createElement('p');
+  fullNoticeB1.className = 'muted';
+  fullNoticeB1.textContent =
+    data.thongBaoQuyenFull || 'Mọi bot chạy Tự động toàn quyền (Chủ chọn ngày 2026-11-28)';
+  card.appendChild(fullNoticeB1);
+
   const grid = document.createElement('div');
   grid.className = 'grid-2';
 
@@ -711,6 +717,12 @@ function renderB4(data) {
   split.appendChild(formCol);
   split.appendChild(refCol);
   card.appendChild(split);
+
+  const fullNoticeB4 = document.createElement('p');
+  fullNoticeB4.className = 'muted';
+  fullNoticeB4.textContent =
+    data.thongBaoQuyenFull || 'Mọi bot chạy Tự động toàn quyền (Chủ chọn ngày 2026-11-28)';
+  card.appendChild(fullNoticeB4);
 
   // 10 remaining roles with checkbox "Tạo", khối 15 description, model select
   const rolesWrap = document.createElement('div');

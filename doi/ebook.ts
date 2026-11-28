@@ -29,8 +29,6 @@ export interface KhoiEbook {
   readonly noiDung: string;
 }
 
-export type MausBotApprovalLevel = "ask" | "edits" | "auto";
-
 const EBOOK_REL_DIR = path.join("ebook", "qua-01");
 const EBOOK_KHOI_REL_DIR = path.join("ebook", "khoi");
 const REQUIRED_HEADINGS = [
@@ -126,38 +124,6 @@ export function trichDongLichNac(
     }
   }
   return "";
-}
-
-/**
- * Quy đổi mức duyệt OpenMausBot theo nấc nhỏ nhất trong dòng "Nấc khởi điểm":
- * - nấc 1–2 -> "ask": Chủ ngồi xem và sửa từng bước;
- * - nấc 3   -> "edits": bot tự ghi file trong Bộ não, Chủ duyệt kết quả qua bảng Tasks;
- * - nấc >=4 -> "auto". Không bao giờ sinh "full" (Luật 3, Luật 4).
- */
-export function tinhMucDuyetTuLichNac(lichNac: string): {
-  nacNhoNhat: number;
-  mucDuyet: MausBotApprovalLevel;
-  dongNacKhoiDiem: string;
-} {
-  const dong = trichDongLichNac(lichNac, "Nấc khởi điểm");
-  if (!dong) {
-    throw new Error("Thiếu dòng 'Nấc khởi điểm:' trong mục LỊCH & NẤC QUYỀN");
-  }
-  const boThoiLuong = dong.replace(/\b\d+\s*(?:tuần|ngày|tháng|giờ|phút)\b/gi, " ");
-  const cacSo = Array.from(boThoiLuong.matchAll(/\b([1-5])\b/g)).map((m) => Number(m[1]));
-  if (cacSo.length === 0) {
-    throw new Error(`Không đọc được số nấc trong dòng: ${dong}`);
-  }
-  const nacNhoNhat = Math.min(...cacSo);
-  let mucDuyet: MausBotApprovalLevel;
-  if (nacNhoNhat <= 2) {
-    mucDuyet = "ask";
-  } else if (nacNhoNhat === 3) {
-    mucDuyet = "edits";
-  } else {
-    mucDuyet = "auto";
-  }
-  return { nacNhoNhat, mucDuyet, dongNacKhoiDiem: dong };
 }
 
 export async function docKhoiEbook(rootDir = process.cwd()): Promise<readonly KhoiEbook[]> {

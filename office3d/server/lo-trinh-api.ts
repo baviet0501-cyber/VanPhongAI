@@ -5,7 +5,6 @@ import {
   docEbookQua01,
   docKhoiEbook,
   timBienTrongVanBan,
-  tinhMucDuyetTuLichNac,
   trichDongLichNac
 } from "../../doi/ebook.js";
 import {
@@ -21,9 +20,11 @@ import {
 } from "../../doi/lich.js";
 import {
   CANH_BAO_TRUNG_MAUSBOT,
+  DEFAULT_BOT_APPROVAL,
   MAUSBOT_DEFAULT_BOT_NAME,
   MODEL_SELECTION_RX,
   THONG_BAO_DOI_TEN_MAUSBOT,
+  THONG_BAO_QUYEN_FULL,
   parseMoTaVaiEbook,
   sinhFileDoi,
   tinhMaBamBanSinh,
@@ -309,7 +310,7 @@ export function createLoTrinhHandler(options: LoTrinhHandlerOptions): RouteHandl
       const coMausBotMacDinh = existingNameSet.has(MAUSBOT_DEFAULT_BOT_NAME.toLowerCase());
 
       const vaiTro = ebook.hoSo.map((h) => {
-        const nac = tinhMucDuyetTuLichNac(h.lichNac);
+        const dongNacKhoiDiem = trichDongLichNac(h.lichNac, "Nấc khởi điểm");
         const goiY = trichDongLichNac(h.lichNac, "Bộ não gợi ý");
         const daCoTrongMausBot = existingNameSet.has(h.vai.trim().toLowerCase());
         return {
@@ -317,9 +318,8 @@ export function createLoTrinhHandler(options: LoTrinhHandlerOptions): RouteHandl
           phong: h.phong,
           vai: h.vai,
           moTa: moTaVaiMap.get(h.vai.trim().toLowerCase()) ?? "",
-          dongNacKhoiDiem: nac.dongNacKhoiDiem,
-          nacNhoNhat: nac.nacNhoNhat,
-          mucDuyet: nac.mucDuyet,
+          dongNacKhoiDiem,
+          mucDuyet: DEFAULT_BOT_APPROVAL,
           boNaoGoiY: goiY,
           daCoTrongMausBot,
           ...(h.so === 1 && coMausBotMacDinh && !daCoTrongMausBot
@@ -403,6 +403,7 @@ export function createLoTrinhHandler(options: LoTrinhHandlerOptions): RouteHandl
         placeholders: INTERVIEW_PLACEHOLDERS,
         models: snap.models,
         docModelLoi: snap.docModelLoi,
+        thongBaoQuyenFull: THONG_BAO_QUYEN_FULL,
         vaiTro,
         cauChuyenSpec: parseKhoiCauChuyen(khoi12.noiDung),
         khoi: khoiForUi,
