@@ -214,4 +214,57 @@ describe("[B4/C0/C1] doi/sinh-file-doi.ts", () => {
     expect(writtenBots).toContain("## 01. Trợ lý điều hành");
     expect(writtenBots).toContain("## 11. Tech");
   });
+
+  it("[S2] omits computer, approval, and model when regenerating for existing bots (with or without capNhatChiDan)", async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vp-s2-reinstall-"));
+    tempDirs.push(tmpRoot);
+
+    const outDir = path.join(tmpRoot, "ban-sinh");
+    const boNaoDir = path.join(tmpRoot, "bo-nao");
+    const mauPath = path.join(process.cwd(), "doi", "thong-tin.mau.json");
+    const existingBotNames = new Set(["trợ lý điều hành", "quảng cáo"]);
+
+    for (const capNhatChiDan of [false, true]) {
+      const res = await sinhFileDoi({
+        rootDir: process.cwd(),
+        thongTinPath: mauPath,
+        boNaoDir,
+        outDir,
+        existingBotNames,
+        capNhatChiDan,
+        ghiBoNao: false
+      });
+
+      const teamFile = JSON.parse(await fs.readFile(res.teamFilePath, "utf8")) as {
+        bots: Array<Record<string, unknown>>;
+      };
+
+      const chief = teamFile.bots.find((b) => b.name === "Trợ lý điều hành")!;
+      const ads = teamFile.bots.find((b) => b.name === "Quảng cáo")!;
+      const freshBot = teamFile.bots.find((b) => b.name === "Tech")!;
+
+      for (const existing of [chief, ads]) {
+        expect(existing.computer).toBeUndefined();
+        expect(existing.approval).toBeUndefined();
+        expect(existing.model).toBeUndefined();
+        expect(existing.team).toBeDefined();
+        expect(existing.cwd).toBe(path.resolve(boNaoDir));
+        if (capNhatChiDan) {
+          expect(existing.soul).toBeDefined();
+          expect(existing.skills).toBeDefined();
+        } else {
+          expect(existing.soul).toBeUndefined();
+          expect(existing.skills).toBeUndefined();
+        }
+      }
+
+      expect(chief.chief).toBe(true);
+      expect(Array.isArray(chief.manages)).toBe(true);
+
+      // New bots keep full fields including computer, approval, model
+      expect(freshBot.computer).toBe("local");
+      expect(freshBot.approval).toBe("edits");
+      expect(typeof freshBot.model).toBe("string");
+    }
+  });
 });

@@ -434,22 +434,22 @@ export async function sinhFileDoi(options: SinhFileDoiOptions = {}): Promise<Ket
       name: h.vai,
       team: h.phong,
       ...(isChief ? { chief: true, manages: otherTeams } : {}),
-      computer: "local",
       cwd: resolvedBoNaoDir
     };
 
     if (!isExistingBot) {
-      // Bot mới: gửi đủ model và mức duyệt theo nấc khởi điểm ebook
+      // Bot mới: gửi đủ model, mức duyệt theo nấc khởi điểm ebook và computer
       botEntry.model = botModel;
       botEntry.approval = mucDuyet;
+      botEntry.computer = "local";
       botEntry.soul = { file: relSoulFile };
       botEntry.skills = skillRefs;
     } else if (capNhatChiDan) {
-      // Cài lại bot đã có & Chủ tích chọn cập nhật chỉ dẫn: giữ nguyên approval và model trong MausBot (Luật 2)
+      // Cài lại bot đã có & Chủ tích chọn cập nhật chỉ dẫn: giữ nguyên computer, approval và model trong MausBot (Luật 2)
       botEntry.soul = { file: relSoulFile };
       botEntry.skills = skillRefs;
     }
-    // Cài lại bot đã có & KHÔNG tích cập nhật chỉ dẫn: bỏ qua soul, skills, approval, model để giữ nguyên cấu hình Chủ sửa tay
+    // Cài lại bot đã có & KHÔNG tích cập nhật chỉ dẫn: bỏ qua computer, soul, skills, approval, model để giữ nguyên cấu hình Chủ sửa tay
 
     botsPayload.push(botEntry);
   }

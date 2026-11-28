@@ -370,13 +370,14 @@ describe("[C4] office3d/server/cai-doi.ts & cai-doi UI", () => {
       const dryBotsA = applyCalls[0]!.payload.bots as Array<Record<string, unknown>>;
       expect(dryBotsA).toHaveLength(11);
       for (const b of dryBotsA) {
+        expect(b.computer).toBeUndefined();
         expect(b.approval).toBeUndefined();
         expect(b.model).toBeUndefined();
         expect(b.soul).toBeUndefined();
         expect(b.skills).toBeUndefined();
       }
 
-      // Case B: capNhatChiDan=true -> existing bots send soul & skills, still NO approval or model
+      // Case B: capNhatChiDan=true -> existing bots send soul & skills, still NO computer, approval, or model
       const prevB = await postWithHeaders(
         srv.port,
         "/api/cai-doi/xem-truoc",
@@ -386,6 +387,7 @@ describe("[C4] office3d/server/cai-doi.ts & cai-doi UI", () => {
       expect(prevB.status).toBe(200);
       const dryBotsB = applyCalls[1]!.payload.bots as Array<Record<string, unknown>>;
       for (const b of dryBotsB) {
+        expect(b.computer).toBeUndefined();
         expect(b.approval).toBeUndefined();
         expect(b.model).toBeUndefined();
         expect(b.soul).toBeDefined();
