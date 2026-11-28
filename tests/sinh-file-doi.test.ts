@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { docEbookQua01, docKhoiEbook, timBienTrongVanBan } from "../doi/ebook.js";
 import {
+  BRIEF_CACH_HOI_CHU,
   BRIEF_GIAO_VIEC_BAN_DIEU_HANH,
   BRIEF_PHOI_HOP_PHONG_BAN,
   DEFAULT_BOT_APPROVAL,
@@ -393,9 +394,20 @@ describe("[B4/C0/C1] doi/sinh-file-doi.ts", () => {
     ].join("\n");
     expect(BRIEF_GIAO_VIEC_BAN_DIEU_HANH).toBe(expectedChiefBlock);
 
+    const expectedAskOwnerBlock = [
+      "CÁCH HỎI CHỦ (do VanPhongAI thêm, không thuộc ebook).",
+      "Chủ đọc và trả lời bạn trên văn phòng 3D, không rành công nghệ.",
+      "Mỗi khi hỏi Chủ, hỏi tối đa 3 câu, và ngay sau MỖI câu viết thêm đúng một dòng:",
+      "GỢI Ý: <câu trả lời mẫu 1> | <câu trả lời mẫu 2> | <câu trả lời mẫu 3>",
+      "Câu trả lời mẫu viết bằng lời của Chủ, sát với business đã biết, mỗi câu dưới 20 chữ."
+    ].join("\n");
+    expect(BRIEF_CACH_HOI_CHU).toBe(expectedAskOwnerBlock);
+
     const banDieuHanh = teamFile.teams.find((t) => t.name === "Ban Điều hành")!;
-    expect(banDieuHanh.brief).toContain(`\n\n${quyTacGhiChep}\n\n${expectedChiefBlock}`);
-    expect(banDieuHanh.brief.endsWith(`\n\n${expectedChiefBlock}`)).toBe(true);
+    expect(banDieuHanh.brief).toContain(
+      `\n\n${quyTacGhiChep}\n\n${expectedChiefBlock}\n\n${expectedAskOwnerBlock}`
+    );
+    expect(banDieuHanh.brief.endsWith(`\n\n${expectedAskOwnerBlock}`)).toBe(true);
     expect(Buffer.byteLength(banDieuHanh.brief, "utf8")).toBeLessThanOrEqual(
       MAX_SOUL_OR_BRIEF_BYTES
     );
@@ -403,7 +415,10 @@ describe("[B4/C0/C1] doi/sinh-file-doi.ts", () => {
     const otherTeams = teamFile.teams.filter((t) => t.name !== "Ban Điều hành");
     expect(otherTeams).toHaveLength(3);
     for (const team of otherTeams) {
-      expect(team.brief).toContain(`\n\n${quyTacGhiChep}\n\n${BRIEF_PHOI_HOP_PHONG_BAN}`);
+      expect(team.brief).toContain(
+        `\n\n${quyTacGhiChep}\n\n${BRIEF_PHOI_HOP_PHONG_BAN}\n\n${expectedAskOwnerBlock}`
+      );
+      expect(team.brief.endsWith(`\n\n${expectedAskOwnerBlock}`)).toBe(true);
       expect(team.brief).toContain("(do VanPhongAI thêm, không thuộc ebook)");
       expect(team.brief).toContain(
         "Khi Trợ lý điều hành giao việc, bạn làm, ghi vào Tasks theo Quy tắc ghi chép, rồi báo kết quả lại cho Trợ lý."
@@ -419,6 +434,7 @@ describe("[B4/C0/C1] doi/sinh-file-doi.ts", () => {
       const soulText = await fs.readFile(path.join(outDir, bot.soul.file), "utf8");
       expect(soulText).not.toContain("coordinate_bots");
       expect(soulText).not.toContain("CÁCH GIAO VIỆC TRONG MAUSBOT");
+      expect(soulText).not.toContain("CÁCH HỎI CHỦ");
       expect(soulText).not.toContain("do VanPhongAI thêm");
     }
   });

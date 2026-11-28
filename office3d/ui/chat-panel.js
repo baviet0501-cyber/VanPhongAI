@@ -1,4 +1,8 @@
 import { renderBasicMarkdown } from './chat-markdown.js';
+import {
+  mergeSelectedSuggestions,
+  parseMessageSuggestions
+} from './chat-suggestions.js';
 
 const MAX_CHAT_CHARS = 8000;
 const MIN_GET_INTERVAL_MS = 2000;
@@ -42,6 +46,7 @@ export function createChatPanelController(options) {
   const token = options?.token || '';
   const onBanner = options?.onBanner || (() => undefined);
   const onOpenChanged = options?.onOpenChanged || (() => undefined);
+  const onAnswerCard = options?.onAnswerCard || null;
 
   const drawerEl = document.getElementById('chat-drawer');
   const toggleBtn = document.getElementById('btn-toggle-chat');
@@ -69,6 +74,7 @@ export function createChatPanelController(options) {
   const lastFetchAtByBot = new Map();
   const lastSseAtByBot = new Map();
   const pendingCountByBot = new Map();
+  const selectedSuggestionsByMsg = new Map();
 
   let pollTimer = null;
 
@@ -238,15 +244,103 @@ export function createChatPanelController(options) {
       const optsRow = document.createElement('div');
       optsRow.className = 'chat-card-options';
       for (const opt of card.options) {
-        const chip = document.createElement('span');
-        chip.className = 'chat-card-opt-preview';
-        chip.textContent = opt;
-        optsRow.appendChild(chip);
+        const optBtn = document.createElement('button');
+        optBtn.type = 'button';
+        optBtn.className = 'chat-card-opt-btn';
+        optBtn.textContent = opt;
+        optBtn.addEventListener('click', () => {
+          if (typeof onAnswerCard === 'function') {
+            void onAnswerCard({
+              botId: selectedBotId,
+              threadId: threadIdByBot.get(selectedBotId) || '',
+              requestId: card.requestId,
+              behavior: 'answer',
+              message: opt
+            });
+          } else {
+            setInputText(opt);
+          }
+        });
+        optsRow.appendChild(optBtn);
       }
       box.appendChild(optsRow);
     }
 
     return box;
+  }
+
+  function renderBotMessageWithSuggestions(bubble, msg) {
+    const parsed = parseMessageSuggestions(msg.text || '');
+    if (parsed.suggestionGroupCount === 0) {
+      bubble.appendChild(renderBasicMarkdown(msg.text || '', document));
+      return;
+    }
+
+    const msgKey = `${selectedBotId || ''}::${msg.id || ''}`;
+    let selMap = selectedSuggestionsByMsg.get(msgKey);
+    if (!selMap) {
+      selMap = new Map();
+      selectedSuggestionsByMsg.set(msgKey, selMap);
+    }
+
+    const mergeButtons = [];
+    const syncMergeButtons = () => {
+      const count = selMap.size;
+      for (const mb of mergeButtons) {
+        mb.disabled = count === 0;
+        mb.textContent =
+          count > 0 ? `Gộp các câu đã chọn (${count})` : 'Gộp các câu đã chọn';
+      }
+    };
+
+    for (const seg of parsed.segments) {
+      if (seg.kind === 'text') {
+        bubble.appendChild(renderBasicMarkdown(seg.text, document));
+      } else if (seg.kind === 'suggestions') {
+        const groupBox = document.createElement('div');
+        groupBox.className = 'chat-suggest-group';
+        groupBox.dataset.groupIndex = String(seg.groupIndex);
+
+        const btnRow = document.createElement('div');
+        btnRow.className = 'chat-suggest-row';
+
+        const groupBtns = [];
+        for (const opt of seg.options) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = `chat-suggest-btn${selMap.get(seg.groupIndex) === opt ? ' selected' : ''}`;
+          btn.textContent = opt;
+          btn.addEventListener('click', () => {
+            selMap.set(seg.groupIndex, opt);
+            for (const b of groupBtns) {
+              b.classList.toggle('selected', b === btn);
+            }
+            syncMergeButtons();
+            setInputText(opt);
+          });
+          groupBtns.push(btn);
+          btnRow.appendChild(btn);
+        }
+
+        groupBox.appendChild(btnRow);
+
+        const mergeBtn = document.createElement('button');
+        mergeBtn.type = 'button';
+        mergeBtn.className = 'chat-merge-btn';
+        mergeBtn.addEventListener('click', () => {
+          const combined = mergeSelectedSuggestions(selMap);
+          if (combined) {
+            setInputText(combined);
+          }
+        });
+        mergeButtons.push(mergeBtn);
+        groupBox.appendChild(mergeBtn);
+
+        bubble.appendChild(groupBox);
+      }
+    }
+
+    syncMergeButtons();
   }
 
   function renderMessages(scrollToBottom = true) {
@@ -311,7 +405,7 @@ export function createChatPanelController(options) {
       if (isUser) {
         bubble.textContent = msg.text || '';
       } else {
-        bubble.appendChild(renderBasicMarkdown(msg.text || '', document));
+        renderBotMessageWithSuggestions(bubble, msg);
       }
       wrap.appendChild(bubble);
       messagesEl.appendChild(wrap);

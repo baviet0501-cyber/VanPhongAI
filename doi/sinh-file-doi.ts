@@ -41,6 +41,14 @@ export const BRIEF_PHOI_HOP_PHONG_BAN = [
   "Khi Trợ lý điều hành giao việc, bạn làm, ghi vào Tasks theo Quy tắc ghi chép, rồi báo kết quả lại cho Trợ lý."
 ].join("\n");
 
+export const BRIEF_CACH_HOI_CHU = [
+  "CÁCH HỎI CHỦ (do VanPhongAI thêm, không thuộc ebook).",
+  "Chủ đọc và trả lời bạn trên văn phòng 3D, không rành công nghệ.",
+  "Mỗi khi hỏi Chủ, hỏi tối đa 3 câu, và ngay sau MỖI câu viết thêm đúng một dòng:",
+  "GỢI Ý: <câu trả lời mẫu 1> | <câu trả lời mẫu 2> | <câu trả lời mẫu 3>",
+  "Câu trả lời mẫu viết bằng lời của Chủ, sát với business đã biết, mỗi câu dưới 20 chữ."
+].join("\n");
+
 export const TEAM_ORDER = [
   "Ban Điều hành",
   "Phòng Tăng trưởng",
@@ -422,7 +430,7 @@ export async function sinhFileDoi(options: SinhFileDoiOptions = {}): Promise<Ket
       name === "Ban Điều hành" ? BRIEF_GIAO_VIEC_BAN_DIEU_HANH : BRIEF_PHOI_HOP_PHONG_BAN;
     return {
       name,
-      brief: `${baseBrief}\n\n${extraBlock}`,
+      brief: `${baseBrief}\n\n${extraBlock}\n\n${BRIEF_CACH_HOI_CHU}`,
       prune: false
     };
   });
