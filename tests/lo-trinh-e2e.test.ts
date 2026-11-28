@@ -274,23 +274,17 @@ describe("[G4] Full Lộ trình E2E (MausBot -> B1 -> B2..B3 -> B4 -> B5..B8 -> 
       expect(r.status).toBe(200);
     }
 
-    // Step B8: send Test 1 to Trợ lý, fail once then pass all 3
+    // Step B8: send Test 1 to Trợ lý, fail once then pass all 3 (HP6 stays locked until Test 3 passes)
     expect(
       (await postApi("/api/lo-trinh/gui", { buoc: "B8", chuDe: "hộp nhựa an toàn" })).status
     ).toBe(200);
     expect((await postApi("/api/lo-trinh/tick", { b8Test: { so: 1, ketQua: "truot" } })).status).toBe(200);
     expect((await postApi("/api/lo-trinh/tick", { b8Test: { so: 1, ketQua: "dat" } })).status).toBe(200);
     expect((await postApi("/api/lo-trinh/tick", { b8Test: { so: 2, ketQua: "dat" } })).status).toBe(200);
+    expect((await postApi("/api/lo-trinh/hp6/tao-lich", {})).status).toBe(400);
     expect((await postApi("/api/lo-trinh/tick", { b8Test: { so: 3, ketQua: "dat" } })).status).toBe(200);
 
-    // HP6-LICH still locked until HP3-XONG manual item (index 3: 8 Docs-Wiki) is ticked
-    expect((await postApi("/api/lo-trinh/hp6/tao-lich", {})).status).toBe(400);
-    expect(
-      (await postApi("/api/lo-trinh/tick", { hp3Checks: [true, true, true, true, true, true] }))
-        .status
-    ).toBe(200);
-
-    // Step HP6-LICH: create all 5 ebook schedules (all disabled by default)
+    // Step HP6-LICH: now unlocked automatically (HP3-XONG item 3 auto-ticks from B5 even with 7/8 wiki empty)
     const hp6Res = await postApi("/api/lo-trinh/hp6/tao-lich", {});
     expect(hp6Res.status).toBe(200);
     expect(hp6Res.json.soLichTao).toBe(5);

@@ -229,12 +229,11 @@ describe("[G1] office3d/server/lo-trinh.ts", () => {
     expect(r3.buoc["HP3-XONG"].moKhoa).toBe(false);
     expect(r3.buoc["HP6-LICH"].moKhoa).toBe(false);
 
-    // Pass all 3 tests + tick manual item 3 (since only 1/8 Docs-Wiki filled) -> HP3-XONG done, HP6-LICH unlocks
+    // Pass all 3 tests -> HP3-XONG auto-done (item 3 follows B5), HP6-LICH unlocks
     const loaded4 = (await docHoacTaoLoTrinhFile(boNaoDir)).state;
     loaded4.b8_test1 = "dat";
     loaded4.b8_test2 = "dat";
     loaded4.b8_test3 = "dat";
-    loaded4.hp3_checks[3] = true;
     await ghiLoTrinhFile(boNaoDir, loaded4);
 
     const r4 = await danhGiaLoTrinh({
@@ -244,6 +243,8 @@ describe("[G1] office3d/server/lo-trinh.ts", () => {
       existingRoutines: []
     });
     expect(r4.buoc.B8.trangThai).toBe("xong");
+    expect(r4.hp3Checklist[3]!.tuDong).toBe(true);
+    expect(r4.hp3Checklist[3]!.daTick).toBe(true);
     expect(r4.buoc["HP3-XONG"].trangThai).toBe("xong");
     expect(r4.buoc["HP6-LICH"].moKhoa).toBe(true);
     expect(r4.buoc["HP6-LICH"].trangThai).toBe("chua");
@@ -1023,5 +1024,71 @@ describe("[G1] office3d/server/lo-trinh.ts", () => {
     });
     expect(afterSales.buoc.B6.trangThai).toBe("xong");
     expect(afterSales.b6Vai.filter((v) => !v.batBuoc).every((v) => v.moKhoa)).toBe(true);
+  });
+
+  it("[S3] auto-ticks HP3-XONG 'Trí nhớ chung đã nằm trên Notion' from B5 while B5 table still shows empty Docs-Wiki pages for reference", async () => {
+    const boNaoDir = await makeBoNao();
+    const khoi12 = (await docKhoiEbook(process.cwd())).find(
+      (k) => k.khoi === "cau-chuyen-kinh-doanh"
+    )!;
+    await luuCauChuyenKinhDoanh(boNaoDir, khoi12.noiDung, ["1", "2", "3", "4", "5", "6", "7"]);
+    await fs.writeFile(
+      path.join(boNaoDir, "3-Kien-thuc", "Docs-Wiki", "Ho-so-doanh-nghiep.md"),
+      "# Hồ sơ doanh nghiệp\n\nNội dung thật.\n",
+      "utf8"
+    );
+
+    const allBots: MausBotWireBot[] = [
+      { id: "b-1", threadId: "t-1", name: "Trợ lý điều hành", chiefOfStaff: true },
+      ...B4_MAC_DINH_VAI.map((vai, idx) => ({
+        id: `b-${idx + 2}`,
+        threadId: `t-${idx + 2}`,
+        name: vai
+      }))
+    ];
+
+    const st = (await docHoacTaoLoTrinhFile(boNaoDir)).state;
+    st.hp2_checks = [true, true, true, true, true];
+    st.b2_duyet_ho_so = true;
+    st.b3_ghim_tro_ly = true;
+    for (const vai of B6_VAI_BAT_BUOC) {
+      const entry = Object.values(st.b6_vai).find((v) => v.vai === vai)!;
+      entry.trang_thai = "xong";
+    }
+    st.b8_test1 = "dat";
+    st.b8_test2 = "dat";
+    st.b8_test3 = "dat";
+
+    // B5 NOT ticked yet -> item 3 is auto=true & daTick=false; 7/8 wiki pages still "trong"
+    st.b5_du_tri_nho = false;
+    await ghiLoTrinhFile(boNaoDir, st);
+    const beforeB5 = await danhGiaLoTrinh({
+      rootDir: process.cwd(),
+      boNaoDir,
+      existingBots: allBots,
+      existingRoutines: []
+    });
+    expect(beforeB5.buoc.B5.trangThai).toBe("dang");
+    expect(beforeB5.docsWiki.filter((p) => p.trangThai === "trong")).toHaveLength(7);
+    expect(beforeB5.hp3Checklist[3]!.noiDung).toBe("Trí nhớ chung đã nằm trên Notion");
+    expect(beforeB5.hp3Checklist[3]!.tuDong).toBe(true);
+    expect(beforeB5.hp3Checklist[3]!.daTick).toBe(false);
+
+    // Owner ticks B5 -> item 3 auto-ticks true, HP3-XONG becomes xong, HP6 unlocks, while 7/8 wiki table still shows "trong"
+    st.b5_du_tri_nho = true;
+    await ghiLoTrinhFile(boNaoDir, st);
+    const afterB5 = await danhGiaLoTrinh({
+      rootDir: process.cwd(),
+      boNaoDir,
+      existingBots: allBots,
+      existingRoutines: []
+    });
+    expect(afterB5.buoc.B5.trangThai).toBe("xong");
+    expect(afterB5.docsWiki.filter((p) => p.trangThai === "trong")).toHaveLength(7);
+    expect(afterB5.docsWiki.filter((p) => p.trangThai === "co_noi_dung")).toHaveLength(1);
+    expect(afterB5.hp3Checklist[3]!.tuDong).toBe(true);
+    expect(afterB5.hp3Checklist[3]!.daTick).toBe(true);
+    expect(afterB5.buoc["HP3-XONG"].trangThai).toBe("xong");
+    expect(afterB5.buoc["HP6-LICH"].moKhoa).toBe(true);
   });
 });

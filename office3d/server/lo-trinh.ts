@@ -927,12 +927,11 @@ export async function danhGiaLoTrinh(
   const all11BotsPresent =
     hasChiefTroLy &&
     B4_MAC_DINH_VAI.every((vai) => existingBotNames.has(vai.trim().toLowerCase()));
-  const all8WikiFilled = wikiInfo.pages.every((p) => p.trangThai === "co_noi_dung");
   const hp3AutoFlags: Array<boolean | null> = [
     wikiInfo.hoSoDoanhNghiep.coNoiDung && state.b2_duyet_ho_so, // 0: Trợ lý phỏng vấn & Hồ sơ doanh nghiệp
     hasChiefTroLy && state.b3_ghim_tro_ly, // 1: Mô tả ủy quyền & ghim cửa chính
     all11BotsPresent ? true : null, // 2: Đủ 11 nhân sự (tự tick nếu đủ 11, còn không cho Chủ tick xác nhận)
-    all8WikiFilled ? true : null, // 3: Trí nhớ chung đủ 8 trang (tự tick nếu đủ 8 trang, nếu chưa đủ 8 cho Chủ tick xác nhận)
+    computed.B5.trangThai === "xong", // 3: Trí nhớ chung đã nằm trên Notion (tự tick theo B5)
     allCoreTrained, // 4: 5 vai cốt lõi đã qua huấn luyện
     b8Done // 5: Qua đủ 3 bài test
   ];
