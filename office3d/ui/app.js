@@ -405,6 +405,14 @@ function handleServerEvent(evt) {
       break;
     }
 
+    case 'cai_doi': {
+      void refreshRobotsState();
+      const soBot = Number.isFinite(Number(payload?.soBot)) ? Number(payload.soBot) : 11;
+      const soLich = Number.isFinite(Number(payload?.soLichTao)) ? Number(payload.soLichTao) : 0;
+      setBanner(`Đã cài đội: ${soBot} bot, ${soLich} lịch mới.`, 6000);
+      break;
+    }
+
     default:
       break;
   }

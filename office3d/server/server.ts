@@ -14,6 +14,7 @@ import {
   type MausBotStatusEvent,
   type MausBotWireBot
 } from "./mausbot-bridge.js";
+import { createCaiDoiHandler, type CaiDoiHandlerOptions } from "./cai-doi.js";
 import { BoNaoBackupService } from "./sao-luu-bo-nao.js";
 import {
   ROBOT_ROSTER,
@@ -106,6 +107,8 @@ export interface Office3dServerOptions {
   mausbotBridgeOptions?: Omit<MausBotBridgeOptions, "onStatus" | "onBotsSnapshot" | "onFrame">;
   /** Optional static bot provider for isolated API testing without a live bridge. */
   getBotsOverride?: () => MausBotWireBot[];
+  /** Optional overrides for Cài đội routes (used in isolated tests). */
+  caiDoiOptions?: Omit<CaiDoiHandlerOptions, "rootDir" | "eventBus">;
 }
 
 export interface RunningOffice3dServer {
@@ -295,6 +298,13 @@ export async function createOffice3dServer(
     if (options.getBotsOverride) return options.getBotsOverride();
     return bridge ? bridge.getBots() : [];
   };
+
+  const handleCaiDoiRoute = createCaiDoiHandler({
+    rootDir,
+    eventBus,
+    getCurrentBots,
+    ...options.caiDoiOptions
+  });
 
   const refreshEffectiveMap = (): RobotMapRecord => {
     effectiveRobotMap = resolveRobotMap(getCurrentBots(), savedRobotMap);
@@ -504,6 +514,11 @@ export async function createOffice3dServer(
         return;
       }
 
+      if (url.pathname.startsWith("/api/cai-doi/")) {
+        const handledCaiDoi = await handleCaiDoiRoute(req, res, url);
+        if (handledCaiDoi) return;
+      }
+
       if (url.pathname.startsWith("/api/") && options.handleApiRoute) {
         const handled = await options.handleApiRoute(req, res, url);
         if (handled) return;
@@ -547,7 +562,8 @@ export async function createOffice3dServer(
         return;
       }
 
-      if (isRootIndex) {
+      const ext = path.extname(target).toLowerCase();
+      if (isRootIndex || ext === ".html") {
         const rawHtml = await fs.readFile(target, "utf8");
         const injected = injectTokenIntoHtml(rawHtml, token);
         res.writeHead(200, {
@@ -558,7 +574,6 @@ export async function createOffice3dServer(
         return;
       }
 
-      const ext = path.extname(target).toLowerCase();
       const contentType = MIME_TYPES[ext] ?? "application/octet-stream";
       const content = await fs.readFile(target);
       res.writeHead(200, {
