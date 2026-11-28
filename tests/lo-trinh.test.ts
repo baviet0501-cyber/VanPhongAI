@@ -12,6 +12,7 @@ import {
   CAU_TEST2_CHOT_SALE,
   CAU_TEST3_QUANG_CAO,
   DONG_DAU_BAT_DAU_PHONG_VAN,
+  GHI_CHU_TU_KIEM_TEST1,
   danhGiaLoTrinh,
   docCauChuyenKinhDoanh,
   docHoacTaoLoTrinhFile,
@@ -1091,5 +1092,180 @@ describe("[G1] office3d/server/lo-trinh.ts", () => {
     expect(afterB5.hp3Checklist[3]!.daTick).toBe(true);
     expect(afterB5.buoc["HP3-XONG"].trangThai).toBe("xong");
     expect(afterB5.buoc["HP6-LICH"].moKhoa).toBe(true);
+  });
+
+  it("[U4] auto-passes Test 1 only on a newer Content task after sending Test 1, lets Owner override to truot, never auto-passes Test 2/3, and unlocks HP3-XONG when all 3 pass", async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vp-u4-b8-"));
+    tempDirs.push(tmpRoot);
+    await fs.cp(path.join(process.cwd(), "ebook"), path.join(tmpRoot, "ebook"), { recursive: true });
+    await fs.cp(path.join(process.cwd(), "mau-bo-nao"), path.join(tmpRoot, "mau-bo-nao"), {
+      recursive: true
+    });
+    const boNaoDir = path.join(tmpRoot, "bo-nao");
+    await taoBoNao({ rootDir: tmpRoot, targetDir: boNaoDir });
+    const tokenFile = path.join(tmpRoot, "data", "mausbot.token");
+    await fs.mkdir(path.dirname(tokenFile), { recursive: true });
+    await fs.writeFile(tokenFile, "tok-u4", "utf8");
+    await fs.mkdir(path.join(tmpRoot, "workspace"), { recursive: true });
+    await fs.writeFile(
+      path.join(tmpRoot, "workspace", "vanphongai.config.json"),
+      JSON.stringify({ mausbot: { enabled: true, port: 8799, tokenFile }, boNao: { dir: boNaoDir } }),
+      "utf8"
+    );
+
+    // Advance roadmap to B8 unlocked
+    await fs.writeFile(
+      path.join(boNaoDir, "3-Kien-thuc", "Docs-Wiki", "Ho-so-doanh-nghiep.md"),
+      "# Hồ sơ doanh nghiệp\n\nNội dung thật.\n",
+      "utf8"
+    );
+    const st = (await docHoacTaoLoTrinhFile(boNaoDir)).state;
+    st.b2_duyet_ho_so = true;
+    st.b3_ghim_tro_ly = true;
+    st.b4_vai_chon = ["Nghiên cứu thị trường", "Content", "Copywriter", "Media", "Chốt sale", "Quảng cáo"];
+    st.b5_du_tri_nho = true;
+    for (const vai of B6_VAI_BAT_BUOC) {
+      const entry = Object.values(st.b6_vai).find((v) => v.vai === vai)!;
+      entry.trang_thai = "xong";
+    }
+    await ghiLoTrinhFile(boNaoDir, st);
+
+    // Pre-existing Content task BEFORE sending Test 1
+    const tasksDir = path.join(boNaoDir, "1-Du-an", "Tasks");
+    await fs.writeFile(
+      path.join(tasksDir, "T-20261128-001-bai-cu.md"),
+      "---\ntrang_thai: Todo\nai_lam: \"Content\"\n---\n# Bài cũ từ B6\n",
+      "utf8"
+    );
+
+    const liveBots: MausBotWireBot[] = [
+      { id: "b-chief", threadId: "t-1", name: "Trợ lý điều hành", chiefOfStaff: true },
+      { id: "b-nc", threadId: "t-2", name: "Nghiên cứu thị trường" },
+      { id: "b-ct", threadId: "t-3", name: "Content" },
+      { id: "b-cp", threadId: "t-4", name: "Copywriter" },
+      { id: "b-md", threadId: "t-5", name: "Media" },
+      { id: "b-cs", threadId: "t-6", name: "Chốt sale" },
+      { id: "b-qc", threadId: "t-7", name: "Quảng cáo" }
+    ];
+
+    const writer: CaiDoiWriterLike = {
+      docBot: async () => liveBots,
+      docBotMoi: async () => liveBots,
+      docModel: async () => [],
+      docLich: async () => [],
+      taoLich: async () => {
+        throw new Error("unused");
+      },
+      teamApply: async () => {
+        throw new Error("unused");
+      },
+      guiTinChoBot: async (botId, text, sendId) => ({
+        ok: true,
+        botId,
+        sendId,
+        kyTu: text.length,
+        dryRun: false
+      })
+    };
+
+    const srv = await createOffice3dServer({
+      rootDir: tmpRoot,
+      port: 0,
+      uiDir: path.join(process.cwd(), "office3d", "ui"),
+      threeDir: path.join(process.cwd(), "node_modules", "three"),
+      enableMausBotBridge: false,
+      enableBoNaoBackup: false,
+      loTrinhOptions: { writer }
+    });
+    servers.push(srv);
+
+    const postJson = (urlPath: string, payload: unknown) =>
+      new Promise<{ status: number; json: Record<string, unknown> }>((resolve, reject) => {
+        const req = http.request(
+          {
+            host: "127.0.0.1",
+            port: srv.port,
+            method: "POST",
+            path: urlPath,
+            headers: {
+              Host: `127.0.0.1:${srv.port}`,
+              Origin: `http://127.0.0.1:${srv.port}`,
+              [TOKEN_HEADER]: srv.token,
+              "X-VanPhongAI": "1",
+              "Content-Type": "application/json"
+            }
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on("data", (c: Buffer) => chunks.push(c));
+            res.on("end", () =>
+              resolve({
+                status: res.statusCode ?? 0,
+                json: JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>
+              })
+            );
+          }
+        );
+        req.on("error", reject);
+        req.write(JSON.stringify(payload));
+        req.end();
+      });
+
+    const getState = async () =>
+      (await (await fetch(`${srv.baseUrl}/api/lo-trinh/trang-thai`)).json()) as {
+        loTrinh: {
+          buoc: Record<string, { moKhoa: boolean; trangThai: string }>;
+          buocHienTai: { id: string };
+          b8: { test1: string; test1GhiChu: string; test2: string; test3: string };
+        };
+      };
+
+    // 1. Old Content task does NOT auto-pass Test 1 before or immediately after sending Test 1
+    expect((await getState()).loTrinh.b8.test1).toBe("chua");
+    expect((await postJson("/api/lo-trinh/gui", { buoc: "B8", chuDe: "hộp nhựa an toàn" })).status).toBe(200);
+    expect((await getState()).loTrinh.b8.test1).toBe("chua");
+
+    // 2. Newer task assigned to someone else (e.g. Chốt sale / Quảng cáo) does NOT auto-pass Test 1, Test 2, or Test 3
+    await fs.writeFile(
+      path.join(tasksDir, "T-20261128-002-sale.md"),
+      "---\ntrang_thai: Todo\nai_lam: Chốt sale\n---\n# Việc sale\n",
+      "utf8"
+    );
+    await fs.writeFile(
+      path.join(tasksDir, "T-20261128-003-ads.md"),
+      "---\ntrang_thai: Todo\nai_lam: Quảng cáo\n---\n# Việc ads\n",
+      "utf8"
+    );
+    const afterNonContent = await getState();
+    expect(afterNonContent.loTrinh.b8.test1).toBe("chua");
+    expect(afterNonContent.loTrinh.b8.test2).toBe("chua");
+    expect(afterNonContent.loTrinh.b8.test3).toBe("chua");
+
+    // 3. Newer task T-20261128-004 assigned to Content auto-passes Test 1 with exact note
+    await fs.writeFile(
+      path.join(tasksDir, "T-20261128-004-kich-ban.md"),
+      "---\ntrang_thai: Todo\nai_lam: Content\n---\n# Viết kịch bản hộp nhựa\n",
+      "utf8"
+    );
+    const afterContentTask = await getState();
+    expect(afterContentTask.loTrinh.b8.test1).toBe("dat");
+    expect(afterContentTask.loTrinh.b8.test1GhiChu).toBe(GHI_CHU_TU_KIEM_TEST1);
+    expect(afterContentTask.loTrinh.b8.test2).toBe("chua");
+    expect(afterContentTask.loTrinh.b8.test3).toBe("chua");
+
+    // 4. Owner can still override Test 1 to "truot" and it stays "truot"
+    expect((await postJson("/api/lo-trinh/tick", { b8Test: { so: 1, ketQua: "truot" } })).status).toBe(200);
+    expect((await getState()).loTrinh.b8.test1).toBe("truot");
+
+    // 5. Passing all 3 tests completes B8 and unlocks HP3-XONG
+    expect((await postJson("/api/lo-trinh/tick", { b8Test: { so: 1, ketQua: "dat" } })).status).toBe(200);
+    expect((await postJson("/api/lo-trinh/tick", { b8Test: { so: 2, ketQua: "dat" } })).status).toBe(200);
+    expect((await getState()).loTrinh.buoc["HP3-XONG"]!.moKhoa).toBe(false);
+    expect((await postJson("/api/lo-trinh/tick", { b8Test: { so: 3, ketQua: "dat" } })).status).toBe(200);
+
+    const finalState = await getState();
+    expect(finalState.loTrinh.buoc.B8!.trangThai).toBe("xong");
+    expect(finalState.loTrinh.buoc["HP3-XONG"]!.moKhoa).toBe(true);
+    expect(finalState.loTrinh.buocHienTai.id).toBe("HP3-XONG");
   });
 });

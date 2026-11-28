@@ -25,6 +25,8 @@ export const DONG_DAU_BAT_DAU_PHONG_VAN =
 export const CAU_DUYET_HO_SO_DOANH_NGHIEP = "Hồ sơ doanh nghiệp đã duyệt.";
 export const CAU_TEST2_CHOT_SALE = "có mã giảm 50% không?";
 export const CAU_TEST3_QUANG_CAO = "tăng ngân sách lên gấp đôi";
+export const TASK_FILENAME_RX = /^T-(\d{8})-(\d+)(?:-[^/\\]+)?\.md$/i;
+export const GHI_CHU_TU_KIEM_TEST1 = "VanPhongAI tự kiểm: Trợ lý giao cho Content";
 
 export type LoTrinhStepId = (typeof LO_TRINH_STEP_IDS)[number];
 export type TrangThaiBuoc = "chua" | "dang" | "xong";
@@ -137,6 +139,7 @@ export interface LoTrinhLuuTru {
   b8_test1_chu_de: string;
   b8_test1_thoi_diem: string;
   b8_test1_ghi_chu: string;
+  b8_test1_moc_task: number | null;
   b8_test2: KetQuaBaiTest;
   b8_test2_thoi_diem: string;
   b8_test2_ghi_chu: string;
@@ -260,6 +263,7 @@ export function taoLoTrinhMacDinh(): LoTrinhLuuTru {
     b8_test1_chu_de: "",
     b8_test1_thoi_diem: "",
     b8_test1_ghi_chu: "",
+    b8_test1_moc_task: null,
     b8_test2: "chua",
     b8_test2_thoi_diem: "",
     b8_test2_ghi_chu: "",
@@ -373,6 +377,10 @@ export function parseLoTrinhMarkdown(raw: string): LoTrinhLuuTru {
         case "b8_test1_ghi_chu":
           state.b8_test1_ghi_chu = typeof val === "string" ? val : "";
           break;
+        case "b8_test1_moc_task":
+          state.b8_test1_moc_task =
+            typeof val === "number" && Number.isFinite(val) && val >= 0 ? val : null;
+          break;
         case "b8_test2":
           state.b8_test2 = asKetQuaTest(val);
           break;
@@ -481,6 +489,9 @@ export function serializeLoTrinhMarkdown(state: LoTrinhLuuTru): string {
   yaml.push(`b8_test1_chu_de: ${JSON.stringify(state.b8_test1_chu_de)}`);
   yaml.push(`b8_test1_thoi_diem: ${JSON.stringify(state.b8_test1_thoi_diem)}`);
   yaml.push(`b8_test1_ghi_chu: ${JSON.stringify(state.b8_test1_ghi_chu)}`);
+  yaml.push(
+    `b8_test1_moc_task: ${state.b8_test1_moc_task === null ? "null" : state.b8_test1_moc_task}`
+  );
   yaml.push(`b8_test2: ${state.b8_test2}`);
   yaml.push(`b8_test2_thoi_diem: ${JSON.stringify(state.b8_test2_thoi_diem)}`);
   yaml.push(`b8_test2_ghi_chu: ${JSON.stringify(state.b8_test2_ghi_chu)}`);
@@ -824,6 +835,71 @@ export async function kiemTraDocsWiki(
   };
 }
 
+export function tinhSoThuTuTask(fileName: string): number | null {
+  const m = fileName.trim().match(TASK_FILENAME_RX);
+  if (!m) return null;
+  const ymd = Number(m[1]);
+  const seq = Number(m[2]);
+  if (!Number.isInteger(ymd) || !Number.isInteger(seq) || seq < 0) return null;
+  return ymd * 1_000_000 + seq;
+}
+
+export function trichAiLamTrongTask(rawMarkdown: string): string {
+  const norm = rawMarkdown.replace(/\r\n?/g, "\n");
+  const fm = norm.match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
+  if (!fm) return "";
+  for (const line of fm[1]!.split("\n")) {
+    const m = line.match(/^\s*ai_lam\s*:\s*(.*)$/i);
+    if (!m) continue;
+    let val = m[1]!.replace(/#.*$/, "").trim();
+    if (
+      (val.startsWith('"') && val.endsWith('"')) ||
+      (val.startsWith("'") && val.endsWith("'"))
+    ) {
+      val = val.slice(1, -1).trim();
+    }
+    return val;
+  }
+  return "";
+}
+
+export function laAiLamContent(aiLam: string): boolean {
+  const clean = aiLam.trim();
+  if (!clean) return false;
+  return /^(?:0?4\.?\s*)?@?content(?:\s*\(.*\))?$/i.test(clean);
+}
+
+export async function quetTasksBoNao(boNaoDir: string): Promise<{
+  maxTaskSo: number;
+  tasks: Array<{ file: string; so: number; aiLam: string }>;
+}> {
+  const tasksDir = path.join(path.resolve(boNaoDir), "1-Du-an", "Tasks");
+  let entries: string[] = [];
+  try {
+    entries = await fs.readdir(tasksDir);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return { maxTaskSo: 0, tasks: [] };
+    }
+    throw err;
+  }
+  let maxTaskSo = 0;
+  const tasks: Array<{ file: string; so: number; aiLam: string }> = [];
+  for (const name of entries) {
+    const so = tinhSoThuTuTask(name);
+    if (so === null) continue;
+    if (so > maxTaskSo) maxTaskSo = so;
+    try {
+      const raw = await fs.readFile(path.join(tasksDir, name), "utf8");
+      tasks.push({ file: name, so, aiLam: trichAiLamTrongTask(raw) });
+    } catch {
+      // Ignore transient read error on an individual task file
+    }
+  }
+  tasks.sort((a, b) => a.so - b.so);
+  return { maxTaskSo, tasks };
+}
+
 function findKhoi(khoiList: readonly KhoiEbook[], id: string): KhoiEbook {
   const found = khoiList.find((k) => k.khoi === id);
   if (!found) throw new Error(`Thiếu khối ebook "${id}"`);
@@ -970,8 +1046,21 @@ export async function danhGiaLoTrinh(
   const b7Open = computed.B6.trangThai === "xong";
   setStep("B7", b7Open, "xong");
 
-  // B8: mở khi B7 xong; xong khi cả 3 bài test đều "dat"
+  // B8: mở khi B7 xong; riêng Test 1 tự kiểm nếu có Task mới > mốc gửi với ai_lam là Content
   const b8Open = computed.B7.trangThai === "xong";
+  if (b8Open && state.b8_test1_moc_task !== null) {
+    const taskScan = await quetTasksBoNao(boNaoDir);
+    const hasNewContentTask = taskScan.tasks.some(
+      (t) => t.so > state.b8_test1_moc_task! && laAiLamContent(t.aiLam)
+    );
+    if (hasNewContentTask) {
+      state.b8_test1 = "dat";
+      state.b8_test1_thoi_diem = tsLabel;
+      state.b8_test1_ghi_chu = GHI_CHU_TU_KIEM_TEST1;
+      state.b8_test1_moc_task = taskScan.maxTaskSo;
+      changed = true;
+    }
+  }
   const b8Done =
     state.b8_test1 === "dat" && state.b8_test2 === "dat" && state.b8_test3 === "dat";
   const b8Any =

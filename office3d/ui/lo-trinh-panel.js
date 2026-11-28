@@ -71,6 +71,7 @@ export function createRoadmapPanelController(options) {
   const onBanner = options?.onBanner || (() => undefined);
   const onOpenBotChat = options?.onOpenBotChat || (() => undefined);
   const onRobotsChanged = options?.onRobotsChanged || (() => undefined);
+  const onStateChanged = options?.onStateChanged || (() => undefined);
 
   const progressBtn = document.getElementById('btn-roadmap-progress');
   const progressTextEl = document.getElementById('roadmap-pill-text');
@@ -1162,7 +1163,7 @@ export function createRoadmapPanelController(options) {
     try {
       const res = await fetch('/api/lo-trinh/trang-thai');
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.ok) return;
+      if (!res.ok || !data.ok) return null;
       const nextAutoStepId = data?.loTrinh?.buocHienTai?.id || 'B1';
       if (!selectedStepId || (lastAutoStepId && nextAutoStepId !== lastAutoStepId)) {
         selectedStepId = nextAutoStepId;
@@ -1170,17 +1171,22 @@ export function createRoadmapPanelController(options) {
       lastAutoStepId = nextAutoStepId;
       stateData = data;
       updateProgressPill(data);
+      onStateChanged(data);
       if (modalEl && !modalEl.classList.contains('hidden')) {
         renderModal(data);
       }
+      return data;
     } catch {
-      // Ignore transient network errors
+      return null;
     }
   }
 
-  async function openModal() {
+  async function openModal(explicitStepId) {
     if (!modalEl) return;
-    selectedStepId = stateData?.loTrinh?.buocHienTai?.id || 'B1';
+    selectedStepId =
+      typeof explicitStepId === 'string' && STEP_TABS.some((t) => t.id === explicitStepId)
+        ? explicitStepId
+        : stateData?.loTrinh?.buocHienTai?.id || 'B1';
     showAlert('', '');
     modalEl.classList.remove('hidden');
     progressBtn?.setAttribute('aria-expanded', 'true');
@@ -1188,6 +1194,25 @@ export function createRoadmapPanelController(options) {
       renderModal(stateData);
     }
     await loadStatus();
+  }
+
+  async function sendGui(payload) {
+    const res = await postProtected('/api/lo-trinh/gui', payload);
+    await loadStatus();
+    return res;
+  }
+
+  async function sendTick(payload) {
+    const res = await postProtected('/api/lo-trinh/tick', payload);
+    await loadStatus();
+    return res;
+  }
+
+  async function createHp6Schedules(lichBatNgay = {}) {
+    const res = await postProtected('/api/lo-trinh/hp6/tao-lich', { lichBatNgay });
+    onBanner(res.quyetDinhDaGhi || `Đã tạo ${res.soLichTao ?? 0} lịch mới.`, 4000);
+    await loadStatus();
+    return res;
   }
 
   function closeModal() {
@@ -1205,6 +1230,10 @@ export function createRoadmapPanelController(options) {
   return {
     loadStatus,
     openModal,
-    closeModal
+    closeModal,
+    sendGui,
+    sendTick,
+    createHp6Schedules,
+    getStateData: () => stateData
   };
 }

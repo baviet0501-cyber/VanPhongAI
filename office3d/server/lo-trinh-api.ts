@@ -48,6 +48,7 @@ import {
   danhGiaLoTrinh,
   docHoacTaoLoTrinhFile,
   ghiLoTrinhFile,
+  quetTasksBoNao,
   taoNoiDungBatDauPhongVan,
   taoNoiDungGuiMedia,
   type KetQuaBaiTest,
@@ -425,6 +426,7 @@ export function createLoTrinhHandler(options: LoTrinhHandlerOptions): RouteHandl
                 test1ChuDe: loTrinh.luuTru.b8_test1_chu_de,
                 test1ThoiDiem: loTrinh.luuTru.b8_test1_thoi_diem,
                 test1GhiChu: loTrinh.luuTru.b8_test1_ghi_chu,
+                test1MocTask: loTrinh.luuTru.b8_test1_moc_task,
                 test2: loTrinh.luuTru.b8_test2,
                 test2ThoiDiem: loTrinh.luuTru.b8_test2_thoi_diem,
                 test2GhiChu: loTrinh.luuTru.b8_test2_ghi_chu,
@@ -659,6 +661,15 @@ export function createLoTrinhHandler(options: LoTrinhHandlerOptions): RouteHandl
             if (parsedKq !== undefined) {
               state.b8_test1 = parsedKq;
               state.b8_test1_thoi_diem = parsedKq === "chua" ? "" : tsLabel;
+              if (parsedKq === "truot") {
+                const { maxTaskSo } = await quetTasksBoNao(resolvedBoNaoDir);
+                if (state.b8_test1_moc_task !== null) {
+                  state.b8_test1_moc_task = Math.max(state.b8_test1_moc_task, maxTaskSo);
+                }
+                if (typeof t.ghiChu !== "string") {
+                  state.b8_test1_ghi_chu = "";
+                }
+              }
             }
             if (typeof t.chuDe === "string") state.b8_test1_chu_de = t.chuDe.trim();
             if (typeof t.ghiChu === "string") state.b8_test1_ghi_chu = t.ghiChu.trim();
@@ -876,6 +887,10 @@ export function createLoTrinhHandler(options: LoTrinhHandlerOptions): RouteHandl
           return true;
         }
 
+        const mocTaskTruocKhiGuiTest1 =
+          buoc === "B8" || buoc === "B8_TEST1"
+            ? (await quetTasksBoNao(resolvedBoNaoDir)).maxTaskSo
+            : null;
         const targetBot = matches[0]!;
         const sendId = useRandomSendId
           ? taoSendIdNgauNhien(`vp-${buoc.toLowerCase()}`)
@@ -895,6 +910,12 @@ export function createLoTrinhHandler(options: LoTrinhHandlerOptions): RouteHandl
         }
         if (chuDeLuu !== null) {
           state.b8_test1_chu_de = chuDeLuu;
+          state.b8_test1_moc_task = mocTaskTruocKhiGuiTest1;
+          if (state.b8_test1 === "truot") {
+            state.b8_test1 = "chua";
+            state.b8_test1_thoi_diem = "";
+            state.b8_test1_ghi_chu = "";
+          }
         }
         if (camGiacLuu !== null) {
           state.b6_media_cam_giac = camGiacLuu;

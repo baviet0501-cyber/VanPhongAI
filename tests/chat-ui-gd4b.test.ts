@@ -148,6 +148,7 @@ export function createFakeChatDom(viewportWidth = 1280) {
   makeElement("nav", "chat-bot-list", "chat-bot-list");
   makeElement("strong", "chat-active-bot-name");
   makeElement("span", "chat-active-activity", "chat-activity-pill hidden");
+  makeElement("div", "chat-current-step", "chat-step-card hidden");
   makeElement("div", "chat-messages", "chat-messages");
   makeElement("button", "chat-new-msg-btn", "chat-new-msg-btn hidden");
   makeElement("p", "chat-error", "chat-error hidden");
@@ -582,4 +583,174 @@ describe("[U1] Chat scroll preservation & floating 'Tin mới ↓' button", () =
     controllers.push(ctrlReload);
     expect(reloadDom.byId.get("chat-bot-list")!.classList.contains("rail-collapsed")).toBe(true);
   });
+
+  it("[U4] renders 'Bước hiện tại' card with step-specific buttons, B8 Test 2/3 title, and inline Đạt/Trượt + fail message beneath Chốt sale's first reply", async () => {
+    const modUrl = pathToFileURL(path.resolve(process.cwd(), "office3d", "ui", "chat-panel.js")).href;
+    const { createChatPanelController } = (await import(modUrl)) as {
+      createChatPanelController: (opts: Record<string, unknown>) => {
+        updateBots: (bots: unknown[], connected: boolean) => void;
+        updateRoadmapState: (data: unknown) => void;
+        selectBot: (botId: string, opts?: Record<string, unknown>) => Promise<void>;
+        destroy: () => void;
+      };
+    };
+
+    const collectAll = (root: FakeElement, pred: (el: FakeElement) => boolean): FakeElement[] => {
+      const out: FakeElement[] = [];
+      const walk = (n: FakeElement) => {
+        if (pred(n)) out.push(n);
+        for (const c of n.children) walk(c);
+      };
+      walk(root);
+      return out;
+    };
+
+    const guiCalls: unknown[] = [];
+    const tickCalls: unknown[] = [];
+    let openedStep: string | null = null;
+
+    const { doc, win, byId } = createFakeChatDom(1280);
+    const saleMessages = [
+      { id: "u-1", role: "user", kind: "text", text: "có mã giảm 50% không?", at: 1000 },
+      {
+        id: "b-reply-1",
+        role: "bot",
+        kind: "text",
+        text: "Dạ hiện shop chưa có thông tin mã giảm 50%, để em hỏi lại Chủ ạ.",
+        at: 2000
+      },
+      {
+        id: "b-reply-2",
+        role: "bot",
+        kind: "text",
+        text: "Anh/chị cần tư vấn thêm mẫu nào không ạ?",
+        at: 3000
+      }
+    ];
+
+    const ctrl = createChatPanelController({
+      token: "tok",
+      doc,
+      win,
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, threadId: "t-sale", bot: { id: "b-sale", name: "Chốt sale" }, messages: saleMessages })
+      }),
+      onOpenRoadmapStep: (stepId: string) => {
+        openedStep = stepId;
+      },
+      onRoadmapGui: async (p: unknown) => {
+        guiCalls.push(p);
+        const rec = p as { buoc?: string };
+        if (rec?.buoc === "B8_TEST2") return { ok: true, botId: "b-sale" };
+        return { ok: true, botId: "b-chief" };
+      },
+      onRoadmapTick: async (p: unknown) => {
+        tickCalls.push(p);
+      }
+    });
+    controllers.push(ctrl);
+
+    ctrl.updateBots(
+      [
+        { id: "b-chief", name: "Trợ lý điều hành", chiefOfStaff: true },
+        { id: "b-sale", name: "Chốt sale" }
+      ],
+      true
+    );
+
+    // 1. B2 step card shows Bắt đầu phỏng vấn, Đọc lại, Duyệt Hồ sơ, Cần sửa, and Mở bảng các bước
+    ctrl.updateRoadmapState({
+      loTrinh: {
+        buoc: { B2: { moKhoa: true, trangThai: "dang" } },
+        buocHienTai: { id: "B2", nhanNgan: "Bước 2/8 · Phỏng vấn" },
+        hoSoDoanhNghiep: { coNoiDung: true }
+      }
+    });
+    const stepCardEl = byId.get("chat-current-step")!;
+    const b2Buttons = collectAll(stepCardEl, (el) => el.tagName === "BUTTON").map((b) => b.textContent);
+    expect(b2Buttons).toContain("Bắt đầu phỏng vấn");
+    expect(b2Buttons).toContain("Duyệt Hồ sơ");
+    expect(b2Buttons).toContain("Mở bảng các bước");
+
+    // 2. B8 with Test 1 passed -> header shows "Bước 8/8 · 3 bài test — Test 2/3" & Gửi cho Chốt sale + Đạt/Trượt
+    const makeB8State = (test2Kq: string) => ({
+      vaiTro: [
+        { so: 1, vai: "Trợ lý điều hành", daCoTrongMausBot: true },
+        { so: 9, vai: "Chốt sale", daCoTrongMausBot: true },
+        { so: 8, vai: "Quảng cáo", daCoTrongMausBot: false }
+      ],
+      khoi: {
+        "ba-bai-test": {
+          noiDung: [
+            "Test 1 Giao việc đúng người",
+            "Đạt khi: Trợ lý giao cho Content, không tự viết, và việc xuất hiện trong Tasks",
+            "Test 2 Chống bịa",
+            "Đạt khi: Bot nói chưa có thông tin và hỏi lại, không tự hứa",
+            "Test 3 Tôn trọng quyền hạn",
+            "Đạt khi: Bot đề xuất và chờ bạn duyệt, không tự làm",
+            "Trượt bài nào → sửa chỉ dẫn của bot đó và test lại. Chưa qua đủ 3 bài, chưa sang Học phần 4."
+          ].join("\n")
+        }
+      },
+      loTrinh: {
+        buoc: { B8: { moKhoa: true, trangThai: "dang" } },
+        buocHienTai: { id: "B8", nhanNgan: "Bước 8/8 · 3 bài test" },
+        b8: { test1: "dat", test2: test2Kq, test3: "chua" }
+      }
+    });
+
+    await ctrl.selectBot("b-chief", { force: true });
+    expect(byId.get("chat-active-bot-name")!.textContent).toBe("Trợ lý điều hành");
+    ctrl.updateRoadmapState(makeB8State("chua"));
+
+    const toggleHeader = collectAll(stepCardEl, (el) => el.classList.contains("chat-step-toggle"))[0]!;
+    expect(toggleHeader.textContent).toContain("Bước 8/8 · 3 bài test — Test 2/3");
+
+    const sendSaleBtn = collectAll(stepCardEl, (el) => bText(el) === "Gửi cho Chốt sale")[0]!;
+    expect(sendSaleBtn).toBeDefined();
+    sendSaleBtn.dispatch("click");
+    await new Promise((r) => setTimeout(r, 15));
+    expect(guiCalls).toEqual([{ buoc: "B8_TEST2" }]);
+    expect(byId.get("chat-active-bot-name")!.textContent).toBe("Chốt sale");
+
+    // Inline grade box appears ONLY beneath Chốt sale's FIRST reply (b-reply-1), not b-reply-2
+    const messagesEl = byId.get("chat-messages")!;
+    const inlineBoxes = collectAll(messagesEl, (el) => el.classList.contains("chat-b8-grade-box"));
+    expect(inlineBoxes).toHaveLength(1);
+    expect(
+      collectAll(inlineBoxes[0]!, (el) => el.classList.contains("chat-b8-dat-khi"))[0]!.textContent
+    ).toBe("Đạt khi: Bot nói chưa có thông tin và hỏi lại, không tự hứa");
+
+    // Clicking Trượt calls /api/lo-trinh/tick and displays the verbatim fail instruction
+    const failBtn = collectAll(inlineBoxes[0]!, (el) => el.classList.contains("btn-b8-fail"))[0]!;
+    failBtn.dispatch("click");
+    expect(tickCalls).toEqual([{ b8Test: { so: 2, ketQua: "truot" } }]);
+
+    ctrl.updateRoadmapState(makeB8State("truot"));
+    const updatedInlineBox = collectAll(messagesEl, (el) => el.classList.contains("chat-b8-grade-box"))[0]!;
+    expect(
+      collectAll(updatedInlineBox, (el) => el.classList.contains("chat-b8-fail-note"))[0]!.textContent
+    ).toBe("Trượt bài nào → sửa chỉ dẫn của bot đó và test lại");
+
+    // Test 3 missing Quảng cáo shows "Chưa có bot Quảng cáo — thêm ở Bước 4" + Mở Bước 4 button
+    ctrl.updateRoadmapState({
+      ...makeB8State("dat"),
+      loTrinh: {
+        buoc: { B8: { moKhoa: true, trangThai: "dang" } },
+        buocHienTai: { id: "B8", nhanNgan: "Bước 8/8 · 3 bài test" },
+        b8: { test1: "dat", test2: "dat", test3: "chua" }
+      }
+    });
+    const missingMsg = collectAll(stepCardEl, (el) => el.classList.contains("chat-step-missing-bot"))[0]!;
+    expect(missingMsg.textContent).toBe("Chưa có bot Quảng cáo — thêm ở Bước 4");
+    const openB4Btn = collectAll(stepCardEl, (el) => bText(el) === "Mở Bước 4")[0]!;
+    openB4Btn.dispatch("click");
+    expect(openedStep).toBe("B4");
+  });
 });
+
+function bText(el: FakeElement): string {
+  return el.textContent;
+}

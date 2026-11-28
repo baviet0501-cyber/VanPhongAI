@@ -41,6 +41,16 @@ let isConnectedToMausBot = false;
 let chatCtrl = null;
 let roadmapCtrl = null;
 let pendingByBotCounts = {};
+let lastRoadmapAutoSyncAt = 0;
+
+function scheduleRoadmapAutoSync() {
+  const now = Date.now();
+  if (now - lastRoadmapAutoSyncAt < 2000) return;
+  lastRoadmapAutoSyncAt = now;
+  setTimeout(() => {
+    void roadmapCtrl?.loadStatus();
+  }, 300);
+}
 
 function updatePendingIndicators() {
   const counterBtn = document.getElementById('pending-counter-btn');
@@ -483,6 +493,9 @@ function handleServerEvent(evt) {
 
     case 'chat_message': {
       chatCtrl?.handleChatMessageEvent(payload);
+      if (payload?.message?.role && payload.message.role !== 'user') {
+        scheduleRoadmapAutoSync();
+      }
       break;
     }
 
@@ -490,6 +503,8 @@ function handleServerEvent(evt) {
       chatCtrl?.handleChatActivityEvent(payload);
       if (payload?.phase === 'request.opened') {
         void chatCtrl?.refreshAllPendingCards();
+      } else if (payload?.phase === 'turn.completed') {
+        scheduleRoadmapAutoSync();
       }
       break;
     }
@@ -745,7 +760,14 @@ chatCtrl = createChatPanelController({
   onPendingChanged: ({ byBotCounts }) => {
     pendingByBotCounts = byBotCounts || {};
     updatePendingIndicators();
-  }
+  },
+  onOpenRoadmapStep: (stepId) => {
+    void roadmapCtrl?.openModal(stepId);
+  },
+  onRoadmapGui: (payload) => roadmapCtrl?.sendGui(payload),
+  onRoadmapTick: (payload) => roadmapCtrl?.sendTick(payload),
+  onRoadmapHp6: () => roadmapCtrl?.createHp6Schedules(),
+  onRoadmapReload: () => roadmapCtrl?.loadStatus()
 });
 roadmapCtrl = createRoadmapPanelController({
   token: TOKEN,
@@ -755,6 +777,9 @@ roadmapCtrl = createRoadmapPanelController({
   },
   onRobotsChanged: () => {
     void refreshRobotsState();
+  },
+  onStateChanged: (data) => {
+    chatCtrl?.updateRoadmapState(data);
   }
 });
 init3DScene();

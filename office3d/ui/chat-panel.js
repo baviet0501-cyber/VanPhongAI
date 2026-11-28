@@ -1,5 +1,12 @@
 import { renderBasicMarkdown } from './chat-markdown.js';
 import {
+  chonBaiTestDangLam,
+  findFirstBotReplyForB8Test,
+  parseKhoi18Tests,
+  renderCurrentStepCard,
+  renderInlineB8GradeBox
+} from './chat-step-card.js';
+import {
   mergeSelectedSuggestions,
   parseMessageSuggestions
 } from './chat-suggestions.js';
@@ -17,6 +24,7 @@ const PREF_FONT_KEY = 'vanphongai.chat.fontSize';
 const PREF_WIDTH_KEY = 'vanphongai.chat.widthPx';
 const PREF_EXPANDED_KEY = 'vanphongai.chat.expanded';
 const PREF_RAIL_COLLAPSED_KEY = 'vanphongai.chat.railCollapsed';
+const PREF_STEP_CARD_COLLAPSED_KEY = 'vanphongai.chat.stepCardCollapsed';
 
 export function layChuTatBot(rawName) {
   const clean = String(rawName ?? '').trim();
@@ -330,6 +338,11 @@ export function createChatPanelController(options) {
   const onOpenChanged = options?.onOpenChanged || (() => undefined);
   const onPendingChanged = options?.onPendingChanged || (() => undefined);
   const onAnswerCard = options?.onAnswerCard || null;
+  const onOpenRoadmapStep = options?.onOpenRoadmapStep || (() => undefined);
+  const onRoadmapGui = options?.onRoadmapGui || null;
+  const onRoadmapTick = options?.onRoadmapTick || null;
+  const onRoadmapHp6 = options?.onRoadmapHp6 || null;
+  const onRoadmapReload = options?.onRoadmapReload || null;
 
   const drawerEl = doc.getElementById('chat-drawer');
   const resizeHandleEl = doc.getElementById('chat-resize-handle');
@@ -341,6 +354,7 @@ export function createChatPanelController(options) {
   const botListEl = doc.getElementById('chat-bot-list');
   const activeBotNameEl = doc.getElementById('chat-active-bot-name');
   const activeActivityEl = doc.getElementById('chat-active-activity');
+  const currentStepEl = doc.getElementById('chat-current-step');
   const messagesEl = doc.getElementById('chat-messages');
   const newMsgBtn = doc.getElementById('chat-new-msg-btn');
   const errorEl = doc.getElementById('chat-error');
@@ -369,7 +383,12 @@ export function createChatPanelController(options) {
   );
   let isExpanded = readPref(PREF_EXPANDED_KEY) === '1';
   let isRailCollapsed = readPref(PREF_RAIL_COLLAPSED_KEY) === '1';
+  let isStepCardCollapsed = readPref(PREF_STEP_CARD_COLLAPSED_KEY) === '1';
   let isDraggingWidth = false;
+  let roadmapStateData = null;
+  let b8SelectedTestSo = null;
+  let lastB8AutoSo = null;
+  let stepActionBusy = false;
 
   function applyRailCollapsed(persist = false) {
     botListEl?.classList.toggle('rail-collapsed', isRailCollapsed);
@@ -623,6 +642,102 @@ export function createChatPanelController(options) {
     }
   }
 
+  function renderStepBar() {
+    if (!currentStepEl) return;
+    while (currentStepEl.firstChild) currentStepEl.removeChild(currentStepEl.firstChild);
+    const lt = roadmapStateData?.loTrinh;
+    if (!lt) {
+      currentStepEl.classList.add('hidden');
+      return;
+    }
+    const allDone =
+      lt.buoc?.['HP6-LICH']?.trangThai === 'xong' &&
+      lt.buocHienTai?.daXong >= lt.buocHienTai?.tongBuocChinh;
+    if (allDone) {
+      currentStepEl.classList.add('hidden');
+      return;
+    }
+    currentStepEl.classList.remove('hidden');
+
+    const runStepAction = async (fn) => {
+      if (stepActionBusy || typeof fn !== 'function') return;
+      stepActionBusy = true;
+      showChatError('');
+      renderStepBar();
+      try {
+        await fn();
+      } catch (err) {
+        showChatError(err instanceof Error ? err.message : 'Thao tác Lộ trình gặp lỗi.');
+      } finally {
+        stepActionBusy = false;
+        renderStepBar();
+      }
+    };
+
+    currentStepEl.appendChild(
+      renderCurrentStepCard({
+        doc,
+        stateData: roadmapStateData,
+        collapsed: isStepCardCollapsed,
+        b8SelectedSo: b8SelectedTestSo,
+        busy: stepActionBusy,
+        onToggleCollapse: (nextCollapsed) => {
+          isStepCardCollapsed = Boolean(nextCollapsed);
+          writePref(PREF_STEP_CARD_COLLAPSED_KEY, isStepCardCollapsed ? '1' : '0');
+          renderStepBar();
+        },
+        onSelectB8Test: (so) => {
+          b8SelectedTestSo = so;
+          renderStepBar();
+        },
+        onOpenModal: (stepId) => {
+          onOpenRoadmapStep(stepId);
+        },
+        onGui: (payload) =>
+          runStepAction(async () => {
+            if (onRoadmapGui) {
+              const res = await onRoadmapGui(payload);
+              if (res?.botId) {
+                await selectBot(res.botId, { openDrawer: true, focusInput: true, force: true });
+              }
+            }
+          }),
+        onTick: (payload) =>
+          runStepAction(async () => {
+            if (onRoadmapTick) {
+              await onRoadmapTick(payload);
+            }
+          }),
+        onCreateHp6Schedules: () =>
+          runStepAction(async () => {
+            if (onRoadmapHp6) {
+              await onRoadmapHp6();
+            } else {
+              onOpenRoadmapStep('HP6-LICH');
+            }
+          }),
+        onReload: () =>
+          runStepAction(async () => {
+            if (onRoadmapReload) await onRoadmapReload();
+          })
+      })
+    );
+  }
+
+  function updateRoadmapState(nextData) {
+    roadmapStateData = nextData || null;
+    const b8 = roadmapStateData?.loTrinh?.b8;
+    const autoSo = chonBaiTestDangLam(b8);
+    if (!b8SelectedTestSo || autoSo !== lastB8AutoSo) {
+      b8SelectedTestSo = autoSo;
+    }
+    lastB8AutoSo = autoSo;
+    renderStepBar();
+    if (selectedBotId) {
+      renderMessages({ lyDo: 'cap-nhat' });
+    }
+  }
+
   function renderActiveHeader() {
     const bot = bots.find((b) => b.id === selectedBotId);
     if (activeBotNameEl) {
@@ -785,7 +900,15 @@ export function createChatPanelController(options) {
       return;
     }
 
-    for (const msg of list) {
+    const activeBotObj = bots.find((b) => b.id === selectedBotId) || null;
+    const b8Open = Boolean(roadmapStateData?.loTrinh?.buoc?.B8?.moKhoa);
+    const b8ReplyTarget = b8Open ? findFirstBotReplyForB8Test(list, activeBotObj) : null;
+    const khoi18Parsed = b8ReplyTarget
+      ? parseKhoi18Tests(roadmapStateData?.khoi?.['ba-bai-test']?.noiDung || '')
+      : null;
+
+    for (let idx = 0; idx < list.length; idx += 1) {
+      const msg = list[idx];
       if (msg.kind === 'activity' || (msg.tool && !msg.text && !msg.card)) {
         const details = doc.createElement('details');
         details.className = 'chat-activity-row';
@@ -814,7 +937,7 @@ export function createChatPanelController(options) {
       const meta = doc.createElement('div');
       meta.className = 'chat-msg-meta';
       const who = doc.createElement('span');
-      who.textContent = isUser ? 'Chủ' : msg.senderName || bots.find((b) => b.id === selectedBotId)?.name || 'Bot';
+      who.textContent = isUser ? 'Chủ' : msg.senderName || activeBotObj?.name || 'Bot';
       const time = doc.createElement('span');
       time.textContent = formatMessageTime(msg.at);
       meta.appendChild(who);
@@ -829,6 +952,41 @@ export function createChatPanelController(options) {
         renderBotMessageWithSuggestions(bubble, msg);
       }
       wrap.appendChild(bubble);
+
+      if (!isUser && b8ReplyTarget && b8ReplyTarget.index === idx && khoi18Parsed) {
+        const so = b8ReplyTarget.so;
+        const b8 = roadmapStateData?.loTrinh?.b8 || {};
+        const kq = so === 1 ? b8.test1 : so === 2 ? b8.test2 : b8.test3;
+        const ghiChu = so === 1 ? b8.test1GhiChu : so === 2 ? b8.test2GhiChu : b8.test3GhiChu;
+        wrap.appendChild(
+          renderInlineB8GradeBox({
+            doc,
+            so,
+            ketQua: kq,
+            ghiChu: ghiChu || '',
+            datKhiLine: khoi18Parsed.datKhi[so],
+            dongKhiTruot: khoi18Parsed.dongKhiTruot,
+            busy: stepActionBusy,
+            onGrade: async (testSo, nextKq) => {
+              if (!onRoadmapTick || stepActionBusy) return;
+              stepActionBusy = true;
+              showChatError('');
+              renderStepBar();
+              renderMessages({ lyDo: 'cap-nhat' });
+              try {
+                await onRoadmapTick({ b8Test: { so: testSo, ketQua: nextKq } });
+              } catch (err) {
+                showChatError(err instanceof Error ? err.message : 'Không lưu được kết quả test.');
+              } finally {
+                stepActionBusy = false;
+                renderStepBar();
+                renderMessages({ lyDo: 'cap-nhat' });
+              }
+            }
+          })
+        );
+      }
+
       messagesEl.appendChild(wrap);
     }
 
@@ -1218,6 +1376,7 @@ export function createChatPanelController(options) {
 
   return {
     updateBots,
+    updateRoadmapState,
     setConnected,
     selectBot,
     setInputText,
