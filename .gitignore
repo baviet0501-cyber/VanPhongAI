@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.DS_Store
+CLAUDE.local.md
+.claude/settings.local.json
+.claude/agent-memory-local/
+.claude/state/transcript_archives/
+.claude/state/wal_*.jsonl
+.memory/precompact_snapshots/
+.env
