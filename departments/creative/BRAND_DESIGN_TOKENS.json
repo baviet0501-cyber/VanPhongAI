@@ -1,0 +1,86 @@
+{
+  "$schema": "https://tr.designtokens.org/format/2025.10/",
+  "meta": {
+    "brandName": "ViệtFlow AI",
+    "tagline": "Hệ Điều Hành AI Đa Phòng Ban Cho Doanh Nghiệp Việt",
+    "version": "2026.11.0",
+    "locale": "vi-VN",
+    "unicodeNormalization": "NFC"
+  },
+  "color": {
+    "brand": {
+      "primary": { "$type": "color", "$value": "#0B1221", "$description": "Obsidian Navy - nền chủ đạo sang trọng" },
+      "accent": { "$type": "color", "$value": "#FF5A1F", "$description": "Signal Vermilion - điểm nhấn CTA & số liệu" },
+      "secondary": { "$type": "color", "$value": "#1E293B", "$description": "Slate Surface - thẻ thông tin phụ" },
+      "emerald": { "$type": "color", "$value": "#10B981", "$description": "Growth Emerald - chỉ số tăng trưởng tích cực" }
+    },
+    "text": {
+      "onDarkPrimary": { "$type": "color", "$value": "#F8FAFC" },
+      "onDarkMuted": { "$type": "color", "$value": "#94A3B8" },
+      "onLightPrimary": { "$type": "color", "$value": "#0F172A" },
+      "onAccent": { "$type": "color", "$value": "#FFFFFF" }
+    },
+    "surface": {
+      "light": { "$type": "color", "$value": "#F8FAFC" },
+      "cardBorder": { "$type": "color", "$value": "#334155" }
+    }
+  },
+  "typography": {
+    "fontFamily": {
+      "heading": "Be Vietnam Pro",
+      "body": "Be Vietnam Pro",
+      "fallbackChain": "'Be Vietnam Pro', 'Noto Sans', sans-serif"
+    },
+    "localFontFiles": {
+      "400": "fonts/BeVietnamPro-Regular.ttf",
+      "600": "fonts/BeVietnamPro-SemiBold.ttf",
+      "700": "fonts/BeVietnamPro-Bold.ttf",
+      "800": "fonts/BeVietnamPro-ExtraBold.ttf"
+    },
+    "vietnameseRules": {
+      "minHeadingLineHeight": 1.26,
+      "minBodyLineHeight": 1.52,
+      "forbidOverflowHiddenOnHeadings": true,
+      "diacriticCanaryString": "Thiết kế chuẩn nhận diện: Ệ Ữ Ắ Đ Ư Ơ Ẫ Ổ Ự Ẳ"
+    }
+  },
+  "logo": {
+    "placement": "top-left",
+    "minClearSpacePx": 32,
+    "minWidthPx": 160,
+    "svgMarkup": "<svg width='40' height='40' viewBox='0 0 40 40' fill='none' xmlns='http://www.w3.org/2000/svg'><rect width='40' height='40' rx='10' fill='#FF5A1F'/><path d='M11 13L18.5 28L23 19.5L29 28' stroke='white' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'/><circle cx='28.5' cy='13.5' r='3' fill='#0B1221'/></svg>"
+  },
+  "formats": {
+    "ig_carousel_4_5": {
+      "width": 1080,
+      "height": 1350,
+      "safeZone": { "top": 72, "right": 72, "bottom": 96, "left": 72 }
+    },
+    "social_square_1_1": {
+      "width": 1080,
+      "height": 1080,
+      "safeZone": { "top": 64, "right": 64, "bottom": 64, "left": 64 }
+    },
+    "og_banner_1200_630": {
+      "width": 1200,
+      "height": 630,
+      "safeZone": { "top": 56, "right": 64, "bottom": 56, "left": 64 }
+    },
+    "short_video_9_16": {
+      "width": 1080,
+      "height": 1920,
+      "safeZone": { "top": 160, "right": 140, "bottom": 380, "left": 64 }
+    }
+  },
+  "aiMediaPromptLocks": {
+    "cleanPlateRule": "NEVER generate Vietnamese text inside raster diffusion models. Always generate clean, text-free backgrounds/B-roll with negative space for HTML/Remotion overlay.",
+    "lightingAndLens": "editorial studio lighting, warm rim light #FF5A1F subtle accent, deep navy shadows #0B1221, 50mm f/1.8 lens, clean minimalist Vietnamese tech office aesthetic",
+    "negativePrompt": "embedded text, watermark, deformed hands, neon cyberpunk clutter, random logos, gibberish letters, oversaturated cartoon",
+    "voiceProfile": {
+      "engine": "VieNeu-TTS-v3-Turbo",
+      "presetVoice": "Hải Đăng",
+      "sampleRateHz": 48000,
+      "fallbackEngine": "elevenlabs:eleven_v4"
+    }
+  }
+}
