@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bàn Điều Hành Văn Phòng AI Đa Phòng Ban — Claude Ultra 20x</title>
+  <meta
+    name="description"
+    content="Trung tâm phê duyệt Làn Đỏ, tra cứu Bộ nhớ Đa thời gian Tiếng Việt (VN-FTS5 + E5-Small INT8 ONNX), kiểm định chống văn mẫu AI và huấn luyện Diff-Coaching N>=2."
+  />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="masthead">
+      <div>
+        <div class="masthead-kicker">VN AI OFFICE OS v3.0 · CLAUDE ULTRA 20X EDITION</div>
+        <h1>Bàn Điều Hành Văn Phòng AI Đa Phòng Ban</h1>
+        <p class="masthead-subtitle">
+          Điều phối 8 phòng ban trên Sổ cái Sự thật Đa thời gian, khóa cứng chế độ Nháp an toàn và phê duyệt Làn Đỏ trực tiếp.
+        </p>
+      </div>
+
+      <aside class="telemetry-strip" aria-label="Thông số trạng thái hệ thống">
+        <div class="metric-item">
+          <span class="metric-label">Bộ nhớ Neural</span>
+          <span class="metric-value" id="stat-neural-mode">Đang nạp...</span>
+        </div>
+        <div class="metric-item">
+          <span class="metric-label">Sự thật Active</span>
+          <span class="metric-value" id="stat-active-memories">0</span>
+        </div>
+        <div class="metric-item">
+          <span class="metric-label">Luật Sếp Dạy</span>
+          <span class="metric-value" id="stat-promoted-lessons">0</span>
+        </div>
+        <div class="metric-item">
+          <span class="metric-label">Chờ Duyệt Làn Đỏ</span>
+          <span class="metric-value" id="stat-pending-decisions">0</span>
+        </div>
+      </aside>
+    </header>
+
+    <nav class="workspace-nav" role="tablist" aria-label="Các phân khu điều hành">
+      <button
+        type="button"
+        class="nav-tab active"
+        id="tab-btn-decisions"
+        data-target="panel-decisions"
+        role="tab"
+        aria-selected="true"
+      >
+        Phê Duyệt Làn Đỏ <span class="tab-badge" id="badge-pending-count">0</span>
+      </button>
+      <button
+        type="button"
+        class="nav-tab"
+        id="tab-btn-memory"
+        data-target="panel-memory"
+        role="tab"
+        aria-selected="false"
+      >
+        Sổ Cái &amp; Bộ Nhớ Đa Thời Gian
+      </button>
+      <button
+        type="button"
+        class="nav-tab"
+        id="tab-btn-qa-coaching"
+        data-target="panel-qa-coaching"
+        role="tab"
+        aria-selected="false"
+      >
+        Kiểm Định Copy &amp; Huấn Luyện AI
+      </button>
+      <button
+        type="button"
+        class="nav-tab"
+        id="tab-btn-blackboard"
+        data-target="panel-blackboard"
+        role="tab"
+        aria-selected="false"
+      >
+        Bảng Đen Phòng Ban &amp; Ấn Phẩm
+      </button>
+    </nav>
+
+    <main>
+      <!-- PANEL 1: RED-LANE APPROVAL QUEUE -->
+      <section class="tab-panel active" id="panel-decisions" role="tabpanel" aria-labelledby="tab-btn-decisions">
+        <div class="split-layout">
+          <div class="surface-panel">
+            <div class="panel-header">
+              <h2>Hàng Đợi Phê Duyệt Của CEO (`ops/DECISIONS.md`)</h2>
+              <span class="panel-caption">Khóa cứng xuất bản WordPress / Ghost / Postiz cho tới khi có chữ DUYỆT</span>
+            </div>
+            <div class="form-row">
+              <div class="field-group">
+                <label for="input-ceo-note">Ghi chú chỉ đạo kèm quyết định (tùy chọn)</label>
+                <input
+                  type="text"
+                  id="input-ceo-note"
+                  placeholder="Ví dụ: Duyệt đăng lúc 09:00 sáng mai, giữ nguyên bảng giá FACT-012"
+                />
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table" id="decisions-table">
+                <thead>
+                  <tr>
+                    <th>Mã</th>
+                    <th>Phòng</th>
+                    <th>Đề xuất trình duyệt</th>
+                    <th>Trạng thái hiện tại</th>
+                    <th>Thao tác CEO</th>
+                  </tr>
+                </thead>
+                <tbody id="decisions-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="surface-panel">
+            <div class="panel-header">
+              <h2>Tạo Tờ Trình Làn Đỏ Mới</h2>
+              <span class="panel-caption">Ghi nguyên tử vào `ops/DECISIONS.md`</span>
+            </div>
+            <form id="form-enqueue-decision">
+              <div class="form-row">
+                <div class="field-group">
+                  <label for="input-dec-id">Mã tờ trình</label>
+                  <input type="text" id="input-dec-id" value="RED-102" required />
+                </div>
+                <div class="field-group">
+                  <label for="select-dec-dept">Phòng trình</label>
+                  <select id="select-dec-dept">
+                    <option value="marketing">marketing</option>
+                    <option value="content">content</option>
+                    <option value="sales">sales</option>
+                    <option value="creative">creative</option>
+                    <option value="executive">executive</option>
+                  </select>
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="field-group">
+                  <label for="input-dec-proposal">Nội dung cần CEO phê duyệt</label>
+                  <textarea
+                    id="input-dec-proposal"
+                    required
+                    placeholder="Ví dụ: Xuất bản bài Pillar GEO + lịch 5 kênh Postiz cho chiến dịch Q4"
+                  ></textarea>
+                </div>
+              </div>
+              <button type="submit" class="btn btn-primary" id="btn-submit-decision">
+                Đưa vào hàng đợi Làn Đỏ
+              </button>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <!-- PANEL 2: BI-TEMPORAL NEURAL + LEXICAL VIETNAMESE MEMORY -->
+      <section class="tab-panel" id="panel-memory" role="tabpanel" aria-labelledby="tab-btn-memory">
+        <div class="split-layout">
+          <div class="surface-panel">
+            <div class="panel-header">
+              <h2>Tra Cứu Bộ Nhớ Tiếng Việt Đa Thời Gian</h2>
+              <span class="panel-caption">Hỗ trợ có dấu, không dấu (`đ/Đ`), từ đồng nghĩa &amp; du hành thời gian `as_of`</span>
+            </div>
+            <form id="form-memory-search">
+              <div class="form-row">
+                <div class="field-group" style="flex: 2 1 280px;">
+                  <label for="input-memory-query">Câu hỏi hoặc từ khóa (có dấu / không dấu)</label>
+                  <input
+                    type="text"
+                    id="input-memory-query"
+                    value="gia goi growth hien tai bao nhieu"
+                    placeholder="Thử gõ: da nang dak lak, hoặc gia goi growth..."
+                    required
+                  />
+                </div>
+                <div class="field-group" style="flex: 1 1 150px;">
+                  <label for="input-memory-asof">Mốc thời gian `as_of` (tùy chọn)</label>
+                  <input type="date" id="input-memory-asof" />
+                </div>
+              </div>
+              <div class="btn-group">
+                <button type="submit" class="btn btn-primary" id="btn-memory-search">
+                  Tìm kiếm Hybrid (FTS5 + Neural)
+                </button>
+                <button type="button" class="btn" id="btn-preset-unaccented">
+                  Thử chữ đ không dấu: "da nang dak lak"
+                </button>
+                <button type="button" class="btn" id="btn-preset-timetravel">
+                  Thử giá cũ tháng 05/2026 (`as_of=2026-05-15`)
+                </button>
+              </div>
+            </form>
+            <div class="result-list" id="memory-results-container"></div>
+          </div>
+
+          <div class="surface-panel">
+            <div class="panel-header">
+              <h2>Ghi / Cập Nhật Sự Thật Mới (`subject_key`)</h2>
+              <span class="panel-caption">Tự động đóng hiệu lực (`superseded`) bản cũ cùng khóa chủ đề</span>
+            </div>
+            <form id="form-memory-remember">
+              <div class="form-row">
+                <div class="field-group">
+                  <label for="input-rem-title">Tiêu đề sự thật</label>
+                  <input type="text" id="input-rem-title" placeholder="Ví dụ: Chính sách chiết khấu đại lý Q4" required />
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="field-group">
+                  <label for="select-rem-dept">Phòng ban</label>
+                  <select id="select-rem-dept">
+                    <option value="marketing">marketing</option>
+                    <option value="content">content</option>
+                    <option value="research">research</option>
+                    <option value="sales">sales</option>
+                    <option value="global">global</option>
+                  </select>
+                </div>
+                <div class="field-group">
+                  <label for="input-rem-key">Khóa chủ đề (`subject_key`)</label>
+                  <input type="text" id="input-rem-key" placeholder="pricing/vietflow-growth" />
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="field-group">
+                  <label for="input-rem-content">Nội dung chi tiết &amp; con số xác minh</label>
+                  <textarea id="input-rem-content" required placeholder="Nhập sự thật đã kiểm chứng..."></textarea>
+                </div>
+              </div>
+              <button type="submit" class="btn btn-primary" id="btn-memory-save">
+                Lưu vào Sổ cái &amp; Obsidian Wiki
+              </button>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <!-- PANEL 3: COPY QA & DIFF COACHING -->
+      <section class="tab-panel" id="panel-qa-coaching" role="tabpanel" aria-labelledby="tab-btn-qa-coaching">
+        <div class="split-layout">
+          <div class="surface-panel">
+            <div class="panel-header">
+              <h2>Bộ Kiểm Định Chống Văn Mẫu AI &amp; Luật Quảng Cáo VN</h2>
+              <span class="panel-caption">Kiểm tra 35+ cụm sáo rỗng, dấu `—`, nhịp thở video ngắn &amp; thiếu `[FACT-xxx]`</span>
+            </div>
+            <form id="form-copy-qa">
+              <div class="form-row">
+                <div class="field-group">
+                  <label for="select-qa-format">Định dạng ấn phẩm</label>
+                  <select id="select-qa-format">
+                    <option value="general">Bài viết chuẩn / Mạng xã hội (`general`)</option>
+                    <option value="short_video">Kịch bản TikTok / Reels 60s (`short_video` &lt;= 20 âm tiết/câu)</option>
+                    <option value="ads">Mẫu Quảng cáo Meta / TikTok (`ads` NĐ 38/2021)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="field-group">
+                  <label for="input-qa-text">Bản nháp tiếng Việt cần chấm điểm</label>
+                  <textarea id="input-qa-text">Trong bối cảnh thị trường hiện nay, siêu phẩm của chúng tôi cam kết 100% giúp tăng 250% doanh số — không chỉ nhanh — mà còn toàn diện!</textarea>
+                </div>
+              </div>
+              <div class="btn-group">
+                <button type="submit" class="btn btn-primary" id="btn-run-qa">Chấm điểm Bản Nháp</button>
+                <button type="button" class="btn" id="btn-load-clean-copy">Nạp mẫu bài chuẩn 100/100</button>
+              </div>
+            </form>
+            <div class="result-list" id="qa-results-container"></div>
+          </div>
+
+          <div class="surface-panel">
+            <div class="panel-header">
+              <h2>Huấn Luyện Nhân Sự AI Qua Bản Sửa (`Diff-Coaching N &gt;= 2`)</h2>
+              <span class="panel-caption">Lần 1 lưu kho tạm chống học vẹt · Lần 2 (hoặc `[LUẬT CỨNG]`) thăng cấp vĩnh viễn</span>
+            </div>
+            <form id="form-coaching">
+              <div class="form-row">
+                <div class="field-group">
+                  <label for="select-coach-dept">Phòng nhận bài học</label>
+                  <select id="select-coach-dept">
+                    <option value="content">content</option>
+                    <option value="marketing">marketing</option>
+                    <option value="sales">sales</option>
+                  </select>
+                </div>
+                <div class="field-group">
+                  <label for="input-coach-rule">Tóm tắt quy tắc rút ra</label>
+                  <input
+                    type="text"
+                    id="input-coach-rule"
+                    value="Không mở bài bằng câu dẫn vòng vo; đưa thẳng con số tiết kiệm lên câu đầu"
+                    required
+                  />
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="field-group">
+                  <label for="input-coach-draft">Bản AI viết (`draft_v1`)</label>
+                  <textarea id="input-coach-draft" style="min-height: 76px;">Hãy cùng tìm hiểu giải pháp tối ưu chi phí vận hành cho doanh nghiệp vừa và nhỏ.</textarea>
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="field-group">
+                  <label for="input-coach-final">Bản CEO sửa lại (`ceo_final`)</label>
+                  <textarea id="input-coach-final" style="min-height: 76px;">Cắt giảm ngay 73% chi phí vận hành nội dung cố định mỗi tháng [DERIVED-001].</textarea>
+                </div>
+              </div>
+              <div class="form-row">
+                <label style="display: flex; align-items: center; gap: 8px; font-size: 0.86rem; cursor: pointer;">
+                  <input type="checkbox" id="check-force-promote" />
+                  <span>Áp dụng ngay làm Luật Cứng (`force_promote=true`, bỏ qua chờ lặp lần 2)</span>
+                </label>
+              </div>
+              <button type="submit" class="btn btn-primary" id="btn-submit-coaching">
+                Phân tích Diff &amp; Huấn luyện AI
+              </button>
+            </form>
+            <div class="result-list" id="coaching-results-container"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- PANEL 4: BLACKBOARD, CLAUDE ULTRA QUOTA & RENDERED ASSETS -->
+      <section class="tab-panel" id="panel-blackboard" role="tabpanel" aria-labelledby="tab-btn-blackboard">
+        <div class="split-layout">
+          <div class="surface-panel">
+            <div class="panel-header">
+              <h2>Bảng Đen Điều Phối Liên Phòng Ban (`ops/STATE.md`)</h2>
+              <span class="panel-caption">Đồng bộ nguyên tử qua công cụ `save_handoff`</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Phòng ban</th>
+                    <th>Đang thực hiện</th>
+                    <th>Vướng mắc</th>
+                    <th>Bước bàn giao kế tiếp</th>
+                  </tr>
+                </thead>
+                <tbody id="handoffs-tbody"></tbody>
+              </table>
+            </div>
+
+            <div class="panel-header" style="margin-top: 26px;">
+              <h2>Thư Viện Ấn Phẩm Đồ Họa Đã Xuất (`Be Vietnam Pro` 1080×1350)</h2>
+              <span class="panel-caption">Render tự động bằng Playwright Chromium không lỗi dấu tiếng Việt</span>
+            </div>
+            <div class="asset-grid" id="rendered-assets-grid"></div>
+          </div>
+
+          <div class="surface-panel">
+            <div class="panel-header">
+              <h2>Dự Toán Hạn Mức Gói Claude Ultra 20x (`$200/tháng`)</h2>
+              <span class="panel-caption">Phân bổ Dual-Pool: Gói thuê bao CLI + $200 Console API Credits tặng kèm</span>
+            </div>
+            <div class="form-row">
+              <div class="field-group">
+                <label for="input-campaigns-week">Số chiến dịch đa kênh (1-ra-10) mỗi tuần</label>
+                <input type="number" id="input-campaigns-week" min="1" max="30" value="5" />
+              </div>
+              <div class="field-group">
+                <label for="input-leads-day">Số hội thoại Inbound Lead / CSKH mỗi ngày</label>
+                <input type="number" id="input-leads-day" min="0" max="500" value="35" />
+              </div>
+            </div>
+            <div class="result-list" id="quota-estimate-box"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="toast-banner" id="toast-banner" role="status" aria-live="polite"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

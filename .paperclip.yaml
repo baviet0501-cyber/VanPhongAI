@@ -1,0 +1,83 @@
+schema: paperclip/v1
+schemaVersion: 7
+company:
+  requireBoardApprovalForNewAgents: true
+  feedbackDataSharingEnabled: false
+sidebar:
+  agents:
+    - chief-of-staff
+    - market-researcher
+    - marketing-strategist
+    - content-studio-writer
+    - creative-media-producer
+    - sales-cskh-specialist
+    - brand-qa-guardian
+    - analytics-optimizer
+agents:
+  chief-of-staff:
+    role: ceo
+    icon: crown
+    capabilities: "Executive PMO orchestration, Red-Lane governance, and cross-department handoffs"
+    adapter:
+      type: claude_local
+      config:
+        model: claude-opus-4-6
+    permissions:
+      canCreateAgents: true
+      canCreateSkills: true
+  market-researcher:
+    role: researcher
+    icon: search
+    capabilities: "Competitor intelligence, prompt-injection-safe web extraction, and FACT_LEDGER curation"
+    adapter:
+      type: claude_local
+      config:
+        model: claude-sonnet-4-6
+  marketing-strategist:
+    role: cmo
+    icon: target
+    capabilities: "Omnichannel campaign positioning, ICP offer framing, and budget allocation"
+    adapter:
+      type: claude_local
+      config:
+        model: claude-opus-4-6
+  content-studio-writer:
+    role: general
+    icon: file-code
+    capabilities: "Vietnamese SEO/GEO articles, 1-to-10 omnichannel repurposing, and natural anti-slop copy"
+    adapter:
+      type: claude_local
+      config:
+        model: claude-sonnet-4-6
+  creative-media-producer:
+    role: designer
+    icon: wand
+    capabilities: "Locked design-token HTML/Playwright carousel rendering and clean-plate video compositing"
+    adapter:
+      type: claude_local
+      config:
+        model: claude-sonnet-4-6
+  sales-cskh-specialist:
+    role: pm
+    icon: message-square
+    capabilities: "VN-CHAMP-BANT inbound lead triage, LAER-VN objection handling, and PII-safe VoC mining"
+    adapter:
+      type: claude_local
+      config:
+        model: claude-sonnet-4-6
+  brand-qa-guardian:
+    role: qa
+    icon: shield
+    capabilities: "Adversarial copy verification, Decree 38/2021 ads compliance, and zero-fabrication audits"
+    adapter:
+      type: claude_local
+      config:
+        model: claude-opus-4-6
+  analytics-optimizer:
+    role: devops
+    icon: radar
+    capabilities: "KPI attribution, WINNING_PATTERNS vs GRAVEYARD_ANGLES updates, and memory consolidation"
+    adapter:
+      type: claude_local
+      config:
+        model: claude-sonnet-4-6

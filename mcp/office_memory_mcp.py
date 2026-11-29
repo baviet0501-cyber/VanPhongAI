@@ -1183,4 +1183,12 @@ def run_cli(argv: list[str]) -> int:
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "--cli":
         raise SystemExit(run_cli(sys.argv[2:]))
+    venv_py = DEFAULT_OFFICE_ROOT / ".venv" / "bin" / "python"
+    v3_pkg = DEFAULT_OFFICE_ROOT / "src" / "ai_office" / "mcp_server.py"
+    if venv_py.exists() and v3_pkg.exists() and os.environ.get("AI_OFFICE_FORCE_STDLIB") != "1":
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(DEFAULT_OFFICE_ROOT / "src") + (
+            f":{env['PYTHONPATH']}" if env.get("PYTHONPATH") else ""
+        )
+        os.execve(str(venv_py), [str(venv_py), "-m", "ai_office.mcp_server"], env)
     run_stdio_mcp_server()

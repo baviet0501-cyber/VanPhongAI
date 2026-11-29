@@ -1,0 +1,126 @@
+{
+  "wcagPrimaryContrast": 17.88,
+  "wcagAccentContrast": 6.0,
+  "nfdToNfcRepairVerified": true,
+  "nfdLength": 102,
+  "nfcLength": 71,
+  "renders": {
+    "diagnostic_vietnamese_pitfalls": {
+      "loadedFonts": [
+        {
+          "family": "Be Vietnam Pro",
+          "weight": "400",
+          "status": "loaded"
+        },
+        {
+          "family": "Be Vietnam Pro",
+          "weight": "600",
+          "status": "unloaded"
+        },
+        {
+          "family": "Be Vietnam Pro",
+          "weight": "700",
+          "status": "loaded"
+        },
+        {
+          "family": "Be Vietnam Pro",
+          "weight": "800",
+          "status": "loaded"
+        },
+        {
+          "family": "BrokenLatinOnlyFont",
+          "weight": "800",
+          "status": "loaded"
+        }
+      ],
+      "brandFontReady": true,
+      "overflows": [],
+      "renderTimeMs": 813.3,
+      "fileSizeKb": 177.6
+    },
+    "ig_carousel_1080x1350": {
+      "loadedFonts": [
+        {
+          "family": "Be Vietnam Pro",
+          "weight": "400",
+          "status": "loaded"
+        },
+        {
+          "family": "Be Vietnam Pro",
+          "weight": "600",
+          "status": "loaded"
+        },
+        {
+          "family": "Be Vietnam Pro",
+          "weight": "700",
+          "status": "loaded"
+        },
+        {
+          "family": "Be Vietnam Pro",
+          "weight": "800",
+          "status": "loaded"
+        }
+      ],
+      "brandFontReady": true,
+      "overflows": [],
+      "renderTimeMs": 933.5,
+      "fileSizeKb": 441.9
+    },
+    "social_square_1080x1080": {
+      "loadedFonts": [
+        {
+          "family": "Be Vietnam Pro",
+          "weight": "400",
+          "status": "loaded"
+        },
+        {
+          "family": "Be Vietnam Pro",
+          "weight": "600",
+          "status": "loaded"
+        },
+        {
+          "family": "Be Vietnam Pro",
+          "weight": "700",
+          "status": "loaded"
+        },
+        {
+          "family": "Be Vietnam Pro",
+          "weight": "800",
+          "status": "loaded"
+        }
+      ],
+      "brandFontReady": true,
+      "overflows": [],
+      "renderTimeMs": 867.0,
+      "fileSizeKb": 308.4
+    },
+    "og_banner_1200x630": {
+      "loadedFonts": [
+        {
+          "family": "Be Vietnam Pro",
+          "weight": "400",
+          "status": "unloaded"
+        },
+        {
+          "family": "Be Vietnam Pro",
+          "weight": "600",
+          "status": "loaded"
+        },
+        {
+          "family": "Be Vietnam Pro",
+          "weight": "700",
+          "status": "loaded"
+        },
+        {
+          "family": "Be Vietnam Pro",
+          "weight": "800",
+          "status": "loaded"
+        }
+      ],
+      "brandFontReady": true,
+      "overflows": [],
+      "renderTimeMs": 716.7,
+      "fileSizeKb": 161.2
+    }
+  }
+}

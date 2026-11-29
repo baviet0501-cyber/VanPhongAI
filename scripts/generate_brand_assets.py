@@ -11,9 +11,10 @@ import unicodedata
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
-BASE_DIR = Path(__file__).resolve().parent
+REPO_ROOT = Path(__file__).resolve().parent.parent
+BASE_DIR = REPO_ROOT / "departments" / "creative"
 TOKENS_PATH = BASE_DIR / "BRAND_DESIGN_TOKENS.json"
-OUT_DIR = BASE_DIR / "output"
+OUT_DIR = REPO_ROOT / "campaigns" / "2026-12-mau-chien-dich" / "rendered"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 

@@ -1,10 +1,17 @@
+# Python & Virtual Environments
+.venv/
 __pycache__/
-*.pyc
-.DS_Store
-CLAUDE.local.md
-.claude/settings.local.json
-.claude/agent-memory-local/
-.claude/state/transcript_archives/
-.claude/state/wal_*.jsonl
-.memory/precompact_snapshots/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Runtime SQLite DB, WAL / Lock files & Local Secrets
+.memory/
+*.lock
+*.tmp
 .env
+.env.*
+
+# Playwright temporary traces
+test-results/
+playwright-report/
