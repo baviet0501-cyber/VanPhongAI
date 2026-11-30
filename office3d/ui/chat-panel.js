@@ -1,5 +1,12 @@
 import { renderBasicMarkdown } from './chat-markdown.js';
 import {
+  chonBaiTestDangLam,
+  findFirstBotReplyForB8Test,
+  parseKhoi18Tests,
+  renderCurrentStepCard,
+  renderInlineB8GradeBox
+} from './chat-step-card.js';
+import {
   mergeSelectedSuggestions,
   parseMessageSuggestions
 } from './chat-suggestions.js';
@@ -8,6 +15,65 @@ const MAX_CHAT_CHARS = 8000;
 const CHAR_COUNT_WARN_THRESHOLD = 7000;
 const MIN_GET_INTERVAL_MS = 2000;
 const FALLBACK_POLL_INTERVAL_MS = 3500;
+export const GAN_CUOI_NGUONG_PX = 80;
+export const DEFAULT_CHAT_FONT_SIZE = 14.5;
+export const DEFAULT_CHAT_WIDTH_PX = 484;
+export const MIN_CHAT_WIDTH_PX = 360;
+const PREF_WIDTH_KEY = 'vanphongai.chat.widthPx';
+const PREF_EXPANDED_KEY = 'vanphongai.chat.expanded';
+const PREF_RAIL_COLLAPSED_KEY = 'vanphongai.chat.railCollapsed';
+const PREF_STEP_CARD_COLLAPSED_KEY = 'vanphongai.chat.stepCardCollapsed';
+
+export function layChuTatBot(rawName) {
+  const clean = String(rawName ?? '').trim();
+  if (!clean) return '??';
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    return `${words[0][0] || ''}${words[1][0] || ''}`.toLocaleUpperCase('vi');
+  }
+  return Array.from(words[0]).slice(0, 2).join('').toLocaleUpperCase('vi');
+}
+
+export function clampChatWidth(rawWidth, viewportWidth = 1280) {
+  const vw = Math.max(MIN_CHAT_WIDTH_PX, Number(viewportWidth) || 1280);
+  const maxWidth = Math.max(MIN_CHAT_WIDTH_PX, Math.floor(vw * 0.8));
+  const num = Math.round(Number(rawWidth) || DEFAULT_CHAT_WIDTH_PX);
+  return Math.min(Math.max(MIN_CHAT_WIDTH_PX, num), maxWidth);
+}
+
+export function dangOGanCuoi(metrics, nguongPx = GAN_CUOI_NGUONG_PX) {
+  const scrollHeight = Number(metrics?.scrollHeight) || 0;
+  const clientHeight = Number(metrics?.clientHeight) || 0;
+  const scrollTop = Number(metrics?.scrollTop) || 0;
+  if (scrollHeight <= clientHeight) return true;
+  return scrollHeight - scrollTop - clientHeight <= nguongPx;
+}
+
+export function nenCuonXuongCuoi({ ganCuoi, lyDo } = {}) {
+  if (lyDo === 'gui-tin' || lyDo === 'doi-bot' || lyDo === 'bam-tin-moi') {
+    return true;
+  }
+  return Boolean(ganCuoi);
+}
+
+/**
+ * Giữ nguyên chỗ Chủ đang đọc khi dựng lại danh sách tin:
+ * - Bình thường tin mới nối vào cuối (matTinDau = false) nên toạ độ từ đỉnh của các tin đang đọc không đổi -> giữ prevScrollTop.
+ * - Khi cửa sổ giới hạn tin làm rơi tin đầu (matTinDau = true) -> giữ khoảng cách tới đáy cũ.
+ */
+export function tinhScrollTopGiuCho({
+  prevScrollTop = 0,
+  prevScrollHeight = 0,
+  nextScrollHeight = 0,
+  nextClientHeight = 0,
+  matTinDau = false
+} = {}) {
+  const maxScroll = Math.max(0, Number(nextScrollHeight) - Number(nextClientHeight));
+  const rawTarget = matTinDau
+    ? Number(nextScrollHeight) - (Number(prevScrollHeight) - Number(prevScrollTop))
+    : Number(prevScrollTop);
+  return Math.min(Math.max(0, rawTarget), maxScroll);
+}
 
 function isCardPendingClient(card) {
   return Boolean(
@@ -41,6 +107,17 @@ function formatMessageTime(at) {
   } catch {
     return '';
   }
+}
+
+function computeMessagesSignature(list) {
+  if (!Array.isArray(list) || list.length === 0) {
+    return { count: 0, firstId: '', lastId: '' };
+  }
+  return {
+    count: list.length,
+    firstId: String(list[0]?.id || ''),
+    lastId: String(list[list.length - 1]?.id || '')
+  };
 }
 
 export function renderCardNode(msg, opts = {}) {
@@ -226,32 +303,110 @@ export function renderCardNode(msg, opts = {}) {
 }
 
 export function createChatPanelController(options) {
+  const doc = options?.doc || document;
+  const win = options?.win || window;
+  const fetchFn = options?.fetchImpl || fetch;
+  const getStorage = () => {
+    if (options && 'storage' in options) return options.storage;
+    try {
+      return win?.localStorage || null;
+    } catch {
+      return null;
+    }
+  };
+  const readPref = (key) => {
+    try {
+      const st = getStorage();
+      return st ? st.getItem(key) : null;
+    } catch {
+      return null;
+    }
+  };
+  const writePref = (key, val) => {
+    try {
+      const st = getStorage();
+      if (st) st.setItem(key, String(val));
+    } catch {
+      // Ignore storage quota or security errors
+    }
+  };
+
   const token = options?.token || '';
   const onBanner = options?.onBanner || (() => undefined);
   const onOpenChanged = options?.onOpenChanged || (() => undefined);
   const onPendingChanged = options?.onPendingChanged || (() => undefined);
   const onAnswerCard = options?.onAnswerCard || null;
+  const onOpenRoadmapStep = options?.onOpenRoadmapStep || (() => undefined);
+  const onRoadmapGui = options?.onRoadmapGui || null;
+  const onRoadmapTick = options?.onRoadmapTick || null;
+  const onRoadmapHp6 = options?.onRoadmapHp6 || null;
+  const onRoadmapReload = options?.onRoadmapReload || null;
 
-  const drawerEl = document.getElementById('chat-drawer');
-  const toggleBtn = document.getElementById('btn-toggle-chat');
-  const closeBtn = document.getElementById('btn-close-chat');
-  const botListEl = document.getElementById('chat-bot-list');
-  const activeBotNameEl = document.getElementById('chat-active-bot-name');
-  const activeActivityEl = document.getElementById('chat-active-activity');
-  const messagesEl = document.getElementById('chat-messages');
-  const errorEl = document.getElementById('chat-error');
-  const inputEl = document.getElementById('chat-input');
-  const charCountEl = document.getElementById('chat-char-count');
-  const sendBtn = document.getElementById('chat-send-btn');
-  const refreshBtn = document.getElementById('btn-chat-refresh');
+  const drawerEl = doc.getElementById('chat-drawer');
+  const resizeHandleEl = doc.getElementById('chat-resize-handle');
+  const toggleBtn = doc.getElementById('btn-toggle-chat');
+  const closeBtn = doc.getElementById('btn-close-chat');
+  const expandBtn = doc.getElementById('btn-chat-expand');
+  const botListEl = doc.getElementById('chat-bot-list');
+  const activeBotNameEl = doc.getElementById('chat-active-bot-name');
+  const activeActivityEl = doc.getElementById('chat-active-activity');
+  const currentStepEl = doc.getElementById('chat-current-step');
+  const messagesEl = doc.getElementById('chat-messages');
+  const newMsgBtn = doc.getElementById('chat-new-msg-btn');
+  const errorEl = doc.getElementById('chat-error');
+  const inputEl = doc.getElementById('chat-input');
+  const charCountEl = doc.getElementById('chat-char-count');
+  const sendBtn = doc.getElementById('chat-send-btn');
+  const refreshBtn = doc.getElementById('btn-chat-refresh');
 
-  let isOpen = window.innerWidth >= 960;
+  let isOpen = (win?.innerWidth ?? 1280) >= 960;
   let bots = [];
   let selectedBotId = null;
   let isConnected = false;
   let sending = false;
+  let pendingSwitchScrollBotId = null;
+  let hasUnreadBelow = false;
+
+  let chatWidthPx = clampChatWidth(
+    readPref(PREF_WIDTH_KEY) ?? DEFAULT_CHAT_WIDTH_PX,
+    win?.innerWidth ?? 1280
+  );
+  let isExpanded = readPref(PREF_EXPANDED_KEY) === '1';
+  let isRailCollapsed = readPref(PREF_RAIL_COLLAPSED_KEY) === '1';
+  let isStepCardCollapsed = readPref(PREF_STEP_CARD_COLLAPSED_KEY) === '1';
+  let isDraggingWidth = false;
+  let roadmapStateData = null;
+  let b8SelectedTestSo = null;
+  let lastB8AutoSo = null;
+  let stepActionBusy = false;
+
+  function applyRailCollapsed(persist = false) {
+    botListEl?.classList.toggle('rail-collapsed', isRailCollapsed);
+    if (persist) {
+      writePref(PREF_RAIL_COLLAPSED_KEY, isRailCollapsed ? '1' : '0');
+    }
+  }
+
+  function applyBaseFontSize() {
+    drawerEl?.style?.setProperty?.('--chat-font-size', `${DEFAULT_CHAT_FONT_SIZE}px`);
+  }
+
+  function applyWidthPreference(persist = false) {
+    chatWidthPx = clampChatWidth(chatWidthPx, win?.innerWidth ?? 1280);
+    drawerEl?.style?.setProperty?.('--chat-width', `${chatWidthPx}px`);
+    drawerEl?.classList.toggle('chat-expanded', isExpanded);
+    if (expandBtn) {
+      expandBtn.textContent = isExpanded ? 'Thu lại' : 'Mở rộng';
+    }
+    if (persist) {
+      writePref(PREF_WIDTH_KEY, chatWidthPx);
+      writePref(PREF_EXPANDED_KEY, isExpanded ? '1' : '0');
+    }
+    onOpenChanged(isOpen);
+  }
 
   const messagesByBot = new Map();
+  const renderedSigByBot = new Map();
   const threadIdByBot = new Map();
   const activityByBot = new Map();
   const lastFetchAtByBot = new Map();
@@ -259,6 +414,16 @@ export function createChatPanelController(options) {
   const pendingCountByBot = new Map();
   const selectedSuggestionsByMsg = new Map();
   const answeringRequests = new Set();
+
+  function syncNewMsgBtn() {
+    if (!newMsgBtn) return;
+    newMsgBtn.classList.toggle('hidden', !hasUnreadBelow);
+  }
+
+  function setUnreadBelow(nextVal) {
+    hasUnreadBelow = Boolean(nextVal);
+    syncNewMsgBtn();
+  }
 
   function notifyPendingCounts() {
     let total = 0;
@@ -283,9 +448,9 @@ export function createChatPanelController(options) {
 
     answeringRequests.add(reqPayload.requestId);
     showChatError('');
-    renderMessages(false);
+    renderMessages({ lyDo: 'cap-nhat' });
     try {
-      const res = await fetch('/api/the/tra-loi', {
+      const res = await fetchFn('/api/the/tra-loi', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -312,13 +477,13 @@ export function createChatPanelController(options) {
       showChatError('Lỗi kết nối tới máy chủ VanPhongAI khi trả lời thẻ.');
     } finally {
       answeringRequests.delete(reqPayload.requestId);
-      renderMessages(false);
+      renderMessages({ lyDo: 'cap-nhat' });
     }
   }
 
   async function refreshAllPendingCards() {
     try {
-      const res = await fetch('/api/the/cho');
+      const res = await fetchFn('/api/the/cho');
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.ok) return;
       pendingCountByBot.clear();
@@ -380,19 +545,73 @@ export function createChatPanelController(options) {
 
   function renderBotList() {
     if (!botListEl) return;
+    applyRailCollapsed(false);
     while (botListEl.firstChild) botListEl.removeChild(botListEl.firstChild);
+
+    const railToggleBtn = doc.createElement('button');
+    railToggleBtn.type = 'button';
+    railToggleBtn.id = 'btn-collapse-bot-list';
+    railToggleBtn.className = 'chat-rail-toggle';
+    const toggleLabel = isRailCollapsed
+      ? 'Mở rộng cột danh sách bot'
+      : 'Thu gọn cột danh sách bot';
+    railToggleBtn.setAttribute('aria-expanded', isRailCollapsed ? 'false' : 'true');
+    railToggleBtn.setAttribute('aria-label', toggleLabel);
+    railToggleBtn.title = toggleLabel;
+
+    const createSvgEl = (tag) =>
+      typeof doc.createElementNS === 'function'
+        ? doc.createElementNS('http://www.w3.org/2000/svg', tag)
+        : doc.createElement(tag);
+    const iconSvg = createSvgEl('svg');
+    iconSvg.setAttribute('width', '14');
+    iconSvg.setAttribute('height', '14');
+    iconSvg.setAttribute('viewBox', '0 0 24 24');
+    iconSvg.setAttribute('fill', 'none');
+    iconSvg.setAttribute('stroke', 'currentColor');
+    iconSvg.setAttribute('stroke-width', '2');
+    iconSvg.setAttribute('stroke-linecap', 'round');
+    iconSvg.setAttribute('stroke-linejoin', 'round');
+    iconSvg.setAttribute('aria-hidden', 'true');
+    const iconRect = createSvgEl('rect');
+    iconRect.setAttribute('x', '3');
+    iconRect.setAttribute('y', '3');
+    iconRect.setAttribute('width', '18');
+    iconRect.setAttribute('height', '18');
+    iconRect.setAttribute('rx', '2');
+    const iconDivider = createSvgEl('line');
+    iconDivider.setAttribute('x1', '9');
+    iconDivider.setAttribute('y1', '3');
+    iconDivider.setAttribute('x2', '9');
+    iconDivider.setAttribute('y2', '21');
+    iconSvg.appendChild(iconRect);
+    iconSvg.appendChild(iconDivider);
+    railToggleBtn.appendChild(iconSvg);
+
+    if (!isRailCollapsed) {
+      const labelSpan = doc.createElement('span');
+      labelSpan.textContent = 'Thu gọn';
+      railToggleBtn.appendChild(labelSpan);
+    }
+
+    railToggleBtn.addEventListener('click', () => {
+      isRailCollapsed = !isRailCollapsed;
+      applyRailCollapsed(true);
+      renderBotList();
+    });
+    botListEl.appendChild(railToggleBtn);
 
     const list = sortedBots();
     if (list.length === 0) {
-      const empty = document.createElement('div');
+      const empty = doc.createElement('div');
       empty.className = 'chat-empty-rail';
-      empty.textContent = isConnected ? 'Chưa có bot' : 'Chưa mở';
+      empty.textContent = isRailCollapsed ? '—' : isConnected ? 'Chưa có bot' : 'Chưa mở';
       botListEl.appendChild(empty);
       return;
     }
 
     for (const bot of list) {
-      const item = document.createElement('button');
+      const item = doc.createElement('button');
       item.type = 'button';
       item.className = `chat-bot-item${bot.id === selectedBotId ? ' active' : ''}`;
       item.dataset.botId = bot.id;
@@ -414,22 +633,23 @@ export function createChatPanelController(options) {
         dotClass = 'dot-chief';
       }
 
-      item.title = `${bot.name || bot.id} — ${statusHint}`;
+      const fullName = bot.name || bot.id;
+      item.title = `${fullName} — ${statusHint}`;
 
-      const row = document.createElement('div');
+      const row = doc.createElement('div');
       row.className = 'chat-bot-item-row';
 
-      const stateDot = document.createElement('span');
+      const stateDot = doc.createElement('span');
       stateDot.className = `chat-state-dot ${dotClass}`;
       row.appendChild(stateDot);
 
-      const nameSpan = document.createElement('span');
+      const nameSpan = doc.createElement('span');
       nameSpan.className = 'chat-bot-item-name';
-      nameSpan.textContent = bot.name || bot.id;
+      nameSpan.textContent = isRailCollapsed ? layChuTatBot(fullName) : fullName;
       row.appendChild(nameSpan);
 
       if (pending > 0) {
-        const badge = document.createElement('span');
+        const badge = doc.createElement('span');
         badge.className = 'chat-pending-count';
         badge.textContent = String(pending);
         row.appendChild(badge);
@@ -440,6 +660,102 @@ export function createChatPanelController(options) {
         void selectBot(bot.id);
       });
       botListEl.appendChild(item);
+    }
+  }
+
+  function renderStepBar() {
+    if (!currentStepEl) return;
+    while (currentStepEl.firstChild) currentStepEl.removeChild(currentStepEl.firstChild);
+    const lt = roadmapStateData?.loTrinh;
+    if (!lt) {
+      currentStepEl.classList.add('hidden');
+      return;
+    }
+    const allDone =
+      lt.buoc?.['HP6-LICH']?.trangThai === 'xong' &&
+      lt.buocHienTai?.daXong >= lt.buocHienTai?.tongBuocChinh;
+    if (allDone) {
+      currentStepEl.classList.add('hidden');
+      return;
+    }
+    currentStepEl.classList.remove('hidden');
+
+    const runStepAction = async (fn) => {
+      if (stepActionBusy || typeof fn !== 'function') return;
+      stepActionBusy = true;
+      showChatError('');
+      renderStepBar();
+      try {
+        await fn();
+      } catch (err) {
+        showChatError(err instanceof Error ? err.message : 'Thao tác Lộ trình gặp lỗi.');
+      } finally {
+        stepActionBusy = false;
+        renderStepBar();
+      }
+    };
+
+    currentStepEl.appendChild(
+      renderCurrentStepCard({
+        doc,
+        stateData: roadmapStateData,
+        collapsed: isStepCardCollapsed,
+        b8SelectedSo: b8SelectedTestSo,
+        busy: stepActionBusy,
+        onToggleCollapse: (nextCollapsed) => {
+          isStepCardCollapsed = Boolean(nextCollapsed);
+          writePref(PREF_STEP_CARD_COLLAPSED_KEY, isStepCardCollapsed ? '1' : '0');
+          renderStepBar();
+        },
+        onSelectB8Test: (so) => {
+          b8SelectedTestSo = so;
+          renderStepBar();
+        },
+        onOpenModal: (stepId) => {
+          onOpenRoadmapStep(stepId);
+        },
+        onGui: (payload) =>
+          runStepAction(async () => {
+            if (onRoadmapGui) {
+              const res = await onRoadmapGui(payload);
+              if (res?.botId) {
+                await selectBot(res.botId, { openDrawer: true, focusInput: true, force: true });
+              }
+            }
+          }),
+        onTick: (payload) =>
+          runStepAction(async () => {
+            if (onRoadmapTick) {
+              await onRoadmapTick(payload);
+            }
+          }),
+        onCreateHp6Schedules: () =>
+          runStepAction(async () => {
+            if (onRoadmapHp6) {
+              await onRoadmapHp6();
+            } else {
+              onOpenRoadmapStep('HP6-LICH');
+            }
+          }),
+        onReload: () =>
+          runStepAction(async () => {
+            if (onRoadmapReload) await onRoadmapReload();
+          })
+      })
+    );
+  }
+
+  function updateRoadmapState(nextData) {
+    roadmapStateData = nextData || null;
+    const b8 = roadmapStateData?.loTrinh?.b8;
+    const autoSo = chonBaiTestDangLam(b8);
+    if (!b8SelectedTestSo || autoSo !== lastB8AutoSo) {
+      b8SelectedTestSo = autoSo;
+    }
+    lastB8AutoSo = autoSo;
+    renderStepBar();
+    if (selectedBotId) {
+      renderMessages({ lyDo: 'cap-nhat' });
     }
   }
 
@@ -472,7 +788,7 @@ export function createChatPanelController(options) {
     const busy = Boolean(card?.requestId && answeringRequests.has(card.requestId));
     const threadId = threadIdByBot.get(selectedBotId) || '';
     return renderCardNode(msg, {
-      doc: document,
+      doc,
       botId: selectedBotId,
       threadId,
       busy,
@@ -483,7 +799,7 @@ export function createChatPanelController(options) {
   function renderBotMessageWithSuggestions(bubble, msg) {
     const parsed = parseMessageSuggestions(msg.text || '');
     if (parsed.suggestionGroupCount === 0) {
-      bubble.appendChild(renderBasicMarkdown(msg.text || '', document));
+      bubble.appendChild(renderBasicMarkdown(msg.text || '', doc));
       return;
     }
 
@@ -505,18 +821,18 @@ export function createChatPanelController(options) {
 
     for (const seg of parsed.segments) {
       if (seg.kind === 'text') {
-        bubble.appendChild(renderBasicMarkdown(seg.text, document));
+        bubble.appendChild(renderBasicMarkdown(seg.text, doc));
       } else if (seg.kind === 'suggestions') {
-        const groupBox = document.createElement('div');
+        const groupBox = doc.createElement('div');
         groupBox.className = 'chat-suggest-group';
         groupBox.dataset.groupIndex = String(seg.groupIndex);
 
-        const btnRow = document.createElement('div');
+        const btnRow = doc.createElement('div');
         btnRow.className = 'chat-suggest-row';
 
         const groupBtns = [];
         for (const opt of seg.options) {
-          const btn = document.createElement('button');
+          const btn = doc.createElement('button');
           btn.type = 'button';
           btn.className = `chat-suggest-btn${selMap.get(seg.groupIndex) === opt ? ' selected' : ''}`;
           btn.textContent = opt;
@@ -538,7 +854,7 @@ export function createChatPanelController(options) {
     }
 
     if (parsed.suggestionGroupCount >= 2) {
-      mergeBtn = document.createElement('button');
+      mergeBtn = doc.createElement('button');
       mergeBtn.type = 'button';
       mergeBtn.className = 'chat-merge-btn';
       mergeBtn.addEventListener('click', () => {
@@ -552,12 +868,30 @@ export function createChatPanelController(options) {
     }
   }
 
-  function renderMessages(scrollToBottom = true) {
+  function renderMessages(opts = {}) {
     if (!messagesEl) return;
+    const lyDo =
+      typeof opts === 'object' && opts !== null
+        ? opts.lyDo || 'cap-nhat'
+        : opts === true
+          ? 'doi-bot'
+          : 'cap-nhat';
+    const coTinMoi = typeof opts === 'object' && opts !== null ? Boolean(opts.coTinMoi) : false;
+
+    const prevScrollTop = messagesEl.scrollTop;
+    const prevScrollHeight = messagesEl.scrollHeight;
+    const prevClientHeight = messagesEl.clientHeight;
+    const ganCuoi = dangOGanCuoi({
+      scrollTop: prevScrollTop,
+      scrollHeight: prevScrollHeight,
+      clientHeight: prevClientHeight
+    });
+
     while (messagesEl.firstChild) messagesEl.removeChild(messagesEl.firstChild);
 
     if (!selectedBotId) {
-      const empty = document.createElement('div');
+      setUnreadBelow(false);
+      const empty = doc.createElement('div');
       empty.className = 'chat-empty-state';
       empty.textContent = 'Chọn nhân sự bên trái hoặc bấm robot trên sàn 3D.';
       messagesEl.appendChild(empty);
@@ -565,23 +899,45 @@ export function createChatPanelController(options) {
     }
 
     const list = messagesByBot.get(selectedBotId) || [];
+    const prevSig = renderedSigByBot.get(selectedBotId);
+    const nextSig = computeMessagesSignature(list);
+    renderedSigByBot.set(selectedBotId, nextSig);
+
+    const matTinDau = Boolean(
+      prevSig &&
+        prevSig.count > 0 &&
+        nextSig.count > 0 &&
+        prevSig.firstId &&
+        nextSig.firstId &&
+        prevSig.firstId !== nextSig.firstId
+    );
+
     if (list.length === 0) {
-      const empty = document.createElement('div');
+      setUnreadBelow(false);
+      const empty = doc.createElement('div');
       empty.className = 'chat-empty-state';
       empty.textContent = 'Chưa có tin nhắn. Hãy gõ bên dưới để bắt đầu.';
       messagesEl.appendChild(empty);
       return;
     }
 
-    for (const msg of list) {
+    const activeBotObj = bots.find((b) => b.id === selectedBotId) || null;
+    const b8Open = Boolean(roadmapStateData?.loTrinh?.buoc?.B8?.moKhoa);
+    const b8ReplyTarget = b8Open ? findFirstBotReplyForB8Test(list, activeBotObj) : null;
+    const khoi18Parsed = b8ReplyTarget
+      ? parseKhoi18Tests(roadmapStateData?.khoi?.['ba-bai-test']?.noiDung || '')
+      : null;
+
+    for (let idx = 0; idx < list.length; idx += 1) {
+      const msg = list[idx];
       if (msg.kind === 'activity' || (msg.tool && !msg.text && !msg.card)) {
-        const details = document.createElement('details');
+        const details = doc.createElement('details');
         details.className = 'chat-activity-row';
-        const summary = document.createElement('summary');
+        const summary = doc.createElement('summary');
         summary.textContent = formatActivityText(msg);
         details.appendChild(summary);
         if (msg.text || msg.tool?.summary) {
-          const body = document.createElement('div');
+          const body = doc.createElement('div');
           body.className = 'chat-activity-detail';
           body.textContent = msg.tool?.summary || msg.text || '';
           details.appendChild(body);
@@ -596,20 +952,20 @@ export function createChatPanelController(options) {
       }
 
       const isUser = msg.role === 'user';
-      const wrap = document.createElement('div');
+      const wrap = doc.createElement('div');
       wrap.className = `chat-msg ${isUser ? 'chat-msg-user' : 'chat-msg-bot'}`;
 
-      const meta = document.createElement('div');
+      const meta = doc.createElement('div');
       meta.className = 'chat-msg-meta';
-      const who = document.createElement('span');
-      who.textContent = isUser ? 'Chủ' : msg.senderName || bots.find((b) => b.id === selectedBotId)?.name || 'Bot';
-      const time = document.createElement('span');
+      const who = doc.createElement('span');
+      who.textContent = isUser ? 'Chủ' : msg.senderName || activeBotObj?.name || 'Bot';
+      const time = doc.createElement('span');
       time.textContent = formatMessageTime(msg.at);
       meta.appendChild(who);
       if (time.textContent) meta.appendChild(time);
       wrap.appendChild(meta);
 
-      const bubble = document.createElement('div');
+      const bubble = doc.createElement('div');
       bubble.className = 'chat-msg-body';
       if (isUser) {
         bubble.textContent = msg.text || '';
@@ -617,11 +973,64 @@ export function createChatPanelController(options) {
         renderBotMessageWithSuggestions(bubble, msg);
       }
       wrap.appendChild(bubble);
+
+      if (!isUser && b8ReplyTarget && b8ReplyTarget.index === idx && khoi18Parsed) {
+        const so = b8ReplyTarget.so;
+        const b8 = roadmapStateData?.loTrinh?.b8 || {};
+        const kq = so === 1 ? b8.test1 : so === 2 ? b8.test2 : b8.test3;
+        const ghiChu = so === 1 ? b8.test1GhiChu : so === 2 ? b8.test2GhiChu : b8.test3GhiChu;
+        wrap.appendChild(
+          renderInlineB8GradeBox({
+            doc,
+            so,
+            ketQua: kq,
+            ghiChu: ghiChu || '',
+            datKhiLine: khoi18Parsed.datKhi[so],
+            dongKhiTruot: khoi18Parsed.dongKhiTruot,
+            busy: stepActionBusy,
+            onGrade: async (testSo, nextKq) => {
+              if (!onRoadmapTick || stepActionBusy) return;
+              stepActionBusy = true;
+              showChatError('');
+              renderStepBar();
+              renderMessages({ lyDo: 'cap-nhat' });
+              try {
+                await onRoadmapTick({ b8Test: { so: testSo, ketQua: nextKq } });
+              } catch (err) {
+                showChatError(err instanceof Error ? err.message : 'Không lưu được kết quả test.');
+              } finally {
+                stepActionBusy = false;
+                renderStepBar();
+                renderMessages({ lyDo: 'cap-nhat' });
+              }
+            }
+          })
+        );
+      }
+
       messagesEl.appendChild(wrap);
     }
 
-    if (scrollToBottom) {
+    const effectiveLyDo =
+      pendingSwitchScrollBotId && pendingSwitchScrollBotId === selectedBotId ? 'doi-bot' : lyDo;
+    if (effectiveLyDo === 'doi-bot' && list.length > 0) {
+      pendingSwitchScrollBotId = null;
+    }
+
+    if (nenCuonXuongCuoi({ ganCuoi, lyDo: effectiveLyDo })) {
       messagesEl.scrollTop = messagesEl.scrollHeight;
+      setUnreadBelow(false);
+    } else {
+      messagesEl.scrollTop = tinhScrollTopGiuCho({
+        prevScrollTop,
+        prevScrollHeight,
+        nextScrollHeight: messagesEl.scrollHeight,
+        nextClientHeight: messagesEl.clientHeight,
+        matTinDau
+      });
+      if (coTinMoi) {
+        setUnreadBelow(true);
+      }
     }
   }
 
@@ -649,7 +1058,7 @@ export function createChatPanelController(options) {
     lastFetchAtByBot.set(botId, now);
 
     try {
-      const res = await fetch(`/api/chat/bot?botId=${encodeURIComponent(botId)}&limit=80`);
+      const res = await fetchFn(`/api/chat/bot?botId=${encodeURIComponent(botId)}&limit=80`);
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.ok) {
         if (botId === selectedBotId && data.error) {
@@ -658,14 +1067,26 @@ export function createChatPanelController(options) {
         return;
       }
       if (botId === selectedBotId) showChatError('');
+      const prevSig = computeMessagesSignature(messagesByBot.get(botId) || []);
+      const nextMessages = Array.isArray(data.messages) ? data.messages : [];
+      const nextSig = computeMessagesSignature(nextMessages);
+      const hasNewTail =
+        prevSig.count > 0 &&
+        nextSig.count > 0 &&
+        nextSig.lastId !== prevSig.lastId &&
+        !String(prevSig.lastId).startsWith('local-');
+
       threadIdByBot.set(botId, data.threadId || '');
-      messagesByBot.set(botId, Array.isArray(data.messages) ? data.messages : []);
+      messagesByBot.set(botId, nextMessages);
       recomputePendingForBot(botId);
       renderBotList();
       notifyPendingCounts();
       if (botId === selectedBotId) {
         renderActiveHeader();
-        renderMessages(true);
+        renderMessages({
+          lyDo: opts.lyDo || 'cap-nhat',
+          coTinMoi: hasNewTail
+        });
       }
     } catch {
       // Wait for next SSE update or fallback poll
@@ -675,15 +1096,17 @@ export function createChatPanelController(options) {
   async function selectBot(botId, opts = {}) {
     if (!botId) return;
     selectedBotId = botId;
+    pendingSwitchScrollBotId = botId;
+    setUnreadBelow(false);
     if (opts.openDrawer) {
       setDrawerOpen(true);
     }
     showChatError('');
     renderBotList();
     renderActiveHeader();
-    renderMessages(true);
+    renderMessages({ lyDo: 'doi-bot' });
     updateComposerState();
-    await fetchBotMessages(botId, { force: opts.force === true });
+    await fetchBotMessages(botId, { force: opts.force === true, lyDo: 'doi-bot' });
     if (opts.focusInput && inputEl && !inputEl.disabled) {
       inputEl.focus();
     }
@@ -703,7 +1126,7 @@ export function createChatPanelController(options) {
     updateComposerState();
 
     try {
-      const res = await fetch('/api/chat/gui', {
+      const res = await fetchFn('/api/chat/gui', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -730,7 +1153,7 @@ export function createChatPanelController(options) {
           at: Date.now()
         }
       ]);
-      renderMessages(true);
+      renderMessages({ lyDo: 'gui-tin' });
       const targetId = selectedBotId;
       setTimeout(() => {
         if (targetId === selectedBotId) {
@@ -768,16 +1191,19 @@ export function createChatPanelController(options) {
     const list = [...(messagesByBot.get(botId) || [])];
 
     // Replace optimistic local user bubble if a real user message arrives with same text
+    let replacedOptimistic = false;
     if (msg.role === 'user' && msg.kind === 'text') {
       const localIdx = list.findIndex(
         (m) => String(m.id || '').startsWith('local-') && m.role === 'user' && m.text === msg.text
       );
       if (localIdx !== -1) {
         list.splice(localIdx, 1);
+        replacedOptimistic = true;
       }
     }
 
     const existingIdx = msg.id ? list.findIndex((m) => m.id === msg.id) : -1;
+    const isBrandNewMessage = existingIdx === -1 && !replacedOptimistic;
     if (existingIdx !== -1) {
       list[existingIdx] = msg;
     } else {
@@ -788,7 +1214,10 @@ export function createChatPanelController(options) {
     renderBotList();
     notifyPendingCounts();
     if (botId === selectedBotId) {
-      renderMessages(true);
+      renderMessages({
+        lyDo: 'cap-nhat',
+        coTinMoi: isBrandNewMessage && msg.kind !== 'activity'
+      });
     }
   }
 
@@ -818,8 +1247,9 @@ export function createChatPanelController(options) {
       const first = sortedBots()[0];
       if (first) {
         selectedBotId = first.id;
+        pendingSwitchScrollBotId = first.id;
         if (isOpen) {
-          void fetchBotMessages(selectedBotId);
+          void fetchBotMessages(selectedBotId, { lyDo: 'doi-bot' });
         }
       }
     }
@@ -843,7 +1273,7 @@ export function createChatPanelController(options) {
 
   // Fallback GET polling for the currently open bot (strictly >= 2s between requests)
   pollTimer = setInterval(() => {
-    if (!isOpen || !isConnected || !selectedBotId || document.hidden) return;
+    if (!isOpen || !isConnected || !selectedBotId || doc.hidden) return;
     const lastSse = lastSseAtByBot.get(selectedBotId) || 0;
     const lastFetch = lastFetchAtByBot.get(selectedBotId) || 0;
     const now = Date.now();
@@ -851,6 +1281,63 @@ export function createChatPanelController(options) {
       void fetchBotMessages(selectedBotId);
     }
   }, FALLBACK_POLL_INTERVAL_MS);
+
+  messagesEl?.addEventListener('scroll', () => {
+    if (hasUnreadBelow && dangOGanCuoi(messagesEl)) {
+      setUnreadBelow(false);
+    }
+  });
+
+  newMsgBtn?.addEventListener('click', () => {
+    if (!messagesEl) return;
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+    setUnreadBelow(false);
+  });
+
+  expandBtn?.addEventListener('click', () => {
+    isExpanded = !isExpanded;
+    applyWidthPreference(true);
+  });
+
+  const handlePointerMove = (ev) => {
+    if (!isDraggingWidth) return;
+    const vw = win?.innerWidth ?? 1280;
+    if (vw < 900) return;
+    const clientX = Number(ev?.clientX);
+    if (!Number.isFinite(clientX)) return;
+    isExpanded = false;
+    chatWidthPx = clampChatWidth(vw - clientX, vw);
+    applyWidthPreference(false);
+  };
+
+  const handlePointerUp = () => {
+    if (!isDraggingWidth) return;
+    isDraggingWidth = false;
+    resizeHandleEl?.classList.remove('dragging');
+    writePref(PREF_WIDTH_KEY, chatWidthPx);
+    writePref(PREF_EXPANDED_KEY, isExpanded ? '1' : '0');
+    onOpenChanged(isOpen);
+  };
+
+  const handleViewportResize = () => {
+    if ((win?.innerWidth ?? 1280) >= 900) {
+      chatWidthPx = clampChatWidth(chatWidthPx, win?.innerWidth ?? 1280);
+      drawerEl?.style?.setProperty?.('--chat-width', `${chatWidthPx}px`);
+    }
+    onOpenChanged(isOpen);
+  };
+
+  resizeHandleEl?.addEventListener('pointerdown', (ev) => {
+    if ((win?.innerWidth ?? 1280) < 900) return;
+    ev?.preventDefault?.();
+    isDraggingWidth = true;
+    resizeHandleEl.classList.add('dragging');
+  });
+
+  win?.addEventListener?.('pointermove', handlePointerMove);
+  win?.addEventListener?.('pointerup', handlePointerUp);
+  win?.addEventListener?.('pointercancel', handlePointerUp);
+  win?.addEventListener?.('resize', handleViewportResize);
 
   toggleBtn?.addEventListener('click', () => {
     setDrawerOpen(!isOpen);
@@ -876,10 +1363,12 @@ export function createChatPanelController(options) {
     void submitCurrentMessage();
   });
 
+  applyBaseFontSize();
+  applyWidthPreference(false);
   setDrawerOpen(isOpen);
   renderBotList();
   renderActiveHeader();
-  renderMessages(false);
+  renderMessages({ lyDo: 'doi-bot' });
   updateComposerState();
 
   function openFirstPendingBot() {
@@ -894,6 +1383,7 @@ export function createChatPanelController(options) {
 
   return {
     updateBots,
+    updateRoadmapState,
     setConnected,
     selectBot,
     setInputText,
@@ -905,6 +1395,10 @@ export function createChatPanelController(options) {
     getSelectedBotId: () => selectedBotId,
     destroy: () => {
       if (pollTimer) clearInterval(pollTimer);
+      win?.removeEventListener?.('pointermove', handlePointerMove);
+      win?.removeEventListener?.('pointerup', handlePointerUp);
+      win?.removeEventListener?.('pointercancel', handlePointerUp);
+      win?.removeEventListener?.('resize', handleViewportResize);
     }
   };
 }

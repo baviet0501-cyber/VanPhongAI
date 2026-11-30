@@ -94,6 +94,14 @@
     </div>
 
     <aside id="chat-drawer" class="chat-drawer" aria-label="Chat với nhân sự">
+      <div
+        id="chat-resize-handle"
+        class="chat-resize-handle"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Kéo mép trái để đổi độ rộng khung chat"
+        title="Kéo để đổi độ rộng khung chat"
+      ></div>
       <div class="chat-body">
         <nav id="chat-bot-list" class="chat-bot-list" aria-label="Danh sách bot"></nav>
 
@@ -104,6 +112,14 @@
               <span id="chat-active-activity" class="chat-activity-pill hidden" aria-live="polite"></span>
             </div>
             <div class="chat-convo-head-actions">
+              <button
+                id="btn-chat-expand"
+                type="button"
+                class="btn-chat-tool"
+                title="Mở rộng hoặc thu lại khung chat"
+              >
+                Mở rộng
+              </button>
               <button
                 id="btn-chat-refresh"
                 type="button"
@@ -131,7 +147,14 @@
             </div>
           </div>
 
-          <div id="chat-messages" class="chat-messages" aria-live="polite"></div>
+          <div id="chat-current-step" class="chat-step-card hidden"></div>
+
+          <div class="chat-messages-stage">
+            <div id="chat-messages" class="chat-messages" aria-live="polite"></div>
+            <button id="chat-new-msg-btn" type="button" class="chat-new-msg-btn hidden">
+              Tin mới ↓
+            </button>
+          </div>
 
           <p id="chat-error" class="chat-error hidden"></p>
 

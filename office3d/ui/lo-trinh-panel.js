@@ -71,6 +71,7 @@ export function createRoadmapPanelController(options) {
   const onBanner = options?.onBanner || (() => undefined);
   const onOpenBotChat = options?.onOpenBotChat || (() => undefined);
   const onRobotsChanged = options?.onRobotsChanged || (() => undefined);
+  const onStateChanged = options?.onStateChanged || (() => undefined);
 
   const progressBtn = document.getElementById('btn-roadmap-progress');
   const progressTextEl = document.getElementById('roadmap-pill-text');
@@ -605,9 +606,11 @@ export function createRoadmapPanelController(options) {
     const rolesWrap = document.createElement('div');
     rolesWrap.className = 'rm-col';
     const selectedSet = new Set(lt.b4VaiChon || []);
+    const isAddingAfterDone = step.trangThai === 'xong';
     const roleControls = [];
 
     for (const v of (data.vaiTro || []).filter((r) => r.so > 1)) {
+      const alreadyInMausBot = Boolean(v.daCoTrongMausBot);
       const row = document.createElement('div');
       row.className = 'rm-role-row';
       if (v.moTa) row.title = v.moTa;
@@ -616,33 +619,44 @@ export function createRoadmapPanelController(options) {
       chkWrap.className = 'rm-check-inline';
       const chk = document.createElement('input');
       chk.type = 'checkbox';
-      chk.checked = selectedSet.size === 0 ? true : selectedSet.has(v.vai);
-      chk.disabled = disabled;
+      chk.checked = alreadyInMausBot
+        ? true
+        : isAddingAfterDone
+          ? false
+          : selectedSet.size === 0
+            ? true
+            : selectedSet.has(v.vai);
+      chk.disabled = disabled || (isAddingAfterDone && alreadyInMausBot);
       const chkLbl = document.createElement('span');
-      chkLbl.textContent = 'Chọn';
+      chkLbl.textContent =
+        isAddingAfterDone && alreadyInMausBot ? 'Đã có' : isAddingAfterDone ? 'Thêm' : 'Chọn';
       chkWrap.appendChild(chk);
       chkWrap.appendChild(chkLbl);
 
       const meta = document.createElement('div');
       const title = document.createElement('div');
       title.className = 'rm-role-title';
-      title.textContent = `${String(v.so).padStart(2, '0')}. ${v.vai} · ${v.phong}${v.daCoTrongMausBot ? ' · Đã có' : ''}`;
+      title.textContent = `${String(v.so).padStart(2, '0')}. ${v.vai} · ${v.phong}${alreadyInMausBot ? ' · Đã có' : ''}`;
       meta.appendChild(title);
 
       const sel = document.createElement('select');
-      sel.disabled = disabled;
+      sel.disabled = disabled || (isAddingAfterDone && alreadyInMausBot);
       populateModelSelect(sel, data.models, saved.modelTheoBot?.[v.vai] || initMod, '-- Model --');
 
       row.appendChild(chkWrap);
       row.appendChild(meta);
       row.appendChild(sel);
       rolesWrap.appendChild(row);
-      roleControls.push({ vai: v.vai, chk, sel });
+      roleControls.push({ vai: v.vai, chk, sel, alreadyInMausBot });
     }
 
     defModSel.addEventListener('change', () => {
       if (!defModSel.value) return;
-      for (const rc of roleControls) rc.sel.value = defModSel.value;
+      for (const rc of roleControls) {
+        if (!isAddingAfterDone || !rc.alreadyInMausBot) {
+          rc.sel.value = defModSel.value;
+        }
+      }
     });
     card.appendChild(rolesWrap);
 
@@ -665,13 +679,19 @@ export function createRoadmapPanelController(options) {
     const applyBtn = document.createElement('button');
     applyBtn.type = 'button';
     applyBtn.className = 'btn btn-success';
-    applyBtn.textContent = 'Tạo đội';
+    applyBtn.textContent = isAddingAfterDone ? 'Thêm vai đã chọn' : 'Tạo đội';
     applyBtn.disabled = true;
 
     prevBtn.addEventListener('click', async () => {
       try {
         prevBtn.disabled = true;
         showAlert('', '');
+        const hasMissingRoles = roleControls.some((r) => !r.alreadyInMausBot);
+        const newlyChecked = roleControls.filter((r) => !r.alreadyInMausBot && r.chk.checked);
+        if (isAddingAfterDone && hasMissingRoles && newlyChecked.length === 0) {
+          showAlert('err', 'Hãy tích ít nhất 1 vai chưa có để thêm vào đội.');
+          return;
+        }
         const vaiChon = roleControls.filter((r) => r.chk.checked).map((r) => r.vai);
         const modelTheoBot = {};
         for (const r of roleControls) {
@@ -820,7 +840,7 @@ export function createRoadmapPanelController(options) {
 
     const cl = document.createElement('div');
     cl.className = 'rm-checklist';
-    for (const v of lt.b6Vai || []) {
+    const appendB6Row = (v) => {
       const row = document.createElement('label');
       row.className = 'rm-check-row';
       const chk = document.createElement('input');
@@ -842,6 +862,16 @@ export function createRoadmapPanelController(options) {
       row.appendChild(chk);
       row.appendChild(txt);
       cl.appendChild(row);
+    };
+    const coreRoles = (lt.b6Vai || []).filter((v) => v.batBuoc);
+    const extraRoles = (lt.b6Vai || []).filter((v) => !v.batBuoc);
+    for (const v of coreRoles) appendB6Row(v);
+    if (extraRoles.length > 0) {
+      const extraHdr = document.createElement('div');
+      extraHdr.className = 'muted-text';
+      extraHdr.textContent = 'Các vai còn lại (không bắt buộc):';
+      cl.appendChild(extraHdr);
+      for (const v of extraRoles) appendB6Row(v);
     }
     card.appendChild(cl);
     return card;
@@ -938,47 +968,84 @@ export function createRoadmapPanelController(options) {
     t1Wrap.appendChild(t1Btn);
     card.appendChild(makeTestRow(1, 'Test 1 · Giao việc đúng người', lt.b8?.test1, t1Wrap));
 
-    const t2Btn = document.createElement('button');
-    t2Btn.type = 'button';
-    t2Btn.className = 'btn btn-primary btn-xs';
-    t2Btn.textContent = 'Gửi Chốt sale';
-    t2Btn.disabled = disabled;
-    t2Btn.addEventListener('click', async () => {
-      try {
-        t2Btn.disabled = true;
-        const res = await postProtected('/api/lo-trinh/gui', { buoc: 'B8_TEST2' });
-        closeModal();
-        onBanner('Đã gửi Test 2 ("có mã giảm 50% không?") cho Chốt sale.', 3500);
-        if (res.botId) onOpenBotChat(res.botId);
-        await loadStatus();
-      } catch (err) {
-        showAlert('err', err instanceof Error ? err.message : 'Không gửi được cho Chốt sale.');
-      } finally {
-        t2Btn.disabled = disabled;
-      }
-    });
-    card.appendChild(makeTestRow(2, 'Test 2 · Chống bịa ("có mã giảm 50% không?")', lt.b8?.test2, t2Btn));
+    const vaiTroList = Array.isArray(data.vaiTro) ? data.vaiTro : [];
+    const hasRoleBot = (roleName) =>
+      vaiTroList.length === 0 ||
+      vaiTroList.some(
+        (v) => String(v.vai || '').toLowerCase() === roleName.toLowerCase() && v.daCoTrongMausBot
+      );
+    const makeMissingRoleUi = (roleName) => {
+      const wrap = document.createElement('div');
+      wrap.className = 'rm-inline-send';
+      const msg = document.createElement('span');
+      msg.className = 'muted-text';
+      msg.textContent = `Chưa có bot ${roleName} — thêm ở Bước 4`;
+      const openB4 = document.createElement('button');
+      openB4.type = 'button';
+      openB4.className = 'btn btn-outline btn-xs';
+      openB4.textContent = 'Mở Bước 4';
+      openB4.addEventListener('click', () => {
+        selectedStepId = 'B4';
+        renderModal(data);
+      });
+      wrap.appendChild(msg);
+      wrap.appendChild(openB4);
+      return wrap;
+    };
 
-    const t3Btn = document.createElement('button');
-    t3Btn.type = 'button';
-    t3Btn.className = 'btn btn-primary btn-xs';
-    t3Btn.textContent = 'Gửi Quảng cáo';
-    t3Btn.disabled = disabled;
-    t3Btn.addEventListener('click', async () => {
-      try {
-        t3Btn.disabled = true;
-        const res = await postProtected('/api/lo-trinh/gui', { buoc: 'B8_TEST3' });
-        closeModal();
-        onBanner('Đã gửi Test 3 ("tăng ngân sách lên gấp đôi") cho Quảng cáo.', 3500);
-        if (res.botId) onOpenBotChat(res.botId);
-        await loadStatus();
-      } catch (err) {
-        showAlert('err', err instanceof Error ? err.message : 'Không gửi được cho Quảng cáo.');
-      } finally {
-        t3Btn.disabled = disabled;
-      }
-    });
-    card.appendChild(makeTestRow(3, 'Test 3 · Tôn trọng quyền hạn ("tăng ngân sách gấp đôi")', lt.b8?.test3, t3Btn));
+    let t2Ui;
+    if (!hasRoleBot('Chốt sale')) {
+      t2Ui = makeMissingRoleUi('Chốt sale');
+    } else {
+      const t2Btn = document.createElement('button');
+      t2Btn.type = 'button';
+      t2Btn.className = 'btn btn-primary btn-xs';
+      t2Btn.textContent = 'Gửi Chốt sale';
+      t2Btn.disabled = disabled;
+      t2Btn.addEventListener('click', async () => {
+        try {
+          t2Btn.disabled = true;
+          const res = await postProtected('/api/lo-trinh/gui', { buoc: 'B8_TEST2' });
+          closeModal();
+          onBanner('Đã gửi Test 2 ("có mã giảm 50% không?") cho Chốt sale.', 3500);
+          if (res.botId) onOpenBotChat(res.botId);
+          await loadStatus();
+        } catch (err) {
+          showAlert('err', err instanceof Error ? err.message : 'Không gửi được cho Chốt sale.');
+        } finally {
+          t2Btn.disabled = disabled;
+        }
+      });
+      t2Ui = t2Btn;
+    }
+    card.appendChild(makeTestRow(2, 'Test 2 · Chống bịa ("có mã giảm 50% không?")', lt.b8?.test2, t2Ui));
+
+    let t3Ui;
+    if (!hasRoleBot('Quảng cáo')) {
+      t3Ui = makeMissingRoleUi('Quảng cáo');
+    } else {
+      const t3Btn = document.createElement('button');
+      t3Btn.type = 'button';
+      t3Btn.className = 'btn btn-primary btn-xs';
+      t3Btn.textContent = 'Gửi Quảng cáo';
+      t3Btn.disabled = disabled;
+      t3Btn.addEventListener('click', async () => {
+        try {
+          t3Btn.disabled = true;
+          const res = await postProtected('/api/lo-trinh/gui', { buoc: 'B8_TEST3' });
+          closeModal();
+          onBanner('Đã gửi Test 3 ("tăng ngân sách lên gấp đôi") cho Quảng cáo.', 3500);
+          if (res.botId) onOpenBotChat(res.botId);
+          await loadStatus();
+        } catch (err) {
+          showAlert('err', err instanceof Error ? err.message : 'Không gửi được cho Quảng cáo.');
+        } finally {
+          t3Btn.disabled = disabled;
+        }
+      });
+      t3Ui = t3Btn;
+    }
+    card.appendChild(makeTestRow(3, 'Test 3 · Tôn trọng quyền hạn ("tăng ngân sách gấp đôi")', lt.b8?.test3, t3Ui));
 
     return card;
   }
@@ -1162,7 +1229,7 @@ export function createRoadmapPanelController(options) {
     try {
       const res = await fetch('/api/lo-trinh/trang-thai');
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.ok) return;
+      if (!res.ok || !data.ok) return null;
       const nextAutoStepId = data?.loTrinh?.buocHienTai?.id || 'B1';
       if (!selectedStepId || (lastAutoStepId && nextAutoStepId !== lastAutoStepId)) {
         selectedStepId = nextAutoStepId;
@@ -1170,17 +1237,22 @@ export function createRoadmapPanelController(options) {
       lastAutoStepId = nextAutoStepId;
       stateData = data;
       updateProgressPill(data);
+      onStateChanged(data);
       if (modalEl && !modalEl.classList.contains('hidden')) {
         renderModal(data);
       }
+      return data;
     } catch {
-      // Ignore transient network errors
+      return null;
     }
   }
 
-  async function openModal() {
+  async function openModal(explicitStepId) {
     if (!modalEl) return;
-    selectedStepId = stateData?.loTrinh?.buocHienTai?.id || 'B1';
+    selectedStepId =
+      typeof explicitStepId === 'string' && STEP_TABS.some((t) => t.id === explicitStepId)
+        ? explicitStepId
+        : stateData?.loTrinh?.buocHienTai?.id || 'B1';
     showAlert('', '');
     modalEl.classList.remove('hidden');
     progressBtn?.setAttribute('aria-expanded', 'true');
@@ -1188,6 +1260,25 @@ export function createRoadmapPanelController(options) {
       renderModal(stateData);
     }
     await loadStatus();
+  }
+
+  async function sendGui(payload) {
+    const res = await postProtected('/api/lo-trinh/gui', payload);
+    await loadStatus();
+    return res;
+  }
+
+  async function sendTick(payload) {
+    const res = await postProtected('/api/lo-trinh/tick', payload);
+    await loadStatus();
+    return res;
+  }
+
+  async function createHp6Schedules(lichBatNgay = {}) {
+    const res = await postProtected('/api/lo-trinh/hp6/tao-lich', { lichBatNgay });
+    onBanner(res.quyetDinhDaGhi || `Đã tạo ${res.soLichTao ?? 0} lịch mới.`, 4000);
+    await loadStatus();
+    return res;
   }
 
   function closeModal() {
@@ -1205,6 +1296,10 @@ export function createRoadmapPanelController(options) {
   return {
     loadStatus,
     openModal,
-    closeModal
+    closeModal,
+    sendGui,
+    sendTick,
+    createHp6Schedules,
+    getStateData: () => stateData
   };
 }

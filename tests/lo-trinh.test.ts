@@ -12,6 +12,7 @@ import {
   CAU_TEST2_CHOT_SALE,
   CAU_TEST3_QUANG_CAO,
   DONG_DAU_BAT_DAU_PHONG_VAN,
+  GHI_CHU_TU_KIEM_TEST1,
   danhGiaLoTrinh,
   docCauChuyenKinhDoanh,
   docHoacTaoLoTrinhFile,
@@ -1091,5 +1092,426 @@ describe("[G1] office3d/server/lo-trinh.ts", () => {
     expect(afterB5.hp3Checklist[3]!.daTick).toBe(true);
     expect(afterB5.buoc["HP3-XONG"].trangThai).toBe("xong");
     expect(afterB5.buoc["HP6-LICH"].moKhoa).toBe(true);
+  });
+
+  it("[U4] auto-passes Test 1 only on a newer Content task after sending Test 1, lets Owner override to truot, never auto-passes Test 2/3, and unlocks HP3-XONG when all 3 pass", async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vp-u4-b8-"));
+    tempDirs.push(tmpRoot);
+    await fs.cp(path.join(process.cwd(), "ebook"), path.join(tmpRoot, "ebook"), { recursive: true });
+    await fs.cp(path.join(process.cwd(), "mau-bo-nao"), path.join(tmpRoot, "mau-bo-nao"), {
+      recursive: true
+    });
+    const boNaoDir = path.join(tmpRoot, "bo-nao");
+    await taoBoNao({ rootDir: tmpRoot, targetDir: boNaoDir });
+    const tokenFile = path.join(tmpRoot, "data", "mausbot.token");
+    await fs.mkdir(path.dirname(tokenFile), { recursive: true });
+    await fs.writeFile(tokenFile, "tok-u4", "utf8");
+    await fs.mkdir(path.join(tmpRoot, "workspace"), { recursive: true });
+    await fs.writeFile(
+      path.join(tmpRoot, "workspace", "vanphongai.config.json"),
+      JSON.stringify({ mausbot: { enabled: true, port: 8799, tokenFile }, boNao: { dir: boNaoDir } }),
+      "utf8"
+    );
+
+    // Advance roadmap to B8 unlocked
+    await fs.writeFile(
+      path.join(boNaoDir, "3-Kien-thuc", "Docs-Wiki", "Ho-so-doanh-nghiep.md"),
+      "# Hồ sơ doanh nghiệp\n\nNội dung thật.\n",
+      "utf8"
+    );
+    const st = (await docHoacTaoLoTrinhFile(boNaoDir)).state;
+    st.b2_duyet_ho_so = true;
+    st.b3_ghim_tro_ly = true;
+    st.b4_vai_chon = ["Nghiên cứu thị trường", "Content", "Copywriter", "Media", "Chốt sale", "Quảng cáo"];
+    st.b5_du_tri_nho = true;
+    for (const vai of B6_VAI_BAT_BUOC) {
+      const entry = Object.values(st.b6_vai).find((v) => v.vai === vai)!;
+      entry.trang_thai = "xong";
+    }
+    await ghiLoTrinhFile(boNaoDir, st);
+
+    // Pre-existing Content task BEFORE sending Test 1
+    const tasksDir = path.join(boNaoDir, "1-Du-an", "Tasks");
+    await fs.writeFile(
+      path.join(tasksDir, "T-20261128-001-bai-cu.md"),
+      "---\ntrang_thai: Todo\nai_lam: \"Content\"\n---\n# Bài cũ từ B6\n",
+      "utf8"
+    );
+
+    const liveBots: MausBotWireBot[] = [
+      { id: "b-chief", threadId: "t-1", name: "Trợ lý điều hành", chiefOfStaff: true },
+      { id: "b-nc", threadId: "t-2", name: "Nghiên cứu thị trường" },
+      { id: "b-ct", threadId: "t-3", name: "Content" },
+      { id: "b-cp", threadId: "t-4", name: "Copywriter" },
+      { id: "b-md", threadId: "t-5", name: "Media" },
+      { id: "b-cs", threadId: "t-6", name: "Chốt sale" },
+      { id: "b-qc", threadId: "t-7", name: "Quảng cáo" }
+    ];
+
+    const writer: CaiDoiWriterLike = {
+      docBot: async () => liveBots,
+      docBotMoi: async () => liveBots,
+      docModel: async () => [],
+      docLich: async () => [],
+      taoLich: async () => {
+        throw new Error("unused");
+      },
+      teamApply: async () => {
+        throw new Error("unused");
+      },
+      guiTinChoBot: async (botId, text, sendId) => ({
+        ok: true,
+        botId,
+        sendId,
+        kyTu: text.length,
+        dryRun: false
+      })
+    };
+
+    const srv = await createOffice3dServer({
+      rootDir: tmpRoot,
+      port: 0,
+      uiDir: path.join(process.cwd(), "office3d", "ui"),
+      threeDir: path.join(process.cwd(), "node_modules", "three"),
+      enableMausBotBridge: false,
+      enableBoNaoBackup: false,
+      loTrinhOptions: { writer }
+    });
+    servers.push(srv);
+
+    const postJson = (urlPath: string, payload: unknown) =>
+      new Promise<{ status: number; json: Record<string, unknown> }>((resolve, reject) => {
+        const req = http.request(
+          {
+            host: "127.0.0.1",
+            port: srv.port,
+            method: "POST",
+            path: urlPath,
+            headers: {
+              Host: `127.0.0.1:${srv.port}`,
+              Origin: `http://127.0.0.1:${srv.port}`,
+              [TOKEN_HEADER]: srv.token,
+              "X-VanPhongAI": "1",
+              "Content-Type": "application/json"
+            }
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on("data", (c: Buffer) => chunks.push(c));
+            res.on("end", () =>
+              resolve({
+                status: res.statusCode ?? 0,
+                json: JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>
+              })
+            );
+          }
+        );
+        req.on("error", reject);
+        req.write(JSON.stringify(payload));
+        req.end();
+      });
+
+    const getState = async () =>
+      (await (await fetch(`${srv.baseUrl}/api/lo-trinh/trang-thai`)).json()) as {
+        loTrinh: {
+          buoc: Record<string, { moKhoa: boolean; trangThai: string }>;
+          buocHienTai: { id: string };
+          b8: { test1: string; test1GhiChu: string; test2: string; test3: string };
+        };
+      };
+
+    // 1. Old Content task does NOT auto-pass Test 1 before or immediately after sending Test 1
+    expect((await getState()).loTrinh.b8.test1).toBe("chua");
+    expect((await postJson("/api/lo-trinh/gui", { buoc: "B8", chuDe: "hộp nhựa an toàn" })).status).toBe(200);
+    expect((await getState()).loTrinh.b8.test1).toBe("chua");
+
+    // 2. Newer task assigned to someone else (e.g. Chốt sale / Quảng cáo) does NOT auto-pass Test 1, Test 2, or Test 3
+    await fs.writeFile(
+      path.join(tasksDir, "T-20261128-002-sale.md"),
+      "---\ntrang_thai: Todo\nai_lam: Chốt sale\n---\n# Việc sale\n",
+      "utf8"
+    );
+    await fs.writeFile(
+      path.join(tasksDir, "T-20261128-003-ads.md"),
+      "---\ntrang_thai: Todo\nai_lam: Quảng cáo\n---\n# Việc ads\n",
+      "utf8"
+    );
+    const afterNonContent = await getState();
+    expect(afterNonContent.loTrinh.b8.test1).toBe("chua");
+    expect(afterNonContent.loTrinh.b8.test2).toBe("chua");
+    expect(afterNonContent.loTrinh.b8.test3).toBe("chua");
+
+    // 3. Newer task T-20261128-004 assigned to Content auto-passes Test 1 with exact note
+    await fs.writeFile(
+      path.join(tasksDir, "T-20261128-004-kich-ban.md"),
+      "---\ntrang_thai: Todo\nai_lam: Content\n---\n# Viết kịch bản hộp nhựa\n",
+      "utf8"
+    );
+    const afterContentTask = await getState();
+    expect(afterContentTask.loTrinh.b8.test1).toBe("dat");
+    expect(afterContentTask.loTrinh.b8.test1GhiChu).toBe(GHI_CHU_TU_KIEM_TEST1);
+    expect(afterContentTask.loTrinh.b8.test2).toBe("chua");
+    expect(afterContentTask.loTrinh.b8.test3).toBe("chua");
+
+    // 4. Owner can still override Test 1 to "truot" and it stays "truot"
+    expect((await postJson("/api/lo-trinh/tick", { b8Test: { so: 1, ketQua: "truot" } })).status).toBe(200);
+    expect((await getState()).loTrinh.b8.test1).toBe("truot");
+
+    // 5. Passing all 3 tests completes B8 and unlocks HP3-XONG
+    expect((await postJson("/api/lo-trinh/tick", { b8Test: { so: 1, ketQua: "dat" } })).status).toBe(200);
+    expect((await postJson("/api/lo-trinh/tick", { b8Test: { so: 2, ketQua: "dat" } })).status).toBe(200);
+    expect((await getState()).loTrinh.buoc["HP3-XONG"]!.moKhoa).toBe(false);
+    expect((await postJson("/api/lo-trinh/tick", { b8Test: { so: 3, ketQua: "dat" } })).status).toBe(200);
+
+    const finalState = await getState();
+    expect(finalState.loTrinh.buoc.B8!.trangThai).toBe("xong");
+    expect(finalState.loTrinh.buoc["HP3-XONG"]!.moKhoa).toBe(true);
+    expect(finalState.loTrinh.buocHienTai.id).toBe("HP3-XONG");
+  });
+
+  it("[U5] allows adding Quảng cáo after B4 is already xong: new bot gets approval full & Quà 01 SOUL, existing bots omit approval/model/computer, B6 adds optional role, and B8 Test 3 sends cleanly", async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vp-u5-b4-add-"));
+    tempDirs.push(tmpRoot);
+    await fs.cp(path.join(process.cwd(), "ebook"), path.join(tmpRoot, "ebook"), { recursive: true });
+    await fs.cp(path.join(process.cwd(), "mau-bo-nao"), path.join(tmpRoot, "mau-bo-nao"), {
+      recursive: true
+    });
+    const boNaoDir = path.join(tmpRoot, "bo-nao");
+    await taoBoNao({ rootDir: tmpRoot, targetDir: boNaoDir });
+    const tokenFile = path.join(tmpRoot, "data", "mausbot.token");
+    await fs.mkdir(path.dirname(tokenFile), { recursive: true });
+    await fs.writeFile(tokenFile, "tok-u5", "utf8");
+    await fs.mkdir(path.join(tmpRoot, "workspace", "doi"), { recursive: true });
+    await fs.writeFile(
+      path.join(tmpRoot, "workspace", "vanphongai.config.json"),
+      JSON.stringify({ mausbot: { enabled: true, port: 8799, tokenFile }, boNao: { dir: boNaoDir } }),
+      "utf8"
+    );
+    await fs.writeFile(
+      path.join(tmpRoot, "workspace", "doi", "thong-tin.json"),
+      JSON.stringify({
+        business: "Xưởng Nhựa Tiến Phát",
+        sanPham: "Hộp thực phẩm PP",
+        khach: "Mẹ bỉm 25-40 tuổi",
+        nganSachQuangCao: "300.000đ/ngày",
+        mucDungQuangCao: "600.000đ",
+        model: "claude/claude-sonnet-5",
+        modelTheoBot: { "Trợ lý điều hành": "claude/claude-sonnet-5" }
+      }),
+      "utf8"
+    );
+    await fs.writeFile(
+      path.join(boNaoDir, "3-Kien-thuc", "Docs-Wiki", "Ho-so-doanh-nghiep.md"),
+      "# Hồ sơ doanh nghiệp\n\nXưởng Nhựa Tiến Phát bán hộp thực phẩm PP.\n",
+      "utf8"
+    );
+
+    const initial5Roles = ["Nghiên cứu thị trường", "Content", "Copywriter", "Media", "Chốt sale"];
+    const st = (await docHoacTaoLoTrinhFile(boNaoDir)).state;
+    st.b2_duyet_ho_so = true;
+    st.b3_ghim_tro_ly = true;
+    st.b4_vai_chon = [...initial5Roles];
+    st.b5_du_tri_nho = true;
+    for (const vai of B6_VAI_BAT_BUOC) {
+      const entry = Object.values(st.b6_vai).find((v) => v.vai === vai)!;
+      entry.trang_thai = "xong";
+    }
+    st.b8_test1 = "dat";
+    st.b8_test2 = "dat";
+    await ghiLoTrinhFile(boNaoDir, st);
+
+    const liveBots: MausBotWireBot[] = [
+      { id: "b-chief", threadId: "t-1", name: "Trợ lý điều hành", chiefOfStaff: true },
+      ...initial5Roles.map((vai, idx) => ({
+        id: `b-init-${idx + 1}`,
+        threadId: `t-init-${idx + 1}`,
+        name: vai
+      }))
+    ];
+
+    const teamPayloads: Array<{ dryRun: boolean; json: Record<string, unknown>; outDir: string }> = [];
+    const sentMessages: Array<{ botId: string; text: string }> = [];
+
+    const writer: CaiDoiWriterLike = {
+      docBot: async () => liveBots,
+      docBotMoi: async () => liveBots,
+      docModel: async () => [
+        {
+          id: "claude/claude-sonnet-5",
+          instanceId: "claude",
+          modelId: "claude-sonnet-5",
+          label: "Claude Sonnet 5",
+          engineName: "Claude",
+          available: true,
+          isDefault: true
+        }
+      ],
+      docLich: async () => [],
+      taoLich: async () => {
+        throw new Error("unused");
+      },
+      teamApply: async (file, opts) => {
+        const json = JSON.parse(await fs.readFile(file, "utf8")) as Record<string, unknown>;
+        teamPayloads.push({ dryRun: opts.dryRun, json, outDir: path.dirname(file) });
+        if (!opts.dryRun) {
+          const botsArr = json.bots as Array<{ name: string }>;
+          for (const b of botsArr) {
+            if (!liveBots.some((lb) => lb.name === b.name)) {
+              liveBots.push({
+                id: `b-added-${liveBots.length + 1}`,
+                threadId: `t-added-${liveBots.length + 1}`,
+                name: b.name
+              });
+            }
+          }
+        }
+        return {
+          ok: true,
+          dryRun: opts.dryRun,
+          file,
+          plan: ['bot "Quảng cáo": create'],
+          created: 1,
+          changed: 0,
+          unchanged: 6,
+          deleted: 0,
+          applied: !opts.dryRun,
+          writes: opts.dryRun ? 0 : 1,
+          warnings: []
+        };
+      },
+      guiTinChoBot: async (botId, text, sendId) => {
+        sentMessages.push({ botId, text });
+        return { ok: true, botId, sendId, kyTu: text.length, dryRun: false };
+      }
+    };
+
+    const srv = await createOffice3dServer({
+      rootDir: tmpRoot,
+      port: 0,
+      uiDir: path.join(process.cwd(), "office3d", "ui"),
+      threeDir: path.join(process.cwd(), "node_modules", "three"),
+      enableMausBotBridge: false,
+      enableBoNaoBackup: false,
+      loTrinhOptions: { writer }
+    });
+    servers.push(srv);
+
+    const postApi = (urlPath: string, payload: unknown) =>
+      new Promise<{ status: number; json: Record<string, unknown> }>((resolve, reject) => {
+        const req = http.request(
+          {
+            host: "127.0.0.1",
+            port: srv.port,
+            method: "POST",
+            path: urlPath,
+            headers: {
+              Host: `127.0.0.1:${srv.port}`,
+              Origin: `http://127.0.0.1:${srv.port}`,
+              [TOKEN_HEADER]: srv.token,
+              "X-VanPhongAI": "1",
+              "Content-Type": "application/json"
+            }
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on("data", (c: Buffer) => chunks.push(c));
+            res.on("end", () =>
+              resolve({
+                status: res.statusCode ?? 0,
+                json: JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>
+              })
+            );
+          }
+        );
+        req.on("error", reject);
+        req.write(JSON.stringify(payload));
+        req.end();
+      });
+
+    const getState = async () =>
+      (await (await fetch(`${srv.baseUrl}/api/lo-trinh/trang-thai`)).json()) as {
+        vaiTro: Array<{ vai: string; daCoTrongMausBot: boolean }>;
+        loTrinh: {
+          buoc: Record<string, { moKhoa: boolean; trangThai: string }>;
+          buocHienTai: { id: string };
+          b4VaiChon: string[];
+          b6Vai: Array<{ vai: string; batBuoc: boolean; moKhoa: boolean }>;
+        };
+      };
+
+    // Before adding Quảng cáo: B4 is xong, B8 is active, Quảng cáo is NOT in MausBot and NOT in b6Vai
+    const beforeAdd = await getState();
+    expect(beforeAdd.loTrinh.buoc.B4!.trangThai).toBe("xong");
+    expect(beforeAdd.loTrinh.buocHienTai.id).toBe("B8");
+    expect(beforeAdd.vaiTro.find((v) => v.vai === "Quảng cáo")?.daCoTrongMausBot).toBe(false);
+    expect(beforeAdd.loTrinh.b6Vai.some((v) => v.vai === "Quảng cáo")).toBe(false);
+
+    // 1. Preview adding Quảng cáo at B4 -> union of 6 specialist roles (+ Trợ lý = 7 bots)
+    const prevRes = await postApi("/api/lo-trinh/b4/xem-truoc", {
+      sanPham: "Hộp thực phẩm PP",
+      khach: "Mẹ bỉm 25-40 tuổi",
+      nganSachQuangCao: "300.000đ/ngày",
+      mucDungQuangCao: "600.000đ",
+      model: "claude/claude-sonnet-5",
+      vaiChon: ["Quảng cáo"]
+    });
+    expect(prevRes.status).toBe(200);
+    expect(prevRes.json.themVaiMoi).toEqual(["Quảng cáo"]);
+    expect(prevRes.json.soBot).toBe(7);
+
+    // Preview does NOT lock B8 prematurely before apply
+    const midState = await getState();
+    expect(midState.loTrinh.buoc.B4!.trangThai).toBe("xong");
+    expect(midState.loTrinh.buocHienTai.id).toBe("B8");
+
+    // Inspect generated team file: ONLY Quảng cáo has approval/model/computer/soul; 6 existing bots omit all of them
+    const generatedBots = teamPayloads[0]!.json.bots as Array<Record<string, unknown>>;
+    expect(generatedBots).toHaveLength(7);
+    const adsBot = generatedBots.find((b) => b.name === "Quảng cáo")!;
+    expect(adsBot).toBeDefined();
+    expect(adsBot.approval).toBe("full");
+    expect(adsBot.computer).toBe("off");
+    expect(adsBot.model).toBe("claude/claude-sonnet-5");
+    expect(typeof adsBot.description).toBe("string");
+    expect((adsBot.description as string).length).toBeGreaterThan(10);
+    const adsSoulRel = (adsBot.soul as { file: string }).file;
+    const adsSoulContent = await fs.readFile(path.join(teamPayloads[0]!.outDir, adsSoulRel), "utf8");
+    expect(adsSoulContent).toContain("300.000đ/ngày");
+    expect(adsSoulContent).not.toContain("[ĐIỀN");
+
+    for (const oldBot of generatedBots.filter((b) => b.name !== "Quảng cáo")) {
+      expect(oldBot.approval).toBeUndefined();
+      expect(oldBot.model).toBeUndefined();
+      expect(oldBot.computer).toBeUndefined();
+      expect(oldBot.soul).toBeUndefined();
+    }
+
+    // 2. Apply ("Thêm vai đã chọn") -> Quảng cáo added, b4VaiChon merged, B4 stays xong, B6 gets optional Quảng cáo
+    const applyRes = await postApi("/api/lo-trinh/b4/cai", {
+      teamFileSha256: prevRes.json.teamFileSha256
+    });
+    expect(applyRes.status).toBe(200);
+
+    const afterAdd = await getState();
+    expect(afterAdd.loTrinh.buoc.B4!.trangThai).toBe("xong");
+    expect(afterAdd.loTrinh.b4VaiChon).toEqual([
+      "Nghiên cứu thị trường",
+      "Content",
+      "Copywriter",
+      "Media",
+      "Quảng cáo",
+      "Chốt sale"
+    ]);
+    expect(afterAdd.vaiTro.find((v) => v.vai === "Quảng cáo")?.daCoTrongMausBot).toBe(true);
+    const b6Ads = afterAdd.loTrinh.b6Vai.find((v) => v.vai === "Quảng cáo");
+    expect(b6Ads).toEqual(expect.objectContaining({ vai: "Quảng cáo", batBuoc: false, moKhoa: true }));
+    expect(afterAdd.loTrinh.buoc.B6!.trangThai).toBe("xong");
+    expect(afterAdd.loTrinh.buocHienTai.id).toBe("B8");
+
+    // 3. Now B8 Test 3 sends cleanly to Quảng cáo
+    const t3Send = await postApi("/api/lo-trinh/gui", { buoc: "B8_TEST3" });
+    expect(t3Send.status).toBe(200);
+    const adsWireBot = liveBots.find((b) => b.name === "Quảng cáo")!;
+    expect(sentMessages).toEqual([{ botId: adsWireBot.id, text: CAU_TEST3_QUANG_CAO }]);
   });
 });

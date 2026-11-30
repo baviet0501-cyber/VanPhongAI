@@ -48,6 +48,7 @@ import {
   danhGiaLoTrinh,
   docHoacTaoLoTrinhFile,
   ghiLoTrinhFile,
+  quetTasksBoNao,
   taoNoiDungBatDauPhongVan,
   taoNoiDungGuiMedia,
   type KetQuaBaiTest,
@@ -84,6 +85,8 @@ interface StoredStepPreview {
   teamFileSha256: string;
   boNaoDir: string;
   soBot: number;
+  vaiChon?: string[];
+  themVaiMoi?: string[];
   plan: string[];
   warnings: string[];
   doiTenMausBot: boolean;
@@ -425,6 +428,7 @@ export function createLoTrinhHandler(options: LoTrinhHandlerOptions): RouteHandl
                 test1ChuDe: loTrinh.luuTru.b8_test1_chu_de,
                 test1ThoiDiem: loTrinh.luuTru.b8_test1_thoi_diem,
                 test1GhiChu: loTrinh.luuTru.b8_test1_ghi_chu,
+                test1MocTask: loTrinh.luuTru.b8_test1_moc_task,
                 test2: loTrinh.luuTru.b8_test2,
                 test2ThoiDiem: loTrinh.luuTru.b8_test2_thoi_diem,
                 test2GhiChu: loTrinh.luuTru.b8_test2_ghi_chu,
@@ -659,6 +663,15 @@ export function createLoTrinhHandler(options: LoTrinhHandlerOptions): RouteHandl
             if (parsedKq !== undefined) {
               state.b8_test1 = parsedKq;
               state.b8_test1_thoi_diem = parsedKq === "chua" ? "" : tsLabel;
+              if (parsedKq === "truot") {
+                const { maxTaskSo } = await quetTasksBoNao(resolvedBoNaoDir);
+                if (state.b8_test1_moc_task !== null) {
+                  state.b8_test1_moc_task = Math.max(state.b8_test1_moc_task, maxTaskSo);
+                }
+                if (typeof t.ghiChu !== "string") {
+                  state.b8_test1_ghi_chu = "";
+                }
+              }
             }
             if (typeof t.chuDe === "string") state.b8_test1_chu_de = t.chuDe.trim();
             if (typeof t.ghiChu === "string") state.b8_test1_ghi_chu = t.ghiChu.trim();
@@ -876,6 +889,10 @@ export function createLoTrinhHandler(options: LoTrinhHandlerOptions): RouteHandl
           return true;
         }
 
+        const mocTaskTruocKhiGuiTest1 =
+          buoc === "B8" || buoc === "B8_TEST1"
+            ? (await quetTasksBoNao(resolvedBoNaoDir)).maxTaskSo
+            : null;
         const targetBot = matches[0]!;
         const sendId = useRandomSendId
           ? taoSendIdNgauNhien(`vp-${buoc.toLowerCase()}`)
@@ -895,6 +912,12 @@ export function createLoTrinhHandler(options: LoTrinhHandlerOptions): RouteHandl
         }
         if (chuDeLuu !== null) {
           state.b8_test1_chu_de = chuDeLuu;
+          state.b8_test1_moc_task = mocTaskTruocKhiGuiTest1;
+          if (state.b8_test1 === "truot") {
+            state.b8_test1 = "chua";
+            state.b8_test1_thoi_diem = "";
+            state.b8_test1_ghi_chu = "";
+          }
         }
         if (camGiacLuu !== null) {
           state.b6_media_cam_giac = camGiacLuu;
@@ -1164,14 +1187,40 @@ export function createLoTrinhHandler(options: LoTrinhHandlerOptions): RouteHandl
           return true;
         }
 
-        await writeThongTinAtomic(rootDir, thongTin);
-        const { state } = await docHoacTaoLoTrinhFile(resolvedBoNaoDir);
-        state.b4_vai_chon = vaiChon;
-        await ghiLoTrinhFile(resolvedBoNaoDir, state);
-
         const existingBots = await writer.docBotMoi();
         const existingBotNames = new Set(existingBots.map((b) => b.name.trim().toLowerCase()));
+        const { state } = await docHoacTaoLoTrinhFile(resolvedBoNaoDir);
+        const b4AlreadyDone = before.buoc.B4.trangThai === "xong";
+        const mergedRoleSet = new Set<string>(
+          b4AlreadyDone
+            ? [
+                ...state.b4_vai_chon.map((v) => v.trim().toLowerCase()),
+                ...vaiChon.map((v) => v.trim().toLowerCase()),
+                ...B4_MAC_DINH_VAI.filter((v) => existingBotNames.has(v.toLowerCase())).map((v) =>
+                  v.toLowerCase()
+                )
+              ]
+            : vaiChon.map((v) => v.trim().toLowerCase())
+        );
+        const effectiveVaiChon = B4_MAC_DINH_VAI.filter((v) =>
+          mergedRoleSet.has(v.toLowerCase())
+        );
+        for (const vai of effectiveVaiChon) {
+          if (!thongTin.modelTheoBot?.[vai]) {
+            thongTin.modelTheoBot = { ...(thongTin.modelTheoBot ?? {}), [vai]: thongTin.model };
+          }
+        }
+
+        await writeThongTinAtomic(rootDir, thongTin);
+        if (!b4AlreadyDone) {
+          state.b4_vai_chon = effectiveVaiChon;
+          await ghiLoTrinhFile(resolvedBoNaoDir, state);
+        }
+
         const capNhatChiDan = bodyRec.capNhatChiDan === true;
+        const themVaiMoi = effectiveVaiChon.filter(
+          (v) => !existingBotNames.has(v.trim().toLowerCase())
+        );
 
         const genResult = await sinhFileDoi({
           rootDir,
@@ -1180,7 +1229,7 @@ export function createLoTrinhHandler(options: LoTrinhHandlerOptions): RouteHandl
           existingBotNames,
           capNhatChiDan,
           ghiBoNao: true,
-          vaiChon
+          vaiChon: effectiveVaiChon
         });
 
         const dryPlan = await writer.teamApply(genResult.teamFilePath, { dryRun: true });
@@ -1200,6 +1249,8 @@ export function createLoTrinhHandler(options: LoTrinhHandlerOptions): RouteHandl
           teamFileSha256: genResult.teamFileSha256,
           boNaoDir: resolvedBoNaoDir,
           soBot: genResult.soBot,
+          vaiChon: effectiveVaiChon,
+          themVaiMoi,
           plan: planLines,
           warnings: previewWarnings,
           doiTenMausBot: genResult.doiTenMausBot,
@@ -1218,7 +1269,8 @@ export function createLoTrinhHandler(options: LoTrinhHandlerOptions): RouteHandl
           plan: planLines,
           counts: lastB4Preview.counts,
           warnings: previewWarnings,
-          vaiChon,
+          vaiChon: effectiveVaiChon,
+          themVaiMoi,
           soBot: genResult.soBot
         });
         return true;
@@ -1262,8 +1314,22 @@ export function createLoTrinhHandler(options: LoTrinhHandlerOptions): RouteHandl
         }
 
         const applyRes = await writer.teamApply(lastB4Preview.teamFilePath, { dryRun: false });
+        if (lastB4Preview.vaiChon && lastB4Preview.vaiChon.length > 0) {
+          const { state: b4State } = await docHoacTaoLoTrinhFile(lastB4Preview.boNaoDir);
+          const unionSet = new Set([
+            ...b4State.b4_vai_chon.map((v) => v.trim().toLowerCase()),
+            ...lastB4Preview.vaiChon.map((v) => v.trim().toLowerCase())
+          ]);
+          b4State.b4_vai_chon = B4_MAC_DINH_VAI.filter((v) => unionSet.has(v.toLowerCase()));
+          await ghiLoTrinhFile(lastB4Preview.boNaoDir, b4State);
+        }
         const ts = formatVietnamTimestamp(currentTime);
-        const decisionLine = `${ts.label} — Chủ tạo đội (Bước 4): ${lastB4Preview.soBot} bot, 0 lịch`;
+        const addedNames = lastB4Preview.themVaiMoi ?? [];
+        const isAddingExtraRoles =
+          addedNames.length > 0 && addedNames.length + 1 < lastB4Preview.soBot;
+        const decisionLine = isAddingExtraRoles
+          ? `${ts.label} — Chủ thêm vai ở Bước 4 (${addedNames.join(", ")}): ${lastB4Preview.soBot} bot, 0 lịch`
+          : `${ts.label} — Chủ tạo đội (Bước 4): ${lastB4Preview.soBot} bot, 0 lịch`;
         await appendQuyetDinh(lastB4Preview.boNaoDir, decisionLine);
 
         const eventPayload = {
