@@ -1,0 +1,10 @@
+[Unit]
+Description=Run VN AI Office Nightly Maintenance daily at 03:15 GMT+7
+
+[Timer]
+OnCalendar=*-*-* 03:15:00 Asia/Ho_Chi_Minh
+Persistent=true
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

@@ -15,7 +15,7 @@ def test_repo_paperclip_manifest_passes_strict_validation() -> None:
     res = validate_paperclip_package(REPO_ROOT)
     assert res["ok"] is True, f"Paperclip validation errors: {res['errors']}"
     assert res["company_slug"] == "vn-ai-office"
-    assert res["agent_count"] == 8
+    assert res["agent_count"] == 9
 
 
 def test_paperclip_validator_catches_custom_yaml_parser_traps(tmp_path: Path) -> None:
@@ -94,5 +94,6 @@ def test_openmausbot_vietnamese_patch_and_cli_doctor() -> None:
     doc_json = json.loads(doc_proc.stdout)
     assert doc_json["healthy"] is True
     assert doc_json["neural_vec_enabled"] is True
-    assert doc_json["claude_subagents_count"] == 8
-    assert doc_json["handbooks_count"] >= 9
+    assert doc_json["claude_subagents_count"] == 9
+    assert doc_json["team_acceptance_tests_ok"] is True
+    assert doc_json["handbooks_count"] >= 13

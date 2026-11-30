@@ -142,7 +142,11 @@ class OfficeMemoryStore:
         "marketing",
         "content",
         "creative",
+        "ads",
+        "offer",
         "sales",
+        "finance",
+        "tech",
         "qa",
         "analytics",
         "strategy",
@@ -285,10 +289,12 @@ class OfficeMemoryStore:
             );
             """
         )
-        # Ensure `external_id` exists when upgrading an older v2.0 SQLite DB
+        # Ensure `external_id` and `confidence_tier` exist when upgrading an older SQLite DB
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(memories)").fetchall()}
         if "external_id" not in cols:
             self.conn.execute("ALTER TABLE memories ADD COLUMN external_id TEXT;")
+        if "confidence_tier" not in cols:
+            self.conn.execute("ALTER TABLE memories ADD COLUMN confidence_tier TEXT NOT NULL DEFAULT 'VERIFIED';")
 
         if self.vec_enabled:
             self.conn.execute(
@@ -447,6 +453,7 @@ class OfficeMemoryStore:
         pinned: bool = False,
         created_by: str = "agent",
         external_id: str | None = None,
+        confidence_tier: str = "VERIFIED",
     ) -> dict[str, Any]:
         self.expire_outdated()
         title_nfc = redact_secrets(nfc(title).strip())
@@ -455,6 +462,9 @@ class OfficeMemoryStore:
         if dept not in self.VALID_DEPARTMENTS:
             dept = "global"
         cat = nfc(category).lower().strip()
+        conf_tier = nfc(confidence_tier).upper().strip()
+        if conf_tier not in ("VERIFIED", "HYPOTHESIS"):
+            conf_tier = "HYPOTHESIS"
 
         if cat in ("competitor", "metric") and not (source_ref and source_ref.strip()):
             return {
@@ -493,8 +503,8 @@ class OfficeMemoryStore:
             """
             INSERT INTO memories (
                 external_id, department, category, subject_key, title, content, tags, norm_blob,
-                source_ref, valid_from, valid_until, status, pinned, created_by, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                source_ref, valid_from, valid_until, status, pinned, created_by, created_at, confidence_tier
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 external_id,
@@ -512,6 +522,7 @@ class OfficeMemoryStore:
                 1 if pinned else 0,
                 nfc(created_by).strip() or "agent",
                 now_iso(),
+                conf_tier,
             ),
         )
         new_id = int(cur.lastrowid)
@@ -557,6 +568,7 @@ class OfficeMemoryStore:
             "department": dept,
             "subject_key": norm_key,
             "status": initial_status,
+            "confidence_tier": conf_tier,
             "neural_indexed": self.vec_enabled,
             "superseded_old_ids": superseded_ids,
             "wiki_page": wiki_page,
@@ -620,6 +632,7 @@ class OfficeMemoryStore:
         as_of: str | None = None,
         limit: int = 8,
         include_history: bool = False,
+        verified_only: bool = False,
     ) -> dict[str, Any]:
         self.expire_outdated()
         q_nfc = nfc(query).strip()
@@ -635,7 +648,7 @@ class OfficeMemoryStore:
             rows = self.conn.execute(
                 """
                 SELECT
-                    m.id, m.department, m.valid_from, m.valid_until, m.status,
+                    m.id, m.department, m.valid_from, m.valid_until, m.status, m.confidence_tier,
                     -bm25(memories_fts, 2.8, 2.0, 2.4, 1.4, 2.0) AS pos_bm25
                 FROM memories_fts
                 JOIN memories m ON m.id = memories_fts.rowid
@@ -648,6 +661,8 @@ class OfficeMemoryStore:
             scored: list[tuple[int, float]] = []
             for r in rows:
                 if not self._is_row_temporally_valid(r, as_of, include_history):
+                    continue
+                if verified_only and (r["confidence_tier"] or "VERIFIED") != "VERIFIED":
                     continue
                 if strict_department and pref_dept not in ("all", "") and r["department"] not in (pref_dept, "global"):
                     continue
@@ -678,7 +693,7 @@ class OfficeMemoryStore:
             k_search = min(total_docs, max(30, limit * 5))
             v_rows = self.conn.execute(
                 """
-                SELECT m.id, m.department, m.valid_from, m.valid_until, m.status, v.distance
+                SELECT m.id, m.department, m.valid_from, m.valid_until, m.status, m.confidence_tier, v.distance
                 FROM memories_vec v
                 JOIN memories m ON m.id = v.rowid
                 WHERE v.embedding MATCH ? AND k = ?
@@ -688,6 +703,8 @@ class OfficeMemoryStore:
             ).fetchall()
             for r in v_rows:
                 if not self._is_row_temporally_valid(r, as_of, include_history):
+                    continue
+                if verified_only and (r["confidence_tier"] or "VERIFIED") != "VERIFIED":
                     continue
                 if strict_department and pref_dept not in ("all", "") and r["department"] not in (pref_dept, "global"):
                     continue
@@ -707,7 +724,16 @@ class OfficeMemoryStore:
             mode = "lexical_vn_fts5_bigram"
 
         if not fused_ids:
-            return {"ok": True, "query": q_nfc, "as_of": as_of, "mode": mode, "count": 0, "results": []}
+            return {
+                "ok": True,
+                "query": q_nfc,
+                "as_of": as_of,
+                "verified_only": verified_only,
+                "fallback_notice": "chưa đủ dữ liệu",
+                "mode": mode,
+                "count": 0,
+                "results": [],
+            }
 
         top_ids = fused_ids[:limit]
         placeholders = ",".join("?" for _ in top_ids)
@@ -741,6 +767,7 @@ class OfficeMemoryStore:
                     "status": r["status"],
                     "superseded_by": r["superseded_by"],
                     "pinned": bool(r["pinned"]),
+                    "confidence_tier": r["confidence_tier"] if "confidence_tier" in r.keys() else "VERIFIED",
                 }
             )
 
@@ -748,6 +775,7 @@ class OfficeMemoryStore:
             "ok": True,
             "query": q_nfc,
             "as_of": as_of,
+            "verified_only": verified_only,
             "mode": mode,
             "neural_active": self.vec_enabled,
             "count": len(results),

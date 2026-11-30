@@ -1,0 +1,24 @@
+[Unit]
+Description=VN AI Office v4.0 — 2D Pixel + 3D Voxel Living Office Workspace (:3100)
+After=network-online.target ai-office-core.service
+Requires=ai-office-core.service
+
+[Service]
+Type=simple
+User=__APP_USER__
+WorkingDirectory=__REPO_DIR__
+EnvironmentFile=-/etc/ai-office/claude-oauth.env
+Environment="AI_OFFICE_PYTHON_URL=http://127.0.0.1:8080"
+Environment="AI_OFFICE_STRICT_AUTH=1"
+Environment="AI_OFFICE_CLAUDE_20X_ONLY=1"
+Environment="AI_OFFICE_TMUX_SOCKET=ai-office"
+ExecStart=/usr/bin/env node __REPO_DIR__/pixel-office/dist/cli.js --host 127.0.0.1 --port 3100
+# KillMode=process giữ nguyên các phiên Claude Code bên trong socket tmux -L ai-office khi restart web!
+KillMode=process
+Restart=always
+RestartSec=3
+MemoryMax=1536M
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

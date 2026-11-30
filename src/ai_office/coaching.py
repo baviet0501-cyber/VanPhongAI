@@ -200,10 +200,39 @@ def record_coaching_feedback(
     with lessons_file.open("a", encoding="utf-8") as f:
         f.write("\n".join(entry) + "\n")
 
+    # Sync to central `ops/LESSONS_BOOK.md` ("Sổ bài học" dùng chung toàn văn phòng)
+    central_book = office_root / "ops" / "LESSONS_BOOK.md"
+    central_book.parent.mkdir(parents=True, exist_ok=True)
+    if not central_book.exists():
+        central_book.write_text(
+            "# Sổ Bài Học Toàn Văn Phòng (`ops/LESSONS_BOOK.md`)\n\n"
+            "> Mọi bài học lặp lại `N >= 2` trở thành Quy tắc Cứng; lặp lại **`N >= 3` tự động ghi thẳng vào SOUL** của nhân sự đó!\n\n",
+            encoding="utf-8",
+        )
+    with central_book.open("a", encoding="utf-8") as cb:
+        cb.write(f"- **[{today} | `{dept}` | Lần #{occurrences}]** {rule_nfc}\n")
+
+    # Ebook Rule-of-3 (`Trang 9, 49, 65`): "Quy tắc nào lặp lại 3 lần -> chép thẳng vào SOUL của nhân sự đó"
+    promoted_to_soul = occurrences >= 3 or ("[soul]" in fold_vn(rule_nfc))
+    soul_file: Path | None = None
+    if promoted_to_soul:
+        soul_file = office_root / "departments" / dept / "SOUL_EVOLVED_RULES.md"
+        if not soul_file.exists():
+            soul_file.write_text(
+                f"# Quy Tắc Cốt Lõi Đã Khắc Vào SOUL — Phòng `{dept.upper()}` (`N >= 3`)\n\n",
+                encoding="utf-8",
+            )
+        existing_soul = soul_file.read_text(encoding="utf-8")
+        if phash not in existing_soul:
+            with soul_file.open("a", encoding="utf-8") as sf:
+                sf.write(f"- **[SOUL-{phash[:8]} | {today}]** {lesson_body}\n")
+
     store.conn.commit()
     return {
         "ok": True,
-        "status": "promoted_to_permanent_rule",
+        "status": "promoted_to_soul" if promoted_to_soul else "promoted_to_permanent_rule",
+        "promoted_to_soul": promoted_to_soul,
+        "soul_file": str(soul_file) if soul_file else None,
         "lesson_id": lesson_id,
         "occurrences": occurrences,
         "department": dept,

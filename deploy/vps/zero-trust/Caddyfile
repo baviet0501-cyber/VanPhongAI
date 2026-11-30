@@ -1,0 +1,29 @@
+# ==============================================================================
+# Zero-Trust Access Option B: Caddy Reverse Proxy + Webhook SePay Public Route
+# ==============================================================================
+# - Cổng Văn Phòng 2D/3D (office.ten-mien-cua-ban.vn): Bắt buộc bảo vệ sau
+#   Cloudflare Access (Zero-Trust OTP/Google) + AI_OFFICE_STRICT_AUTH=1!
+# - Cổng Webhook SePay/VietQR (webhook.ten-mien-cua-ban.vn): Chỉ mở duy nhất
+#   đường dẫn POST /api/v4/sepay/webhook (xác thực timing-safe Apikey/HMAC).
+# ==============================================================================
+
+office.example.com {
+    encode zstd gzip
+    reverse_proxy 127.0.0.1:3100 {
+        header_up Host {host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}
+
+webhook.example.com {
+    @sepayWebhook {
+        method POST
+        path /api/v4/sepay/webhook
+    }
+    handle @sepayWebhook {
+        reverse_proxy 127.0.0.1:8080
+    }
+    handle {
+        respond "Forbidden" 403
+    }
+}

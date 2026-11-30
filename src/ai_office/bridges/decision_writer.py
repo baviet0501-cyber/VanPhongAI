@@ -57,6 +57,7 @@ def list_decisions(decisions_file: Path) -> list[dict[str, Any]]:
 
         items.append(
             {
+                "id": did,
                 "decision_id": did,
                 "line_no": line_no,
                 "date": cols[0].strip(" `"),

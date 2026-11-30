@@ -7,17 +7,18 @@ sidebar:
   agents:
     - chief-of-staff
     - market-researcher
-    - marketing-strategist
     - content-studio-writer
     - creative-media-producer
+    - ads-growth-optimizer
+    - offer-sales-copywriter
     - sales-cskh-specialist
-    - brand-qa-guardian
-    - analytics-optimizer
+    - finance-roi-auditor
+    - tech-payment-guardian
 agents:
   chief-of-staff:
     role: ceo
     icon: crown
-    capabilities: "Executive PMO orchestration, Red-Lane governance, and cross-department handoffs"
+    capabilities: "Cửa duy nhất nhận mục tiêu 6 dòng, chia việc tối đa 2 tầng, quét bảng 3h và báo cáo 21:00 — cấm làm thay chuyên môn."
     adapter:
       type: claude_local
       config:
@@ -28,23 +29,15 @@ agents:
   market-researcher:
     role: researcher
     icon: search
-    capabilities: "Competitor intelligence, prompt-injection-safe web extraction, and FACT_LEDGER curation"
+    capabilities: "Quét 3 nỗi đau nguyên văn có link nguồn lúc 08:00 sáng, lọc trùng 30 ngày và soi đối thủ Thứ Hai."
     adapter:
       type: claude_local
       config:
         model: claude-sonnet-4-6
-  marketing-strategist:
-    role: cmo
-    icon: target
-    capabilities: "Omnichannel campaign positioning, ICP offer framing, and budget allocation"
-    adapter:
-      type: claude_local
-      config:
-        model: claude-opus-4-6
   content-studio-writer:
     role: general
     icon: file-code
-    capabilities: "Vietnamese SEO/GEO articles, 1-to-10 omnichannel repurposing, and natural anti-slop copy"
+    capabilities: "Viết kịch bản Hook–Story–Offer 45–60s bảng 4 cột và đóng gói caption riêng cho 4 kênh vào Content Calendar."
     adapter:
       type: claude_local
       config:
@@ -52,32 +45,48 @@ agents:
   creative-media-producer:
     role: designer
     icon: wand
-    capabilities: "Locked design-token HTML/Playwright carousel rendering and clean-plate video compositing"
+    capabilities: "Giữ chuẩn Bộ nhận diện thương hiệu, xuất ảnh Carousel Be Vietnam Pro và dựng video faceless 'một khung hình' 1080x1920."
     adapter:
       type: claude_local
       config:
         model: claude-sonnet-4-6
-  sales-cskh-specialist:
-    role: pm
-    icon: message-square
-    capabilities: "VN-CHAMP-BANT inbound lead triage, LAER-VN objection handling, and PII-safe VoC mining"
+  ads-growth-optimizer:
+    role: devops
+    icon: radar
+    capabilities: "Đo trước chi sau 24–48h theo tỷ lệ xem hết, bắt điểm nghẽn phễu và đề xuất tối đa 1 video chạy ads kèm ngưỡng cắt lỗ."
     adapter:
       type: claude_local
       config:
         model: claude-sonnet-4-6
-  brand-qa-guardian:
-    role: qa
-    icon: shield
-    capabilities: "Adversarial copy verification, Decree 38/2021 ads compliance, and zero-fabrication audits"
+  offer-sales-copywriter:
+    role: cmo
+    icon: target
+    capabilities: "Đóng gói sản phẩm nhỏ gỡ đúng 1 nút thắt và viết Sales Page 9 phần + chuỗi chăm sóc sau mua Ngày 0/2/7."
     adapter:
       type: claude_local
       config:
         model: claude-opus-4-6
-  analytics-optimizer:
-    role: devops
-    icon: radar
-    capabilities: "KPI attribution, WINNING_PATTERNS vs GRAVEYARD_ANGLES updates, and memory consolidation"
+  sales-cskh-specialist:
+    role: pm
+    icon: message-square
+    capabilities: "Trực inbox 2 tầng theo 5 nguyên tắc, xử lý 8 câu từ chối tiếng Việt, nhắc lại tối đa 1 lần sau 24h và chuyển chủ 5 ca nhạy cảm."
     adapter:
       type: claude_local
       config:
         model: claude-sonnet-4-6
+  finance-roi-auditor:
+    role: cfo
+    icon: database
+    capabilities: "Đối soát đơn tiền thật VietQR/SePay lúc 22:00 theo 3 luật thép, chấm chéo số liệu Quảng cáo và tính ROI từng nhân sự Chủ nhật."
+    adapter:
+      type: claude_local
+      config:
+        model: claude-sonnet-4-6
+  tech-payment-guardian:
+    role: cto
+    icon: shield
+    capabilities: "Khám sức khỏe trang bán, QR VietQR, webhook SePay lúc 07:30 sáng (đạt 4 dấu hiệu), giữ VPS 24/7 và luôn có phương án rollback."
+    adapter:
+      type: claude_local
+      config:
+        model: claude-opus-4-6

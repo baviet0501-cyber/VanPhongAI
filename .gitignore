@@ -7,11 +7,21 @@ __pycache__/
 
 # Runtime SQLite DB, WAL / Lock files & Local Secrets
 .memory/
+.ai-office/
 *.lock
 *.tmp
 .env
 .env.*
 
-# Playwright temporary traces
+# Node / Pixel-Office Build & Dependency Artifacts
+pixel-office/node_modules/
+pixel-office/webview-ui/node_modules/
+pixel-office/dist/
+pixel-office/out/
+pixel-office/*.vsix
+
+# Runtime Backups & Playwright temporary traces
+ops/backups/*.zst
+ops/backups/*.db
 test-results/
 playwright-report/

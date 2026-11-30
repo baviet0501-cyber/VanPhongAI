@@ -1,21 +1,23 @@
-.PHONY: doctor test benchmark render serve repurpose-demo
+.PHONY: install build test verify-team doctor serve-core serve-office
 
-PY := ./.venv/bin/python
+install:
+	bash deploy/vps/install-vps.sh
+
+build:
+	npm --prefix pixel-office run build
+
+test:
+	./.venv/bin/pytest -v
+	npm --prefix pixel-office test
+
+verify-team:
+	./bin/ai-office verify-team
 
 doctor:
 	./bin/ai-office doctor
 
-test:
-	PYTHONPATH=src $(PY) -m pytest -v
-
-benchmark:
-	./bin/ai-office benchmark
-
-render:
-	./bin/ai-office render-assets
-
-serve:
+serve-core:
 	./bin/ai-office serve --host 127.0.0.1 --port 8080
 
-repurpose-demo:
-	./bin/ai-office repurpose --slug "2026-12-van-phong-ai-sme" --headline "Chuẩn hóa Văn phòng AI Đa Phòng Ban cho SME Việt Nam 2026"
+serve-office:
+	AI_OFFICE_PYTHON_URL=http://127.0.0.1:8080 AI_OFFICE_CLAUDE_20X_ONLY=1 AI_OFFICE_TMUX_SOCKET=ai-office node pixel-office/dist/cli.js --host 127.0.0.1 --port 3100

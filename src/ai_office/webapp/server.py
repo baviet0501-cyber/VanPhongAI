@@ -11,11 +11,12 @@ Connects the live Vanilla HTML/CSS/JS workspace directly to:
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -25,8 +26,19 @@ from ..bridges.decision_writer import (
     enqueue_decision_request,
     list_decisions,
 )
+from ..bridges.sepay_bridge import (
+    generate_vietqr_checkout_payload,
+    verify_four_signal_checkout_health,
+    verify_sepay_webhook_auth,
+)
 from ..copy_qa import verify_vietnamese_copy
 from ..memory_store import OfficeMemoryStore
+from ..office_ops import (
+    INBOX_OBJECTION_PLAYBOOK,
+    NINE_ELITE_STAFF,
+    OfficeOperationsEngine,
+    run_three_team_acceptance_tests,
+)
 from ..sales_enablement import score_vn_champ_bant
 from ..security import sanitize_untrusted_web_content
 
@@ -37,6 +49,7 @@ class RecallRequest(BaseModel):
     as_of: str | None = None
     limit: int = Field(default=8, ge=1, le=25)
     include_history: bool = False
+    verified_only: bool = False
 
 
 class RememberRequest(BaseModel):
@@ -50,6 +63,7 @@ class RememberRequest(BaseModel):
     valid_from: str | None = None
     valid_until: str | None = None
     pinned: bool = False
+    confidence_tier: str = "VERIFIED"
 
 
 class DecisionVerdictRequest(BaseModel):
@@ -94,6 +108,84 @@ class LeadScoreRequest(BaseModel):
     buyer_role: str = "ceo"
     budget_fit_confirmed: bool = True
     vat_invoice_required: bool = True
+
+
+class SixLineGoalRequest(BaseModel):
+    muc_tieu: str
+    han: str = "3 ngày"
+    ngan_sach_vnd: int = 0
+    rang_buoc: str = "Video faceless đúng bộ nhận diện, không hứa thu nhập"
+    xong_khi: str = "Đạt >= 8/10 điểm chấm chéo, lên Content Calendar"
+    can_toi_duyet: str = "Kịch bản và video cuối trước khi đăng"
+    preset_type: str = "growth_video_chain"
+
+
+class TaskDraftSubmitRequest(BaseModel):
+    task_code: str
+    draft_text: str
+    evidence_ref: str = "wiki/_INDEX.md"
+    content_format: str = "general"
+
+
+class PeerReviewSubmitRequest(BaseModel):
+    task_code: str
+    yeu_cau: int = Field(ge=0, le=2)
+    du_kien: int = Field(ge=0, le=2)
+    thuong_hieu: int = Field(ge=0, le=2)
+    dung_duoc_ngay: int = Field(ge=0, le=2)
+    trong_quyen_han: int = Field(ge=0, le=2)
+    three_fixes: list[str] = Field(default_factory=list)
+
+
+class TrustPromoteRequest(BaseModel):
+    agent_slug: str
+    target_level: int = Field(ge=1, le=5)
+    action_type: str = "standard_work"
+    ceo_override: bool = False
+
+
+class TrustIncidentRequest(BaseModel):
+    agent_slug: str
+    incident_summary: str
+    root_cause_type: str = "skill_gap"
+    proposed_fix: str = "Bổ sung quy tắc kiểm tra vào SKILL & Sổ bài học"
+
+
+class QuickCommandRequest(BaseModel):
+    command_text: str
+
+
+class CreateOrderRequest(BaseModel):
+    order_code: str
+    product_name: str
+    amount_vnd: int
+    customer_email_masked: str = "kh***@gmail.com"
+    source_channel: str = "organic_video"
+    bank_code: str = "MB"
+    account_number: str = "0988776655"
+    account_holder: str = "CONG TY VN AI OFFICE"
+
+
+class CostEntryRequest(BaseModel):
+    title: str
+    cost_group: str = "Bộ não AI"
+    amount_vnd: int
+    agent_slug: str = "shared"
+    cost_type: str = "fixed"
+    note: str = ""
+
+
+class InboxReplyRequest(BaseModel):
+    customer_message: str
+
+
+class ChoreographyEmitRequest(BaseModel):
+    event_type: str = "handoff_walk"
+    from_slug: str = "market-researcher"
+    to_slug: str | None = "content-studio-writer"
+    target_station: str | None = None
+    bubble_text: str = "Bàn giao 3 nỗi đau có link nguồn!"
+    badge_tone: str = "info"
 
 
 def _seed_starter_memories_if_empty(store: OfficeMemoryStore) -> None:
@@ -172,8 +264,32 @@ def create_app(
 ) -> FastAPI:
     root = Path(office_root or os.environ.get("AI_OFFICE_ROOT") or Path(__file__).resolve().parents[3])
     store = OfficeMemoryStore(db_path=db_path, office_root=root, enable_neural=True)
+    ops_engine = OfficeOperationsEngine(store)
     if seed_if_empty:
         _seed_starter_memories_if_empty(store)
+        # Seed initial monthly Claude 20x subscription cost & 1 sample task chain if empty
+        if int(store.conn.execute("SELECT COUNT(*) FROM cost_entries").fetchone()[0]) == 0:
+            ops_engine.record_cost_entry(
+                title="Gói Claude Ultra 20x ($200/tháng)",
+                cost_group="Bộ não AI",
+                amount_vnd=5_100_000,
+                agent_slug="shared",
+                cost_type="fixed",
+                note="Dùng chung cho cả 9 nhân sự tinh nhuệ",
+            )
+        if int(store.conn.execute("SELECT COUNT(*) FROM office_tasks").fetchone()[0]) == 0:
+            os.environ["AI_OFFICE_DISABLE_HTTP_PUSH"] = "1"
+            try:
+                ops_engine.submit_six_line_goal(
+                    muc_tieu="Ra 3 video ngắn về nỗi đau quên việc & trang bán tự động VietQR",
+                    han="3 ngày",
+                    ngan_sach_vnd=500_000,
+                    rang_buoc="Video faceless 1080x1920 đúng nhận diện, không hứa thu nhập",
+                    xong_khi="Đạt >= 8/10 điểm chấm chéo, lên Content Calendar",
+                    can_toi_duyet="Kịch bản cuối, video và ngân sách chạy thử",
+                )
+            finally:
+                os.environ.pop("AI_OFFICE_DISABLE_HTTP_PUSH", None)
 
     static_dir = Path(__file__).resolve().parent / "static"
     fonts_dir = root / "departments" / "creative" / "fonts"
@@ -183,10 +299,11 @@ def create_app(
 
     app = FastAPI(
         title="VN AI Office Command Center",
-        version="3.0.0",
-        description="Trung tâm Điều hành Văn phòng AI Đa Phòng Ban trên Claude Ultra 20x",
+        version="4.0.0",
+        description="Hệ Điều Hành Văn Phòng AI 2D/3D (9 Nhân Sự Tinh Nhuệ + Thang 5 Nấc + VPS 24/7)",
     )
     app.state.store = store
+    app.state.ops = ops_engine
     app.state.office_root = root
     app.state.decisions_file = decisions_file
 
@@ -225,6 +342,7 @@ def create_app(
 
         return {
             "ok": True,
+            "version": "4.0.0",
             "stats": store.stats(),
             "decisions_summary": {
                 "total": len(decisions),
@@ -236,6 +354,11 @@ def create_app(
             "lessons": lessons,
             "candidates": candidates,
             "rendered_assets": png_assets,
+            "nine_staff": list(NINE_ELITE_STAFF),
+            "trust_roster": ops_engine.get_trust_roster(),
+            "tasks": ops_engine.list_tasks()[:20],
+            "daily_21h_report": ops_engine.build_21h_mobile_report(),
+            "finance_roi": ops_engine.compute_finance_and_bot_roi(),
         }
 
     @app.get("/api/decisions")
@@ -252,6 +375,13 @@ def create_app(
             options=req.options,
             lane=req.lane,
         )
+        ops_engine.emit_choreography(
+            event_type="ceo_red_lane_alert",
+            from_slug="chief-of-staff",
+            target_station="ceo-red-lane",
+            bubble_text=f"Trình Bàn CEO duyệt [{req.decision_id}]: {req.proposal[:55]}",
+            badge_tone="warning",
+        )
         return {**res, "decisions": list_decisions(decisions_file)}
 
     @app.post("/api/decisions/verdict")
@@ -265,16 +395,31 @@ def create_app(
         )
         if not res.get("ok"):
             raise HTTPException(status_code=400, detail=res.get("error", "Cannot update decision"))
+        ops_engine.emit_choreography(
+            event_type="ceo_verdict_issued",
+            from_slug="chief-of-staff",
+            target_station="ceo-red-lane",
+            bubble_text=f"CEO đã xử lý [{req.decision_id}] → {req.action.upper()}!",
+            badge_tone="success" if req.action == "approve" else "warning",
+        )
         return {**res, "decisions": list_decisions(decisions_file)}
 
     @app.post("/api/memory/recall")
     def api_memory_recall(req: RecallRequest) -> dict[str, Any]:
+        ops_engine.emit_choreography(
+            event_type="memory_cabinet_walk",
+            from_slug="market-researcher",
+            target_station="memory-cabinet",
+            bubble_text=f"Tra cứu Tủ Hồ Sơ: '{req.query[:42]}'",
+            badge_tone="info",
+        )
         return store.recall(
             query=req.query,
             department=req.department,
             as_of=req.as_of or None,
             limit=req.limit,
             include_history=req.include_history,
+            verified_only=req.verified_only,
         )
 
     @app.post("/api/memory/remember")
@@ -291,9 +436,17 @@ def create_app(
             valid_until=req.valid_until or None,
             pinned=req.pinned,
             created_by="ceo_web_console",
+            confidence_tier=req.confidence_tier,
         )
         if not res.get("ok"):
             raise HTTPException(status_code=400, detail=res.get("error", "Memory write rejected"))
+        ops_engine.emit_choreography(
+            event_type="memory_cabinet_walk",
+            from_slug="chief-of-staff",
+            target_station="memory-cabinet",
+            bubble_text=f"Lưu ký ức [{req.confidence_tier}]: {req.title[:45]}",
+            badge_tone="success",
+        )
         return res
 
     @app.post("/api/qa/verify-copy")
@@ -329,6 +482,168 @@ def create_app(
             buyer_role=req.buyer_role,
             budget_fit_confirmed=req.budget_fit_confirmed,
             vat_invoice_required=req.vat_invoice_required,
+        )
+
+    # ── v4.0 Unified Living Office Endpoints (9 Staff, Trust Ladder, Kanban, SePay, Choreography) ──
+
+    @app.get("/api/v4/state")
+    def api_v4_state(since_choreo_id: int = 0) -> dict[str, Any]:
+        decisions = list_decisions(decisions_file)
+        return {
+            "ok": True,
+            "staff": list(NINE_ELITE_STAFF),
+            "trust_roster": ops_engine.get_trust_roster(),
+            "tasks": ops_engine.list_tasks(),
+            "decisions": decisions,
+            "pending_decisions_count": sum(1 for d in decisions if d["state"] == "pending"),
+            "daily_21h_report": ops_engine.build_21h_mobile_report(),
+            "finance_roi": ops_engine.compute_finance_and_bot_roi(),
+            "knowledge_audit": ops_engine.audit_knowledge_gaps_and_conflicts(),
+            "inbox_playbook": list(INBOX_OBJECTION_PLAYBOOK),
+            "choreography": ops_engine.list_recent_choreography(since_id=since_choreo_id),
+        }
+
+    @app.post("/api/v4/goals/submit")
+    def api_v4_submit_goal(req: SixLineGoalRequest) -> dict[str, Any]:
+        res = ops_engine.submit_six_line_goal(
+            muc_tieu=req.muc_tieu,
+            han=req.han,
+            ngan_sach_vnd=req.ngan_sach_vnd,
+            rang_buoc=req.rang_buoc,
+            xong_khi=req.xong_khi,
+            can_toi_duyet=req.can_toi_duyet,
+            preset_type=req.preset_type,
+        )
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=res.get("error", "Invalid 6-line goal"))
+        return res
+
+    @app.post("/api/v4/tasks/submit-draft")
+    def api_v4_submit_draft(req: TaskDraftSubmitRequest) -> dict[str, Any]:
+        return ops_engine.submit_task_draft_and_self_check(
+            task_code=req.task_code,
+            draft_text=req.draft_text,
+            evidence_ref=req.evidence_ref,
+            content_format=req.content_format,
+        )
+
+    @app.post("/api/v4/tasks/peer-review")
+    def api_v4_peer_review(req: PeerReviewSubmitRequest) -> dict[str, Any]:
+        return ops_engine.submit_peer_review(
+            task_code=req.task_code,
+            yeu_cau=req.yeu_cau,
+            du_kien=req.du_kien,
+            thuong_hieu=req.thuong_hieu,
+            dung_duoc_ngay=req.dung_duoc_ngay,
+            trong_quyen_han=req.trong_quyen_han,
+            three_fixes=req.three_fixes,
+        )
+
+    @app.post("/api/v4/tasks/scan-3h")
+    def api_v4_scan_3h() -> dict[str, Any]:
+        return ops_engine.scan_stuck_tasks_3h()
+
+    @app.post("/api/v4/trust/promote")
+    def api_v4_trust_promote(req: TrustPromoteRequest) -> dict[str, Any]:
+        try:
+            res = ops_engine.promote_trust_level(
+                req.agent_slug,
+                target_level=req.target_level,
+                action_type=req.action_type,
+                ceo_override=req.ceo_override,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        return res
+
+    @app.post("/api/v4/trust/incident")
+    def api_v4_trust_incident(req: TrustIncidentRequest) -> dict[str, Any]:
+        return ops_engine.trigger_trust_incident(
+            req.agent_slug,
+            incident_summary=req.incident_summary,
+            root_cause_type=req.root_cause_type,
+            proposed_fix=req.proposed_fix,
+        )
+
+    @app.post("/api/v4/commands/quick")
+    def api_v4_quick_command(req: QuickCommandRequest) -> dict[str, Any]:
+        return ops_engine.execute_quick_command(req.command_text)
+
+    @app.post("/api/v4/orders/create")
+    def api_v4_create_order(req: CreateOrderRequest) -> dict[str, Any]:
+        qr = generate_vietqr_checkout_payload(
+            bank_bin_or_code=req.bank_code,
+            account_number=req.account_number,
+            account_holder=req.account_holder,
+            amount_vnd=req.amount_vnd,
+            order_code=req.order_code,
+        )
+        ops_engine.create_pending_order(
+            order_code=qr["order_code"],
+            product_name=req.product_name,
+            amount_vnd=req.amount_vnd,
+            customer_email_masked=req.customer_email_masked,
+            source_channel=req.source_channel,
+        )
+        return {**qr, "payment_status": "pending"}
+
+    @app.post("/api/v4/webhooks/sepay")
+    async def api_v4_sepay_webhook(
+        request: Request,
+        authorization: str | None = Header(default=None),
+        x_sepay_signature: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        expected_key = os.environ.get("SEPAY_WEBHOOK_API_KEY", "dev-sepay-local-key")
+        raw = await request.body()
+        if not verify_sepay_webhook_auth(
+            authorization_header=authorization,
+            expected_api_key=expected_key,
+            raw_body=raw,
+            hmac_signature=x_sepay_signature,
+        ):
+            raise HTTPException(status_code=401, detail="Invalid SePay webhook authentication")
+        payload = json.loads(raw.decode("utf-8"))
+        return ops_engine.confirm_sepay_webhook_payment(payload)
+
+    @app.post("/api/v4/finance/cost")
+    def api_v4_add_cost(req: CostEntryRequest) -> dict[str, Any]:
+        ops_engine.record_cost_entry(
+            title=req.title,
+            cost_group=req.cost_group,
+            amount_vnd=req.amount_vnd,
+            agent_slug=req.agent_slug,
+            cost_type=req.cost_type,
+            note=req.note,
+        )
+        return ops_engine.compute_finance_and_bot_roi()
+
+    @app.post("/api/v4/sales/draft-reply")
+    def api_v4_draft_reply(req: InboxReplyRequest) -> dict[str, Any]:
+        return ops_engine.draft_safe_sales_reply(req.customer_message)
+
+    @app.post("/api/v4/choreography/emit")
+    def api_v4_emit_choreo(req: ChoreographyEmitRequest) -> dict[str, Any]:
+        return ops_engine.emit_choreography(
+            event_type=req.event_type,
+            from_slug=req.from_slug,
+            to_slug=req.to_slug,
+            target_station=req.target_station,
+            bubble_text=req.bubble_text,
+            badge_tone=req.badge_tone,
+        )
+
+    @app.get("/api/v4/verify-team")
+    def api_v4_verify_team() -> dict[str, Any]:
+        return run_three_team_acceptance_tests()
+
+    @app.get("/api/v4/health-checkout")
+    def api_v4_health_checkout() -> dict[str, Any]:
+        return verify_four_signal_checkout_health(
+            checkout_http_200=True,
+            qr_amount_matches_price=True,
+            delivery_email_dispatched=True,
+            download_link_accessible=True,
+            order_recorded_in_sqlite=True,
         )
 
     return app

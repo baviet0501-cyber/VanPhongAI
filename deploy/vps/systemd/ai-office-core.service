@@ -1,0 +1,20 @@
+[Unit]
+Description=VN AI Office v4.0 — Singleton Python Bi-Temporal Memory & Operations Core (:8080)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__APP_USER__
+WorkingDirectory=__REPO_DIR__
+EnvironmentFile=-/etc/ai-office/claude-oauth.env
+Environment="PYTHONUNBUFFERED=1"
+ExecStart=__REPO_DIR__/bin/ai-office serve --host 127.0.0.1 --port 8080
+Restart=always
+RestartSec=3
+MemoryMax=1536M
+NoNewPrivileges=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=VN AI Office v4.0 — Hourly Scheduled Operational Pulse (07h, 3h Stuck Scan, 21h CEO, 22h Finance)
+After=ai-office-core.service
+
+[Service]
+Type=oneshot
+User=__APP_USER__
+WorkingDirectory=__REPO_DIR__
+Environment="TZ=Asia/Ho_Chi_Minh"
+ExecStart=__REPO_DIR__/deploy/vps/run-scheduled-ops.sh

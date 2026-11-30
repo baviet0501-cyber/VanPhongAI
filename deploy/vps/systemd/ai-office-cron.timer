@@ -1,0 +1,9 @@
+[Unit]
+Description=Trigger VN AI Office Operational Pulse hourly (GMT+7)
+
+[Timer]
+OnCalendar=*-*-* *:02:00 Asia/Ho_Chi_Minh
+Persistent=true
+
+[Install]
+WantedBy=timers.target

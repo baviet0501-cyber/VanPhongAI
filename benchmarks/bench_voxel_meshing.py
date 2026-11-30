@@ -16,10 +16,7 @@ from pathlib import Path
 from typing import Dict, List, Tuple
 from PIL import Image
 
-REPO_ROOT = Path(
-    "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/"
-    "13804d33-b9bc-43a4-8c0d-0847a4088100/scratch/repos/pixel/pixel-agents"
-)
+REPO_ROOT = Path(__file__).resolve().parents[1] / "pixel-office"
 WEBVIEW_DIR = REPO_ROOT / "webview-ui"
 ASSETS_DIR = WEBVIEW_DIR / "public" / "assets"
 SPRITES_DIR = WEBVIEW_DIR / "src" / "office" / "sprites"
@@ -856,10 +853,8 @@ def main():
         "full_geometry_cache": cache_res,
         "representative_sprites": rep_json,
     }
-    out_json = Path(
-        "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/"
-        "13804d33-b9bc-43a4-8c0d-0847a4088100/scratch/bench_voxel_meshing_results.json"
-    )
+    out_json = Path(__file__).resolve().parents[1] / "verification" / "bench_voxel_meshing_results.json"
+    out_json.parent.mkdir(parents=True, exist_ok=True)
     out_json.write_text(json.dumps(summary_json, indent=2))
     print(f"\nSaved structured JSON benchmark results to: {out_json}")
 

@@ -1,103 +1,97 @@
-# VN AI Office OS v3.0 — Hệ Điều Hành Văn Phòng AI Đa Phòng Ban Trên Gói Claude Ultra (`20x`)
+# VN AI Office OS v4.1 — Văn Phòng AI Sống 2D Pixel + 3D Cozy Diorama Treo VPS 24/7 Trên Gói Claude Max (`20x`)
 
-> **Giải pháp Production toàn diện khắc phục triệt để bệnh "hay quên" (`amnesia`) của MausBot / AI Agent trên tiếng Việt**, vận hành 8 phòng ban phối hợp nhịp nhàng trên 1–2 ghế **Claude Ultra (`20x` — `$200/tháng`)** kèm cơ chế kiểm soát **Làn Đỏ (`Red-Lane Governance`)** an toàn tuyệt đối cho doanh nghiệp Việt Nam.
+> **Hệ điều hành Văn phòng AI tự chủ 100% Self-Hosted trên VPS Linux (KHÔNG phụ thuộc Notion)**, kết hợp giao diện **Văn Phòng Sống 2D Pixel <-> 3D Cozy Diorama (`Vanilla Three.js r187` khớp 1:1 phòng 2D)** chuyển đổi tức thì `<16ms`, **9 Nhân Sự AI Tinh Nhuệ (4 Khối)**, **Thang Độ Tin Cậy 5 Nấc (`Lv.1 -> Lv.5`) kèm Cầu Chì Tự Hạ Cấp Ban Đêm**, **Chấm Chéo Ngược Chiều (`5×2 = 10`)**, **Đối Soát VietQR/SePay Tự Động** và **Bộ Nhớ Đa Thời Gian Tiếng Việt (`VN-FTS5` + `sqlite-vec` ONNX INT8)**.
 
 ---
 
-## 1. Kiến Trúc Tổng Thể 4 Tầng (`VN AI Office v3.0`)
+## 1. Kiến Trúc Tổng Thể 5 Tầng (`VN AI Office v4.1`)
 
 ```text
-┌────────────────────────────────────────────────────────────────────────────────────────┐
-│ TẦNG 4: ĐIỀU HÀNH DI ĐỘNG & BÀN CHỈ HUY TRỰC QUAN (CEO CONTROL PLANE)                  │
-│ • Web Command Center (FastAPI + Vanilla CSS/JS)  • Claude Remote Control (App ĐT)      │
-│ • Telegram Official `claude/channel` MCP         • Lark Card 2.0 & Zalo OA ZBS 2026    │
-├────────────────────────────────────────────────────────────────────────────────────────┤
-│ TẦNG 3: 8 ĐỘI QUÂN AI CHUYÊN BIỆT (CLAUDE CODE SUBAGENTS & PAPERCLIP `agentcompanies`) │
-│ 1. chief-of-staff (Opus)          5. creative-media-producer (Sonnet + Playwright PNG) │
-│ 2. market-researcher (Sonnet)     6. sales-cskh-specialist (Sonnet + VN-CHAMP-BANT)    │
-│ 3. marketing-strategist (Opus)    7. brand-qa-guardian (Opus + NĐ 38/2021 Gate)        │
-│ 4. content-studio-writer (Sonnet) 8. analytics-optimizer (Sonnet + Nightly Dream)      │
-├────────────────────────────────────────────────────────────────────────────────────────┤
-│ TẦNG 2: DÂY CHUYỀN ĐA KÊNH 1-RA-10 & XUẤT BẢN NHÁP AN TOÀN (`SAFE-DRAFT STAGING`)      │
-│ • CORE_TRUTH_PACK.yaml + ASSET_DEPENDENCY_GRAPH.json (Chống "thối rữa sự thật" 100%)   │
-│ • Dual-Layer GEO (`@graph` JSON-LD + `llmstxt.org` v2.1) • WP / Ghost v6 / Postiz v1   │
-├────────────────────────────────────────────────────────────────────────────────────────┤
-│ TẦNG 1: BỘ NHỚ ĐA THỜI GIAN TIẾNG VIỆT & KHIÊN CHỐNG QUÊN (`ai_office.memory_store`)   │
-│ • SQLite WAL + Dual-Column VN-FTS5 (`đ/Đ -> d/D` + Bigrams) + `sqlite-vec` E5-Small    │
-│ • Bi-Temporal (`subject_key` auto-supersede + `as_of` time-travel) + Obsidian `wiki/`  │
-│ • Zero-Loss Hooks (`PostToolUse` NFC -> `PreCompact` -> `SessionStart`) + Diff N >= 2  │
-└────────────────────────────────────────────────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────────────────────────────────────────┐
+│ TẦNG 5: VĂN PHÒNG SỐNG 2D PIXEL <-> 3D COZY DIORAMA KHỚP 1:1 (`pixel-office`, `:3100`)     │
+│ • Chuyển 2D <-> 3D `<16ms` (Phím `V`) • Tường kem tự hạ thấp theo góc xoay Camera 360°     │
+│ • Sàn PBR vân gỗ/gạch + 25 Nội thất 3D gầm rỗng + Nhân vật `Chibi 3D <-> GazPrash Voxel`   │
+│ • 3 Mood (`Chiều Nắng`, `Hoàng Hôn`, `Ca Đêm 24/7`) • 4 Bàn Chỉ Huy + Vũ Đạo `0-Token`     │
+├────────────────────────────────────────────────────────────────────────────────────────────┤
+│ TẦNG 4: THANG ĐỘ TIN CẬY 5 NẤC & KỶ LUẬT VẬN HÀNH TỰ ĐỘNG (`office_ops.py`, `:8080`)      │
+│ • `Lv.1 Xem -> Lv.2 Uốn -> Lv.3 Ổn định -> Lv.4 Duyệt mẫu 1/5 (20%) -> Lv.5 Tự động`       │
+│ • Cầu Chì Ban Đêm: `1 lỗi -> Rớt tức thì về Lv.3` • Khóa cứng Làn Đỏ `<= Lv.3`             │
+│ • Chấm Chéo Ngược Chiều `5×2 = 10` (`>= 8/10` mới qua cửa) • Goal 6 dòng & Họp Pre-Mortem  │
+├────────────────────────────────────────────────────────────────────────────────────────────┤
+│ TẦNG 3: 9 NHÂN SỰ AI TINH NHUỆ CHIA 4 KHỐI (CLAUDE CODE SUBAGENTS & PAPERCLIP `v1`)       │
+│ • Ban Điều Hành:  01. `chief-of-staff` (Opus)                                              │
+│ • Khối Tăng Trưởng: 02. `market-researcher` | 03. `content-studio-writer`                  │
+│                     04. `creative-media-producer` | 05. `ads-growth-optimizer` (Sonnet)    │
+│ • Khối Doanh Thu: 06. `offer-sales-copywriter` (Opus) | 07. `sales-cskh-specialist`        │
+│ • Khối Vận Hành:  08. `finance-roi-auditor` (Sonnet) | 09. `tech-payment-guardian` (Opus)  │
+├────────────────────────────────────────────────────────────────────────────────────────────┤
+│ TẦNG 2: DOANH THU THỰC CHIẾN — VIETQR / SEPAY, VIDEO 1 KHUNG HÌNH & DÂY CHUYỀN `1 -> 10`  │
+│ • Đối soát `VietQR / SePay` timing-safe + 3 Nguyên Tắc Kế Toán Sắt + Bảng ROI từng Bot    │
+│ • QA Video Faceless `1080x1920` (Safe-Zone + Nhịp thở `<= 18` âm tiết) + GEO `llms.txt`    │
+├────────────────────────────────────────────────────────────────────────────────────────────┤
+│ TẦNG 1: BỘ NHỚ ĐA THỜI GIAN TIẾNG VIỆT TỰ CHỦ 100% TRÊN VPS (`office_brain.db` + `wiki/`)  │
+│ • SQLite WAL + `VN-FTS5` (`đ/Đ -> d/D` + Bigrams) + `sqlite-vec` `E5-Small` INT8 ONNX      │
+│ • Phân tầng sự thật `VERIFIED` vs `HYPOTHESIS` + Tự thăng cấp lỗi lặp `N >= 3 -> SOUL`     │
+└────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
 ## 2. Kết Quả Kiểm Chứng Thực Nghiệm (`VERIFICATION_REPORT.md`)
 
-Chạy trực tiếp bằng lệnh `./bin/ai-office benchmark` và `pytest -v` trên CPU (không cần GPU, không tốn API token ngoài):
-
-| Kiến trúc Bộ nhớ (30 tài liệu đa phòng ban, 20 truy vấn tiếng Việt) | Hit@1 | Hit@3 | MRR | Không dấu + `đ/Đ` | Rò rỉ giá/chính sách cũ | Độ trễ `p50` |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| 1. `OpenMausBot` Word-Overlap gốc | 50.0% | 70.0% | 0.592 | **0.0%** | **100.0%** (Nguy hiểm) | 0.04 ms |
-| 2. Stock SQLite FTS5 (`porter unicode61`) | 55.0% | 85.0% | 0.696 | 60.0% | **100.0%** | 0.13 ms |
-| 3. SQLite FTS5 (`remove_diacritics 2` AND — Bẫy `U+0111 đ`) | 35.0% | 45.0% | 0.392 | **20.0%** | **100.0%** | 0.11 ms |
-| 4. `VN-AI-Office` Lexical (`VN-FTS5` + `đ/Đ` + Bi-Temporal, thô) | 85.0% | 85.0% | 0.850 | **100.0%** | **0.0%** | ~4.1 ms |
-| 5. `VN-AI-Office v3.0` Hybrid (`VN-FTS5` + `E5-Small INT8`, thô) | 90.0% | **95.0%** | 0.925 | **100.0%** | **0.0%** | ~14.5 ms |
-| **6. `VN-AI-Office v3.0` Champion (`VN-FTS5` + `E5-Small INT8` + Tags)** | **100.0%** | **100.0%** | **1.000** | **100.0%** | **0.0%** | **~14.5 ms** |
+1. **Bộ nhớ Đa thời gian Tiếng Việt (`./bin/ai-office benchmark` trên CPU — 0 GPU, 0 API ngoài):**
+   - Đạt **`100.0% Hit@1`**, **`MRR 1.000`**, **`100.0%` truy vấn không dấu + `đ/Đ`**, và **`0.0%` rò rỉ giá/chính sách cũ** (so với `0.0%` không dấu và `100.0%` rò rỉ giá cũ của `OpenMausBot` gốc).
+2. **Engine 3D Voxel Greedy Meshing (`benchmarks/bench_voxel_meshing.py` & `voxelMesher.ts`):**
+   - Giảm **`96.8%` số tam giác** toàn văn phòng 24×19 (`285.696 -> 9.036 triangles`, thời gian gom lưới tĩnh trung vị **`1,94 ms`**) — chạy mượt 60 FPS ngay cả trên iGPU laptop và điện thoại di động.
+3. **3 Bài Test Nghiệm Thu Đội Hình 9 Nhân Sự (`./bin/ai-office verify-team`):**
+   - Vượt 100% cả 3 bài test thực chiến: **Chạy thử 1 nhiệm vụ đơn (chấm chéo `>= 8/10`)**, **Phối hợp liên phòng ban (Research -> Copy -> Content -> Sales)**, và **Diễn tập sự cố thanh toán lúc nửa đêm (`SePay/VietQR` mismatch -> Cầu chì hạ `Lv.4 -> Lv.3`)**.
 
 ---
 
-## 3. Khởi Chạy Nhanh Trong 5 Phút
+## 3. Khởi Chạy Nhanh (Local hoặc VPS Ubuntu 24.04 Treo 24/7)
 
-### Bước 1: Kiểm tra sức khỏe toàn diện hệ thống (`doctor`)
+### Cách A: Triển khai tự động lên VPS Ubuntu 24.04 LTS treo 24/7
 ```bash
-./bin/ai-office doctor
+# 1. Cài đặt trọn gói Python Core (:8080), Build 2D/3D Web Office (:3100), zram & systemd
+bash deploy/vps/install-vps.sh
+
+# 2. Nạp OAuth Token 1 năm của gói Claude Max 20x (tự động chặn ANTHROPIC_API_KEY)
+sudo bash deploy/vps/setup-claude-20x-token.sh
+
+# 3. Khởi động dịch vụ bất tử 24/7 (tmux -L ai-office + KillMode=process)
+sudo systemctl start ai-office-core ai-office-web ai-office-maintenance.timer ai-office-cron.timer
+
+# 4. Mở truy cập từ xa Zero-Trust (không mở port public trên tường lửa VPS)
+bash deploy/vps/zero-trust/tailscale-serve.sh
 ```
 
-### Bước 2: Điền 1 trang thông tin doanh nghiệp duy nhất
-Mở tệp `CURRENT_RULES.md` và điền mục tiêu 90 ngày, chân dung khách hàng (ICP), bảng giá chuẩn và quy tắc xưng hô thương hiệu.
+### Cách B: Chạy kiểm chứng nhanh bằng `Makefile`
+```bash
+make doctor          # Kiểm tra sức khỏe toàn diện 9 nhân sự, SQLite WAL, cổng SePay & 2D/3D dist
+make verify-team     # Chạy 3 bài test nghiệm thu phối hợp 9 nhân sự + cầu chì Lv.1-5
+make serve-core      # Khởi chạy Singleton Python Core tại 127.0.0.1:8080
+make serve-office    # Khởi chạy Văn Phòng Sống 2D Pixel + 3D Voxel tại 127.0.0.1:3100
+```
 
-### Bước 3: Mở Bàn Điều Hành Web Command Center hoặc chạy trực tiếp trên Claude Code
-- **Mở giao diện điều hành trực quan cho CEO:**
-  ```bash
-  ./bin/ai-office serve --host 127.0.0.1 --port 8080
-  ```
-- **Chạy đội quân 8 phòng ban trực tiếp trong Claude Code (tận dụng 100% gói Claude Ultra `20x`):**
-  ```bash
-  unset ANTHROPIC_API_KEY   # Đảm bảo trừ vào hạn mức thuê bao Claude Ultra thay vì API lẻ!
-  claude
-  ```
-  Sau đó nhắn:
-  > *"@agent-chief-of-staff Đọc CURRENT_RULES.md và điều phối phòng Research + Marketing lập gói sự thật CORE_TRUTH_PACK.yaml cho chiến dịch tháng tới."*
-- **Nhập nguyên gói Công ty AI vào `Paperclip AI` (`agentcompanies/v1`):**
-  Repository này đã tích hợp sẵn `COMPANY.md`, `.paperclip.yaml` (`schemaVersion: 7`) và `agents/*/AGENTS.md` đạt chuẩn parser nghiêm ngặt của Paperclip.
-- **Nếu bạn vẫn muốn giữ `OpenMausBot` hiện tại:**
-  Áp dụng bản vá sửa 6 lỗi mất trí nhớ tiếng Việt tại `configs/openmausbot_vietnamese_fix.patch` (`git apply configs/openmausbot_vietnamese_fix.patch`).
+### Điền 1 trang thông tin doanh nghiệp duy nhất
+Mở [`CURRENT_RULES.md`](file:///home/antigravity/ai-office-starter-kit/CURRENT_RULES.md) để cập nhật mục tiêu 90 ngày, chân dung khách hàng (ICP), bảng giá chuẩn và quy tắc xưng hô thương hiệu. Toàn bộ tri thức, sổ cái đơn hàng, sổ bài học (`ops/LESSONS_BOOK.md`) và wiki (`wiki/`) đều lưu **100% nội bộ trên VPS của bạn** (SQLite WAL + Markdown thuần, không đẩy dữ liệu ra Notion hay bên thứ ba).
 
 ---
 
-## 4. Bản Đồ Kho Mã Nguồn & 13 Cẩm Nang Nghiên Cứu Chuyên Sâu (`~1,17 MB`)
+## 4. Bản Đồ Kho Mã Nguồn & 14 Cẩm Nang Nghiên Cứu (`docs/01..14`)
 
-### Mã nguồn thực thi (`src/ai_office/` & `.claude/`)
-- `src/ai_office/memory_store.py` — Bộ nhớ đa thời gian lai `VN-FTS5` (`đ/Đ` + Bigrams) + `sqlite-vec` (`Xenova/multilingual-e5-small` INT8 ONNX) + đồng bộ Obsidian `wiki/`.
-- `src/ai_office/coaching.py` — Động cơ huấn luyện AI từ bản sửa bài của CEO (`Diff-Coaching` với cổng tin cậy `N >= 2`).
-- `src/ai_office/copy_qa.py` — Bộ chấm điểm tất định bắt 35+ cụm văn mẫu AI tiếng Việt, nhịp thở video ngắn (`<= 18–20` âm tiết) và Luật Quảng cáo VN (Nghị định 38/2021/NĐ-CP).
-- `src/ai_office/security.py` — Khiên 6 lớp khử Prompt Injection từ web đối thủ (CSS ẩn, Unicode Tags `U+E0000`, Markdown ảnh rò rỉ), che khóa bí mật và khóa cứng Làn Đỏ (`require_red_lane_approval`).
-- `src/ai_office/geo_publisher.py` — Dây chuyền `1 -> 10` đa kênh + khóa mã băm chống lệch giá (`STALE_FACT_FLAGGED`) + bộ biên dịch `llmstxt.org` v2.1, `@graph` JSON-LD và đẩy nháp an toàn lên WordPress, Ghost v6.0, Postiz v1.
-- `src/ai_office/sales_enablement.py` — Khung chấm điểm `VN-CHAMP-BANT` và khai phá VoC tự động khử PII tuân thủ Nghị định 13/2023/NĐ-CP.
-- `src/ai_office/bridges/` — Cầu nối chuẩn giao thức Claude Code `claude/channel` MCP (`2025-03-26`), Lark Interactive Card 2.0 và Zalo OA v3 / ZBS 2026 (`ZaloAtomicTokenVault` khóa `fcntl.flock`).
-- `.claude/hooks/memory_shield_hook.py` — Khiên chống quên xuyên qua `/compact` và `auto-compact`.
+### Trụ cột 1 — Lõi Bộ Nhớ, Độ Tin Cậy & Kế Toán Thực Chiến (`src/ai_office/`)
+- `src/ai_office/office_ops.py` — Động cơ vận hành 9 nhân sự, Thang tự chủ `Lv.1..Lv.5`, Cầu chì hạ cấp ban đêm, Chấm chéo ngược chiều `5×2 = 10`, Goal 6 dòng, 6 lệnh nhanh CEO & ROI từng bot.
+- `src/ai_office/bridges/sepay_bridge.py` — Cầu nối `VietQR` + xác thực webhook `SePay` an toàn thời gian hằng, đối soát 3 nguyên tắc kế toán sắt & 4 tín hiệu sống còn trang thanh toán.
+- `src/ai_office/memory_store.py` — Bộ nhớ đa thời gian lai `VN-FTS5` + `sqlite-vec` + lọc `VERIFIED` vs `HYPOTHESIS` + đồng bộ Markdown `wiki/`.
+- `src/ai_office/coaching.py` — Huấn luyện AI từ bản sửa bài (`Diff-Coaching` `N >= 2` và tự động thăng cấp lỗi lặp `N >= 3 -> SOUL_EVOLVED_RULES.md`).
+- `src/ai_office/copy_qa.py`, `security.py`, `geo_publisher.py`, `sales_enablement.py` — Chống văn mẫu AI tiếng Việt, khiên 6 lớp chống Prompt Injection, dây chuyền `1 -> 10` và `VN-CHAMP-BANT`.
 
-### Bộ 13 Cẩm nang Kỹ thuật & Chiến lược Tiếng Việt (`docs/`)
-1. `docs/01-kiem-toan-mausbot-va-paperclip.md` — Kiểm toán mã nguồn `OpenMausBot` & `Paperclip AI` + Ma trận 10 Orchestrators.
-2. `docs/02-he-thong-bo-nho-tieng-viet-2026.md` — Kiểm toán 9 hệ thống bộ nhớ AI & Benchmark tiếng Việt trên CPU.
-3. `docs/03-kinh-te-hoc-claude-ultra-va-train-ai.md` — Kinh tế học Dual-Pool gói Claude Ultra `$200` + Quy trình 4 trụ cột "Train" AI.
-4. `docs/04-cam-nang-marketing-content-geo-2026.md` — Cẩm nang Marketing, chống văn mẫu AI tiếng Việt & GEO 2026.
-5. `docs/05-phong-thiet-ke-media-video-va-tts-tieng-viet.md` — Kiến trúc 2 lớp thiết kế đồ họa, Remotion v4 & TTS tiếng Việt.
-6. `docs/06-ha-tang-24-7-mobile-zalo-telegram-lark.md` — Hạ tầng vận hành 24/7, Telegram/Lark/Zalo OA, sao lưu 3-2-1 & bảo mật 6 lớp.
-7. `docs/07-quy-trinh-tai-su-dung-1-ra-10-sales-cskh-va-evals.md` — Dây chuyền `1 -> 10`, Phòng Sales `VN-CHAMP-BANT`, VoC Loop & `Agent Evals`.
-8. `docs/08-tich-hop-cms-postiz-va-geo-2026.md` — Tích hợp Safe-Draft WordPress (MU-Plugin), Ghost v6.0, Postiz v1 & `llms.txt` v2.1.
-9. `docs/09-dac-ta-paperclip-agentcompanies-va-claude-channels.md` — Đặc tả máy kiểm chứng `agentcompanies/v1` & giao thức `claude/channel` MCP.
-10. `docs/10-kiem-toan-pixel-agents-va-he-sinh-thai-virtual-office-2026.md` — Kiểm toán mã nguồn `pixel-agents v1.6.0`, bản quyền tài nguyên & đối chiếu 9 dự án Virtual AI Office 2026.
-11. `docs/11-kien-truc-engine-2d-3d-voxel-webgl-threejs.md` — Đặc tả Engine WebGL `2D Flat <-> 3D Voxel Diorama` (`Vanilla Three.js r187`), Stencil Silhouette & Benchmark Greedy Voxel Meshing thực nghiệm.
-12. `docs/12-van-hanh-vps-24-7-tmux-oauth-va-vu-dao-2d-3d.md` — Kiến trúc treo VPS Linux 24/7 bất tử (`tmux -L ai-office`, `CLAUDE_CODE_OAUTH_TOKEN` 1 năm, Zero-Trust Gate, Singleton MCP & Vũ đạo `0-token`).
-13. `docs/13-phan-tich-ebook-doi-quan-ai-kiem-tien-va-tich-hop.md` — Giải phẫu 78 trang ebook *"Đội Quân AI Kiếm Tiền"* & tích hợp Thang tự chủ 5 nấc, Chấm chéo ngược chiều `5×2=10`, VietQR/SePay, Video 1 khung hình & ROI từng bot.
+### Trụ cột 2 — Văn Phòng Sống 2D Pixel + 3D Cozy Diorama Khớp 1:1 (`pixel-office/`)
+- `pixel-office/server/src/vnOfficeBridge.ts` — Khởi tạo 9 nhân sự tinh nhuệ đúng 4 khối phòng ban, reverse-proxy `/api/v4/*` sang `:8080`, đổi `?token=` sang cookie `HttpOnly` và phát sóng vũ đạo `0-token` qua `/ws`.
+- `pixel-office/webview-ui/src/office/diorama/{dioramaTextures,dioramaFurniture,dioramaCharacters,voxelMesher,DioramaCanvas}.ts(x)` — Engine 3D Cozy Diorama (`Three.js r187` + `NeutralToneMapping`): sàn PBR phóng đại từ đúng mẫu gạch/gỗ 2D, tường vữa kem tự hạ thấp theo góc xoay camera 360°, đủ 25 họ nội thất 3D thể tích gầm rỗng + màn hình code sống động, chuyển đổi nhân vật `Chibi 3D <-> GazPrash QUAD Voxel 3D` + `0fps.net` Vertex AO.
+- `pixel-office/webview-ui/src/vn/VnTopControlBar.tsx` & `VnOfficeDrawer.tsx` — Thanh điều khiển chuyển `2D <-> 3D`, đổi kiểu nhân vật 3D và 4 ngăn tủ điều hành (`Bàn CEO & Lv.1-5`, `Trợ Lý & Tasks`, `Tủ Hồ Sơ VN`, `Kế Toán & ROI`).
+
+### Trụ cột 3 — Hạ Tầng Treo VPS Linux 24/7 (`deploy/vps/` & `docs/01..14`)
+- `deploy/vps/` — Trọn bộ `install-vps.sh`, `setup-claude-20x-token.sh`, `tmux.conf`, 6 tệp `systemd/*.{service,timer}` và cấu hình Zero-Trust (`tailscale-serve.sh`, `Caddyfile`, `cloudflare-tunnel.yml`).
+- `docs/01..14` — 14 cẩm nang nghiên cứu & kiểm toán thực nghiệm đầy đủ bằng tiếng Việt (bao gồm kiểm toán 12 dự án chuyển đổi `2D Pixel -> 3D` tại `docs/14`).
