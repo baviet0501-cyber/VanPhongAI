@@ -1,7 +1,0 @@
-node_modules/
-.env*
-.mcp.json
-workspace/*
-!workspace/.gitkeep
-dist/
-*.log
