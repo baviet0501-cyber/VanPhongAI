@@ -75,7 +75,7 @@ Mở tệp `CURRENT_RULES.md` và điền mục tiêu 90 ngày, chân dung khác
 
 ---
 
-## 4. Bản Đồ Kho Mã Nguồn & 9 Cẩm Nang Nghiên Cứu Chuyên Sâu (`~908 KB`)
+## 4. Bản Đồ Kho Mã Nguồn & 12 Cẩm Nang Nghiên Cứu Chuyên Sâu (`~1,15 MB`)
 
 ### Mã nguồn thực thi (`src/ai_office/` & `.claude/`)
 - `src/ai_office/memory_store.py` — Bộ nhớ đa thời gian lai `VN-FTS5` (`đ/Đ` + Bigrams) + `sqlite-vec` (`Xenova/multilingual-e5-small` INT8 ONNX) + đồng bộ Obsidian `wiki/`.
@@ -87,7 +87,7 @@ Mở tệp `CURRENT_RULES.md` và điền mục tiêu 90 ngày, chân dung khác
 - `src/ai_office/bridges/` — Cầu nối chuẩn giao thức Claude Code `claude/channel` MCP (`2025-03-26`), Lark Interactive Card 2.0 và Zalo OA v3 / ZBS 2026 (`ZaloAtomicTokenVault` khóa `fcntl.flock`).
 - `.claude/hooks/memory_shield_hook.py` — Khiên chống quên xuyên qua `/compact` và `auto-compact`.
 
-### Bộ 9 Cẩm nang Kỹ thuật & Chiến lược Tiếng Việt (`docs/`)
+### Bộ 12 Cẩm nang Kỹ thuật & Chiến lược Tiếng Việt (`docs/`)
 1. `docs/01-kiem-toan-mausbot-va-paperclip.md` — Kiểm toán mã nguồn `OpenMausBot` & `Paperclip AI` + Ma trận 10 Orchestrators.
 2. `docs/02-he-thong-bo-nho-tieng-viet-2026.md` — Kiểm toán 9 hệ thống bộ nhớ AI & Benchmark tiếng Việt trên CPU.
 3. `docs/03-kinh-te-hoc-claude-ultra-va-train-ai.md` — Kinh tế học Dual-Pool gói Claude Ultra `$200` + Quy trình 4 trụ cột "Train" AI.
@@ -97,3 +97,6 @@ Mở tệp `CURRENT_RULES.md` và điền mục tiêu 90 ngày, chân dung khác
 7. `docs/07-quy-trinh-tai-su-dung-1-ra-10-sales-cskh-va-evals.md` — Dây chuyền `1 -> 10`, Phòng Sales `VN-CHAMP-BANT`, VoC Loop & `Agent Evals`.
 8. `docs/08-tich-hop-cms-postiz-va-geo-2026.md` — Tích hợp Safe-Draft WordPress (MU-Plugin), Ghost v6.0, Postiz v1 & `llms.txt` v2.1.
 9. `docs/09-dac-ta-paperclip-agentcompanies-va-claude-channels.md` — Đặc tả máy kiểm chứng `agentcompanies/v1` & giao thức `claude/channel` MCP.
+10. `docs/10-kiem-toan-pixel-agents-va-he-sinh-thai-virtual-office-2026.md` — Kiểm toán mã nguồn `pixel-agents v1.6.0`, bản quyền tài nguyên & đối chiếu 9 dự án Virtual AI Office 2026.
+11. `docs/11-kien-truc-engine-2d-3d-voxel-webgl-threejs.md` — Đặc tả Engine WebGL `2D Flat <-> 3D Voxel Diorama` (`Vanilla Three.js r187`), Stencil Silhouette & Benchmark Greedy Voxel Meshing thực nghiệm.
+12. `docs/12-van-hanh-vps-24-7-tmux-oauth-va-vu-dao-2d-3d.md` — Kiến trúc treo VPS Linux 24/7 bất tử (`tmux -L ai-office`, `CLAUDE_CODE_OAUTH_TOKEN` 1 năm, Zero-Trust Gate, Singleton MCP & Vũ đạo `0-token`).

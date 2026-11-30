@@ -77,6 +77,14 @@ def test_zero_loss_anti_amnesia_hook_lifecycle(tmp_path: Path) -> None:
     assert "120 triệu" in injected
     assert str(dept_md) in injected
 
+    # 3. Verify .claude/settings.json uses single shell string in "command" (no ignored "args" array)
+    settings_data = json.loads((REPO_ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    for event_name, groups in settings_data["hooks"].items():
+        for group in groups:
+            for hook_entry in group["hooks"]:
+                assert "args" not in hook_entry, f"{event_name} hook must not rely on 'args' array"
+                assert "memory_shield_hook.py" in hook_entry["command"]
+
 
 def test_claude_channel_mcp_protocol_and_red_lane_callback(tmp_path: Path) -> None:
     dec_file = tmp_path / "DECISIONS.md"
