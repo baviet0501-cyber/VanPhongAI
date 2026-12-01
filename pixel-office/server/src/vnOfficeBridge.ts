@@ -352,8 +352,18 @@ export interface VnOfficeBridgeOptions {
   pythonBaseUrl?: string;
 }
 
+const VALID_ROLE_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const SAFE_GLB_FILE_RE = /^[a-zA-Z0-9._-]+\.glb$/;
+const PROXY_FORWARD_HEADERS = [
+  'x-forwarded-for',
+  'forwarded',
+  'x-real-ip',
+  'cf-connecting-ip',
+  'x-forwarded-host',
+] as const;
+
 function parseNonNegativeInt(value: unknown): number | null {
-  if (typeof value === 'number' && Number.isInteger(value) && value >= 0) {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) {
     return value;
   }
   if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
@@ -370,8 +380,8 @@ function parseOutfitTintHex(value: unknown): number | null {
     return null;
   }
   if (typeof value === 'number') {
-    if (Number.isFinite(value) && value >= 0 && value <= 0xffffff) {
-      return Math.trunc(value);
+    if (Number.isInteger(value) && value >= 0 && value <= 0xffffff) {
+      return value;
     }
     return null;
   }
@@ -380,11 +390,15 @@ function parseOutfitTintHex(value: unknown): number | null {
     if (!trimmed) {
       return null;
     }
-    const match6 = /^(?:#|0x)?([0-9a-fA-F]{6})$/.exec(trimmed);
+    const match0x = /^0x([0-9a-fA-F]{1,6})$/i.exec(trimmed);
+    if (match0x) {
+      return Number.parseInt(match0x[1], 16);
+    }
+    const match6 = /^#?([0-9a-fA-F]{6})$/.exec(trimmed);
     if (match6) {
       return Number.parseInt(match6[1], 16);
     }
-    const match3 = /^#?([0-9a-fA-F]{3})$/.exec(trimmed);
+    const match3 = /^#([0-9a-fA-F]{3})$/.exec(trimmed);
     if (match3) {
       const [r, g, b] = match3[1].split('');
       return Number.parseInt(`${r}${r}${g}${g}${b}${b}`, 16);
@@ -398,13 +412,31 @@ function parseAccentColor(value: unknown): string | null {
     return null;
   }
   const trimmed = value.trim();
-  if (/^#[0-9a-fA-F]{3,8}$/.test(trimmed)) {
+  if (/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(trimmed)) {
     return trimmed;
   }
   if (/^[0-9a-fA-F]{6}$/.test(trimmed)) {
     return `#${trimmed}`;
   }
   return null;
+}
+
+function sanitizeGlbFile(rawGlb: unknown, fallbackIndex: number): string {
+  const fallback = DEFAULT_GLB_POOL[fallbackIndex % DEFAULT_GLB_POOL.length];
+  if (typeof rawGlb !== 'string') {
+    return fallback;
+  }
+  const trimmed = rawGlb.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.includes('..') ||
+    trimmed.includes('/') ||
+    trimmed.includes('\\') ||
+    !SAFE_GLB_FILE_RE.test(trimmed)
+  ) {
+    return fallback;
+  }
+  return trimmed;
 }
 
 /**
@@ -424,14 +456,12 @@ export function normalizePythonVisualProfile(
   const avatar2dId =
     parseNonNegativeInt(obj['avatar2dId'] ?? obj['avatar_2d_id']) ?? safeIdx;
 
-  const rawGlb = obj['glbFile'] ?? obj['glb_file'];
-  const glbFile =
-    typeof rawGlb === 'string' && rawGlb.trim().length > 0
-      ? rawGlb.trim()
-      : DEFAULT_GLB_POOL[safeIdx % DEFAULT_GLB_POOL.length];
+  const glbFile = sanitizeGlbFile(obj['glbFile'] ?? obj['glb_file'], safeIdx);
 
-  const hasTintKey = 'outfitTintHex' in obj || 'outfit_tint_hex' in obj;
-  const rawTint = 'outfitTintHex' in obj ? obj['outfitTintHex'] : obj['outfit_tint_hex'];
+  const hasCamelTint = obj['outfitTintHex'] !== undefined;
+  const hasSnakeTint = obj['outfit_tint_hex'] !== undefined;
+  const hasTintKey = hasCamelTint || hasSnakeTint;
+  const rawTint = hasCamelTint ? obj['outfitTintHex'] : obj['outfit_tint_hex'];
   let outfitTintHex: number | null;
   if (hasTintKey) {
     outfitTintHex = parseOutfitTintHex(rawTint);
@@ -493,12 +523,7 @@ function allocateNextAgentId(store: AgentStateStore): number {
   return candidate;
 }
 
-function allocateNonCollidingSeat(requestedSeat: string, usedSeats: Set<string>): string {
-  const cleanRequested = requestedSeat.trim();
-  if (cleanRequested.length > 0 && !usedSeats.has(cleanRequested)) {
-    usedSeats.add(cleanRequested);
-    return cleanRequested;
-  }
+function allocateFallbackSeat(usedSeats: Set<string>): string {
   for (const canonicalSeat of ALL_16_SEAT_UIDS) {
     if (!usedSeats.has(canonicalSeat)) {
       usedSeats.add(canonicalSeat);
@@ -534,12 +559,49 @@ function visualProfilesEqual(
   );
 }
 
-function isLoopbackRemoteIp(remoteIp: string | undefined): boolean {
+/**
+ * Enforce direct loopback origin for internal Python Core -> Fastify control routes.
+ * Rejects non-loopback peers, reverse-proxy forwarding headers, non-loopback Host headers,
+ * and cross-origin browser requests.
+ */
+export function isDirectLoopbackRequest(request: FastifyRequest): boolean {
+  const remoteIp = request.ip ?? request.socket?.remoteAddress;
   if (!remoteIp) {
     return false;
   }
-  const cleanIp = remoteIp.startsWith('::ffff:') ? remoteIp.slice(7) : remoteIp;
-  return isLoopbackHost(cleanIp) || cleanIp === '127.0.0.1' || cleanIp === '::1';
+  const cleanIp = remoteIp.replace(/^::ffff:/i, '');
+  if (cleanIp !== '127.0.0.1' && cleanIp !== '::1' && !isLoopbackHost(cleanIp)) {
+    return false;
+  }
+
+  for (const headerName of PROXY_FORWARD_HEADERS) {
+    if (request.headers[headerName] !== undefined) {
+      return false;
+    }
+  }
+
+  const hostHeader = request.headers.host;
+  if (hostHeader !== undefined && !isLoopbackHost(hostHeader)) {
+    return false;
+  }
+
+  const originHeader = request.headers.origin;
+  if (originHeader !== undefined) {
+    const originValue = Array.isArray(originHeader) ? originHeader[0] : originHeader;
+    if (typeof originValue !== 'string' || originValue.length === 0) {
+      return false;
+    }
+    try {
+      const parsedOrigin = new URL(originValue);
+      if (!isLoopbackHost(parsedOrigin.hostname)) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 export function seedNineEliteStaffIfEmpty(store: AgentStateStore, workspaceRoot: string): number {
@@ -605,7 +667,7 @@ export function applyRosterSnapshotToStore(
     meta?.action === 'company_switch' ||
     meta?.action === 'switch_company';
 
-  // 1. Deduplicate active entries by normalized slug
+  // 1. Deduplicate active entries by validated slug
   const activeEntries: Array<{ slug: string; entry: PythonRosterEntry }> = [];
   const seenSlugs = new Set<string>();
   for (const entry of roster) {
@@ -616,7 +678,7 @@ export function applyRosterSnapshotToStore(
       continue;
     }
     const slug = entry.slug.trim().toLowerCase();
-    if (!slug || seenSlugs.has(slug)) {
+    if (!VALID_ROLE_SLUG_RE.test(slug) || seenSlugs.has(slug)) {
       continue;
     }
     seenSlugs.add(slug);
@@ -640,10 +702,9 @@ export function applyRosterSnapshotToStore(
     }
   }
 
-  // 3. Resolve normalized visual profiles + collision-free seats for every incoming role
+  // 3. Resolve normalized visual profiles + two-pass collision-free seats for every incoming role
   const usedAvatarIds = new Set<number>();
-  const usedTints = new Set<number>();
-  const resolvedPlans = activeEntries.map(({ slug, entry }, idx) => {
+  const draftPlans = activeEntries.map(({ slug, entry }, idx) => {
     let visualProfile = normalizePythonVisualProfile(
       entry.visual_profile ?? entry.visualProfile,
       idx,
@@ -658,10 +719,36 @@ export function applyRosterSnapshotToStore(
     }
     usedAvatarIds.add(visualProfile.avatar2dId);
 
-    const assignedSeat = allocateNonCollidingSeat(visualProfile.seatUid, usedSeats);
-    const isOverflow = idx >= ALL_16_SEAT_UIDS.length || assignedSeat.startsWith('seat-overflow-');
+    return { slug, entry, idx, visualProfile };
+  });
 
-    if (isOverflow && (visualProfile.outfitTintHex === null || visualProfile.outfitTintHex === undefined)) {
+  // Pass 1: grant every valid requested seatUid that is not already occupied
+  const assignedSeats = new Array<string>(draftPlans.length);
+  for (let i = 0; i < draftPlans.length; i++) {
+    const requestedSeat = draftPlans[i].visualProfile.seatUid.trim();
+    if (requestedSeat.length > 0 && !usedSeats.has(requestedSeat)) {
+      assignedSeats[i] = requestedSeat;
+      usedSeats.add(requestedSeat);
+    }
+  }
+
+  // Pass 2: allocate remaining colliding/missing entries to free canonical or overflow seats
+  for (let i = 0; i < draftPlans.length; i++) {
+    if (!assignedSeats[i]) {
+      assignedSeats[i] = allocateFallbackSeat(usedSeats);
+    }
+  }
+
+  const usedTints = new Set<number>();
+  const resolvedPlans = draftPlans.map(({ slug, entry, idx, visualProfile: baseProfile }) => {
+    const assignedSeat = assignedSeats[idx];
+    const isOverflow = idx >= ALL_16_SEAT_UIDS.length || assignedSeat.startsWith('seat-overflow-');
+    let visualProfile = baseProfile;
+
+    if (
+      isOverflow &&
+      (visualProfile.outfitTintHex === null || visualProfile.outfitTintHex === undefined)
+    ) {
       let pickedTint =
         OVERFLOW_TINT_PALETTE[
           Math.max(0, idx - ALL_16_SEAT_UIDS.length) % OVERFLOW_TINT_PALETTE.length
@@ -795,7 +882,12 @@ export function applyRosterSnapshotToStore(
     }
 
     const id = allocateNextAgentId(store);
-    const deptDir = path.join(workspaceRoot, 'agents', plan.slug);
+    const agentsRoot = path.resolve(workspaceRoot, 'agents');
+    const deptDir = path.resolve(agentsRoot, plan.slug);
+    const rel = path.relative(agentsRoot, deptDir);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+      throw new Error(`Invalid agent slug path resolution: ${plan.slug}`);
+    }
     const agent = createAgentState({
       id,
       sessionId: `${VN_STAFF_SESSION_PREFIX}${plan.slug}`,
@@ -868,6 +960,48 @@ export function applyRosterSnapshotToStore(
   };
 }
 
+interface PythonRosterFetchResult {
+  ok: boolean;
+  roster?: PythonRosterEntry[];
+  rosterPreset?: string;
+  error?: string;
+}
+
+async function fetchActiveRosterFromPython(pythonBaseUrl: string): Promise<PythonRosterFetchResult> {
+  const normalizedBase = pythonBaseUrl.replace(/\/+$/, '');
+  try {
+    const response = await fetch(`${normalizedBase}/api/v4/roster?active_only=true`, {
+      signal: AbortSignal.timeout(1500),
+    });
+    if (!response.ok) {
+      return { ok: false, error: `Python Core responded with HTTP ${response.status}` };
+    }
+    const payload = (await response.json()) as {
+      ok?: unknown;
+      roster_preset?: unknown;
+      roster?: unknown;
+    };
+    if (
+      !payload ||
+      payload.ok === false ||
+      !Array.isArray(payload.roster) ||
+      payload.roster.length === 0
+    ) {
+      return { ok: false, error: 'Python Core returned an empty or invalid roster payload' };
+    }
+    return {
+      ok: true,
+      roster: payload.roster as PythonRosterEntry[],
+      rosterPreset: typeof payload.roster_preset === 'string' ? payload.roster_preset : undefined,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 /**
  * Fetch the active modular roster from Python Core (`GET /api/v4/roster?active_only=true`)
  * with a short 1500ms timeout so standalone startup never hangs. Falls back cleanly to
@@ -878,44 +1012,21 @@ export async function syncActiveRosterFromPython(
   workspaceRoot: string,
   pythonBaseUrl = process.env['AI_OFFICE_PYTHON_URL'] ?? 'http://127.0.0.1:8080',
   broadcastFn?: (message: Record<string, unknown>) => void,
+  meta?: RosterSyncMetadata,
 ): Promise<number> {
   if (process.env['AI_OFFICE_SEED_ROSTER'] === '0') {
     return 0;
   }
 
-  const normalizedBase = pythonBaseUrl.replace(/\/+$/, '');
-  try {
-    const response = await fetch(`${normalizedBase}/api/v4/roster?active_only=true`, {
-      signal: AbortSignal.timeout(1500),
+  const fetched = await fetchActiveRosterFromPython(pythonBaseUrl);
+  if (fetched.ok && fetched.roster) {
+    const result = applyRosterSnapshotToStore(store, workspaceRoot, fetched.roster, broadcastFn, {
+      rosterPreset: meta?.rosterPreset ?? fetched.rosterPreset,
+      action: meta?.action ?? 'boot_sync',
+      slug: meta?.slug ?? null,
+      replaceAll: meta?.replaceAll,
     });
-    if (response.ok) {
-      const payload = (await response.json()) as {
-        ok?: unknown;
-        roster_preset?: unknown;
-        roster?: unknown;
-      };
-      if (
-        payload &&
-        payload.ok !== false &&
-        Array.isArray(payload.roster) &&
-        payload.roster.length > 0
-      ) {
-        const result = applyRosterSnapshotToStore(
-          store,
-          workspaceRoot,
-          payload.roster as PythonRosterEntry[],
-          broadcastFn,
-          {
-            rosterPreset:
-              typeof payload.roster_preset === 'string' ? payload.roster_preset : undefined,
-            action: 'boot_sync',
-          },
-        );
-        return result.count;
-      }
-    }
-  } catch {
-    // Python Core offline or timed out — fall through to standalone 9-staff fallback
+    return result.count;
   }
 
   return seedNineEliteStaffIfEmpty(store, workspaceRoot);
@@ -972,7 +1083,7 @@ export function registerVnOfficeBridgeRoutes(
 
   // 2. Loopback-only 0-Token Choreography Receiver from Python FastAPI Core
   app.post('/api/internal/choreography', async (request: FastifyRequest, reply: FastifyReply) => {
-    if (!isLoopbackRemoteIp(request.ip)) {
+    if (!isDirectLoopbackRequest(request)) {
       reply.code(403).send({ ok: false, error: 'Loopback only' });
       return;
     }
@@ -986,7 +1097,7 @@ export function registerVnOfficeBridgeRoutes(
 
   // 3. Loopback-only Dynamic Active Roster Sync Receiver from Python FastAPI Core
   app.post('/api/internal/roster-sync', async (request: FastifyRequest, reply: FastifyReply) => {
-    if (!isLoopbackRemoteIp(request.ip)) {
+    if (!isDirectLoopbackRequest(request)) {
       reply.code(403).send({ ok: false, error: 'Loopback only' });
       return;
     }
@@ -1010,6 +1121,26 @@ export function registerVnOfficeBridgeRoutes(
     const replaceAll = body.replaceAll === true || body.replace_all === true;
 
     if (Array.isArray(body.roster)) {
+      for (const entry of body.roster as unknown[]) {
+        if (!entry || typeof entry !== 'object') {
+          continue;
+        }
+        const candidate = entry as { slug?: unknown; active?: unknown };
+        if (candidate.active === false) {
+          continue;
+        }
+        if (typeof candidate.slug === 'string') {
+          const normalizedSlug = candidate.slug.trim().toLowerCase();
+          if (!VALID_ROLE_SLUG_RE.test(normalizedSlug)) {
+            reply.code(400).send({
+              ok: false,
+              error: `Invalid role slug: ${candidate.slug}`,
+            });
+            return;
+          }
+        }
+      }
+
       const result = applyRosterSnapshotToStore(
         store,
         workspaceRoot,
@@ -1026,24 +1157,42 @@ export function registerVnOfficeBridgeRoutes(
       return;
     }
 
-    const count = await syncActiveRosterFromPython(store, workspaceRoot, pythonBaseUrl);
-    const activeVirtual = [...store.values()].filter((a) => isVirtualVnStaffAgent(a));
-    const activeSlugs: string[] = [];
-    const seatAssignments: Record<string, string> = {};
-    for (const agent of activeVirtual) {
-      const roleSlug = agent.roleSlug ?? agent.sessionId.slice(VN_STAFF_SESSION_PREFIX.length);
-      if (roleSlug) {
-        activeSlugs.push(roleSlug);
-        if (agent.seatId) {
-          seatAssignments[roleSlug] = agent.seatId;
-        }
-      }
+    if (process.env['AI_OFFICE_SEED_ROSTER'] === '0') {
+      reply.send({
+        ok: true,
+        count: 0,
+        activeSlugs: [],
+        seatAssignments: {},
+      });
+      return;
     }
+
+    const fetched = await fetchActiveRosterFromPython(pythonBaseUrl);
+    if (!fetched.ok || !fetched.roster) {
+      reply.code(502).send({
+        ok: false,
+        error: fetched.error ?? 'Failed to pull active roster from Python Core',
+      });
+      return;
+    }
+
+    const result = applyRosterSnapshotToStore(
+      store,
+      workspaceRoot,
+      fetched.roster,
+      undefined,
+      {
+        rosterPreset: rosterPreset ?? fetched.rosterPreset,
+        action,
+        slug,
+        replaceAll,
+      },
+    );
     reply.send({
       ok: true,
-      count,
-      activeSlugs,
-      seatAssignments,
+      count: result.count,
+      activeSlugs: result.activeSlugs,
+      seatAssignments: result.seatAssignments,
     });
   });
 

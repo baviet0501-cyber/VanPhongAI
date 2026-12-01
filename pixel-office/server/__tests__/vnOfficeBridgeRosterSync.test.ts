@@ -356,6 +356,55 @@ describe('vnOfficeBridge: dynamic active roster sync & visualProfile plumbing', 
       expect(partialOverflow.accentColor).toMatch(/^#[0-9a-f]{6}$/i);
       expect(partialOverflow.seatUid).toBe('seat-overflow-17');
     });
+
+    it('handles parseOutfitTintHex, glbFile sanitization, accentColor, and undefined-vs-null edge cases', () => {
+      /* eslint-disable pixel-agents/no-inline-colors -- hex fixture strings */
+      expect(normalizePythonVisualProfile({ outfit_tint_hex: 0 }, 0).outfitTintHex).toBe(0);
+      expect(normalizePythonVisualProfile({ outfit_tint_hex: '0x0' }, 0).outfitTintHex).toBe(0);
+      expect(normalizePythonVisualProfile({ outfit_tint_hex: '0x6b6d4' }, 0).outfitTintHex).toBe(
+        0x6b6d4,
+      );
+      expect(normalizePythonVisualProfile({ outfit_tint_hex: '0X8B5CF6' }, 0).outfitTintHex).toBe(
+        0x8b5cf6,
+      );
+      expect(normalizePythonVisualProfile({ outfit_tint_hex: '#abc' }, 0).outfitTintHex).toBe(
+        0xaabbcc,
+      );
+
+      // Non-hex 3-letter English words, floats, and invalid hex lengths must be rejected (null)
+      for (const badTint of ['bad', 'ace', 'cab', 'def', 'fee', 123.45, '#12345', -1, 0x1000000]) {
+        expect(normalizePythonVisualProfile({ outfit_tint_hex: badTint }, 0).outfitTintHex).toBeNull();
+      }
+
+      // Undefined camelCase must fall back to snake_case; explicit null at index >= 16 must stay null
+      const camelUndefinedFallback = normalizePythonVisualProfile(
+        { outfitTintHex: undefined, outfit_tint_hex: '#06B6D4' },
+        16,
+      );
+      expect(camelUndefinedFallback.outfitTintHex).toBe(0x06b6d4);
+
+      const explicitNullOverflow = normalizePythonVisualProfile({ outfit_tint_hex: null }, 16);
+      expect(explicitNullOverflow.outfitTintHex).toBeNull();
+
+      // Path-traversal / non-.glb glb_file falls back cleanly to canonical default GLB
+      for (const badGlb of [
+        '../../evil.glb',
+        'sub/character.glb',
+        'sub\\character.glb',
+        '..evil.glb',
+        'not-a-model.txt',
+      ]) {
+        const sanitized = normalizePythonVisualProfile({ glb_file: badGlb }, 0);
+        expect(sanitized.glbFile).toBe('character-male-d.glb');
+      }
+
+      // Invalid accent_color (e.g. 5-digit hex) falls back cleanly to default accent
+      const badAccent = normalizePythonVisualProfile({ accent_color: '#12345' }, 0);
+      expect(badAccent.accentColor).toBe('#eab308');
+      const valid4And8Accent = normalizePythonVisualProfile({ accent_color: '#abcd' }, 0);
+      expect(valid4And8Accent.accentColor).toBe('#abcd');
+      /* eslint-enable pixel-agents/no-inline-colors */
+    });
   });
 
   describe('POST /api/internal/roster-sync', () => {
@@ -559,19 +608,132 @@ describe('vnOfficeBridge: dynamic active roster sync & visualProfile plumbing', 
       }
     });
 
-    it('rejects non-loopback requests to /api/internal/roster-sync with 403', async () => {
+    it('uses two-pass seat allocation so colliding live seat-staff-01 causes zero domino displacement', () => {
+      // Only seat-staff-01 is held by a live non-virtual agent
+      const liveTerminalAgent = createAgentState({
+        id: 1,
+        sessionId: 'claude-terminal-live-1',
+        projectDir: tmpDir,
+        jsonlFile: path.join(tmpDir, 'live.jsonl'),
+        isExternal: false,
+        hooksOnly: false,
+        seatId: 'seat-staff-01',
+        agentName: 'Live Terminal Agent',
+      });
+      store.set(1, liveTerminalAgent);
+
+      applyRosterSnapshotToStore(store, tmpDir, SIX_CORE_PY_PAYLOAD);
+
+      const ceo = [...store.values()].find((a) => a.roleSlug === 'ceo');
+      const nghienCuu = [...store.values()].find((a) => a.roleSlug === 'nghien-cuu');
+      const content = [...store.values()].find((a) => a.roleSlug === 'content');
+      const media = [...store.values()].find((a) => a.roleSlug === 'media');
+      const leader = [...store.values()].find((a) => a.roleSlug === 'leader');
+      const social = [...store.values()].find((a) => a.roleSlug === 'social');
+
+      // nghien-cuu, content, media, leader, social ALL keep their canonical desks!
+      expect(nghienCuu?.seatId).toBe('seat-staff-02');
+      expect(content?.seatId).toBe('seat-staff-03');
+      expect(media?.seatId).toBe('seat-staff-04');
+      expect(leader?.seatId).toBe('seat-module-10');
+      expect(social?.seatId).toBe('seat-module-11');
+
+      // ceo moves cleanly to the next unused canonical seat (seat-staff-05)
+      expect(ceo?.seatId).toBe('seat-staff-05');
+      expect(ceo?.visualProfile?.seatUid).toBe('seat-staff-05');
+    });
+
+    it('rejects or skips path-traversal slugs cleanly and prevents escaping agents root', async () => {
+      // Direct store sync skips invalid path-traversal slugs while accepting valid ones
+      const result = applyRosterSnapshotToStore(store, tmpDir, [
+        { slug: '../../.ssh', display_name: 'Bad 1' },
+        { slug: '..\\..\\Windows', display_name: 'Bad 2' },
+        { slug: '../etc', display_name: 'Bad 3' },
+        SIX_CORE_PY_PAYLOAD[0],
+      ]);
+      expect(result.count).toBe(1);
+      expect(result.activeSlugs).toEqual(['ceo']);
+      const ceo = [...store.values()].find((a) => a.roleSlug === 'ceo');
+      expect(path.resolve(ceo!.projectDir)).toBe(path.resolve(tmpDir, 'agents', 'ceo'));
+
+      // HTTP endpoint rejects malformed path-traversal slugs with 400
+      const app = Fastify();
+      registerVnOfficeBridgeRoutes(app, store, 'test-token', { workspaceRoot: tmpDir });
+      try {
+        for (const badSlug of ['../../.ssh', '..\\..\\Windows', '../etc']) {
+          const res = await app.inject({
+            method: 'POST',
+            url: '/api/internal/roster-sync',
+            payload: { roster: [{ slug: badSlug, display_name: 'Evil' }] },
+          });
+          expect(res.statusCode).toBe(400);
+        }
+      } finally {
+        await app.close();
+      }
+    });
+
+    it('enforces direct loopback guard on both /api/internal/roster-sync and /api/internal/choreography', async () => {
       const app = Fastify();
       registerVnOfficeBridgeRoutes(app, store, 'test-token', { workspaceRoot: tmpDir });
 
       try {
-        const res = await app.inject({
-          method: 'POST',
-          url: '/api/internal/roster-sync',
-          remoteAddress: '198.51.100.42',
-          payload: { roster: SIX_CORE_PY_PAYLOAD },
-        });
-        expect(res.statusCode).toBe(403);
-        expect(store.size).toBe(0);
+        // Accepts 127.0.0.1, ::1, and ::FFFF:127.0.0.1 (case-insensitive IPv4-mapped)
+        for (const validIp of ['127.0.0.1', '::1', '::FFFF:127.0.0.1']) {
+          const choreoOk = await app.inject({
+            method: 'POST',
+            url: '/api/internal/choreography',
+            remoteAddress: validIp,
+            headers: { host: '127.0.0.1:3100' },
+            payload: { type: 'handoff', from: 'ceo', to: 'leader' },
+          });
+          expect(choreoOk.statusCode).toBe(200);
+
+          const syncOk = await app.inject({
+            method: 'POST',
+            url: '/api/internal/roster-sync',
+            remoteAddress: validIp,
+            headers: { host: 'localhost:3100' },
+            payload: { roster: [SIX_CORE_PY_PAYLOAD[0]] },
+          });
+          expect(syncOk.statusCode).toBe(200);
+        }
+
+        // Rejects non-loopback IP, proxy forwarding headers, non-loopback Host, and foreign Origin
+        const blockedCases: Array<{
+          remoteAddress?: string;
+          headers?: Record<string, string>;
+        }> = [
+          { remoteAddress: '198.51.100.42' },
+          { remoteAddress: '127.0.0.1', headers: { 'x-forwarded-for': '203.0.113.5' } },
+          { remoteAddress: '127.0.0.1', headers: { forwarded: 'for=203.0.113.5' } },
+          { remoteAddress: '127.0.0.1', headers: { 'x-real-ip': '203.0.113.5' } },
+          { remoteAddress: '127.0.0.1', headers: { 'cf-connecting-ip': '203.0.113.5' } },
+          { remoteAddress: '127.0.0.1', headers: { 'x-forwarded-host': 'office.example.com' } },
+          { remoteAddress: '127.0.0.1', headers: { host: 'office.example.com' } },
+          { remoteAddress: '127.0.0.1', headers: { origin: 'https://evil.example.com' } },
+          { remoteAddress: '127.0.0.1', headers: { origin: 'null' } },
+        ];
+
+        for (const testCase of blockedCases) {
+          const resSync = await app.inject({
+            method: 'POST',
+            url: '/api/internal/roster-sync',
+            remoteAddress: testCase.remoteAddress,
+            headers: testCase.headers,
+            payload: { roster: SIX_CORE_PY_PAYLOAD },
+          });
+          expect(resSync.statusCode).toBe(403);
+
+          const resChoreo = await app.inject({
+            method: 'POST',
+            url: '/api/internal/choreography',
+            remoteAddress: testCase.remoteAddress,
+            headers: testCase.headers,
+            payload: { type: 'alert' },
+          });
+          expect(resChoreo.statusCode).toBe(403);
+        }
       } finally {
         await app.close();
       }
@@ -636,6 +798,96 @@ describe('vnOfficeBridge: dynamic active roster sync & visualProfile plumbing', 
         expect(body.seatAssignments['leader']).toBe('seat-module-10');
       } finally {
         await app.close();
+        await new Promise<void>((resolve) => mockPy.close(() => resolve()));
+      }
+    });
+
+    it('pull-mode forwards action=company_switch metadata and returns 502 when Python Core is offline', async () => {
+      const mockPy = http.createServer((req, res) => {
+        if (req.url === '/api/v4/roster?active_only=true') {
+          res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              roster_preset: 'modular_v5',
+              roster: SIX_CORE_PY_PAYLOAD,
+            }),
+          );
+          return;
+        }
+        res.writeHead(404).end();
+      });
+
+      await new Promise<void>((resolve) => mockPy.listen(0, '127.0.0.1', resolve));
+      const addr = mockPy.address();
+      if (!addr || typeof addr === 'string') {
+        mockPy.close();
+        throw new Error('Failed to bind mock Python server');
+      }
+      const onlinePythonUrl = `http://127.0.0.1:${addr.port}`;
+
+      const broadcasts: Array<Record<string, unknown>> = [];
+      store.on('broadcast', (m) => broadcasts.push(m));
+
+      const appOnline = Fastify();
+      registerVnOfficeBridgeRoutes(appOnline, store, 'test-token', {
+        workspaceRoot: tmpDir,
+        pythonBaseUrl: onlinePythonUrl,
+      });
+
+      const appOffline = Fastify();
+      registerVnOfficeBridgeRoutes(appOffline, store, 'test-token', {
+        workspaceRoot: tmpDir,
+        pythonBaseUrl: 'http://127.0.0.1:59998',
+      });
+
+      try {
+        // Seed initial 6 core roles first
+        applyRosterSnapshotToStore(store, tmpDir, SIX_CORE_PY_PAYLOAD);
+        const initialIds = [...store.values()].map((a) => a.id);
+        broadcasts.length = 0;
+
+        // Pull-mode company_switch must trigger replaceAll (new IDs) and broadcast action: 'company_switch'
+        const resSwitch = await appOnline.inject({
+          method: 'POST',
+          url: '/api/internal/roster-sync',
+          payload: { action: 'company_switch', roster_preset: 'company_b_v5', slug: 'ceo' },
+        });
+        expect(resSwitch.statusCode).toBe(200);
+        const switchBody = resSwitch.json() as {
+          ok: boolean;
+          count: number;
+          activeSlugs: string[];
+        };
+        expect(switchBody.ok).toBe(true);
+        expect(switchBody.count).toBe(switchBody.activeSlugs.length);
+        expect(switchBody.count).toBe(6);
+
+        const nextIds = [...store.values()].map((a) => a.id);
+        expect(nextIds.some((id) => initialIds.includes(id))).toBe(false);
+
+        const syncBroadcast = broadcasts.find((m) => m.type === 'vnRosterSynced');
+        expect(syncBroadcast).toMatchObject({
+          type: 'vnRosterSynced',
+          count: 6,
+          action: 'company_switch',
+          rosterPreset: 'company_b_v5',
+          slug: 'ceo',
+        });
+
+        // Pull-mode against offline Python Core must return 502 (not ok: true, count: 0)
+        const resOffline = await appOffline.inject({
+          method: 'POST',
+          url: '/api/internal/roster-sync',
+          payload: { action: 'company_switch' },
+        });
+        expect(resOffline.statusCode).toBe(502);
+        const offlineBody = resOffline.json() as { ok: boolean; error?: string };
+        expect(offlineBody.ok).toBe(false);
+        expect(typeof offlineBody.error).toBe('string');
+      } finally {
+        await appOnline.close();
+        await appOffline.close();
         await new Promise<void>((resolve) => mockPy.close(() => resolve()));
       }
     });
