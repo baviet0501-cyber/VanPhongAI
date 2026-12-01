@@ -3,7 +3,7 @@ title: "Bảng giá gói Growth hiện hành từ Q4/2026"
 department: marketing
 category: fact
 subject_key: pricing/vietflow-growth
-updated_at: 2026-11-29
+updated_at: 2026-12-01
 ---
 
 # Bảng giá gói Growth hiện hành từ Q4/2026

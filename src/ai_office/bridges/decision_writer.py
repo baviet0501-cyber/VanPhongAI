@@ -9,16 +9,41 @@ Center never corrupt the Markdown blackboard under concurrent writes.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import datetime as dt
-import fcntl
 import os
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
+    import msvcrt
 
 from ..text_vn import nfc
 
 DECISION_ID_RE = re.compile(r"\b((?:DEC|RED|YEL)-[A-Za-z0-9_-]+)\b", flags=re.IGNORECASE)
+
+
+@contextmanager
+def _exclusive_file_lock(lock_path: Path) -> Iterator[None]:
+    with lock_path.open("a+b") as lf:
+        if fcntl is not None:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+        else:
+            lf.seek(0)
+            msvcrt.locking(lf.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                lf.seek(0)
+                msvcrt.locking(lf.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def _extract_row_id(line: str, row_idx: int) -> str:
@@ -86,32 +111,28 @@ def enqueue_decision_request(
     did = nfc(decision_id).strip().upper()
     today = dt.date.today().isoformat()
 
-    with lock_path.open("w") as lf:
-        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
-        try:
-            if not decisions_file.exists():
-                base_txt = (
-                    "# Hàng Đợi Phê Duyệt Làn Vàng & Làn Đỏ Của CEO (`ops/DECISIONS.md`)\n\n"
-                    "| Ngày | Phòng hỏi | Phân làn | Câu hỏi / Đề xuất cần duyệt | Các phương án | Quyết định của CEO |\n"
-                    "| :--- | :--- | :-: | :--- | :--- | :--- |\n"
-                )
-            else:
-                base_txt = nfc(decisions_file.read_text(encoding="utf-8"))
-                if not base_txt.endswith("\n"):
-                    base_txt += "\n"
-
-            prop_clean = nfc(proposal).replace("|", "/").strip()
-            if did not in prop_clean.upper():
-                prop_clean = f"`[{did}]` {prop_clean}"
-            row = (
-                f"| `{today}` | `{nfc(department).strip().lower()}` | {nfc(lane).strip()} "
-                f"| {prop_clean} | {nfc(options).replace('|', '/').strip()} | *(Chờ CEO duyệt)* |\n"
+    with _exclusive_file_lock(lock_path):
+        if not decisions_file.exists():
+            base_txt = (
+                "# Hàng Đợi Phê Duyệt Làn Vàng & Làn Đỏ Của CEO (`ops/DECISIONS.md`)\n\n"
+                "| Ngày | Phòng hỏi | Phân làn | Câu hỏi / Đề xuất cần duyệt | Các phương án | Quyết định của CEO |\n"
+                "| :--- | :--- | :-: | :--- | :--- | :--- |\n"
             )
-            tmp = decisions_file.with_suffix(".md.tmp")
-            tmp.write_text(base_txt + row, encoding="utf-8")
-            os.replace(tmp, decisions_file)
-        finally:
-            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+        else:
+            base_txt = nfc(decisions_file.read_text(encoding="utf-8"))
+            if not base_txt.endswith("\n"):
+                base_txt += "\n"
+
+        prop_clean = nfc(proposal).replace("|", "/").strip()
+        if did not in prop_clean.upper():
+            prop_clean = f"`[{did}]` {prop_clean}"
+        row = (
+            f"| `{today}` | `{nfc(department).strip().lower()}` | {nfc(lane).strip()} "
+            f"| {prop_clean} | {nfc(options).replace('|', '/').strip()} | *(Chờ CEO duyệt)* |\n"
+        )
+        tmp = decisions_file.with_suffix(".md.tmp")
+        tmp.write_text(base_txt + row, encoding="utf-8")
+        os.replace(tmp, decisions_file)
 
     return {"ok": True, "decision_id": did, "decisions_file": str(decisions_file)}
 
@@ -151,35 +172,31 @@ def apply_ceo_decision_to_blackboard(
 
     lock_path = decisions_file.with_suffix(".md.lock")
     updated = False
-    with lock_path.open("w") as lf:
-        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
-        try:
-            lines = nfc(decisions_file.read_text(encoding="utf-8")).splitlines()
-            out_lines: list[str] = []
-            data_row_idx = 0
-            for line in lines:
-                s = line.strip()
-                if s.startswith("|"):
-                    cols = [c.strip() for c in s.strip("|").split("|")]
-                    if len(cols) >= 6 and cols[0].lower() not in ("ngày", "date") and not (set(cols[0]) <= {":", "-", " "}):
-                        data_row_idx += 1
-                        row_id = _extract_row_id(s, data_row_idx)
-                        if row_id == target_id or target_id in s.upper():
-                            cols[5] = verdict_cell
-                            if target_id not in cols[3].upper():
-                                cols[3] = f"`[{target_id}]` {cols[3]}"
-                            line = "| " + " | ".join(cols[:6]) + " |"
-                            updated = True
-                out_lines.append(line)
+    with _exclusive_file_lock(lock_path):
+        lines = nfc(decisions_file.read_text(encoding="utf-8")).splitlines()
+        out_lines: list[str] = []
+        data_row_idx = 0
+        for line in lines:
+            s = line.strip()
+            if s.startswith("|"):
+                cols = [c.strip() for c in s.strip("|").split("|")]
+                if len(cols) >= 6 and cols[0].lower() not in ("ngày", "date") and not (set(cols[0]) <= {":", "-", " "}):
+                    data_row_idx += 1
+                    row_id = _extract_row_id(s, data_row_idx)
+                    if row_id == target_id or target_id in s.upper():
+                        cols[5] = verdict_cell
+                        if target_id not in cols[3].upper():
+                            cols[3] = f"`[{target_id}]` {cols[3]}"
+                        line = "| " + " | ".join(cols[:6]) + " |"
+                        updated = True
+            out_lines.append(line)
 
-            if not updated:
-                return {"ok": False, "error": f"Không tìm thấy mã đề xuất `{target_id}` trong `{decisions_file}`"}
+        if not updated:
+            return {"ok": False, "error": f"Không tìm thấy mã đề xuất `{target_id}` trong `{decisions_file}`"}
 
-            tmp = decisions_file.with_suffix(".md.tmp")
-            tmp.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
-            os.replace(tmp, decisions_file)
-        finally:
-            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+        tmp = decisions_file.with_suffix(".md.tmp")
+        tmp.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+        os.replace(tmp, decisions_file)
 
     return {
         "ok": True,

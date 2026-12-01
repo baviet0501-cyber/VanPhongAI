@@ -1,7 +1,9 @@
 import { CARD_CONTEXT_BAR_HEIGHT_PX, CARD_MUGSHOT_CROP_TOP_ROW } from '../constants.js';
 import { ContextBar } from '../office/ContextBar.js';
 import { contextLeft, useAgentContextUsed } from '../office/contextGauge.js';
+import type { OfficeViewMode } from '../vn/VnTopControlBar.js';
 import type { CardVariant, CloseMode } from './cardBar.js';
+import { Character3DMugShot } from './Character3DMugShot.js';
 import { CharacterMugShot } from './CharacterMugShot.js';
 import { STATUS_DOT } from './statusDot.js';
 import { Button } from './ui/Button.js';
@@ -44,6 +46,7 @@ interface AgentCardProps {
    *  phone shows it only on the active terminal tab, so a stray tap can't
    *  close an agent. */
   close?: CloseMode;
+  viewMode?: OfficeViewMode;
   onSelect: (agentId: number) => void;
   onClose: (agentId: number) => void;
 }
@@ -57,21 +60,34 @@ export function AgentCard({
   appearance,
   status,
   close = 'shown',
+  viewMode = 'flat',
   onSelect,
   onClose,
 }: AgentCardProps) {
   const contextUsed = useAgentContextUsed(agentId);
+  const isDiorama = viewMode === 'diorama';
   return (
     <div
-      className={`group relative pointer-events-auto flex items-stretch gap-1 p-1 cursor-pointer border-2 shrink-0 ${CARD_VARIANT[variant]}`}
+      className={`group relative pointer-events-auto flex items-stretch gap-1 p-1 cursor-pointer border-2 shrink-0 ${
+        isDiorama ? 'rounded-[7px] overflow-hidden' : ''
+      } ${CARD_VARIANT[variant]}`}
       onClick={() => onSelect(agentId)}
       title={`Agent ${agentId}`}
     >
-      <CharacterMugShot
-        palette={appearance.palette}
-        repeat={appearance.repeat}
-        cropTop={CARD_MUGSHOT_CROP_TOP_ROW}
-      />
+      {isDiorama ? (
+        <Character3DMugShot
+          agentId={agentId}
+          palette={appearance.palette}
+          repeat={appearance.repeat}
+          cropTop={CARD_MUGSHOT_CROP_TOP_ROW}
+        />
+      ) : (
+        <CharacterMugShot
+          palette={appearance.palette}
+          repeat={appearance.repeat}
+          cropTop={CARD_MUGSHOT_CROP_TOP_ROW}
+        />
+      )}
       {/* Close on top, status dot at the bottom, both centred over the
           same column beside the mug shot. */}
       <div className="flex flex-col items-center justify-between shrink-0">

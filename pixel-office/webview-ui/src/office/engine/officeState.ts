@@ -81,6 +81,8 @@ export class OfficeState {
   /** The PCs lit in the current furniture instances. */
   private litPcs: ReadonlySet<string> = new Set();
   blockedTiles: Set<string>;
+  /** Directed tile edges blocked so characters enter/exit chairs from open sides rather than phasing through backrests. */
+  seatBackTransitions: Set<string>;
   furniture: FurnitureInstance[];
   walkableTiles: Array<{ col: number; row: number }>;
   characters: Map<number, Character> = new Map();
@@ -153,12 +155,47 @@ export class OfficeState {
     this.areaMappings = mappings;
   }
 
+  private buildSeatBackTransitions(): Set<string> {
+    const blocked = new Set<string>();
+    for (const seat of this.seats.values()) {
+      // Backrest sits opposite the seat's facingDir
+      let backDc = 0;
+      let backDr = 0;
+      if (seat.facingDir === Direction.UP) backDr = 1;
+      else if (seat.facingDir === Direction.DOWN) backDr = -1;
+      else if (seat.facingDir === Direction.LEFT) backDc = 1;
+      else if (seat.facingDir === Direction.RIGHT) backDc = -1;
+
+      const c = seat.seatCol;
+      const r = seat.seatRow;
+      const bc = c + backDc;
+      const br = r + backDr;
+
+      // Only block the backrest edge if at least one non-backrest neighbor is walkable
+      const otherNeighbors = [
+        [c, r - 1],
+        [c, r + 1],
+        [c - 1, r],
+        [c + 1, r],
+      ].filter(([nc, nr]) => !(nc === bc && nr === br));
+      const hasSideExit = otherNeighbors.some(([nc, nr]) =>
+        isWalkable(nc, nr, this.tileMap, this.blockedTiles),
+      );
+      if (hasSideExit) {
+        blocked.add(`${c},${r}->${bc},${br}`);
+        blocked.add(`${bc},${br}->${c},${r}`);
+      }
+    }
+    return blocked;
+  }
+
   constructor(layout?: OfficeLayout) {
     this.layout = layout || createDefaultLayout();
     this.tileMap = layoutToTileMap(this.layout);
     this.seats = layoutToSeats(this.layout.furniture);
     this.seatWorkstations = pairWorkstations(this.seats, this.layout.furniture, getCatalogEntry);
     this.blockedTiles = getBlockedTiles(this.layout.furniture);
+    this.seatBackTransitions = this.buildSeatBackTransitions();
     this.furniture = layoutToFurnitureInstances(this.layout.furniture);
     this.walkableTiles = getWalkableTiles(this.tileMap, this.blockedTiles);
     // Pets are built last because they need walkableTiles populated for spawn.
@@ -173,6 +210,7 @@ export class OfficeState {
     this.seats = layoutToSeats(layout.furniture);
     this.seatWorkstations = pairWorkstations(this.seats, layout.furniture, getCatalogEntry);
     this.blockedTiles = getBlockedTiles(layout.furniture);
+    this.seatBackTransitions = this.buildSeatBackTransitions();
     this.rebuildFurnitureInstances();
     this.walkableTiles = getWalkableTiles(this.tileMap, this.blockedTiles);
 
@@ -249,7 +287,8 @@ export class OfficeState {
         ch.tileCol < 0 ||
         ch.tileCol >= layout.cols ||
         ch.tileRow < 0 ||
-        ch.tileRow >= layout.rows
+        ch.tileRow >= layout.rows ||
+        !isWalkable(ch.tileCol, ch.tileRow, this.tileMap, this.blockedTiles)
       ) {
         this.relocateCharacterToWalkable(ch);
       }
@@ -676,7 +715,15 @@ export class OfficeState {
     ch.seatId = seatId;
     // Pathfind to new seat (unblock own seat tile for this query)
     const path = this.withOwnSeatUnblocked(ch, () =>
-      findPath(ch.tileCol, ch.tileRow, seat.seatCol, seat.seatRow, this.tileMap, this.blockedTiles),
+      findPath(
+        ch.tileCol,
+        ch.tileRow,
+        seat.seatCol,
+        seat.seatRow,
+        this.tileMap,
+        this.blockedTiles,
+        this.seatBackTransitions,
+      ),
     );
     if (path.length > 0) {
       ch.path = path;
@@ -731,7 +778,15 @@ export class OfficeState {
     const seat = this.seats.get(ch.seatId);
     if (!seat) return;
     const path = this.withOwnSeatUnblocked(ch, () =>
-      findPath(ch.tileCol, ch.tileRow, seat.seatCol, seat.seatRow, this.tileMap, this.blockedTiles),
+      findPath(
+        ch.tileCol,
+        ch.tileRow,
+        seat.seatCol,
+        seat.seatRow,
+        this.tileMap,
+        this.blockedTiles,
+        this.seatBackTransitions,
+      ),
     );
     if (path.length > 0) {
       ch.path = path;
@@ -761,7 +816,15 @@ export class OfficeState {
       if (!key || key !== `${col},${row}`) return false;
     }
     const path = this.withOwnSeatUnblocked(ch, () =>
-      findPath(ch.tileCol, ch.tileRow, col, row, this.tileMap, this.blockedTiles),
+      findPath(
+        ch.tileCol,
+        ch.tileRow,
+        col,
+        row,
+        this.tileMap,
+        this.blockedTiles,
+        this.seatBackTransitions,
+      ),
     );
     if (path.length === 0) return false;
     ch.path = path;
@@ -1235,7 +1298,15 @@ export class OfficeState {
       } else {
         // Temporarily unblock own seat so character can pathfind to it
         this.withOwnSeatUnblocked(ch, () =>
-          updateCharacter(ch, dt, this.walkableTiles, this.seats, this.tileMap, this.blockedTiles),
+          updateCharacter(
+            ch,
+            dt,
+            this.walkableTiles,
+            this.seats,
+            this.tileMap,
+            this.blockedTiles,
+            this.seatBackTransitions,
+          ),
         );
       }
 
@@ -1407,7 +1478,15 @@ export class OfficeState {
 
     let walkPath: Array<{ col: number; row: number }> = [];
     this.withOwnSeatUnblocked(ch, () => {
-      walkPath = findPath(ch.tileCol, ch.tileRow, dest.col, dest.row, this.tileMap, this.blockedTiles);
+      walkPath = findPath(
+        ch.tileCol,
+        ch.tileRow,
+        dest.col,
+        dest.row,
+        this.tileMap,
+        this.blockedTiles,
+        this.seatBackTransitions,
+      );
     });
 
     ch.choreography = {

@@ -4,4 +4,4 @@
 
 | Ngày | Phòng hỏi | Phân làn | Câu hỏi / Đề xuất cần duyệt | Các phương án | Quyết định của CEO |
 | :--- | :--- | :-: | :--- | :--- | :--- |
-| `2026-11-29` | `executive` | 🔴 Làn Đỏ | *(Mẫu)* Xác nhận bảng giá & thông điệp chủ đạo trong `CURRENT_RULES.md` trước khi chạy chiến dịch đầu tiên | A: Duyệt ngay / B: Chỉnh sửa | *(Chờ CEO điền)* |
+| `2026-11-29` | `executive` | 🔴 Làn Đỏ | `[DEC-001]` *(Mẫu)* Xác nhận bảng giá & thông điệp chủ đạo trong `CURRENT_RULES.md` trước khi chạy chiến dịch đầu tiên | A: Duyệt ngay / B: Chỉnh sửa | **DUYỆT** (CEO — 2026-12-01 08:55) |

@@ -139,6 +139,13 @@
     @apply bg-bg border-2 border-border rounded-none shadow-pixel;
   }
 
+  /* Clean Vietnamese sans-serif typography for 3D Cozy Diorama floating tags
+     so diacritics stay razor sharp against Cozy Soft Clay models (overrides global pixel font). */
+  .cozy-label-3d,
+  .cozy-label-3d * {
+    font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+
   /* Horizontal carousel for editor items */
   .carousel {
     @apply flex gap-8 overflow-x-auto flex-nowrap pb-2;

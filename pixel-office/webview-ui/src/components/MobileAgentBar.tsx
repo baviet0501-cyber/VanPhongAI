@@ -2,6 +2,7 @@ import { AGENT_CARD_HEIGHT_PX, ROSTER_ARROW_WIDTH_PX } from '../constants.js';
 import type { Directory } from '../hooks/useExtensionMessages.js';
 import { useRosterLaunch } from '../hooks/useRosterLaunch.js';
 import { isTypingInTerminal } from '../terminal/terminalDom.js';
+import type { OfficeViewMode } from '../vn/VnTopControlBar.js';
 import type { AgentAppearance, TabStatus } from './AgentCard.js';
 import { AgentCardList } from './AgentCardList.js';
 import { PhoneCharacterPicker } from './CharacterPicker.js';
@@ -37,6 +38,8 @@ interface MobileAgentBarProps {
   statusFor: (agentId: number) => TabStatus | null;
   /** Persist a dragged order; absent in a read-only office. */
   onReorder?: (order: number[]) => void;
+  /** Switch card mugshots between 2D pixel sprites and 3D Cozy Clay renders. */
+  viewMode?: OfficeViewMode;
 }
 
 /**
@@ -65,6 +68,7 @@ export function MobileAgentBar({
   getAppearance,
   statusFor,
   onReorder,
+  viewMode = 'flat',
 }: MobileAgentBarProps) {
   // The + card's drawer and the roster beside it: a pick opens the drawer for
   // that character. A plain press of + never launches: it opens the plain
@@ -184,6 +188,7 @@ export function MobileAgentBar({
           activeAgentId={activeAgentId}
           focusedAgentId={focusedAgentId}
           closeOnlyWhenActive
+          viewMode={viewMode}
           getAppearance={getAppearance}
           statusFor={statusFor}
           onSelect={onSelectAgent}

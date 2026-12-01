@@ -8,11 +8,15 @@ import type { SpriteData } from '../types.js';
 export interface PbrTexturePair {
   map: THREE.DataTexture;
   normalMap: THREE.DataTexture;
+  roughnessMap?: THREE.DataTexture;
 }
 
 const floorTextureCache = new Map<string, PbrTexturePair>();
 const spriteTextureCache = new WeakMap<SpriteData, THREE.DataTexture>();
 let plasterWallPair: PbrTexturePair | null = null;
+let woodGrainPair: PbrTexturePair | null = null;
+let lawnGrassPair: PbrTexturePair | null = null;
+let contactShadowTex: THREE.DataTexture | null = null;
 let whiteboardTex: THREE.DataTexture | null = null;
 let clockFaceTex: THREE.DataTexture | null = null;
 const codeScreenCache = new Map<number, THREE.DataTexture>();
@@ -120,10 +124,10 @@ export function getFloorZoneTextureSet(
       const [r0, g0, b0] =
         raw !== '' ? parseHexStrToRgbaBytes(raw) : hexNumToRgbBytes(DIORAMA_PALETTE.woodWarm);
 
-      // Lift dark 2D canvas floor brightness into sunlit cozy diorama range while keeping exact hue/pattern
+      // Gently lift dark 2D canvas floor values into cozy PBR albedo range without washing out contrast
       const lift = (v: number): number => {
         const norm = v / 255;
-        const lifted = Math.pow(norm, 0.72) * 0.88 + 0.1;
+        const lifted = Math.pow(norm, 0.86) * 0.9 + 0.04;
         return Math.min(255, Math.max(0, Math.round(lifted * 255)));
       };
 
@@ -152,11 +156,35 @@ export function getFloorZoneTextureSet(
   map.wrapT = THREE.RepeatWrapping;
   map.magFilter = THREE.LinearFilter;
   map.minFilter = THREE.LinearMipmapLinearFilter;
+  map.anisotropy = 8;
   map.generateMipmaps = true;
   map.needsUpdate = true;
 
-  const normalMap = buildNormalMapFromHeight(heightField, size, size, 2.2, true);
-  const pair: PbrTexturePair = { map, normalMap };
+  const normalMap = buildNormalMapFromHeight(heightField, size, size, 2.5, true);
+  normalMap.anisotropy = 8;
+
+  // Derive satin-vs-grout roughness map (scalar -> NoColorSpace): seams matte (~0.88), plank centers satin (~0.56)
+  const roughData = new Uint8Array(size * size * 4);
+  for (let i = 0; i < size * size; i++) {
+    const hVal = heightField[i] ?? 0.5;
+    const rByte = Math.max(125, Math.min(238, Math.round((0.88 - hVal * 0.34) * 255)));
+    const idx = i * 4;
+    roughData[idx] = rByte;
+    roughData[idx + 1] = rByte;
+    roughData[idx + 2] = rByte;
+    roughData[idx + 3] = 255;
+  }
+  const roughnessMap = new THREE.DataTexture(roughData, size, size, THREE.RGBAFormat);
+  roughnessMap.colorSpace = THREE.NoColorSpace;
+  roughnessMap.wrapS = THREE.RepeatWrapping;
+  roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.magFilter = THREE.LinearFilter;
+  roughnessMap.minFilter = THREE.LinearMipmapLinearFilter;
+  roughnessMap.anisotropy = 8;
+  roughnessMap.generateMipmaps = true;
+  roughnessMap.needsUpdate = true;
+
+  const pair: PbrTexturePair = { map, normalMap, roughnessMap };
   floorTextureCache.set(key, pair);
   return pair;
 }
@@ -421,5 +449,158 @@ export function getClockFaceTexture(): THREE.DataTexture {
   tex.minFilter = THREE.LinearFilter;
   tex.needsUpdate = true;
   clockFaceTex = tex;
+  return tex;
+}
+
+/**
+ * Neutral-bright procedural satin wood grain PBR set (albedo + normal + roughness).
+ * Designed to be tinted cleanly by any desk/table/mahogany `color` hex.
+ */
+export function getWoodGrainTextureSet(): PbrTexturePair {
+  if (woodGrainPair) return woodGrainPair;
+  const size = 128;
+  const rgba = new Uint8Array(size * size * 4);
+  const roughData = new Uint8Array(size * size * 4);
+  const heightField = new Float32Array(size * size);
+
+  for (let y = 0; y < size; y++) {
+    const plankBand = Math.floor(y / 16);
+    const plankTone = (hash2d(plankBand, 7, 313) - 0.5) * 0.055;
+    for (let x = 0; x < size; x++) {
+      // Fine straight architectural oak grain along X (subtle low-contrast fibers, no zebra stripes)
+      const drift = Math.sin(x * 0.03 + plankBand * 1.9) * 0.6;
+      const fiber1 = Math.sin((y + drift) * 1.85) * 0.5 + 0.5;
+      const fiber2 = hash2d(x >> 3, y, 409) * 0.65 + hash2d(x >> 1, y, 503) * 0.35;
+      const seam = y % 16 === 0 ? -0.065 : 0;
+      const val = Math.max(
+        0.72,
+        Math.min(1.0, 0.91 + plankTone + (fiber1 - 0.5) * 0.04 + (fiber2 - 0.5) * 0.045 + seam),
+      );
+
+      const idx = (y * size + x) * 4;
+      const r = Math.min(255, Math.round(val * 255));
+      const g = Math.min(255, Math.round(val * 249));
+      const b = Math.min(255, Math.round(val * 240));
+      rgba[idx] = r;
+      rgba[idx + 1] = g;
+      rgba[idx + 2] = b;
+      rgba[idx + 3] = 255;
+
+      heightField[y * size + x] = val;
+
+      // Subtle satin oak roughness variation (0.48..0.68)
+      const roughByte = Math.round((0.64 - fiber1 * 0.12 - seam * 0.5) * 255);
+      const clampedR = Math.max(115, Math.min(205, roughByte));
+      roughData[idx] = clampedR;
+      roughData[idx + 1] = clampedR;
+      roughData[idx + 2] = clampedR;
+      roughData[idx + 3] = 255;
+    }
+  }
+
+  const map = new THREE.DataTexture(rgba, size, size, THREE.RGBAFormat);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.magFilter = THREE.LinearFilter;
+  map.minFilter = THREE.LinearMipmapLinearFilter;
+  map.anisotropy = 8;
+  map.generateMipmaps = true;
+  map.needsUpdate = true;
+
+  const normalMap = buildNormalMapFromHeight(heightField, size, size, 1.05, true);
+  normalMap.anisotropy = 8;
+
+  const roughnessMap = new THREE.DataTexture(roughData, size, size, THREE.RGBAFormat);
+  roughnessMap.colorSpace = THREE.NoColorSpace;
+  roughnessMap.wrapS = THREE.RepeatWrapping;
+  roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.magFilter = THREE.LinearFilter;
+  roughnessMap.minFilter = THREE.LinearMipmapLinearFilter;
+  roughnessMap.anisotropy = 8;
+  roughnessMap.generateMipmaps = true;
+  roughnessMap.needsUpdate = true;
+
+  woodGrainPair = { map, normalMap, roughnessMap };
+  return woodGrainPair;
+}
+
+/**
+ * Painterly stylized park lawn PBR texture (tinted by mood lawnHex).
+ */
+export function getLawnGrassTextureSet(): PbrTexturePair {
+  if (lawnGrassPair) return lawnGrassPair;
+  const size = 128;
+  const rgba = new Uint8Array(size * size * 4);
+  const heightField = new Float32Array(size * size);
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const macro =
+        Math.sin(x * 0.098 + Math.cos(y * 0.098) * 1.4) * 0.5 +
+        Math.cos(y * 0.147 - x * 0.049) * 0.5;
+      const clump = hash2d(x >> 2, y >> 2, 701);
+      const blade = hash2d(x, y >> 1, 811);
+      const h = Math.max(0, Math.min(1, 0.55 + macro * 0.12 + (clump - 0.5) * 0.18 + (blade - 0.5) * 0.16));
+
+      // Keep albedo near-white-green so lawnMaterial.color controls Day/Sunset/Night hue cleanly
+      const idx = (y * size + x) * 4;
+      const base = 212 + Math.round((h - 0.5) * 66);
+      rgba[idx] = Math.max(175, Math.min(255, base - 6));
+      rgba[idx + 1] = Math.max(185, Math.min(255, base + 8));
+      rgba[idx + 2] = Math.max(170, Math.min(248, base - 10));
+      rgba[idx + 3] = 255;
+      heightField[y * size + x] = h;
+    }
+  }
+
+  const map = new THREE.DataTexture(rgba, size, size, THREE.RGBAFormat);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(6, 6);
+  map.magFilter = THREE.LinearFilter;
+  map.minFilter = THREE.LinearMipmapLinearFilter;
+  map.anisotropy = 8;
+  map.generateMipmaps = true;
+  map.needsUpdate = true;
+
+  const normalMap = buildNormalMapFromHeight(heightField, size, size, 1.4, true);
+  normalMap.repeat.set(6, 6);
+  normalMap.anisotropy = 8;
+
+  lawnGrassPair = { map, normalMap };
+  return lawnGrassPair;
+}
+
+/**
+ * Soft Gaussian radial contact shadow DataTexture for grounding furniture & characters.
+ */
+export function getContactShadowTexture(): THREE.DataTexture {
+  if (contactShadowTex) return contactShadowTex;
+  const size = 64;
+  const rgba = new Uint8Array(size * size * 4);
+  const half = (size - 1) * 0.5;
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dx = (x - half) / half;
+      const dy = (y - half) / half;
+      const r2 = dx * dx + dy * dy;
+      const alpha = r2 >= 1 ? 0 : Math.pow(1 - r2, 2.2);
+      const idx = (y * size + x) * 4;
+      rgba[idx] = 14;
+      rgba[idx + 1] = 20;
+      rgba[idx + 2] = 32;
+      rgba[idx + 3] = Math.round(alpha * 255);
+    }
+  }
+
+  const tex = new THREE.DataTexture(rgba, size, size, THREE.RGBAFormat);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  contactShadowTex = tex;
   return tex;
 }

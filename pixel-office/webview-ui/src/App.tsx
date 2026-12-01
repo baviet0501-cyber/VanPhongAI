@@ -873,6 +873,7 @@ function App() {
               onCloseAgent={handleCloseAgent}
               alwaysShowOverlay={vnLiveOverlay}
               viewMode={viewMode}
+              dioramaMood={dioramaMood}
               dioramaProjectionRef={dioramaProjectionRef}
             />
           </div>
@@ -1020,6 +1021,7 @@ function App() {
           onOpenCharacters={officeReadOnly ? undefined : openCharacters}
           keyboardOpen={keyboard.keyboardOpen}
           menuSwipe={officeReadOnly ? undefined : menu.swipe}
+          viewMode={viewMode}
         />
       ) : (
         <>
@@ -1052,6 +1054,7 @@ function App() {
               onSelect={handleCardSelect}
               onClose={handleCloseAgent}
               onReorder={officeReadOnly ? undefined : saveCardOrder}
+              viewMode={viewMode}
               trailing={
                 terminalAvailable && terminalAgentIds.length > 0 ? (
                   <TerminalHideRibbon shown={terminalDrawer.isOpen} onHide={terminalDrawer.close} />

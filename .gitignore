@@ -25,3 +25,4 @@ ops/backups/*.zst
 ops/backups/*.db
 test-results/
 playwright-report/
+.superpowers/

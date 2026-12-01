@@ -13,7 +13,7 @@ Zalo OA v3 & ZBS 2026 Bridge + OS-Mutex Single-Use Token Vault (`ai_office.bridg
 
 from __future__ import annotations
 
-import fcntl
+from contextlib import contextmanager
 import hashlib
 import hmac
 import json
@@ -21,10 +21,35 @@ import re
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
+    import msvcrt
 
 from ..text_vn import nfc
 from .decision_writer import apply_ceo_decision_to_blackboard
+
+
+@contextmanager
+def _exclusive_file_lock(lock_path: str) -> Iterator[None]:
+    with open(lock_path, "a+b") as lf:
+        if fcntl is not None:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+        else:
+            lf.seek(0)
+            msvcrt.locking(lf.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                lf.seek(0)
+                msvcrt.locking(lf.fileno(), msvcrt.LK_UNLCK, 1)
 
 ZALO_CEO_CMD_RE = re.compile(
     r"^#(duyet|duyệt|sua|sửa|bacbo|huy)\s+([A-Za-z0-9_-]+)(?:\s+(.*))?$",
@@ -91,56 +116,48 @@ class ZaloAtomicTokenVault:
         refresh_token: str,
         expires_at: int,
     ) -> None:
-        with open(self.lock_path, "w") as lf:
-            fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
-            try:
-                with sqlite3.connect(self.db_path, timeout=15.0) as conn:
-                    conn.execute(
-                        """
-                        INSERT OR REPLACE INTO zalo_tokens (oa_id, access_token, refresh_token, expires_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?)
-                        """,
-                        (oa_id, access_token, refresh_token, int(expires_at), int(time.time())),
-                    )
-                    conn.commit()
-            finally:
-                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+        with _exclusive_file_lock(self.lock_path):
+            with sqlite3.connect(self.db_path, timeout=15.0) as conn:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO zalo_tokens (oa_id, access_token, refresh_token, expires_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (oa_id, access_token, refresh_token, int(expires_at), int(time.time())),
+                )
+                conn.commit()
 
     def get_valid_access_token(
         self,
         oa_id: str,
         refresh_fn: Callable[[str], tuple[str, str, int]],
     ) -> str:
-        with open(self.lock_path, "w") as lf:
-            fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
-            try:
-                with sqlite3.connect(self.db_path, timeout=15.0) as conn:
-                    row = conn.execute(
-                        "SELECT access_token, refresh_token, expires_at FROM zalo_tokens WHERE oa_id = ?",
-                        (oa_id,),
-                    ).fetchone()
-                    if not row:
-                        raise RuntimeError(f"Chưa khởi tạo token Zalo cho OA `{oa_id}`")
+        with _exclusive_file_lock(self.lock_path):
+            with sqlite3.connect(self.db_path, timeout=15.0) as conn:
+                row = conn.execute(
+                    "SELECT access_token, refresh_token, expires_at FROM zalo_tokens WHERE oa_id = ?",
+                    (oa_id,),
+                ).fetchone()
+                if not row:
+                    raise RuntimeError(f"Chưa khởi tạo token Zalo cho OA `{oa_id}`")
 
-                    access_token, refresh_token, expires_at = row
-                    now = int(time.time())
-                    # Refresh proactively 1h before Zalo's 25h access_token expiry
-                    if now < int(expires_at) - 3600:
-                        return str(access_token)
+                access_token, refresh_token, expires_at = row
+                now = int(time.time())
+                # Refresh proactively 1h before Zalo's 25h access_token expiry
+                if now < int(expires_at) - 3600:
+                    return str(access_token)
 
-                    new_access, new_refresh, expires_in = refresh_fn(str(refresh_token))
-                    conn.execute(
-                        """
-                        UPDATE zalo_tokens
-                        SET access_token = ?, refresh_token = ?, expires_at = ?, updated_at = ?
-                        WHERE oa_id = ?
-                        """,
-                        (new_access, new_refresh, now + int(expires_in), now, oa_id),
-                    )
-                    conn.commit()
-                    return str(new_access)
-            finally:
-                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+                new_access, new_refresh, expires_in = refresh_fn(str(refresh_token))
+                conn.execute(
+                    """
+                    UPDATE zalo_tokens
+                    SET access_token = ?, refresh_token = ?, expires_at = ?, updated_at = ?
+                    WHERE oa_id = ?
+                    """,
+                    (new_access, new_refresh, now + int(expires_in), now, oa_id),
+                )
+                conn.commit()
+                return str(new_access)
 
     def register_webhook_event_once(self, event_key: str) -> bool:
         with sqlite3.connect(self.db_path, timeout=15.0) as conn:

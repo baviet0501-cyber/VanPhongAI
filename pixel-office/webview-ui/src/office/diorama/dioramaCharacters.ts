@@ -7,9 +7,31 @@ import { getCharacterSprite } from '../engine/characters.js';
 import { getPetSpriteData } from '../engine/petEntity.js';
 import type { PetSpriteFrames } from '../sprites/petSpriteData.js';
 import { getCharacterSprites, getCharacterTemplatesVersion } from '../sprites/spriteData.js';
-import type { Character, Direction as DirectionVal, Pet, SpriteData } from '../types.js';
+import type { Character, Direction as DirectionVal, Pet, Seat, SpriteData } from '../types.js';
 import { CharacterState, Direction, TILE_SIZE } from '../types.js';
+import {
+  instantiateRiggedGlbActor,
+  preloadAllOfficeCharacterGlbs,
+  type RiggedGlbActor,
+  transitionActorClip,
+} from './characterAssetRegistry.js';
+import {
+  createCharacterFaceOverlay,
+  type FaceExpressionState,
+  type FaceOverlayHandle,
+} from './characterFaceOverlay.js';
+import {
+  attachRoleAccessoriesToBones,
+  type RoleSocketAttachmentHandle,
+} from './characterModularSockets.js';
+import { CozyClayMaterialKit } from './cozyClayMaterials.js';
+import { getContactShadowTexture } from './dioramaTextures.js';
 import type { VoxelGeometryCache } from './voxelMesher.js';
+import {
+  computeSeatedTypingArmAngles,
+  ERGONOMIC_3D,
+  type WorkstationErgonomicsMap,
+} from './workstationErgonomics.js';
 
 export interface CharacterPaletteColors {
   hairHex: number;
@@ -39,7 +61,6 @@ function sampleRegionHex(
       const bv = parseInt(px.slice(5, 7), 16);
       if (Number.isNaN(rv) || Number.isNaN(gv) || Number.isNaN(bv)) continue;
       const lum = 0.299 * rv + 0.587 * gv + 0.114 * bv;
-      // Skip pure 1px black outline pixels when inner colors exist
       if (lum < 16) continue;
       const hex = (rv << 16) | (gv << 8) | bv;
       counts.set(hex, (counts.get(hex) ?? 0) + 1);
@@ -54,6 +75,16 @@ function sampleRegionHex(
     }
   }
   return bestHex;
+}
+
+function shadeHex(hex: number, factor: number): number {
+  const c = new THREE.Color(hex);
+  if (factor < 1) {
+    c.multiplyScalar(factor);
+  } else {
+    c.lerp(new THREE.Color(0xffffff), Math.min(1, factor - 1));
+  }
+  return c.getHex();
 }
 
 const paletteCache = new Map<string, CharacterPaletteColors>();
@@ -97,12 +128,10 @@ export function dirToWorldYaw(dir: DirectionVal): number {
   }
 }
 
-interface ChibiRig {
+interface FallbackClayRig {
   root: THREE.Group;
   bodyPivot: THREE.Group;
   headGroup: THREE.Group;
-  eyeLeft: THREE.Mesh;
-  eyeRight: THREE.Mesh;
   armLeftPivot: THREE.Group;
   armRightPivot: THREE.Group;
   legLeftPivot: THREE.Group;
@@ -112,22 +141,29 @@ interface ChibiRig {
 
 interface CharacterActorEntry {
   container: THREE.Group;
-  chibi: ChibiRig | null;
+  glbActor: RiggedGlbActor | null;
+  faceOverlay: FaceOverlayHandle | null;
+  roleSockets: RoleSocketAttachmentHandle | null;
+  fallbackRig: FallbackClayRig | null;
   voxelLit: THREE.Mesh;
   voxelSil: THREE.Mesh;
   shadowDisc: THREE.Mesh;
   pickMesh: THREE.Mesh;
+  doneFlashUntilMs: number;
+  wasWalkingChoreo: boolean;
 }
 
 interface PetActorEntry {
   container: THREE.Group;
   chibiGroup: THREE.Group | null;
-  chibiTail: THREE.Mesh | null;
+  chibiTail: THREE.Group | null;
+  chibiLegs: THREE.Group[];
   voxelLit: THREE.Mesh;
   voxelSil: THREE.Mesh;
   shadowDisc: THREE.Mesh;
   pickMesh: THREE.Mesh;
   tintHex: number;
+  petType: number;
 }
 
 export class DioramaCharacterManager {
@@ -135,9 +171,9 @@ export class DioramaCharacterManager {
   private pets = new Map<string, PetActorEntry>();
   private sharedGeos: THREE.BufferGeometry[] = [];
   private sharedMats: THREE.Material[] = [];
-  private colorMatMap = new Map<string, THREE.MeshStandardMaterial>();
+  private clayKit = new CozyClayMaterialKit();
 
-  private shadowGeo: THREE.CircleGeometry;
+  private shadowGeo: THREE.PlaneGeometry;
   private shadowMat: THREE.MeshBasicMaterial;
   private charPickGeo: THREE.BoxGeometry;
   private petPickGeo: THREE.BoxGeometry;
@@ -145,31 +181,26 @@ export class DioramaCharacterManager {
   private voxelLitMat: THREE.MeshStandardMaterial;
   private voxelSilMat: THREE.MeshBasicMaterial;
 
-  // Shared Chibi anatomical geometries
-  private headGeo: THREE.SphereGeometry;
-  private hairCapGeo: THREE.SphereGeometry;
-  private hairTuftGeo: THREE.DodecahedronGeometry;
-  private hairSideGeo: THREE.CapsuleGeometry;
-  private eyeGeo: THREE.SphereGeometry;
+  // Compact Cozy Soft Clay fallback geometries (shown cleanly while GLBs stream in / in headless tests)
+  private fbHeadGeo: THREE.BufferGeometry;
+  private fbTorsoGeo: THREE.BufferGeometry;
+  private fbArmGeo: THREE.BufferGeometry;
+  private fbLegGeo: THREE.BufferGeometry;
+  private fbEyeGeo: THREE.SphereGeometry;
   private catchlightGeo: THREE.SphereGeometry;
-  private blushGeo: THREE.CircleGeometry;
-  private torsoGeo: THREE.BufferGeometry;
-  private collarGeo: THREE.BoxGeometry;
-  private armGeo: THREE.CapsuleGeometry;
-  private handGeo: THREE.SphereGeometry;
-  private legGeo: THREE.CapsuleGeometry;
-  private shoeGeo: THREE.BufferGeometry;
 
   private tempChar = {} as Character;
 
   constructor() {
-    this.shadowGeo = this.trackGeo(new THREE.CircleGeometry(0.32, 18));
+    preloadAllOfficeCharacterGlbs();
+
+    this.shadowGeo = this.trackGeo(new THREE.PlaneGeometry(0.82, 0.82));
     this.shadowGeo.rotateX(-Math.PI / 2);
     this.shadowMat = this.trackMat(
       new THREE.MeshBasicMaterial({
-        color: DIORAMA_PALETTE.shadowDisc,
+        map: getContactShadowTexture(),
         transparent: true,
-        opacity: 0.24,
+        opacity: 0.4,
         depthWrite: false,
       }),
     );
@@ -181,8 +212,9 @@ export class DioramaCharacterManager {
     this.voxelLitMat = this.trackMat(
       new THREE.MeshStandardMaterial({
         vertexColors: true,
-        roughness: 0.68,
-        metalness: 0.03,
+        roughness: 0.78,
+        metalness: 0.0,
+        envMapIntensity: 0.25,
         stencilWrite: true,
         stencilRef: 2,
         stencilFunc: THREE.AlwaysStencilFunc,
@@ -206,21 +238,12 @@ export class DioramaCharacterManager {
       }),
     );
 
-    this.headGeo = this.trackGeo(new THREE.SphereGeometry(0.255, 20, 16));
-    this.hairCapGeo = this.trackGeo(
-      new THREE.SphereGeometry(0.272, 20, 16, 0, Math.PI * 2, 0, Math.PI * 0.62),
-    );
-    this.hairTuftGeo = this.trackGeo(new THREE.DodecahedronGeometry(0.095, 1));
-    this.hairSideGeo = this.trackGeo(new THREE.CapsuleGeometry(0.065, 0.14, 4, 8));
-    this.eyeGeo = this.trackGeo(new THREE.SphereGeometry(0.034, 10, 8));
-    this.catchlightGeo = this.trackGeo(new THREE.SphereGeometry(0.013, 6, 6));
-    this.blushGeo = this.trackGeo(new THREE.CircleGeometry(0.042, 10));
-    this.torsoGeo = this.trackGeo(new RoundedBoxGeometry(0.38, 0.42, 0.26, 3, 0.08));
-    this.collarGeo = this.trackGeo(new THREE.BoxGeometry(0.16, 0.08, 0.27));
-    this.armGeo = this.trackGeo(new THREE.CapsuleGeometry(0.062, 0.2, 4, 8));
-    this.handGeo = this.trackGeo(new THREE.SphereGeometry(0.058, 8, 8));
-    this.legGeo = this.trackGeo(new THREE.CapsuleGeometry(0.072, 0.2, 4, 8));
-    this.shoeGeo = this.trackGeo(new RoundedBoxGeometry(0.14, 0.09, 0.2, 2, 0.035));
+    this.fbHeadGeo = this.trackGeo(new RoundedBoxGeometry(0.46, 0.44, 0.42, 3, 0.14));
+    this.fbTorsoGeo = this.trackGeo(new RoundedBoxGeometry(0.36, 0.36, 0.26, 3, 0.09));
+    this.fbArmGeo = this.trackGeo(new RoundedBoxGeometry(0.14, 0.24, 0.14, 2, 0.05));
+    this.fbLegGeo = this.trackGeo(new RoundedBoxGeometry(0.15, 0.24, 0.16, 2, 0.05));
+    this.fbEyeGeo = this.trackGeo(new THREE.SphereGeometry(0.032, 10, 8));
+    this.catchlightGeo = this.trackGeo(new THREE.SphereGeometry(0.011, 6, 6));
   }
 
   private trackGeo<T extends THREE.BufferGeometry>(g: T): T {
@@ -233,157 +256,62 @@ export class DioramaCharacterManager {
     return m;
   }
 
-  private stdMat(hex: number, roughness = 0.65, metalness = 0.03): THREE.MeshStandardMaterial {
-    const key = `${hex}:${roughness}`;
-    const hit = this.colorMatMap.get(key);
-    if (hit) return hit;
-    const m = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: hex,
-        roughness,
-        metalness,
-        stencilWrite: true,
-        stencilRef: 2,
-        stencilFunc: THREE.AlwaysStencilFunc,
-        stencilZPass: THREE.ReplaceStencilOp,
-      }),
-    );
-    this.colorMatMap.set(key, m);
-    return m;
-  }
-
-  private buildChibiRig(pal: CharacterPaletteColors, paletteKey: string, styleIdx: number): ChibiRig {
+  private buildFallbackClayRig(pal: CharacterPaletteColors, paletteKey: string): FallbackClayRig {
     const root = new THREE.Group();
     const bodyPivot = new THREE.Group();
     root.add(bodyPivot);
 
-    const hairMat = this.stdMat(pal.hairHex, 0.62);
-    const skinMat = this.stdMat(pal.skinHex, 0.58);
-    const shirtMat = this.stdMat(pal.shirtHex, 0.68);
-    const pantsMat = this.stdMat(pal.pantsHex, 0.74);
-    const shoeMat = this.stdMat(pal.shoeHex, 0.55);
-    const eyeMat = this.stdMat(DIORAMA_PALETTE.pupilDark, 0.2);
-    const whiteMat = this.stdMat(DIORAMA_PALETTE.eyeWhite, 0.3);
-    const blushMat = this.trackMat(
-      new THREE.MeshBasicMaterial({
-        color: DIORAMA_PALETTE.cheekBlush,
-        transparent: true,
-        opacity: 0.42,
-      }),
-    );
+    const skinMat = this.clayKit.clay(pal.skinHex, { roughness: 0.9, rimStrength: 0.14 });
+    const hairMat = this.clayKit.clay(pal.hairHex, { roughness: 0.88, rimStrength: 0.14 });
+    const shirtMat = this.clayKit.fabric(pal.shirtHex, 2);
+    const pantsMat = this.clayKit.fabric(pal.pantsHex, 2);
+    const eyeMat = this.clayKit.clay(DIORAMA_PALETTE.pupilDark, { roughness: 0.3, rimStrength: 0, pastel: false });
 
-    // Legs (pivoted at hip y = 0.38)
     const legLeftPivot = new THREE.Group();
-    legLeftPivot.position.set(-0.1, 0.38, 0);
-    const legL = new THREE.Mesh(this.legGeo, pantsMat);
-    legL.position.set(0, -0.15, 0);
-    const shoeL = new THREE.Mesh(this.shoeGeo, shoeMat);
-    shoeL.position.set(0, -0.33, 0.03);
-    legLeftPivot.add(legL, shoeL);
+    legLeftPivot.position.set(-0.1, 0.24, 0);
+    const legL = new THREE.Mesh(this.fbLegGeo, pantsMat);
+    legL.position.set(0, -0.11, 0);
+    legLeftPivot.add(legL);
 
     const legRightPivot = new THREE.Group();
-    legRightPivot.position.set(0.1, 0.38, 0);
-    const legR = new THREE.Mesh(this.legGeo, pantsMat);
-    legR.position.set(0, -0.15, 0);
-    const shoeR = new THREE.Mesh(this.shoeGeo, shoeMat);
-    shoeR.position.set(0, -0.33, 0.03);
-    legRightPivot.add(legR, shoeR);
+    legRightPivot.position.set(0.1, 0.24, 0);
+    const legR = new THREE.Mesh(this.fbLegGeo, pantsMat);
+    legR.position.set(0, -0.11, 0);
+    legRightPivot.add(legR);
 
-    bodyPivot.add(legLeftPivot, legRightPivot);
+    const torso = new THREE.Mesh(this.fbTorsoGeo, shirtMat);
+    torso.position.set(0, 0.42, 0);
 
-    // Torso + Collar
-    const torso = new THREE.Mesh(this.torsoGeo, shirtMat);
-    torso.position.set(0, 0.58, 0);
-    bodyPivot.add(torso);
-
-    const collar = new THREE.Mesh(this.collarGeo, whiteMat);
-    collar.position.set(0, 0.76, 0.01);
-    bodyPivot.add(collar);
-
-    // Arms (pivoted at shoulder y = 0.74)
     const armLeftPivot = new THREE.Group();
-    armLeftPivot.position.set(-0.24, 0.74, 0);
-    const armL = new THREE.Mesh(this.armGeo, shirtMat);
-    armL.position.set(0, -0.13, 0);
-    const handL = new THREE.Mesh(this.handGeo, skinMat);
-    handL.position.set(0, -0.27, 0);
-    armLeftPivot.add(armL, handL);
+    armLeftPivot.position.set(-0.24, 0.52, 0);
+    const armL = new THREE.Mesh(this.fbArmGeo, skinMat);
+    armL.position.set(0, -0.09, 0);
+    armLeftPivot.add(armL);
 
     const armRightPivot = new THREE.Group();
-    armRightPivot.position.set(0.24, 0.74, 0);
-    const armR = new THREE.Mesh(this.armGeo, shirtMat);
-    armR.position.set(0, -0.13, 0);
-    const handR = new THREE.Mesh(this.handGeo, skinMat);
-    handR.position.set(0, -0.27, 0);
-    armRightPivot.add(armR, handR);
+    armRightPivot.position.set(0.24, 0.52, 0);
+    const armR = new THREE.Mesh(this.fbArmGeo, skinMat);
+    armR.position.set(0, -0.09, 0);
+    armRightPivot.add(armR);
 
-    bodyPivot.add(armLeftPivot, armRightPivot);
-
-    // Cozy Chibi Head + Hair + Expressive Face (pivoted at neck y = 0.82)
     const headGroup = new THREE.Group();
-    headGroup.position.set(0, 0.82, 0);
-
-    const head = new THREE.Mesh(this.headGeo, skinMat);
+    headGroup.position.set(0, 0.62, 0);
+    const head = new THREE.Mesh(this.fbHeadGeo, skinMat);
     head.position.set(0, 0.22, 0);
-    head.scale.set(1.06, 0.98, 1.0);
-    headGroup.add(head);
+    const hair = new THREE.Mesh(this.fbHeadGeo, hairMat);
+    hair.scale.set(1.04, 0.56, 1.04);
+    hair.position.set(0, 0.34, -0.02);
+    const eyeL = new THREE.Mesh(this.fbEyeGeo, eyeMat);
+    eyeL.position.set(-0.085, 0.2, 0.205);
+    const eyeR = new THREE.Mesh(this.fbEyeGeo, eyeMat);
+    eyeR.position.set(0.085, 0.2, 0.205);
+    headGroup.add(head, hair, eyeL, eyeR);
 
-    const hairCap = new THREE.Mesh(this.hairCapGeo, hairMat);
-    hairCap.position.set(0, 0.24, -0.02);
-    hairCap.rotation.x = -0.22;
-    headGroup.add(hairCap);
-
-    // Bangs / side locks varied subtly by character palette index
-    const bangLeft = new THREE.Mesh(this.hairTuftGeo, hairMat);
-    bangLeft.position.set(-0.11, 0.39, 0.19);
-    bangLeft.scale.set(1.2, 0.75, 0.85);
-    const bangRight = new THREE.Mesh(this.hairTuftGeo, hairMat);
-    bangRight.position.set(0.1, 0.4, 0.18);
-    bangRight.scale.set(1.3, 0.8, 0.85);
-    headGroup.add(bangLeft, bangRight);
-
-    if (styleIdx % 2 === 1) {
-      // Longer side locks for Dress / Aura / Offer profiles
-      for (const sx of [-0.23, 0.23] as const) {
-        const lock = new THREE.Mesh(this.hairSideGeo, hairMat);
-        lock.position.set(sx, 0.16, 0.02);
-        headGroup.add(lock);
-      }
-    } else if (styleIdx === 2) {
-      // Spiky crown accent
-      const spike = new THREE.Mesh(this.hairTuftGeo, hairMat);
-      spike.position.set(0, 0.49, 0.04);
-      headGroup.add(spike);
-    }
-
-    // Eyes + white catchlights + rosy cheeks on +Z front face
-    const eyeLeft = new THREE.Mesh(this.eyeGeo, eyeMat);
-    eyeLeft.position.set(-0.095, 0.21, 0.235);
-    eyeLeft.scale.set(0.9, 1.25, 0.55);
-    const clL = new THREE.Mesh(this.catchlightGeo, whiteMat);
-    clL.position.set(0.012, 0.014, 0.022);
-    eyeLeft.add(clL);
-
-    const eyeRight = new THREE.Mesh(this.eyeGeo, eyeMat);
-    eyeRight.position.set(0.095, 0.21, 0.235);
-    eyeRight.scale.set(0.9, 1.25, 0.55);
-    const clR = new THREE.Mesh(this.catchlightGeo, whiteMat);
-    clR.position.set(0.012, 0.014, 0.022);
-    eyeRight.add(clR);
-
-    const cheekL = new THREE.Mesh(this.blushGeo, blushMat);
-    cheekL.position.set(-0.145, 0.155, 0.232);
-    cheekL.rotation.y = -0.25;
-    const cheekR = new THREE.Mesh(this.blushGeo, blushMat);
-    cheekR.position.set(0.145, 0.155, 0.232);
-    cheekR.rotation.y = 0.25;
-
-    headGroup.add(eyeLeft, eyeRight, cheekL, cheekR);
-    bodyPivot.add(headGroup);
+    bodyPivot.add(legLeftPivot, legRightPivot, torso, armLeftPivot, armRightPivot, headGroup);
 
     root.traverse((obj) => {
       const m = obj as THREE.Mesh;
-      if (m.isMesh && m.material !== blushMat) {
+      if (m.isMesh) {
         m.castShadow = true;
         m.receiveShadow = true;
       }
@@ -393,8 +321,6 @@ export class DioramaCharacterManager {
       root,
       bodyPivot,
       headGroup,
-      eyeLeft,
-      eyeRight,
       armLeftPivot,
       armRightPivot,
       legLeftPivot,
@@ -403,59 +329,171 @@ export class DioramaCharacterManager {
     };
   }
 
-  private buildChibiPet(tintHex: number): { group: THREE.Group; tail: THREE.Mesh } {
+  /**
+   * Builds chubby, ultra-cute Cozy Soft Clay 3D office pets (Shiba dog & round cat)
+   * matching the rounded-cube chibi proportions & matte pastel finish of Kenney Mini Characters.
+   */
+  private buildCozyClayPet(
+    tintHex: number,
+    petType: number,
+  ): { group: THREE.Group; tail: THREE.Group; legs: THREE.Group[] } {
     const g = new THREE.Group();
-    const furMat = this.stdMat(tintHex, 0.72);
-    const earInnerMat = this.stdMat(DIORAMA_PALETTE.cheekBlush, 0.65);
-    const eyeMat = this.stdMat(DIORAMA_PALETTE.pupilDark, 0.2);
+    const furMat = this.clayKit.clay(tintHex, { roughness: 0.92, rimStrength: 0.16 });
+    const bellyMat = this.clayKit.clay(shadeHex(tintHex, 1.45), { roughness: 0.93, rimStrength: 0.12 });
+    const earInnerMat = this.clayKit.clay(DIORAMA_PALETTE.cheekBlush, { roughness: 0.9, rimStrength: 0.08 });
+    const eyeMat = this.clayKit.clay(DIORAMA_PALETTE.pupilDark, { roughness: 0.22, rimStrength: 0, pastel: false });
+    const whiteMat = this.clayKit.clay(DIORAMA_PALETTE.eyeWhite, { roughness: 0.25, rimStrength: 0, pastel: false });
+    const collarMat = this.clayKit.fabric(petType === 0 ? 0xe05d5d : 0x4c8bf5, 2);
+    const bellMat = this.clayKit.accentMetal(DIORAMA_PALETTE.goldBrass, 0.26, 0.85, 2);
+    const blushMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: DIORAMA_PALETTE.cheekBlush,
+        transparent: true,
+        opacity: 0.42,
+      }),
+    );
 
+    // Chubby rounded body
     const body = new THREE.Mesh(
-      this.trackGeo(new RoundedBoxGeometry(0.32, 0.24, 0.42, 2, 0.08)),
+      this.trackGeo(new RoundedBoxGeometry(0.32, 0.24, 0.42, 3, 0.11)),
       furMat,
     );
-    body.position.set(0, 0.18, 0);
+    body.position.set(0, 0.22, 0);
     g.add(body);
 
-    const head = new THREE.Mesh(this.trackGeo(new SphereGeometrySafe(0.17)), furMat);
-    head.position.set(0, 0.34, 0.16);
-    g.add(head);
+    const chest = new THREE.Mesh(
+      this.trackGeo(new RoundedBoxGeometry(0.22, 0.16, 0.14, 2, 0.065)),
+      bellyMat,
+    );
+    chest.position.set(0, 0.19, 0.16);
+    g.add(chest);
 
-    const earGeo = this.trackGeo(new THREE.ConeGeometry(0.065, 0.13, 4));
-    for (const sx of [-0.09, 0.09] as const) {
-      const ear = new THREE.Mesh(earGeo, furMat);
-      ear.position.set(sx, 0.49, 0.16);
-      ear.rotation.z = sx < 0 ? 0.2 : -0.2;
-      g.add(ear);
+    const collar = new THREE.Mesh(
+      this.trackGeo(new THREE.TorusGeometry(0.115, 0.024, 8, 16)),
+      collarMat,
+    );
+    collar.rotation.x = Math.PI * 0.42;
+    collar.position.set(0, 0.285, 0.14);
+    g.add(collar);
 
-      const eye = new THREE.Mesh(this.catchlightGeo, eyeMat);
-      eye.scale.setScalar(1.6);
-      eye.position.set(sx * 0.75, 0.35, 0.31);
-      g.add(eye);
-    }
+    const bell = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.036, 10, 8)), bellMat);
+    bell.position.set(0, 0.215, 0.245);
+    g.add(bell);
 
-    const nose = new THREE.Mesh(this.catchlightGeo, earInnerMat);
-    nose.position.set(0, 0.32, 0.33);
-    g.add(nose);
-
-    const tail = new THREE.Mesh(
-      this.trackGeo(new THREE.CapsuleGeometry(0.032, 0.22, 4, 6)),
+    // Oversized cute rounded-cube head matching Kenney Mini Character aesthetic
+    const head = new THREE.Mesh(
+      this.trackGeo(new RoundedBoxGeometry(0.34, 0.29, 0.3, 3, 0.12)),
       furMat,
     );
-    tail.position.set(0, 0.28, -0.24);
-    tail.rotation.x = -0.65;
-    g.add(tail);
+    head.position.set(0, 0.4, 0.16);
+    g.add(head);
+
+    // Chubby muzzle + tiny nose button
+    const snout = new THREE.Mesh(
+      this.trackGeo(new RoundedBoxGeometry(0.13, 0.082, 0.095, 2, 0.038)),
+      bellyMat,
+    );
+    snout.position.set(0, 0.345, 0.315);
+    g.add(snout);
+
+    const nose = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.026, 8, 8)), eyeMat);
+    nose.position.set(0, 0.368, 0.362);
+    g.add(nose);
+
+    // Cute rounded ears
+    const earGeo = this.trackGeo(new THREE.ConeGeometry(0.068, 0.135, 8));
+    const earInGeo = this.trackGeo(new THREE.ConeGeometry(0.038, 0.085, 8));
+    for (const sx of [-0.115, 0.115] as const) {
+      const ear = new THREE.Mesh(earGeo, furMat);
+      ear.position.set(sx, 0.56, 0.14);
+      ear.rotation.z = sx > 0 ? -0.26 : 0.26;
+      const inner = new THREE.Mesh(earInGeo, earInnerMat);
+      inner.position.set(sx * 0.98, 0.55, 0.16);
+      inner.rotation.z = ear.rotation.z;
+      g.add(ear, inner);
+    }
+
+    // Expressive glossy eyes with catchlights + rosy cheeks
+    const pEyeGeo = this.trackGeo(new THREE.SphereGeometry(0.03, 10, 8));
+    const cheekGeo = this.trackGeo(new THREE.CircleGeometry(0.032, 10));
+    for (const sx of [-0.08, 0.08] as const) {
+      const e = new THREE.Mesh(pEyeGeo, eyeMat);
+      e.position.set(sx, 0.41, 0.305);
+      const cl = new THREE.Mesh(this.catchlightGeo, whiteMat);
+      cl.scale.setScalar(0.85);
+      cl.position.set(0.009, 0.01, 0.02);
+      e.add(cl);
+      g.add(e);
+
+      const ck = new THREE.Mesh(cheekGeo, blushMat);
+      ck.position.set(sx * 1.45, 0.355, 0.312);
+      g.add(ck);
+    }
+
+    // 4 articulated chubby paws
+    const legGeo = this.trackGeo(new RoundedBoxGeometry(0.085, 0.14, 0.095, 2, 0.035));
+    const legs: THREE.Group[] = [];
+    for (const [lx, lz] of [
+      [-0.095, 0.13],
+      [0.095, 0.13],
+      [-0.095, -0.13],
+      [0.095, -0.13],
+    ] as const) {
+      const lp = new THREE.Group();
+      lp.position.set(lx, 0.14, lz);
+      const legMesh = new THREE.Mesh(legGeo, furMat);
+      legMesh.position.set(0, -0.065, 0);
+      lp.add(legMesh);
+      g.add(lp);
+      legs.push(lp);
+    }
+
+    // Fluffy curved tail
+    const tailPivot = new THREE.Group();
+    tailPivot.position.set(0, 0.27, -0.2);
+    const tailMesh = new THREE.Mesh(
+      this.trackGeo(new THREE.CapsuleGeometry(0.044, 0.15, 5, 10)),
+      furMat,
+    );
+    tailMesh.position.set(0, 0.08, -0.05);
+    tailMesh.rotation.x = -0.68;
+    tailPivot.add(tailMesh);
+    g.add(tailPivot);
 
     g.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh) {
-        obj.castShadow = true;
-        obj.receiveShadow = true;
+      const m = obj as THREE.Mesh;
+      if (m.isMesh && m.material !== blushMat) {
+        m.castShadow = true;
+        m.receiveShadow = true;
       }
     });
-    return { group: g, tail };
+    return { group: g, tail: tailPivot, legs };
+  }
+
+  private resolveFaceExpression(
+    ch: Character,
+    entry: CharacterActorEntry,
+    isSeated: boolean,
+    nowMs: number,
+  ): FaceExpressionState {
+    if (ch.choreography?.phase === 'interact') {
+      entry.doneFlashUntilMs = nowMs + 2500;
+      return 'done';
+    }
+    if (entry.wasWalkingChoreo && !ch.choreography) {
+      entry.doneFlashUntilMs = nowMs + 2500;
+    }
+    entry.wasWalkingChoreo = Boolean(ch.choreography);
+
+    if (nowMs < entry.doneFlashUntilMs) return 'done';
+    if (ch.bubbleType === 'waiting') return 'waiting';
+    if (ch.state === CharacterState.WALK) return 'walking';
+    if (isSeated && ch.isActive) return 'working';
+    return 'idle';
   }
 
   syncCharacters(
-    chars: readonly Character[],
+    characters: readonly Character[],
     style: DioramaCharacterStyle,
     nowMs: number,
     charactersGroup: THREE.Group,
@@ -464,20 +502,22 @@ export class DioramaCharacterManager {
     voxelCache: VoxelGeometryCache,
     selectedAgentId: number | null,
     selectionRing: THREE.Mesh,
+    seats?: Map<string, Seat>,
+    ergonomics?: WorkstationErgonomicsMap,
+    dtSec = 0.016,
   ): void {
     const liveIds = new Set<number>();
-    const ver = getCharacterTemplatesVersion();
+    const clampedDt = Math.min(Math.max(dtSec, 0.001), 0.1);
 
-    for (const ch of chars) {
+    for (const ch of characters) {
       liveIds.add(ch.id);
-      const palKey = `${ver}:${ch.palette}:${ch.repeat}`;
-      let entry = this.actors.get(ch.id);
+      const palKey = `${getCharacterTemplatesVersion()}:${ch.palette}:${ch.repeat}:${ch.id}`;
 
+      let entry = this.actors.get(ch.id);
       if (!entry) {
         const container = new THREE.Group();
         const shadowDisc = new THREE.Mesh(this.shadowGeo, this.shadowMat);
         shadowDisc.position.y = 0.014;
-        shadowDisc.renderOrder = 3;
         container.add(shadowDisc);
 
         const dummyGeo = new THREE.BufferGeometry();
@@ -499,89 +539,187 @@ export class DioramaCharacterManager {
 
         entry = {
           container,
-          chibi: null,
+          glbActor: null,
+          faceOverlay: null,
+          roleSockets: null,
+          fallbackRig: null,
           voxelLit,
           voxelSil,
           shadowDisc,
           pickMesh,
+          doneFlashUntilMs: 0,
+          wasWalkingChoreo: false,
         };
         this.actors.set(ch.id, entry);
       }
 
-      const yaw = dirToWorldYaw(ch.dir);
+      // Determine ergonomic seated status (typing OR resting/idle right on own chair tile)
+      const assignedSeat = ch.seatId ? seats?.get(ch.seatId) : undefined;
+      const seatErgo = ch.seatId ? ergonomics?.seats.get(ch.seatId) : undefined;
+      const atOwnSeat = Boolean(
+        assignedSeat &&
+          ch.tileCol === assignedSeat.seatCol &&
+          ch.tileRow === assignedSeat.seatRow &&
+          ch.path.length === 0,
+      );
+      const isSeated =
+        ch.state === CharacterState.TYPE || (atOwnSeat && ch.state !== CharacterState.WALK);
+
+      const effectiveDir = isSeated && assignedSeat ? assignedSeat.facingDir : ch.dir;
+      const yaw = dirToWorldYaw(effectiveDir);
+
+      // Snap seated characters cleanly to their coupled ergonomic chair coordinate (knees under desk, hands on keyboard!)
       let wx = ch.x / TILE_SIZE;
       let wz = ch.y / TILE_SIZE;
-
-      // When seated typing/idle in chair, tuck slightly toward the desk along facing vector
-      const isSeated = ch.state === CharacterState.TYPE;
-      if (isSeated) {
-        wx += Math.sin(yaw) * 0.06;
-        wz += Math.cos(yaw) * 0.06;
+      if (isSeated && seatErgo) {
+        wx = seatErgo.characterX;
+        wz = seatErgo.characterZ;
+      } else if (isSeated) {
+        wx += Math.sin(yaw) * 0.08;
+        wz += Math.cos(yaw) * 0.08;
       }
 
       entry.container.position.set(wx, 0, wz);
       entry.container.rotation.y = yaw;
-      entry.pickMesh.position.set(wx, 0.78, wz);
+      entry.pickMesh.position.set(wx, isSeated ? 0.9 : 0.72, wz);
+      entry.shadowDisc.visible = !isSeated;
 
       if (style === 'chibi') {
         entry.voxelLit.visible = false;
         entry.voxelSil.visible = false;
 
-        if (!entry.chibi || entry.chibi.paletteKey !== palKey) {
-          if (entry.chibi) entry.container.remove(entry.chibi.root);
-          const pal = extractCharacterPalette(ch.palette, ch.repeat);
-          entry.chibi = this.buildChibiRig(pal, palKey, ch.palette % 6);
-          entry.container.add(entry.chibi.root);
+        // Upgrade seamlessly to Rigged CC0 Kenney Mini Character GLB as soon as cached!
+        if (!entry.glbActor) {
+          const glb = instantiateRiggedGlbActor(ch.id, ch.isSubagent);
+          if (glb) {
+            entry.glbActor = glb;
+            entry.container.add(glb.root);
+
+            if (!ch.isSubagent) {
+              const roleIdx = ((Math.abs(ch.id) - 1) % 9) + 1;
+              entry.roleSockets = attachRoleAccessoriesToBones(
+                roleIdx,
+                glb.bones.head,
+                glb.bones.torso,
+                this.clayKit,
+              );
+              const pal = extractCharacterPalette(ch.palette, ch.repeat);
+              entry.faceOverlay = createCharacterFaceOverlay(pal.skinHex);
+              if (glb.bones.head) {
+                glb.bones.head.add(entry.faceOverlay.mesh);
+              }
+            }
+
+            if (entry.fallbackRig) {
+              entry.fallbackRig.root.visible = false;
+            }
+          }
         }
-        entry.chibi.root.visible = true;
 
-        // Animate Chibi Rig
-        const rig = entry.chibi;
-        const blinkScale = ch.blinkShut > 0 ? 0.12 : 1.25;
-        rig.eyeLeft.scale.y = blinkScale;
-        rig.eyeRight.scale.y = blinkScale;
+        if (entry.glbActor) {
+          const actor = entry.glbActor;
+          actor.root.visible = true;
+          if (entry.fallbackRig) entry.fallbackRig.root.visible = false;
 
-        if (ch.state === CharacterState.WALK) {
-          const phase = nowMs * 0.013 + ch.id * 1.7;
-          const swing = Math.sin(phase) * 0.62;
-          rig.bodyPivot.position.y = Math.abs(Math.sin(phase)) * 0.055;
-          rig.legLeftPivot.rotation.x = swing;
-          rig.legRightPivot.rotation.x = -swing;
-          rig.armLeftPivot.rotation.x = -swing * 0.85;
-          rig.armRightPivot.rotation.x = swing * 0.85;
-          rig.headGroup.rotation.x = 0.04;
-          rig.headGroup.rotation.z = Math.sin(phase * 0.5) * 0.04;
-        } else if (isSeated) {
-          // Seated in ergonomic chair, knees bent forward under hollow desk!
-          rig.bodyPivot.position.y = -0.12;
-          rig.legLeftPivot.rotation.x = -1.28;
-          rig.legRightPivot.rotation.x = -1.28;
-          if (ch.isActive) {
-            const tap = Math.sin(nowMs * 0.022 + ch.id) * 0.16;
-            rig.armLeftPivot.rotation.x = -1.05 + tap;
-            rig.armRightPivot.rotation.x = -1.05 - tap;
-            rig.headGroup.rotation.x = 0.08 + Math.sin(nowMs * 0.004 + ch.id) * 0.03;
-            rig.headGroup.rotation.z = Math.sin(nowMs * 0.003 + ch.id) * 0.04;
+          // 1. Transition rigged clip smoothly (walk / sit / idle)
+          if (ch.state === CharacterState.WALK) {
+            transitionActorClip(actor, 'walk', 0.14);
+            actor.root.position.y = 0;
+          } else if (isSeated) {
+            transitionActorClip(actor, 'sit', 0.16);
+            // Lift pelvis flush ON TOP of ergonomic chair seat cushion (y = 0.42)
+            actor.root.position.y = ERGONOMIC_3D.glbSeatedLiftY;
           } else {
-            rig.armLeftPivot.rotation.x = -0.55;
-            rig.armRightPivot.rotation.x = -0.55;
-            rig.headGroup.rotation.x = Math.sin(nowMs * 0.002 + ch.id) * 0.03;
-            rig.headGroup.rotation.z = 0;
+            transitionActorClip(actor, 'idle', 0.18);
+            actor.root.position.y = 0;
+          }
+
+          // 2. Step AnimationMixer with real frame delta
+          actor.mixer.update(clampedDt);
+
+          // 3. Keyboard-Anchored Hand Rig (runs AFTER mixer.update so hands touch the keyboard!)
+          if (isSeated && seatErgo?.keyboardWorldPos && actor.bones.armLeft && actor.bones.armRight) {
+            const angles = computeSeatedTypingArmAngles(
+              wx,
+              wz,
+              yaw,
+              seatErgo.keyboardWorldPos,
+            );
+            actor.bones.armLeft.rotation.order = 'YXZ';
+            actor.bones.armRight.rotation.order = 'YXZ';
+
+            if (ch.isActive) {
+              // Crisp alternating keystroke typing bounce directly on keyboard keys
+              const phase = nowMs * 0.02 + ch.id * 1.9;
+              const tapL = Math.sin(phase) * 0.055;
+              const tapR = Math.sin(phase + Math.PI) * 0.055;
+              const sweepL = Math.cos(phase * 0.5) * 0.045;
+              const sweepR = Math.sin(phase * 0.45) * 0.045;
+
+              actor.bones.armLeft.rotation.set(0, angles.leftRotY + sweepL, angles.leftRotZ + tapL);
+              actor.bones.armRight.rotation.set(0, angles.rightRotY + sweepR, angles.rightRotZ - tapR);
+
+              if (actor.bones.head) {
+                actor.bones.head.rotation.x = 0.05 + Math.sin(nowMs * 0.004 + ch.id) * 0.025;
+                actor.bones.head.rotation.y = Math.sin(nowMs * 0.0018 + ch.id) * 0.09;
+              }
+            } else {
+              // Relaxed seated resting pose: left hand on keyboard edge, right hand relaxed toward mouse
+              const breath = Math.sin(nowMs * 0.0024 + ch.id * 1.3);
+              actor.bones.armLeft.rotation.set(0, angles.leftRotY + 0.06, angles.leftRotZ - 0.04 + breath * 0.015);
+              actor.bones.armRight.rotation.set(0, angles.rightRotY - 0.09, angles.rightRotZ + 0.04 - breath * 0.015);
+
+              if (actor.bones.head) {
+                actor.bones.head.rotation.x = 0.02 + breath * 0.02;
+                actor.bones.head.rotation.y = Math.sin(nowMs * 0.001 + ch.id * 2.1) * 0.14;
+              }
+            }
+          }
+
+          // 4. Update 5-state Dynamic Facial Expression Overlay + Blinking
+          if (entry.faceOverlay) {
+            const expr = this.resolveFaceExpression(ch, entry, isSeated, nowMs);
+            entry.faceOverlay.updateExpression(expr, ch.blinkShut > 0);
           }
         } else {
-          // Standing IDLE breathing
-          const breath = Math.sin(nowMs * 0.003 + ch.id * 1.3);
-          rig.bodyPivot.position.y = breath * 0.015;
-          rig.legLeftPivot.rotation.x = 0;
-          rig.legRightPivot.rotation.x = 0;
-          rig.armLeftPivot.rotation.x = breath * 0.04;
-          rig.armRightPivot.rotation.x = -breath * 0.04;
-          rig.headGroup.rotation.x = 0;
-          rig.headGroup.rotation.z = breath * 0.025;
+          // Graceful Cozy Soft Clay fallback while GLB streams in (or in headless tests)
+          if (!entry.fallbackRig || entry.fallbackRig.paletteKey !== palKey) {
+            if (entry.fallbackRig) entry.container.remove(entry.fallbackRig.root);
+            const pal = extractCharacterPalette(ch.palette, ch.repeat);
+            entry.fallbackRig = this.buildFallbackClayRig(pal, palKey);
+            entry.container.add(entry.fallbackRig.root);
+          }
+          const rig = entry.fallbackRig;
+          rig.root.visible = true;
+
+          if (ch.state === CharacterState.WALK) {
+            const phase = nowMs * 0.013 + ch.id * 1.7;
+            const swing = Math.sin(phase) * 0.55;
+            rig.bodyPivot.position.y = Math.abs(Math.sin(phase)) * 0.045;
+            rig.legLeftPivot.rotation.x = swing;
+            rig.legRightPivot.rotation.x = -swing;
+            rig.armLeftPivot.rotation.x = -swing * 0.7;
+            rig.armRightPivot.rotation.x = swing * 0.7;
+          } else if (isSeated) {
+            rig.bodyPivot.position.y = 0.22;
+            rig.legLeftPivot.rotation.x = -1.35;
+            rig.legRightPivot.rotation.x = -1.35;
+            const tap = ch.isActive ? Math.sin(nowMs * 0.02 + ch.id) * 0.1 : 0;
+            rig.armLeftPivot.rotation.x = -1.2 + tap;
+            rig.armRightPivot.rotation.x = -1.2 - tap;
+          } else {
+            const breath = Math.sin(nowMs * 0.003 + ch.id);
+            rig.bodyPivot.position.y = breath * 0.012;
+            rig.legLeftPivot.rotation.x = 0;
+            rig.legRightPivot.rotation.x = 0;
+            rig.armLeftPivot.rotation.x = breath * 0.04;
+            rig.armRightPivot.rotation.x = -breath * 0.04;
+          }
         }
       } else {
         // Voxel 3D Mode: GazPrash 4-View Visual Hull Space Carving + 0fps Vertex AO!
-        if (entry.chibi) entry.chibi.root.visible = false;
+        if (entry.glbActor) entry.glbActor.root.visible = false;
+        if (entry.fallbackRig) entry.fallbackRig.root.visible = false;
         entry.voxelLit.visible = true;
         entry.voxelSil.visible = true;
 
@@ -600,17 +738,18 @@ export class DioramaCharacterManager {
           entry.voxelLit.geometry = quadGeo;
           entry.voxelSil.geometry = quadGeo;
         }
-        const walkHop =
-          ch.state === CharacterState.WALK
+        const liftY = isSeated
+          ? 0.2
+          : ch.state === CharacterState.WALK
             ? Math.abs(Math.sin(nowMs * 0.013 + ch.id)) * 0.04
             : 0;
-        entry.voxelLit.position.y = walkHop;
-        entry.voxelSil.position.y = walkHop;
+        entry.voxelLit.position.y = liftY;
+        entry.voxelSil.position.y = liftY;
       }
 
       if (selectedAgentId === ch.id) {
         selectionRing.visible = true;
-        selectionRing.position.set(wx, 0.02, wz);
+        selectionRing.position.set(wx, 0.022, wz);
       }
     }
 
@@ -620,6 +759,9 @@ export class DioramaCharacterManager {
 
     for (const [id, entry] of this.actors) {
       if (!liveIds.has(id)) {
+        entry.roleSockets?.dispose();
+        entry.faceOverlay?.dispose();
+        entry.glbActor?.dispose();
         charactersGroup.remove(entry.container);
         pickableGroup.remove(entry.pickMesh);
         this.actors.delete(id);
@@ -651,15 +793,15 @@ export class DioramaCharacterManager {
         pSprite.length - 2,
         2,
         (pSprite[0]?.length ?? 16) - 2,
-        pet.petType === 0 ? 0xe07a5f : 0x3d405b,
+        pet.petType === 0 ? 0xe07a5f : 0x4b5563,
       );
 
       let pm = this.pets.get(pet.id);
       if (!pm) {
         const container = new THREE.Group();
         const shadowDisc = new THREE.Mesh(this.shadowGeo, this.shadowMat);
-        shadowDisc.scale.setScalar(0.75);
-        shadowDisc.position.y = 0.013;
+        shadowDisc.scale.setScalar(0.66);
+        shadowDisc.position.y = 0.014;
         container.add(shadowDisc);
 
         const dummyGeo = new THREE.BufferGeometry();
@@ -681,11 +823,13 @@ export class DioramaCharacterManager {
           container,
           chibiGroup: null,
           chibiTail: null,
+          chibiLegs: [],
           voxelLit,
           voxelSil,
           shadowDisc,
           pickMesh,
           tintHex,
+          petType: pet.petType,
         };
         this.pets.set(pet.id, pm);
       }
@@ -701,16 +845,25 @@ export class DioramaCharacterManager {
         pm.voxelLit.visible = false;
         pm.voxelSil.visible = false;
         if (!pm.chibiGroup) {
-          const built = this.buildChibiPet(pm.tintHex);
+          const built = this.buildCozyClayPet(pm.tintHex, pm.petType);
           pm.chibiGroup = built.group;
           pm.chibiTail = built.tail;
+          pm.chibiLegs = built.legs;
           pm.container.add(pm.chibiGroup);
         }
         pm.chibiGroup.visible = true;
-        const hop = pet.path.length > 0 ? Math.abs(Math.sin(nowMs * 0.016)) * 0.05 : 0;
-        pm.chibiGroup.position.y = hop;
+        const walking = pet.path.length > 0;
+        const trotPhase = nowMs * 0.018;
+        pm.chibiGroup.position.y = walking ? Math.abs(Math.sin(trotPhase)) * 0.042 : 0;
+        if (pm.chibiLegs.length === 4) {
+          const legSwing = walking ? Math.sin(trotPhase) * 0.5 : 0;
+          pm.chibiLegs[0]!.rotation.x = legSwing;
+          pm.chibiLegs[1]!.rotation.x = -legSwing;
+          pm.chibiLegs[2]!.rotation.x = -legSwing;
+          pm.chibiLegs[3]!.rotation.x = legSwing;
+        }
         if (pm.chibiTail) {
-          pm.chibiTail.rotation.z = Math.sin(nowMs * 0.008) * 0.35;
+          pm.chibiTail.rotation.z = Math.sin(nowMs * (walking ? 0.014 : 0.007)) * 0.35;
         }
       } else {
         if (pm.chibiGroup) pm.chibiGroup.visible = false;
@@ -734,18 +887,17 @@ export class DioramaCharacterManager {
   }
 
   dispose(): void {
+    for (const entry of this.actors.values()) {
+      entry.roleSockets?.dispose();
+      entry.faceOverlay?.dispose();
+      entry.glbActor?.dispose();
+    }
     for (const g of this.sharedGeos) g.dispose();
     for (const m of this.sharedMats) m.dispose();
+    this.clayKit.dispose();
     this.sharedGeos.length = 0;
     this.sharedMats.length = 0;
-    this.colorMatMap.clear();
     this.actors.clear();
     this.pets.clear();
-  }
-}
-
-class SphereGeometrySafe extends THREE.SphereGeometry {
-  constructor(radius: number) {
-    super(radius, 14, 12);
   }
 }

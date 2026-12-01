@@ -42,6 +42,7 @@ export function findPath(
   endRow: number,
   tileMap: TileType[][],
   blockedTiles: Set<string>,
+  blockedTransitions?: ReadonlySet<string>,
 ): Array<{ col: number; row: number }> {
   if (startCol === endCol && startRow === endRow) return [];
 
@@ -93,6 +94,7 @@ export function findPath(
 
       if (visited.has(nk)) continue;
       if (!isWalkable(nc, nr, tileMap, blockedTiles)) continue;
+      if (blockedTransitions?.has(`${currKey}->${nk}`)) continue;
 
       visited.add(nk);
       parent.set(nk, currKey);

@@ -9,6 +9,7 @@ import { Button } from '../components/ui/Button.js';
 import { PixelIcon } from '../components/ui/PixelIcon.js';
 import type { Directory } from '../hooks/useExtensionMessages.js';
 import type { TerminalDrawerController } from '../hooks/useTerminalDrawer.js';
+import type { OfficeViewMode } from '../vn/VnTopControlBar.js';
 import type { SwipePanel } from './useEdgeSwipe.js';
 import {
   refPanel,
@@ -45,6 +46,7 @@ interface MobileShellProps {
   /** The menu (MobileMenu, mounted by App), pulled in from the office's left
    *  edge; absent where there is no menu. */
   menuSwipe?: RefObject<SwipePanel | null>;
+  viewMode?: OfficeViewMode;
 }
 
 /**
@@ -71,6 +73,7 @@ export function MobileShell({
   onOpenCharacters,
   keyboardOpen,
   menuSwipe,
+  viewMode = 'flat',
 }: MobileShellProps) {
   const shellRef = useRef<HTMLDivElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
@@ -159,6 +162,7 @@ export function MobileShell({
         launchUnavailableReason={terminalUnavailableReason}
         getAppearance={drawer.getAppearance}
         statusFor={drawer.statusFor}
+        viewMode={viewMode}
       />
 
       {/* Accessory keys for the TUI, only while the software keyboard is up —

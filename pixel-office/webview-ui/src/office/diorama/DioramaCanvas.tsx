@@ -1,5 +1,11 @@
 import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 
 import type { DioramaCharacterStyle, DioramaMoodId } from '../../constants.js';
 import {
@@ -13,16 +19,23 @@ import {
   DIORAMA_MOOD_PRESETS,
   DIORAMA_SELECTION_RING_HEX,
 } from '../../constants.js';
+import { compute3DLabelDepthScale } from '../components/agentOverlayLayout.js';
 import type { OfficeState } from '../engine/officeState.js';
 import { getPetSprites } from '../sprites/petSpriteData.js';
 import { CharacterState, TILE_SIZE } from '../types.js';
+import { subscribeCharacterAssetsReady } from './characterAssetRegistry.js';
 import { DioramaCharacterManager } from './dioramaCharacters.js';
 import {
   buildRoomDioramaShell,
   type PcScreenBinding,
   populateVolumetricFurniture,
 } from './dioramaFurniture.js';
+import { preloadAllPlantGlbs, subscribePlantAssetsReady } from './plantAssetRegistry.js';
 import { VoxelGeometryCache } from './voxelMesher.js';
+import {
+  computeWorkstationErgonomics,
+  type WorkstationErgonomicsMap,
+} from './workstationErgonomics.js';
 
 export type StationDrawerTab = 'ceo' | 'tasks' | 'memory' | 'finance';
 
@@ -30,7 +43,7 @@ export type DioramaProjectFn = (
   worldX: number,
   worldY: number,
   liftPx?: number,
-) => { x: number; y: number; visible: boolean };
+) => { x: number; y: number; visible: boolean; depthScale?: number };
 
 export interface DioramaStatsSnapshot {
   triangles: number;
@@ -95,8 +108,8 @@ export function DioramaCanvas({
 
   const orbitRef = useRef({
     azimuth: -0.56,
-    polar: 0.84,
-    distance: 29.0,
+    polar: 0.82,
+    distance: 30.8,
     targetX: 12,
     targetZ: 9.3,
     isDragging: false,
@@ -109,8 +122,8 @@ export function DioramaCanvas({
   useEffect(() => {
     const layout = officeState.getLayout();
     orbitRef.current.azimuth = -0.56;
-    orbitRef.current.polar = 0.84;
-    orbitRef.current.distance = 29.0;
+    orbitRef.current.polar = 0.82;
+    orbitRef.current.distance = 30.8;
     orbitRef.current.targetX = layout.cols * 0.5;
     orbitRef.current.targetZ = layout.rows * 0.5;
   }, [officeState, resetCameraSeq]);
@@ -123,7 +136,7 @@ export function DioramaCanvas({
       canvas,
       antialias: true,
       stencil: true,
-      powerPreference: 'default',
+      powerPreference: 'high-performance',
     });
     const glInit = renderer.getContext();
     const dbgInfo = glInit?.getExtension('WEBGL_debug_renderer_info');
@@ -133,13 +146,70 @@ export function DioramaCanvas({
     const isSoftwareGl = /swiftshader|llvmpipe|software/i.test(glRendererName);
 
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.NeutralToneMapping;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = isSoftwareGl ? THREE.BasicShadowMap : THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = isSoftwareGl ? THREE.BasicShadowMap : THREE.PCFShadowMap;
     renderer.shadowMap.autoUpdate = false;
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(DIORAMA_FOV_DEG, 1, 0.25, 180);
+    const camera = new THREE.PerspectiveCamera(DIORAMA_FOV_DEG, 1, 0.25, 220);
+
+    // Studio IBL via PMREM RoomEnvironment (baked once at startup -> realistic wood, ceramic & metal depth)
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const roomEnv = new RoomEnvironment();
+    const envRT = pmrem.fromScene(roomEnv, 0.04);
+    scene.environment = envRT.texture;
+    scene.environmentIntensity = DIORAMA_MOOD_PRESETS[moodRef.current].envIntensity;
+    roomEnv.dispose();
+    pmrem.dispose();
+
+    // Atmospheric Gradient Sky Dome (HDR NaN-safe procedural sky + sun/moon halo)
+    const skyUniforms = {
+      uTop: { value: new THREE.Color(DIORAMA_MOOD_PRESETS.sunny_afternoon.skyTopHex) },
+      uHorizon: { value: new THREE.Color(DIORAMA_MOOD_PRESETS.sunny_afternoon.skyHorizonHex) },
+      uSunColor: { value: new THREE.Color(DIORAMA_MOOD_PRESETS.sunny_afternoon.sunGlowHex) },
+      uSunDir: { value: new THREE.Vector3(0.45, 0.55, 0.5).normalize() },
+    };
+    const skyGeo = new THREE.SphereGeometry(140, 32, 16);
+    const skyMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+      uniforms: skyUniforms,
+      vertexShader: /* glsl */ `
+        varying vec3 vWorldDir;
+        void main() {
+          vWorldDir = normalize(position + vec3(1e-5));
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        varying vec3 vWorldDir;
+        uniform vec3 uTop;
+        uniform vec3 uHorizon;
+        uniform vec3 uSunColor;
+        uniform vec3 uSunDir;
+        void main() {
+          vec3 dir = normalize(vWorldDir + vec3(1e-5));
+          float h = clamp(dir.y * 0.65 + 0.35, 0.0, 1.0);
+          vec3 col = mix(uHorizon, uTop, pow(max(0.0001, h), 0.72));
+          float sunDot = clamp(dot(dir, normalize(uSunDir + vec3(1e-5))), 0.0, 1.0);
+          col += uSunColor * (pow(max(0.0001, sunDot), 360.0) * 0.55 + pow(max(0.0001, sunDot), 6.0) * 0.22);
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+    const skyDome = new THREE.Mesh(skyGeo, skyMat);
+    skyDome.frustumCulled = false;
+    skyDome.renderOrder = -10;
+    scene.add(skyDome);
+
+    const fog = new THREE.Fog(
+      DIORAMA_MOOD_PRESETS.sunny_afternoon.fogHex,
+      DIORAMA_MOOD_PRESETS.sunny_afternoon.fogNear,
+      DIORAMA_MOOD_PRESETS.sunny_afternoon.fogFar,
+    );
+    scene.fog = fog;
 
     const initLayout = officeState.getLayout();
     orbitRef.current.targetX = initLayout.cols * 0.5;
@@ -191,35 +261,92 @@ export function DioramaCanvas({
     const memoryStrip = new THREE.Mesh(memGlowGeo, memGlowMat);
     scene.add(memoryStrip);
 
-    // Cozy Sunlit Diorama 3-Point + Desk Lamp Lighting Rig
-    const hemiLight = new THREE.HemisphereLight(0xffffff, 0xd6cab8, 1.45);
+    // Cozy Sunlit Diorama 3-Point + Rim + Desk Lamp Lighting Rig
+    const hemiLight = new THREE.HemisphereLight(0xfffaf0, 0x8f7a62, 0.72);
     scene.add(hemiLight);
 
-    const dirLight = new THREE.DirectionalLight(0xfff7e8, 2.05);
+    const dirLight = new THREE.DirectionalLight(0xffe8c2, 2.35);
     dirLight.castShadow = true;
-    const shadowSize = isSoftwareGl ? 512 : 1536;
+    const shadowSize = isSoftwareGl ? 512 : 2048;
     dirLight.shadow.mapSize.set(shadowSize, shadowSize);
     dirLight.shadow.camera.near = 2;
-    dirLight.shadow.camera.far = 80;
-    dirLight.shadow.camera.left = -18;
-    dirLight.shadow.camera.right = 18;
-    dirLight.shadow.camera.top = 16;
-    dirLight.shadow.camera.bottom = -16;
-    dirLight.shadow.bias = -0.0005;
-    dirLight.shadow.normalBias = 0.02;
+    dirLight.shadow.camera.far = 72;
+    dirLight.shadow.camera.left = -16;
+    dirLight.shadow.camera.right = 16;
+    dirLight.shadow.camera.top = 14;
+    dirLight.shadow.camera.bottom = -14;
+    dirLight.shadow.bias = -0.0003;
+    dirLight.shadow.normalBias = 0.025;
+    dirLight.shadow.radius = 2.6;
+    dirLight.shadow.intensity = 0.72;
     scene.add(dirLight);
     scene.add(dirLight.target);
 
-    const fillLight = new THREE.DirectionalLight(0xdbeafe, 0.55);
-    fillLight.position.set(-16, 14, -12);
+    const fillLight = new THREE.DirectionalLight(0x9ec5ff, 0.42);
+    fillLight.position.set(-16, 13, -12);
     scene.add(fillLight);
+
+    const rimLight = new THREE.DirectionalLight(0xffd7a8, 0.38);
+    rimLight.position.set(-14, 9, 16);
+    scene.add(rimLight);
 
     const workstationLights: THREE.PointLight[] = [];
     for (let i = 0; i < 8; i++) {
-      const pl = new THREE.PointLight(DIORAMA_DESK_LAMP_WARM_HEX, 0, 5.4, 1.7);
+      const pl = new THREE.PointLight(DIORAMA_DESK_LAMP_WARM_HEX, 0, 5.6, 1.8);
       pl.castShadow = false;
       scene.add(pl);
       workstationLights.push(pl);
+    }
+
+    // HDR Selective Bloom + Subtle Vignette Post-Processing (hardware GPU only; software GL stays direct)
+    let composer: EffectComposer | null = null;
+    let bloomPass: UnrealBloomPass | null = null;
+    let vignettePass: ShaderPass | null = null;
+    let outputPass: OutputPass | null = null;
+    if (!isSoftwareGl) {
+      const hdrTarget = new THREE.WebGLRenderTarget(1, 1, {
+        type: THREE.HalfFloatType,
+        samples: renderer.capabilities.isWebGL2 ? 4 : 0,
+        stencilBuffer: true,
+      });
+      composer = new EffectComposer(renderer, hdrTarget);
+      composer.addPass(new RenderPass(scene, camera));
+      bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(1, 1),
+        DIORAMA_MOOD_PRESETS.sunny_afternoon.bloomStrength,
+        DIORAMA_MOOD_PRESETS.sunny_afternoon.bloomRadius,
+        DIORAMA_MOOD_PRESETS.sunny_afternoon.bloomThreshold,
+      );
+      composer.addPass(bloomPass);
+      outputPass = new OutputPass();
+      composer.addPass(outputPass);
+      vignettePass = new ShaderPass({
+        uniforms: {
+          tDiffuse: { value: null },
+          uStrength: { value: DIORAMA_MOOD_PRESETS.sunny_afternoon.vignetteStrength },
+          uSize: { value: 0.84 },
+        },
+        vertexShader: /* glsl */ `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          uniform sampler2D tDiffuse;
+          uniform float uStrength;
+          uniform float uSize;
+          varying vec2 vUv;
+          void main() {
+            vec4 c = texture2D(tDiffuse, vUv);
+            float d = distance(vUv, vec2(0.5));
+            c.rgb *= mix(1.0, smoothstep(uSize, uSize - 0.48, d), uStrength);
+            gl_FragColor = c;
+          }
+        `,
+      });
+      composer.addPass(vignettePass);
     }
 
     // Floating Sunlit Dust Motes
@@ -265,9 +392,15 @@ export function DioramaCanvas({
     scene.add(pickableGroup);
 
     let pcScreens: PcScreenBinding[] = [];
+    let deskLampMaterials: THREE.MeshStandardMaterial[] = [];
     let lastPlacedFurnitureRef: unknown = null;
+    let ergonomicsMap: WorkstationErgonomicsMap = computeWorkstationErgonomics(
+      officeState.getLayout(),
+      officeState.seats,
+    );
 
     const rebuildFurniture3D = (): void => {
+      ergonomicsMap = computeWorkstationErgonomics(officeState.getLayout(), officeState.seats);
       const built = populateVolumetricFurniture(
         officeState.getLayout(),
         furnitureGroup,
@@ -277,15 +410,22 @@ export function DioramaCanvas({
         (uid) => officeState.getStationTabForUid(uid),
         voxelCache,
         furniturePoolRef as Parameters<typeof populateVolumetricFurniture>[7],
+        ergonomicsMap,
       );
       pcScreens = built.pcScreens;
+      deskLampMaterials = built.deskLampMaterials;
+
+      const curPreset = DIORAMA_MOOD_PRESETS[moodRef.current];
+      for (const m of deskLampMaterials) {
+        m.emissiveIntensity = curPreset.deskLampEmissive;
+      }
 
       for (let i = 0; i < workstationLights.length; i++) {
         const pl = workstationLights[i]!;
         const pos = built.deskLightPositions[i];
         if (pos) {
           pl.position.set(pos[0], pos[1], pos[2]);
-          pl.intensity = DIORAMA_MOOD_PRESETS[moodRef.current].deskLampIntensity;
+          pl.intensity = curPreset.deskLampIntensity;
         } else {
           pl.position.set(0, 0, 0);
           pl.intensity = 0;
@@ -311,12 +451,31 @@ export function DioramaCanvas({
     const applyMoodLighting = (mId: DioramaMoodId): void => {
       const preset = DIORAMA_MOOD_PRESETS[mId];
       scene.background = new THREE.Color(preset.bgHex);
+      scene.environmentIntensity = preset.envIntensity;
+
+      skyUniforms.uTop.value.setHex(preset.skyTopHex);
+      skyUniforms.uHorizon.value.setHex(preset.skyHorizonHex);
+      skyUniforms.uSunColor.value.setHex(preset.sunGlowHex);
+      skyUniforms.uSunDir.value.set(preset.dirPos[0], preset.dirPos[1], preset.dirPos[2]).normalize();
+
+      fog.color.setHex(preset.fogHex);
+      fog.near = preset.fogNear;
+      fog.far = preset.fogFar;
+
       shellHandle.lawnMaterial.color.setHex(preset.lawnHex);
+      for (const gm of shellHandle.windowGlowMaterials) {
+        gm.emissiveIntensity = preset.deskLampEmissive * 0.9;
+      }
+      for (const lm of deskLampMaterials) {
+        lm.emissiveIntensity = preset.deskLampEmissive;
+      }
+
       hemiLight.color.setHex(preset.hemiSkyHex);
       hemiLight.groundColor.setHex(preset.hemiGroundHex);
       hemiLight.intensity = preset.hemiIntensity;
       dirLight.color.setHex(preset.dirHex);
       dirLight.intensity = preset.dirIntensity;
+      dirLight.shadow.intensity = preset.shadowIntensity;
 
       const curLayout = officeState.getLayout();
       const cx = curLayout.cols * 0.5;
@@ -326,8 +485,19 @@ export function DioramaCanvas({
 
       fillLight.color.setHex(preset.fillHex);
       fillLight.intensity = preset.fillIntensity;
+      rimLight.color.setHex(preset.rimHex);
+      rimLight.intensity = preset.rimIntensity;
       dustMat.opacity = preset.dustOpacity;
       renderer.toneMappingExposure = preset.exposure;
+
+      if (bloomPass) {
+        bloomPass.strength = preset.bloomStrength;
+        bloomPass.radius = preset.bloomRadius;
+        bloomPass.threshold = preset.bloomThreshold;
+      }
+      if (vignettePass?.uniforms?.uStrength) {
+        vignettePass.uniforms.uStrength.value = preset.vignetteStrength;
+      }
 
       for (const pl of workstationLights) {
         if (pl.position.lengthSq() > 0.1) {
@@ -343,6 +513,17 @@ export function DioramaCanvas({
     let dpr = 1;
 
     let orbitDirty = true;
+    let plantsDirty = false;
+    preloadAllPlantGlbs();
+    const unsubscribeGlbReady = subscribeCharacterAssetsReady(() => {
+      orbitDirty = true;
+      renderer.shadowMap.needsUpdate = true;
+    });
+    const unsubscribePlantsReady = subscribePlantAssetsReady(() => {
+      plantsDirty = true;
+      orbitDirty = true;
+      renderer.shadowMap.needsUpdate = true;
+    });
     const syncViewportSize = (): void => {
       const parent = canvas.parentElement;
       if (!parent) return;
@@ -353,8 +534,17 @@ export function DioramaCanvas({
       dpr = isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2);
       renderer.setPixelRatio(dpr);
       renderer.setSize(widthCss, heightCss, false);
+      if (composer) {
+        composer.setPixelRatio(dpr);
+        composer.setSize(widthCss, heightCss);
+      }
+      if (bloomPass) {
+        bloomPass.resolution.set(widthCss, heightCss);
+      }
       camera.aspect = widthCss / heightCss;
       camera.updateProjectionMatrix();
+      camera.updateMatrixWorld();
+      orbitDirty = true;
       renderer.shadowMap.needsUpdate = true;
     };
 
@@ -363,20 +553,25 @@ export function DioramaCanvas({
     if (canvas.parentElement) resizeObs.observe(canvas.parentElement);
 
     const projVec = new THREE.Vector3();
+    const worldAnchor = new THREE.Vector3();
     projectionRef.current = (worldX: number, worldY: number, liftPx = 25) => {
       const wx = worldX / TILE_SIZE;
       const wz = worldY / TILE_SIZE;
       const wy = liftPx / TILE_SIZE;
-      projVec.set(wx, wy, wz).project(camera);
+      worldAnchor.set(wx, wy, wz);
+      const camDist = camera.position.distanceTo(worldAnchor);
+      projVec.copy(worldAnchor).project(camera);
       if (projVec.z < -1 || projVec.z > 1) {
-        return { x: -9999, y: -9999, visible: false };
+        return { x: -9999, y: -9999, visible: false, depthScale: 1 };
       }
       const rawX = (projVec.x * 0.5 + 0.5) * widthCss;
       const rawY = (-projVec.y * 0.5 + 0.5) * heightCss;
+      const depthScale = compute3DLabelDepthScale(camDist);
       return {
         x: Math.round(rawX * dpr) / dpr,
         y: Math.round(rawY * dpr) / dpr,
         visible: true,
+        depthScale,
       };
     };
 
@@ -585,8 +780,13 @@ export function DioramaCanvas({
       orbitDirty = false;
       lastDrawTime = now;
 
-      // Rebuild shell if layout or Area visibility changed
-      if (officeState.getLayout() !== lastLayoutRef || showAreasRef.current !== lastShowAreas) {
+      // Rebuild shell if layout, Area visibility, or newly-loaded CC0 botanical GLBs changed
+      if (
+        officeState.getLayout() !== lastLayoutRef ||
+        showAreasRef.current !== lastShowAreas ||
+        plantsDirty
+      ) {
+        plantsDirty = false;
         scene.remove(shellHandle.group);
         shellHandle.dispose();
         shellHandle = buildRoomDioramaShell(
@@ -630,11 +830,14 @@ export function DioramaCanvas({
         targetZ + distance * sinP * Math.cos(azimuth),
       );
       camera.lookAt(targetX, 0.5, targetZ);
+      camera.updateMatrixWorld();
 
-      // Smooth Dynamic Camera-Facing Wall Cutaway!
+      // Smooth Dynamic Camera-Facing Wall Cutaway + Gentle Exterior Tree Breeze
       if (shellHandle.updateWallCutaway(azimuth, Math.max(dt, 0.03))) {
         renderer.shadowMap.needsUpdate = true;
       }
+      shellHandle.updateAmbient(now * 0.001);
+      skyDome.position.copy(camera.position);
 
       // Update PC Monitor Emissive Screens based on seated/active staff
       const baseGlow = DIORAMA_MOOD_PRESETS[moodRef.current].pcScreenGlow;
@@ -651,10 +854,10 @@ export function DioramaCanvas({
       }
       for (const pc of pcScreens) {
         pc.screenMaterial.emissiveIntensity = activePcUids.has(pc.uid)
-          ? baseGlow + 0.45
+          ? baseGlow + 0.85
           : occupiedPcUids.has(pc.uid)
-            ? baseGlow + 0.18
-            : baseGlow * 0.4;
+            ? baseGlow + 0.35
+            : baseGlow * 0.45;
       }
 
       // Animate Floating Sunlit Dust Motes
@@ -679,7 +882,7 @@ export function DioramaCanvas({
         ceoBeacon.visible = false;
       }
 
-      // Sync 9 Characters + Subagents + Pets in Chibi 3D or GazPrash QUAD Voxel 3D
+      // Sync 9 Rigged CC0 GLB Cozy Clay Characters + Robot Subagents + Pets
       characterManager.syncCharacters(
         chars,
         charStyleRef.current,
@@ -690,6 +893,9 @@ export function DioramaCanvas({
         voxelCache,
         officeState.selectedAgentId,
         selectionRing,
+        officeState.seats,
+        ergonomicsMap,
+        dt,
       );
 
       characterManager.syncPets(
@@ -707,7 +913,11 @@ export function DioramaCanvas({
         renderer.shadowMap.needsUpdate = true;
       }
 
-      renderer.render(scene, camera);
+      if (composer) {
+        composer.render();
+      } else {
+        renderer.render(scene, camera);
+      }
 
       const gl = renderer.getContext();
       window.__vnDioramaStats = {
@@ -725,6 +935,8 @@ export function DioramaCanvas({
 
     return () => {
       cancelAnimationFrame(rafId);
+      unsubscribeGlbReady();
+      unsubscribePlantsReady();
       projectionRef.current = null;
       delete window.__vnDioramaOrbitBy;
       resizeObs.disconnect();
@@ -740,6 +952,13 @@ export function DioramaCanvas({
       characterManager.dispose();
       shellHandle.dispose();
       voxelCache.disposeAll();
+      envRT.dispose();
+      skyGeo.dispose();
+      skyMat.dispose();
+      bloomPass?.dispose();
+      outputPass?.dispose();
+      vignettePass?.dispose();
+      composer?.dispose();
       dustGeo.dispose();
       dustMat.dispose();
       ringGeo.dispose();

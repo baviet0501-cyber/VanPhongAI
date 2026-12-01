@@ -29,13 +29,30 @@ import type { OfficeLayout, PlacedFurniture, SpriteData, TileType as TileTypeVal
 import { TileType } from '../types.js';
 import {
   getClockFaceTexture,
+  getContactShadowTexture,
   getFloorZoneTextureSet,
+  getLawnGrassTextureSet,
   getLiveCodeScreenTexture,
   getPlasterWallTextureSet,
   getSpriteDataTexture,
   getWhiteboardTexture,
+  getWoodGrainTextureSet,
 } from './dioramaTextures.js';
+import { CozyClayMaterialKit } from './cozyClayMaterials.js';
+import {
+  type GardenAccentVariant,
+  instantiateGardenAccentGlb,
+  instantiateIndoorPlantGlb,
+  instantiateOutdoorTreeGlb,
+  type OutdoorTreeVariant,
+} from './plantAssetRegistry.js';
 import type { VoxelGeometryCache } from './voxelMesher.js';
+import {
+  type DeskErgonomics,
+  ERGONOMIC_3D,
+  findDeskErgonomicsForPlacedItem,
+  type WorkstationErgonomicsMap,
+} from './workstationErgonomics.js';
 
 export type WallCutawaySide = 'north' | 'south' | 'west' | 'east' | 'interior';
 
@@ -49,7 +66,9 @@ export interface RoomShellHandle {
   group: THREE.Group;
   lawnMaterial: THREE.MeshStandardMaterial;
   northWallAttachmentGroup: THREE.Group;
+  windowGlowMaterials: THREE.MeshStandardMaterial[];
   updateWallCutaway: (cameraAzimuthRad: number, dt: number) => boolean;
+  updateAmbient: (timeSec: number) => void;
   dispose: () => void;
 }
 
@@ -60,6 +79,7 @@ export interface PcScreenBinding {
 
 export interface BuiltFurnitureResult {
   pcScreens: PcScreenBinding[];
+  deskLampMaterials: THREE.MeshStandardMaterial[];
   deskLightPositions: Array<[number, number, number]>;
   ceoBeaconPos: [number, number, number] | null;
   memoryStripPos: [number, number, number] | null;
@@ -115,40 +135,94 @@ function orientationToYaw(orient: string | undefined, isLeftMirror: boolean): nu
   }
 }
 
-function createParkTree(scale = 1): THREE.Group {
+function attachWindSwayShader(mat: THREE.MeshStandardMaterial, phaseOffset: number): void {
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = { value: 0 };
+    shader.uniforms.uPhase = { value: phaseOffset };
+    mat.userData.swayShader = shader;
+    shader.vertexShader =
+      'uniform float uTime;\nuniform float uPhase;\n' +
+      shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+         float swayH = max(position.y + 0.4, 0.0);
+         transformed.x += sin(uTime * 1.35 + uPhase) * 0.032 * swayH;
+         transformed.z += cos(uTime * 1.05 + uPhase * 1.3) * 0.024 * swayH;`,
+      );
+  };
+  mat.customProgramCacheKey = () => 'diorama-tree-sway';
+}
+
+function createParkTree(
+  scale = 1,
+  phaseOffset = 0,
+  disposables: Array<{ dispose: () => void }>,
+  swayMaterials: THREE.MeshStandardMaterial[],
+  variant: OutdoorTreeVariant = 'detailed',
+): THREE.Group {
+  const glbTree = instantiateOutdoorTreeGlb(variant, scale, phaseOffset, disposables, swayMaterials);
+  if (glbTree) {
+    return glbTree;
+  }
+
   const tree = new THREE.Group();
   const trunkMat = new THREE.MeshStandardMaterial({
     color: DIORAMA_PALETTE.treeTrunk,
     roughness: 0.9,
+    envMapIntensity: 0.4,
   });
   const leafMat1 = new THREE.MeshStandardMaterial({
     color: DIORAMA_PALETTE.leafBright,
-    roughness: 0.78,
+    roughness: 0.72,
+    envMapIntensity: 0.55,
   });
   const leafMat2 = new THREE.MeshStandardMaterial({
     color: DIORAMA_PALETTE.leafMid,
-    roughness: 0.82,
+    roughness: 0.78,
+    envMapIntensity: 0.5,
   });
+  const leafMat3 = new THREE.MeshStandardMaterial({
+    color: DIORAMA_PALETTE.leafDeep,
+    roughness: 0.82,
+    envMapIntensity: 0.45,
+  });
+  attachWindSwayShader(leafMat1, phaseOffset);
+  attachWindSwayShader(leafMat2, phaseOffset + 1.1);
+  attachWindSwayShader(leafMat3, phaseOffset + 2.2);
+  swayMaterials.push(leafMat1, leafMat2, leafMat3);
+  disposables.push(trunkMat, leafMat1, leafMat2, leafMat3);
 
-  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.16, 0.75, 8), trunkMat);
-  trunk.position.y = 0.36;
+  const trunkGeo = new THREE.CylinderGeometry(0.11, 0.17, 0.78, 8);
+  const cMainGeo = new THREE.DodecahedronGeometry(0.56, 1);
+  const cSideGeo = new THREE.DodecahedronGeometry(0.4, 1);
+  const cTopGeo = new THREE.DodecahedronGeometry(0.35, 1);
+  const cAccentGeo = new THREE.DodecahedronGeometry(0.28, 1);
+  disposables.push(trunkGeo, cMainGeo, cSideGeo, cTopGeo, cAccentGeo);
+
+  const trunk = new THREE.Mesh(trunkGeo, trunkMat);
+  trunk.position.y = 0.38;
   trunk.castShadow = true;
   trunk.receiveShadow = true;
   tree.add(trunk);
 
-  const canopyMain = new THREE.Mesh(new THREE.DodecahedronGeometry(0.56, 1), leafMat1);
-  canopyMain.position.set(0, 1.02, 0);
+  const canopyMain = new THREE.Mesh(cMainGeo, leafMat1);
+  canopyMain.position.set(0, 1.04, 0);
   canopyMain.castShadow = true;
   canopyMain.receiveShadow = true;
   tree.add(canopyMain);
 
-  const canopySide = new THREE.Mesh(new THREE.DodecahedronGeometry(0.38, 1), leafMat2);
-  canopySide.position.set(0.28, 0.86, 0.18);
+  const canopySide = new THREE.Mesh(cSideGeo, leafMat2);
+  canopySide.position.set(0.3, 0.86, 0.2);
   canopySide.castShadow = true;
   tree.add(canopySide);
 
-  const canopyTop = new THREE.Mesh(new THREE.DodecahedronGeometry(0.34, 1), leafMat1);
-  canopyTop.position.set(-0.18, 1.32, -0.1);
+  const canopyBack = new THREE.Mesh(cAccentGeo, leafMat3);
+  canopyBack.position.set(-0.28, 0.9, -0.22);
+  canopyBack.castShadow = true;
+  tree.add(canopyBack);
+
+  const canopyTop = new THREE.Mesh(cTopGeo, leafMat1);
+  canopyTop.position.set(-0.16, 1.36, -0.08);
   canopyTop.castShadow = true;
   tree.add(canopyTop);
 
@@ -173,6 +247,8 @@ export function buildRoomDioramaShell(
   const northWallAttachmentGroup = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
   const cutawayEntries: CutawayWallEntry[] = [];
+  const swayMaterials: THREE.MeshStandardMaterial[] = [];
+  const windowGlowMaterials: THREE.MeshStandardMaterial[] = [];
 
   const { cols, rows, tiles, tileColors, carpetTiles, areas, areaTiles } = layout;
 
@@ -214,53 +290,128 @@ export function buildRoomDioramaShell(
   const spanW = maxCol - minCol + 1;
   const spanH = maxRow - minRow + 1;
 
-  // 1. Exterior Park Lawn + Stone Patio + Diorama Base Slab
+  // 1. Exterior Park Lawn + Stone Patio + Architectural Plinth Base
+  const lawnTex = getLawnGrassTextureSet();
   const lawnMaterial = new THREE.MeshStandardMaterial({
     color: DIORAMA_LAWN_DAY_HEX,
-    roughness: 0.92,
+    map: lawnTex.map,
+    normalMap: lawnTex.normalMap,
+    normalScale: new THREE.Vector2(0.45, 0.45),
+    roughness: 0.9,
     metalness: 0.0,
+    envMapIntensity: 0.45,
   });
   disposables.push(lawnMaterial);
 
-  const lawnGeo = new RoundedBoxGeometry(spanW + 10, 0.24, spanH + 10, 3, 0.12);
+  const lawnGeo = new RoundedBoxGeometry(spanW + 10.5, 0.34, spanH + 10.5, 3, 0.14);
   disposables.push(lawnGeo);
   const lawnMesh = new THREE.Mesh(lawnGeo, lawnMaterial);
-  lawnMesh.position.set(centerX, -DIORAMA_FLOOR_THICKNESS_TILES - 0.12, centerZ);
+  lawnMesh.position.set(centerX, -DIORAMA_FLOOR_THICKNESS_TILES - 0.17, centerZ);
   lawnMesh.receiveShadow = true;
   group.add(lawnMesh);
 
+  // Architectural walnut plinth skirt beneath the grass diorama island
+  const plinthMat = new THREE.MeshStandardMaterial({
+    color: 0x3b332c,
+    roughness: 0.72,
+    metalness: 0.08,
+    envMapIntensity: 0.55,
+  });
+  const plinthGeo = new RoundedBoxGeometry(spanW + 10.7, 0.42, spanH + 10.7, 3, 0.12);
+  disposables.push(plinthMat, plinthGeo);
+  const plinthMesh = new THREE.Mesh(plinthGeo, plinthMat);
+  plinthMesh.position.set(centerX, -DIORAMA_FLOOR_THICKNESS_TILES - 0.52, centerZ);
+  group.add(plinthMesh);
+
   const patioMat = new THREE.MeshStandardMaterial({
     color: DIORAMA_PATIO_HEX,
-    roughness: 0.85,
-    metalness: 0.02,
+    roughness: 0.82,
+    metalness: 0.03,
+    envMapIntensity: 0.55,
   });
   const baseSlabMat = new THREE.MeshStandardMaterial({
     color: DIORAMA_BASEPLATE_HEX,
-    roughness: 0.8,
+    roughness: 0.78,
   });
   disposables.push(patioMat, baseSlabMat);
 
-  const patioGeo = new RoundedBoxGeometry(spanW + 1.4, DIORAMA_FLOOR_THICKNESS_TILES, spanH + 1.4, 2, 0.06);
+  const patioGeo = new RoundedBoxGeometry(spanW + 1.5, DIORAMA_FLOOR_THICKNESS_TILES, spanH + 1.5, 2, 0.06);
   disposables.push(patioGeo);
   const patioMesh = new THREE.Mesh(patioGeo, patioMat);
   patioMesh.position.set(centerX, -DIORAMA_FLOOR_THICKNESS_TILES * 0.5 - 0.01, centerZ);
   patioMesh.receiveShadow = true;
   group.add(patioMesh);
 
-  // Stylized Park Trees framing the exterior corners
-  const treeCoords: ReadonlyArray<[number, number, number]> = [
-    [minCol - 2.2, minRow - 1.4, 1.05],
-    [maxCol + 3.1, minRow - 1.2, 0.95],
-    [minCol - 2.6, maxRow + 1.8, 0.88],
-    [maxCol + 3.2, maxRow + 2.1, 1.08],
-    [minCol - 2.9, centerZ, 0.82],
-    [maxCol + 3.5, centerZ - 1.5, 0.9],
+  // Warm exterior corner garden lanterns (glow gently at sunset & night)
+  const bollardBodyMat = new THREE.MeshStandardMaterial({
+    color: DIORAMA_PALETTE.metalDark,
+    roughness: 0.35,
+    metalness: 0.75,
+    envMapIntensity: 1.0,
+  });
+  const bollardGlowMat = new THREE.MeshStandardMaterial({
+    color: 0xfff3d6,
+    emissive: new THREE.Color(0xffb86b),
+    emissiveIntensity: 0.5,
+    roughness: 0.2,
+    metalness: 0.0,
+  });
+  const bollardPostGeo = new THREE.CylinderGeometry(0.06, 0.08, 0.55, 8);
+  const bollardLampGeo = new THREE.CylinderGeometry(0.065, 0.065, 0.14, 8);
+  const bollardCapGeo = new THREE.ConeGeometry(0.11, 0.09, 8);
+  disposables.push(bollardBodyMat, bollardGlowMat, bollardPostGeo, bollardLampGeo, bollardCapGeo);
+  windowGlowMaterials.push(bollardGlowMat);
+
+  const bollardCoords: ReadonlyArray<[number, number]> = [
+    [minCol - 1.25, minRow - 1.05],
+    [maxCol + 2.25, minRow - 1.05],
+    [minCol - 1.25, maxRow + 1.95],
+    [maxCol + 2.25, maxRow + 1.95],
   ];
-  for (const [tx, tz, sc] of treeCoords) {
-    const t = createParkTree(sc);
+  for (const [bx, bz] of bollardCoords) {
+    const post = new THREE.Mesh(bollardPostGeo, bollardBodyMat);
+    post.position.set(bx, -DIORAMA_FLOOR_THICKNESS_TILES + 0.27, bz);
+    post.castShadow = true;
+    const lamp = new THREE.Mesh(bollardLampGeo, bollardGlowMat);
+    lamp.position.set(bx, -DIORAMA_FLOOR_THICKNESS_TILES + 0.6, bz);
+    const cap = new THREE.Mesh(bollardCapGeo, bollardBodyMat);
+    cap.position.set(bx, -DIORAMA_FLOOR_THICKNESS_TILES + 0.7, bz);
+    group.add(post, lamp, cap);
+  }
+
+  // Sculpted CC0 Park Trees framing the exterior courtyard (multi-canopy broadleaf, pine, golden autumn birch)
+  const treeCoords: ReadonlyArray<[number, number, number, OutdoorTreeVariant]> = [
+    [minCol - 1.9, minRow - 1.0, 1.02, 'detailed'],
+    [maxCol + 2.0, minRow - 0.9, 1.0, 'autumn'],
+    [minCol - 2.0, maxRow + 1.1, 0.96, 'pine'],
+    [maxCol + 2.2, maxRow + 1.2, 1.04, 'detailed'],
+    [minCol - 2.1, centerZ + 0.4, 0.95, 'detailed'],
+    [maxCol + 2.3, centerZ - 1.2, 0.98, 'pine'],
+  ];
+  treeCoords.forEach(([tx, tz, sc, variant], idx) => {
+    const t = createParkTree(sc, idx * 1.4, disposables, swayMaterials, variant);
     t.position.set(tx, -DIORAMA_FLOOR_THICKNESS_TILES, tz);
     group.add(t);
-  }
+  });
+
+  // Cozy courtyard bushes & flower clusters tucked beside exterior trees and patio corners
+  const gardenAccents: ReadonlyArray<[number, number, number, GardenAccentVariant]> = [
+    [minCol - 1.2, minRow - 0.4, 1.05, 'bush'],
+    [minCol - 1.5, minRow + 0.6, 1.05, 'flowerYellow'],
+    [maxCol + 1.4, minRow - 0.2, 1.0, 'bush'],
+    [maxCol + 1.6, minRow - 1.3, 1.05, 'flowerPurple'],
+    [minCol - 1.4, maxRow + 0.2, 1.1, 'bush'],
+    [minCol - 1.5, maxRow - 0.9, 1.05, 'flowerPurple'],
+    [maxCol + 1.6, maxRow + 0.4, 1.05, 'bush'],
+    [maxCol + 1.7, maxRow - 0.8, 1.05, 'flowerYellow'],
+  ];
+  gardenAccents.forEach(([gx, gz, sc, variant], idx) => {
+    const accent = instantiateGardenAccentGlb(variant, sc, idx * 0.9, disposables, swayMaterials);
+    if (accent) {
+      accent.position.set(gx, -DIORAMA_FLOOR_THICKNESS_TILES, gz);
+      group.add(accent);
+    }
+  });
 
   // 2. 1:1 Floor Tiles Grouped by Exact (TileType, ColorValue) Zone
   interface FloorZoneBucket {
@@ -318,9 +469,11 @@ export function buildRoomDioramaShell(
     const mat = new THREE.MeshStandardMaterial({
       map: texPair.map,
       normalMap: texPair.normalMap,
-      normalScale: new THREE.Vector2(0.42, 0.42),
-      roughness: 0.72,
-      metalness: 0.03,
+      normalScale: new THREE.Vector2(0.48, 0.48),
+      roughnessMap: texPair.roughnessMap ?? null,
+      roughness: texPair.roughnessMap ? 1.0 : 0.72,
+      metalness: 0.04,
+      envMapIntensity: 0.75,
       stencilWrite: true,
       stencilRef: 0,
       stencilFunc: THREE.AlwaysStencilFunc,
@@ -495,23 +648,31 @@ export function buildRoomDioramaShell(
 
   // 5. 1:1 Architectural Plaster Walls with Dynamic Camera-Facing Cutaway
   const plasterTex = getPlasterWallTextureSet();
+  const wallWoodTex = getWoodGrainTextureSet();
   const plasterWallMat = wallStencilTemplate.clone();
   plasterWallMat.vertexColors = false;
   plasterWallMat.color.setHex(DIORAMA_WALL_BASE_HEX);
   plasterWallMat.map = plasterTex.map;
   plasterWallMat.normalMap = plasterTex.normalMap;
-  plasterWallMat.normalScale = new THREE.Vector2(0.3, 0.3);
-  plasterWallMat.roughness = 0.85;
+  plasterWallMat.normalScale = new THREE.Vector2(0.32, 0.32);
+  plasterWallMat.roughness = 0.91;
+  plasterWallMat.envMapIntensity = 0.28;
 
   const wallCapMat = wallStencilTemplate.clone();
   wallCapMat.vertexColors = false;
   wallCapMat.color.setHex(DIORAMA_WALL_CAP_HEX);
-  wallCapMat.roughness = 0.65;
+  wallCapMat.map = wallWoodTex.map;
+  wallCapMat.normalMap = wallWoodTex.normalMap;
+  wallCapMat.normalScale = new THREE.Vector2(0.32, 0.32);
+  wallCapMat.roughnessMap = wallWoodTex.roughnessMap ?? null;
+  wallCapMat.roughness = 0.92;
+  wallCapMat.envMapIntensity = 0.38;
 
   const wallTrimMat = wallStencilTemplate.clone();
   wallTrimMat.vertexColors = false;
   wallTrimMat.color.setHex(DIORAMA_WALL_TRIM_HEX);
-  wallTrimMat.roughness = 0.75;
+  wallTrimMat.roughness = 0.82;
+  wallTrimMat.envMapIntensity = 0.34;
 
   disposables.push(plasterWallMat, wallCapMat, wallTrimMat);
 
@@ -581,9 +742,10 @@ export function buildRoomDioramaShell(
         }
       }
 
-      // Slightly slimmer interior/exterior wall thickness (0.88) looks refined & architectural
-      const wX = runW > 1 ? runW : 0.88;
-      const wZ = runH > 1 ? runH : 0.88;
+      // Slimmer architectural wall thickness (0.66 interior, 0.78 exterior) so characters never clip shoulders at doorways
+      const wallThick = side === 'interior' ? 0.66 : 0.78;
+      const wX = runW > 1 ? runW : wallThick;
+      const wZ = runH > 1 ? runH : wallThick;
       const cx = c + runW * 0.5;
       const cz = r + runH * 0.5;
       const segH = side === 'interior' && r >= rows * 0.5 ? wallH * 0.54 : wallH;
@@ -649,11 +811,22 @@ export function buildRoomDioramaShell(
   // Initialize cutaway immediately for default camera azimuth (-0.58 rad -> South + West cutaway!)
   updateWallCutaway(-0.58, 1.0);
 
+  const updateAmbient = (timeSec: number): void => {
+    for (const mat of swayMaterials) {
+      const sh = mat.userData.swayShader as { uniforms?: { uTime?: { value: number } } } | undefined;
+      if (sh?.uniforms?.uTime) {
+        sh.uniforms.uTime.value = timeSec;
+      }
+    }
+  };
+
   return {
     group,
     lawnMaterial,
     northWallAttachmentGroup,
+    windowGlowMaterials,
     updateWallCutaway,
+    updateAmbient,
     dispose: () => {
       for (const d of disposables) d.dispose();
     },
@@ -665,21 +838,26 @@ export function buildRoomDioramaShell(
 class FurnitureAssetPool {
   private geos: THREE.BufferGeometry[] = [];
   private mats: THREE.Material[] = [];
+  private extraDisposables: Array<{ dispose: () => void }> = [];
   private colorMats = new Map<string, THREE.MeshStandardMaterial>();
+  private clayKit = new CozyClayMaterialKit();
+  private contactShadowMaterial: THREE.MeshBasicMaterial | null = null;
+  private contactShadowGeo: THREE.PlaneGeometry | null = null;
 
   trackGeo<T extends THREE.BufferGeometry>(g: T): T {
     this.geos.push(g);
     return g;
   }
 
-  mat(hex: number, roughness = 0.68, metalness = 0.06): THREE.MeshStandardMaterial {
-    const key = `${hex}:${roughness}:${metalness}`;
+  mat(hex: number, roughness = 0.84, metalness = 0.02, envMapIntensity = 0.3): THREE.MeshStandardMaterial {
+    const key = `${hex}:${roughness}:${metalness}:${envMapIntensity}`;
     const hit = this.colorMats.get(key);
     if (hit) return hit;
     const m = new THREE.MeshStandardMaterial({
       color: hex,
       roughness,
       metalness,
+      envMapIntensity,
       stencilWrite: true,
       stencilRef: 0,
       stencilFunc: THREE.AlwaysStencilFunc,
@@ -690,17 +868,60 @@ class FurnitureAssetPool {
     return m;
   }
 
+  woodMat(hex: number, lacquered = false): THREE.Material {
+    return this.clayKit.warmWood(hex, lacquered, 0);
+  }
+
+  fabricMat(hex: number): THREE.MeshPhysicalMaterial {
+    return this.clayKit.fabric(hex, 0);
+  }
+
+  metalMat(hex: number, roughness = 0.36, metalness = 0.78): THREE.MeshStandardMaterial {
+    return this.clayKit.accentMetal(hex, roughness, metalness, 0);
+  }
+
+  createContactShadow(w: number, d: number, opacity = 0.24): THREE.Mesh {
+    if (!this.contactShadowGeo) {
+      this.contactShadowGeo = this.trackGeo(new THREE.PlaneGeometry(1, 1));
+      this.contactShadowGeo.rotateX(-Math.PI / 2);
+    }
+    if (!this.contactShadowMaterial) {
+      this.contactShadowMaterial = this.trackMat(
+        new THREE.MeshBasicMaterial({
+          map: getContactShadowTexture(),
+          transparent: true,
+          opacity,
+          depthWrite: false,
+        }),
+      );
+    }
+    const mesh = new THREE.Mesh(this.contactShadowGeo, this.contactShadowMaterial);
+    mesh.scale.set(w, 1, d);
+    mesh.position.y = 0.015;
+    mesh.renderOrder = 3;
+    return mesh;
+  }
+
   trackMat<T extends THREE.Material>(m: T): T {
     this.mats.push(m);
     return m;
   }
 
+  getDisposablesBucket(): Array<{ dispose: () => void }> {
+    return this.extraDisposables;
+  }
+
   dispose(): void {
     for (const g of this.geos) g.dispose();
     for (const m of this.mats) m.dispose();
+    for (const d of this.extraDisposables) d.dispose();
+    this.clayKit.dispose();
     this.geos.length = 0;
     this.mats.length = 0;
+    this.extraDisposables.length = 0;
     this.colorMats.clear();
+    this.contactShadowMaterial = null;
+    this.contactShadowGeo = null;
   }
 }
 
@@ -719,26 +940,41 @@ function buildDeskMesh(
   hTiles: number,
   woodHex: number,
   isCeo: boolean,
+  deskLampMaterials: THREE.MeshStandardMaterial[],
+  deskErgo?: DeskErgonomics | null,
 ): THREE.Group {
   const g = new THREE.Group();
-  const topW = wTiles - 0.16;
-  const topD = hTiles - 0.34;
-  const topThick = 0.08;
-  const topY = DIORAMA_DESK_TOP_HEIGHT_TILES;
+  const topW = deskErgo ? deskErgo.topW : wTiles - 0.16;
+  const topD = deskErgo ? deskErgo.topD : Math.min(hTiles - 0.34, ERGONOMIC_3D.deskDepthStaff);
+  const topThick = ERGONOMIC_3D.deskThick;
+  const topY = deskErgo ? deskErgo.topY : ERGONOMIC_3D.deskTopY;
 
-  const topMat = pool.mat(isCeo ? DIORAMA_PALETTE.woodCeoTop : woodHex, 0.52, 0.05);
-  const legMat = pool.mat(isCeo ? DIORAMA_PALETTE.goldBrass : DIORAMA_PALETTE.metalDark, 0.4, isCeo ? 0.55 : 0.35);
+  const topMat = pool.woodMat(isCeo ? DIORAMA_PALETTE.woodCeoTop : woodHex, isCeo);
+  const legMat = isCeo
+    ? pool.metalMat(DIORAMA_PALETTE.goldBrass, 0.28, 0.85)
+    : pool.metalMat(DIORAMA_PALETTE.metalDark, 0.38, 0.72);
 
-  const topGeo = pool.trackGeo(new RoundedBoxGeometry(topW, topThick, topD, 2, 0.03));
+  const topGeo = pool.trackGeo(new RoundedBoxGeometry(topW, topThick, topD, 3, 0.042));
   const topMesh = new THREE.Mesh(topGeo, topMat);
   topMesh.position.set(0, topY - topThick * 0.5, 0);
   g.add(topMesh);
 
-  // 4 slender corner legs -> completely hollow underneath for chairs & seated knees!
+  // Subtle matte leather writing pad under keyboard & mouse
+  const matPadGeo = pool.trackGeo(
+    new RoundedBoxGeometry(Math.min(1.0, topW * 0.48), 0.009, Math.min(0.42, topD * 0.42), 1, 0.004),
+  );
+  const matPad = new THREE.Mesh(
+    matPadGeo,
+    pool.mat(isCeo ? 0x263143 : 0x3b485b, 0.88, 0.02, 0.24),
+  );
+  matPad.position.set(0.06, topY + 0.0045, ERGONOMIC_3D.keyboardLocalZ - 0.02);
+  g.add(matPad);
+
+  // 4 slender tapered legs -> completely open underneath for ergonomic knees!
   const legH = topY - topThick;
-  const legGeo = pool.trackGeo(new THREE.CylinderGeometry(0.045, 0.038, legH, 8));
-  const lx = topW * 0.5 - 0.14;
-  const lz = topD * 0.5 - 0.14;
+  const legGeo = pool.trackGeo(new THREE.CylinderGeometry(0.04, 0.032, legH, 10));
+  const lx = topW * 0.5 - 0.12;
+  const lz = topD * 0.5 - 0.12;
   for (const [sx, sz] of [
     [-lx, -lz],
     [lx, -lz],
@@ -750,40 +986,81 @@ function buildDeskMesh(
     g.add(leg);
   }
 
-  // Modesty front apron rail (high up so knees & chair slide cleanly under)
-  const apronGeo = pool.trackGeo(new THREE.BoxGeometry(topW - 0.32, 0.18, 0.04));
-  const apron = new THREE.Mesh(apronGeo, pool.mat(isCeo ? DIORAMA_PALETTE.woodCeo : DIORAMA_PALETTE.woodDark, 0.65));
-  apron.position.set(0, topY - topThick - 0.09, -lz + 0.06);
+  // Slim rear structural rail (high up on back side -> zero knee collision)
+  const apronGeo = pool.trackGeo(new THREE.BoxGeometry(topW - 0.28, 0.11, 0.035));
+  const apron = new THREE.Mesh(apronGeo, pool.woodMat(isCeo ? DIORAMA_PALETTE.woodCeo : DIORAMA_PALETTE.woodDark, isCeo));
+  apron.position.set(0, topY - topThick - 0.055, -lz + 0.04);
   g.add(apron);
 
-  // Desktop keyboard + mouse + sticky note facing seated side (+Z for DESK_FRONT)
+  // Desktop keyboard + mouse + sticky note + cozy miniature architectural desk lamp
   if (wTiles >= 2) {
-    const kbGeo = pool.trackGeo(new RoundedBoxGeometry(0.54, 0.024, 0.2, 1, 0.01));
-    const kb = new THREE.Mesh(kbGeo, pool.mat(DIORAMA_PALETTE.whitePaper, 0.5, 0.1));
-    kb.position.set(-0.06, topY + 0.012, 0.32);
+    const kbGeo = pool.trackGeo(new RoundedBoxGeometry(0.52, 0.02, 0.18, 2, 0.008));
+    const kb = new THREE.Mesh(kbGeo, pool.mat(DIORAMA_PALETTE.whitePaper, 0.78, 0.04, 0.3));
+    kb.position.set(ERGONOMIC_3D.keyboardLocalX, topY + 0.014, ERGONOMIC_3D.keyboardLocalZ);
     g.add(kb);
 
-    const mouseGeo = pool.trackGeo(new RoundedBoxGeometry(0.1, 0.022, 0.14, 1, 0.01));
-    const mouse = new THREE.Mesh(mouseGeo, pool.mat(DIORAMA_PALETTE.whitePaper, 0.5, 0.1));
-    mouse.position.set(0.34, topY + 0.011, 0.33);
+    const mouseGeo = pool.trackGeo(new RoundedBoxGeometry(0.095, 0.02, 0.135, 2, 0.01));
+    const mouse = new THREE.Mesh(mouseGeo, pool.mat(DIORAMA_PALETTE.whitePaper, 0.78, 0.04, 0.3));
+    mouse.position.set(ERGONOMIC_3D.mouseLocalX, topY + 0.013, ERGONOMIC_3D.mouseLocalZ);
     g.add(mouse);
 
-    const noteGeo = pool.trackGeo(new THREE.BoxGeometry(0.18, 0.012, 0.18));
-    const note = new THREE.Mesh(noteGeo, pool.mat(DIORAMA_PALETTE.creamNote, 0.8));
-    note.position.set(-0.68, topY + 0.008, 0.22);
+    const noteGeo = pool.trackGeo(new THREE.BoxGeometry(0.16, 0.01, 0.16));
+    const note = new THREE.Mesh(noteGeo, pool.mat(DIORAMA_PALETTE.creamNote, 0.9, 0.0, 0.2));
+    note.position.set(-0.74, topY + 0.006, 0.22);
     note.rotation.y = 0.18;
     g.add(note);
+
+    // Architectural brass/matte desk lamp on back-right corner (glows warmly at sunset/night)
+    const lampX = topW * 0.5 - 0.24;
+    const lampZ = -topD * 0.5 + 0.22;
+    const lampBase = new THREE.Mesh(
+      pool.trackGeo(new THREE.CylinderGeometry(0.095, 0.11, 0.024, 12)),
+      pool.metalMat(isCeo ? DIORAMA_PALETTE.goldBrass : DIORAMA_PALETTE.metalDark, 0.32, 0.8),
+    );
+    lampBase.position.set(lampX, topY + 0.012, lampZ);
+    g.add(lampBase);
+
+    const lampStem = new THREE.Mesh(
+      pool.trackGeo(new THREE.CylinderGeometry(0.016, 0.018, 0.32, 8)),
+      pool.metalMat(DIORAMA_PALETTE.goldBrass, 0.28, 0.84),
+    );
+    lampStem.position.set(lampX, topY + 0.17, lampZ);
+    lampStem.rotation.z = 0.12;
+    g.add(lampStem);
+
+    const lampShade = new THREE.Mesh(
+      pool.trackGeo(new THREE.ConeGeometry(0.125, 0.115, 12, 1, true)),
+      pool.mat(isCeo ? 0x265c4e : 0x354257, 0.65, 0.12, 0.4),
+    );
+    lampShade.position.set(lampX - 0.038, topY + 0.325, lampZ + 0.02);
+    lampShade.rotation.z = 0.22;
+    g.add(lampShade);
+
+    const bulbMat = pool.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xfff5dc,
+        emissive: new THREE.Color(0xffb86b),
+        emissiveIntensity: 0.55,
+        roughness: 0.2,
+        metalness: 0.0,
+      }),
+    );
+    deskLampMaterials.push(bulbMat);
+    const lampBulb = new THREE.Mesh(pool.trackGeo(new THREE.SphereGeometry(0.048, 10, 8)), bulbMat);
+    lampBulb.position.set(lampX - 0.046, topY + 0.28, lampZ + 0.02);
+    g.add(lampBulb);
   }
 
   if (isCeo) {
-    // CEO Executive brass nameplate on the North/front executive edge
-    const plateGeo = pool.trackGeo(new RoundedBoxGeometry(0.52, 0.1, 0.08, 1, 0.015));
-    const plate = new THREE.Mesh(plateGeo, pool.mat(DIORAMA_PALETTE.goldBrass, 0.3, 0.7));
-    plate.position.set(-0.65, topY + 0.05, -0.45);
+    // CEO Executive brass nameplate on front-left edge
+    const plateGeo = pool.trackGeo(new RoundedBoxGeometry(0.48, 0.09, 0.07, 1, 0.015));
+    const plate = new THREE.Mesh(plateGeo, pool.metalMat(DIORAMA_PALETTE.goldBrass, 0.26, 0.88));
+    plate.position.set(-0.62, topY + 0.045, -topD * 0.5 + 0.22);
     g.add(plate);
   }
 
   enableShadows(g, true, true);
+  g.add(pool.createContactShadow(topW * 1.08, topD * 1.12, 0.24));
   return g;
 }
 
@@ -793,8 +1070,8 @@ function buildPcMonitorMesh(
   yaw: number,
 ): { group: THREE.Group; screenMaterial: THREE.MeshStandardMaterial } {
   const g = new THREE.Group();
-  const bezelMat = pool.mat(DIORAMA_PALETTE.inkBezel, 0.42, 0.25);
-  const standMat = pool.mat(DIORAMA_PALETTE.metalLight, 0.35, 0.55);
+  const bezelMat = pool.mat(DIORAMA_PALETTE.inkBezel, 0.34, 0.35, 0.9);
+  const standMat = pool.metalMat(DIORAMA_PALETTE.metalLight, 0.28, 0.84);
 
   const baseGeo = pool.trackGeo(new RoundedBoxGeometry(0.32, 0.024, 0.22, 1, 0.01));
   const base = new THREE.Mesh(baseGeo, standMat);
@@ -854,72 +1131,76 @@ function buildChairMesh(
   yaw: number,
 ): THREE.Group {
   const g = new THREE.Group();
-  const seatY = 0.44;
+  const seatTopY = ERGONOMIC_3D.chairSeatTopY;
+  const seatThick = ERGONOMIC_3D.chairSeatThick;
+  const seatCenterY = seatTopY - seatThick * 0.5;
 
   if (wooden) {
-    const woodMat = pool.mat(cushionHex, 0.65, 0.04);
-    const seatGeo = pool.trackGeo(new RoundedBoxGeometry(0.58, 0.06, 0.56, 2, 0.02));
+    const woodMat = pool.woodMat(cushionHex, false);
+    const seatGeo = pool.trackGeo(new RoundedBoxGeometry(0.54, 0.055, 0.52, 2, 0.02));
     const seat = new THREE.Mesh(seatGeo, woodMat);
-    seat.position.set(0, seatY, 0);
+    seat.position.set(0, seatCenterY, 0);
     g.add(seat);
 
-    const legGeo = pool.trackGeo(new THREE.CylinderGeometry(0.032, 0.026, seatY, 6));
+    const legGeo = pool.trackGeo(new THREE.CylinderGeometry(0.03, 0.024, seatCenterY, 8));
     for (const [lx, lz] of [
-      [-0.22, -0.22],
-      [0.22, -0.22],
-      [-0.22, 0.22],
-      [0.22, 0.22],
+      [-0.2, -0.2],
+      [0.2, -0.2],
+      [-0.2, 0.2],
+      [0.2, 0.2],
     ] as const) {
       const leg = new THREE.Mesh(legGeo, woodMat);
-      leg.position.set(lx, seatY * 0.5, lz);
+      leg.position.set(lx, seatCenterY * 0.5, lz);
       g.add(leg);
     }
 
-    // Backrest on local -Z so local +Z is the open front!
-    const backGeo = pool.trackGeo(new RoundedBoxGeometry(0.56, 0.46, 0.06, 2, 0.02));
+    const backGeo = pool.trackGeo(new RoundedBoxGeometry(0.52, 0.38, 0.055, 2, 0.02));
     const back = new THREE.Mesh(backGeo, woodMat);
-    back.position.set(0, seatY + 0.25, -0.24);
+    back.position.set(0, seatTopY + 0.19, -0.22);
     g.add(back);
   } else {
-    const fabricMat = pool.mat(cushionHex, 0.78, 0.02);
-    const frameMat = pool.mat(DIORAMA_PALETTE.metalDark, 0.45, 0.35);
+    const fabricMat = pool.fabricMat(cushionHex);
+    const frameMat = pool.metalMat(DIORAMA_PALETTE.metalDark, 0.38, 0.72);
 
-    // 5-star swivel caster base
-    const stemGeo = pool.trackGeo(new THREE.CylinderGeometry(0.038, 0.038, seatY - 0.06, 8));
+    // Compact 5-star ergonomic swivel base
+    const stemGeo = pool.trackGeo(new THREE.CylinderGeometry(0.036, 0.036, seatCenterY - 0.04, 8));
     const stem = new THREE.Mesh(stemGeo, frameMat);
-    stem.position.set(0, (seatY - 0.06) * 0.5 + 0.04, 0);
+    stem.position.set(0, (seatCenterY - 0.04) * 0.5 + 0.035, 0);
     g.add(stem);
 
-    const spokeGeo = pool.trackGeo(new THREE.BoxGeometry(0.045, 0.03, 0.56));
+    const spokeGeo = pool.trackGeo(new THREE.BoxGeometry(0.04, 0.028, 0.5));
     for (let i = 0; i < 3; i++) {
       const sp = new THREE.Mesh(spokeGeo, frameMat);
-      sp.position.set(0, 0.045, 0);
+      sp.position.set(0, 0.04, 0);
       sp.rotation.y = (i * Math.PI) / 3;
       g.add(sp);
     }
 
-    const seatGeo = pool.trackGeo(new RoundedBoxGeometry(0.62, 0.09, 0.6, 2, 0.035));
+    // Soft rounded cozy cushion (top surface sits cleanly at ERGONOMIC_3D.chairSeatTopY = 0.42!)
+    const seatGeo = pool.trackGeo(new RoundedBoxGeometry(0.58, seatThick, 0.56, 3, 0.034));
     const seat = new THREE.Mesh(seatGeo, fabricMat);
-    seat.position.set(0, seatY, 0.02);
+    seat.position.set(0, seatCenterY, 0.02);
     g.add(seat);
 
-    // Ergonomic backrest on local -Z (so when yaw=Math.PI for CHAIR_BACK, backrest is on +Z facing South!)
-    const backGeo = pool.trackGeo(new RoundedBoxGeometry(0.58, 0.52, 0.09, 2, 0.035));
+    // Mid-low cozy ergonomic backrest (top at y=0.82 -> leaves cute chibi head & shoulders clearly visible!)
+    const backGeo = pool.trackGeo(new RoundedBoxGeometry(0.54, 0.38, 0.08, 3, 0.036));
     const back = new THREE.Mesh(backGeo, fabricMat);
-    back.position.set(0, seatY + 0.29, -0.25);
-    back.rotation.x = -0.08;
+    back.position.set(0, seatTopY + 0.21, -0.23);
+    back.rotation.x = -0.1;
     g.add(back);
 
-    const armGeo = pool.trackGeo(new RoundedBoxGeometry(0.06, 0.04, 0.38, 1, 0.015));
-    for (const sx of [-0.31, 0.31] as const) {
+    // Low sleek armrests that slide neatly beneath desk underside (0.60)
+    const armGeo = pool.trackGeo(new RoundedBoxGeometry(0.052, 0.035, 0.34, 2, 0.015));
+    for (const sx of [-0.29, 0.29] as const) {
       const arm = new THREE.Mesh(armGeo, frameMat);
-      arm.position.set(sx, seatY + 0.19, -0.02);
+      arm.position.set(sx, seatTopY + 0.13, -0.02);
       g.add(arm);
     }
   }
 
   g.rotation.y = yaw;
   enableShadows(g, true, true);
+  g.add(pool.createContactShadow(0.72, 0.72, 0.22));
   return g;
 }
 
@@ -932,9 +1213,9 @@ function buildBookshelfMesh(
   const g = new THREE.Group();
   const w = wTiles - 0.12;
   const h = tallDouble ? 1.78 : 1.18;
-  const d = 0.44;
-  const woodMat = pool.mat(woodHex, 0.62, 0.04);
-  const darkBackMat = pool.mat(DIORAMA_PALETTE.woodDark, 0.8, 0.02);
+  const d = 0.3;
+  const woodMat = pool.woodMat(woodHex, false);
+  const darkBackMat = pool.woodMat(DIORAMA_PALETTE.woodDark, false);
 
   // Back panel + 2 side panels
   const back = new THREE.Mesh(pool.trackGeo(new THREE.BoxGeometry(w, h, 0.05)), darkBackMat);
@@ -986,8 +1267,9 @@ function buildSofaMesh(
   yaw: number,
 ): THREE.Group {
   const g = new THREE.Group();
-  const fabMat = pool.mat(fabricHex, 0.82, 0.02);
-  const legMat = pool.mat(DIORAMA_PALETTE.woodDark, 0.65);
+  const fabMat = pool.fabricMat(fabricHex);
+  const pillowMat = pool.fabricMat(0xf5e9d3);
+  const legMat = pool.woodMat(DIORAMA_PALETTE.woodDark, false);
 
   const baseGeo = pool.trackGeo(new RoundedBoxGeometry(1.76, 0.24, 0.82, 2, 0.05));
   const base = new THREE.Mesh(baseGeo, fabMat);
@@ -1001,6 +1283,13 @@ function buildSofaMesh(
     c.position.set(cx, 0.37, 0.05);
     g.add(c);
   }
+
+  // Soft accent throw pillow for cozy lounge character
+  const pillowGeo = pool.trackGeo(new RoundedBoxGeometry(0.32, 0.28, 0.12, 2, 0.05));
+  const pillow = new THREE.Mesh(pillowGeo, pillowMat);
+  pillow.position.set(-0.52, 0.54, -0.1);
+  pillow.rotation.set(-0.2, 0.28, 0.12);
+  g.add(pillow);
 
   // Backrest on -Z (faces +Z when yaw=0 for SOFA_FRONT!)
   const backGeo = pool.trackGeo(new RoundedBoxGeometry(1.76, 0.52, 0.22, 2, 0.06));
@@ -1016,7 +1305,7 @@ function buildSofaMesh(
     g.add(arm);
   }
 
-  const footGeo = pool.trackGeo(new THREE.CylinderGeometry(0.04, 0.03, 0.1, 6));
+  const footGeo = pool.trackGeo(new THREE.CylinderGeometry(0.04, 0.03, 0.1, 8));
   for (const [fx, fz] of [
     [-0.76, -0.3],
     [0.76, -0.3],
@@ -1030,6 +1319,7 @@ function buildSofaMesh(
 
   g.rotation.y = yaw;
   enableShadows(g, true, true);
+  g.add(pool.createContactShadow(2.05, 1.08, 0.28));
   return g;
 }
 
@@ -1046,8 +1336,8 @@ function buildTableMesh(
   const topW = wTiles - 0.24;
   const topD = hTiles - 0.24;
   const thick = 0.075;
-  const woodMat = pool.mat(woodHex, 0.54, 0.05);
-  const legMat = pool.mat(DIORAMA_PALETTE.metalDark, 0.45, 0.35);
+  const woodMat = pool.woodMat(woodHex, isConference);
+  const legMat = pool.metalMat(DIORAMA_PALETTE.metalDark, 0.32, 0.8);
 
   const topGeo = pool.trackGeo(new RoundedBoxGeometry(topW, thick, topD, 3, 0.04));
   const top = new THREE.Mesh(topGeo, woodMat);
@@ -1055,7 +1345,7 @@ function buildTableMesh(
   g.add(top);
 
   const legH = heightY - thick;
-  const legGeo = pool.trackGeo(new THREE.CylinderGeometry(0.05, 0.04, legH, 8));
+  const legGeo = pool.trackGeo(new THREE.CylinderGeometry(0.05, 0.04, legH, 10));
   const lx = topW * 0.5 - 0.18;
   const lz = topD * 0.5 - 0.18;
   for (const [sx, sz] of [
@@ -1070,10 +1360,10 @@ function buildTableMesh(
   }
 
   if (isConference) {
-    // Center aluminum cable inlay + meeting documents
+    // Center brushed aluminum cable inlay + meeting documents
     const inlay = new THREE.Mesh(
       pool.trackGeo(new RoundedBoxGeometry(0.28, 0.012, topD * 0.62, 1, 0.005)),
-      pool.mat(DIORAMA_PALETTE.metalMid, 0.35, 0.5),
+      pool.metalMat(DIORAMA_PALETTE.metalMid, 0.28, 0.86),
     );
     inlay.position.set(0, heightY + 0.006, 0);
     g.add(inlay);
@@ -1084,7 +1374,7 @@ function buildTableMesh(
     ] as const) {
       const doc = new THREE.Mesh(
         pool.trackGeo(new THREE.BoxGeometry(0.32, 0.015, 0.42)),
-        pool.mat(DIORAMA_PALETTE.whitePaper, 0.75),
+        pool.mat(DIORAMA_PALETTE.whitePaper, 0.78, 0.0),
       );
       doc.position.set(dx, heightY + 0.009, dz);
       doc.rotation.y = rot;
@@ -1093,13 +1383,14 @@ function buildTableMesh(
   } else if (isCoffeeTable) {
     const shelf = new THREE.Mesh(
       pool.trackGeo(new RoundedBoxGeometry(topW - 0.22, 0.04, topD - 0.22, 1, 0.015)),
-      pool.mat(DIORAMA_PALETTE.woodDark, 0.7),
+      pool.woodMat(DIORAMA_PALETTE.woodDark, false),
     );
     shelf.position.set(0, 0.14, 0);
     g.add(shelf);
   }
 
   enableShadows(g, true, true);
+  g.add(pool.createContactShadow(topW * 1.14, topD * 1.14, 0.26));
   return g;
 }
 
@@ -1107,6 +1398,16 @@ function buildPlantMesh(
   pool: FurnitureAssetPool,
   variant: 'bushy' | 'tall' | 'large' | 'cactus' | 'pot' | 'hanging',
 ): THREE.Group {
+  const glbPlant = instantiateIndoorPlantGlb(variant, pool.getDisposablesBucket());
+  if (glbPlant) {
+    if (variant !== 'hanging') {
+      const shadowW = variant === 'large' ? 0.92 : 0.62;
+      glbPlant.add(pool.createContactShadow(shadowW, shadowW, 0.24));
+    }
+    enableShadows(glbPlant, variant !== 'hanging', true);
+    return glbPlant;
+  }
+
   const g = new THREE.Group();
   const potMat = pool.mat(DIORAMA_PALETTE.terracottaPot, 0.76, 0.02);
   const soilMat = pool.mat(DIORAMA_PALETTE.soilDark, 0.95);
@@ -1251,6 +1552,7 @@ export function populateVolumetricFurniture(
   getStationTabForUid: (uid: string) => string | null,
   voxelCache: VoxelGeometryCache,
   poolRef: { current: FurnitureAssetPool | null },
+  ergonomics?: WorkstationErgonomicsMap,
 ): BuiltFurnitureResult {
   while (furnitureRoot.children.length > 0) {
     furnitureRoot.remove(furnitureRoot.children[0]!);
@@ -1273,6 +1575,7 @@ export function populateVolumetricFurniture(
   const invisiblePickMat = pool.trackMat(new THREE.MeshBasicMaterial({ visible: false }));
 
   const pcScreens: PcScreenBinding[] = [];
+  const deskLampMaterials: THREE.MeshStandardMaterial[] = [];
   const deskLightPositions: Array<[number, number, number]> = [];
   let ceoBeaconPos: [number, number, number] | null = null;
   let memoryStripPos: [number, number, number] | null = null;
@@ -1315,22 +1618,30 @@ export function populateVolumetricFurniture(
 
     if (baseId.startsWith('DESK_')) {
       const isCeo = item.uid === 'station-ceo-desk';
+      const deskErgo = ergonomics?.desks.get(item.uid) ?? null;
       const woodHex = item.color
         ? sampleFurnitureTintHex(colorizedSprite, DIORAMA_PALETTE.woodWarm)
         : DIORAMA_PALETTE.woodWarm;
-      node = buildDeskMesh(pool, entry.footprintW, entry.footprintH, woodHex, isCeo);
-      node.position.set(centerX, 0, centerZ);
-      deskLightPositions.push([centerX, 1.88, centerZ]);
+      node = buildDeskMesh(pool, entry.footprintW, entry.footprintH, woodHex, isCeo, deskLampMaterials, deskErgo);
+      const dx = deskErgo ? deskErgo.centerX : centerX;
+      const dz = deskErgo ? deskErgo.centerZ : centerZ;
+      node.position.set(dx, 0, dz);
+      centerZ = dz;
+      deskLightPositions.push([dx + 0.45, 1.32, dz - 0.15]);
       if (isCeo) {
-        ceoBeaconPos = [centerX, 1.52, centerZ];
+        ceoBeaconPos = [dx, 1.48, dz];
       }
     } else if (baseId.startsWith('PC_')) {
-      const surfaceY = findSurfaceHeightUnder(layout.furniture, item.uid, item.col, item.row);
+      const deskErgo = ergonomics ? findDeskErgonomicsForPlacedItem(ergonomics, item) : null;
+      const surfaceY = deskErgo ? deskErgo.topY : findSurfaceHeightUnder(layout.furniture, item.uid, item.col, item.row);
       const { group: pcGrp, screenMaterial } = buildPcMonitorMesh(pool, pcSeed++, yaw);
-      // Place monitor cleanly on the back half of the desk tile
-      const pcZ =
-        orient === 'back' ? item.row + entry.footprintH - 0.55 : item.row + 0.55;
-      pcGrp.position.set(centerX, surfaceY, pcZ);
+      const pcX = deskErgo ? deskErgo.monitorPos.x : centerX;
+      const pcZ = deskErgo
+        ? deskErgo.monitorPos.z
+        : orient === 'back'
+          ? item.row + entry.footprintH - 0.55
+          : item.row + 0.55;
+      pcGrp.position.set(pcX, surfaceY, pcZ);
       centerZ = pcZ;
       node = pcGrp;
       pcScreens.push({ uid: item.uid, screenMaterial });
@@ -1339,25 +1650,31 @@ export function populateVolumetricFurniture(
       const cushHex = item.color
         ? sampleFurnitureTintHex(colorizedSprite, fallbackChairHex)
         : sampleFurnitureTintHex(colorizedSprite, fallbackChairHex);
+      const seatErgo = ergonomics?.seats.get(item.uid) ?? null;
       node = buildChairMesh(pool, cushHex, false, yaw);
-      node.position.set(centerX, 0, centerZ);
+      const cx = seatErgo ? seatErgo.chairX : centerX;
+      const cz = seatErgo ? seatErgo.chairZ : centerZ;
+      node.position.set(cx, 0, cz);
+      centerZ = cz;
     } else if (baseId.startsWith('WOODEN_CHAIR_')) {
       const woodHex = sampleFurnitureTintHex(colorizedSprite, DIORAMA_PALETTE.woodWarm);
+      const seatErgo = ergonomics?.seats.get(item.uid) ?? null;
       node = buildChairMesh(pool, woodHex, true, yaw);
-      // Wooden chair has footprintH=2 with backgroundTiles=1; seat is on bottom row
-      const seatZ = item.row + entry.footprintH - 0.5;
+      const seatX = seatErgo ? seatErgo.chairX : centerX;
+      const seatZ = seatErgo ? seatErgo.chairZ : item.row + entry.footprintH - 0.5;
       centerZ = seatZ;
-      node.position.set(centerX, 0, seatZ);
+      node.position.set(seatX, 0, seatZ);
     } else if (baseId === 'BOOKSHELF' || baseId === 'DOUBLE_BOOKSHELF') {
       const woodHex = sampleFurnitureTintHex(colorizedSprite, DIORAMA_PALETTE.woodDark);
       node = buildBookshelfMesh(pool, entry.footprintW, baseId === 'DOUBLE_BOOKSHELF', woodHex);
       const wallR = findWallRowForItem(layout, item.col, item.row, entry.footprintH);
       if (item.row <= minWallRow && wallR === minWallRow) {
-        centerZ = wallR + 1.0 + 0.24;
+        // Tuck flush against North wall face so row 2 remains clear for walking characters
+        centerZ = wallR + 0.88 + 0.16;
       }
       node.position.set(centerX, 0, centerZ);
       if (item.uid === 'station-memory-cabinet') {
-        memoryStripPos = [centerX, 1.84, centerZ + 0.2];
+        memoryStripPos = [centerX, 1.84, centerZ + 0.16];
       }
     } else if (baseId.startsWith('SOFA_')) {
       const sofaHex = sampleFurnitureTintHex(colorizedSprite, 0xb85252);
@@ -1388,16 +1705,28 @@ export function populateVolumetricFurniture(
       node = bGrp;
     } else if (baseId === 'TABLE_FRONT') {
       const woodHex = sampleFurnitureTintHex(colorizedSprite, DIORAMA_PALETTE.woodWarm);
-      node = buildTableMesh(pool, entry.footprintW, entry.footprintH, DIORAMA_DESK_TOP_HEIGHT_TILES, woodHex, true, false);
-      node.position.set(centerX, 0, centerZ);
+      const bgRows = entry.backgroundTiles ?? 0;
+      const solidH = Math.max(1, entry.footprintH - bgRows);
+      const solidCenterZ = item.row + bgRows + solidH * 0.5;
+      node = buildTableMesh(pool, entry.footprintW, solidH, DIORAMA_DESK_TOP_HEIGHT_TILES, woodHex, true, false);
+      node.position.set(centerX, 0, solidCenterZ);
+      centerZ = solidCenterZ;
     } else if (baseId === 'COFFEE_TABLE') {
       const woodHex = sampleFurnitureTintHex(colorizedSprite, DIORAMA_PALETTE.woodWarm);
-      node = buildTableMesh(pool, entry.footprintW, entry.footprintH, 0.44, woodHex, false, true);
-      node.position.set(centerX, 0, centerZ);
+      const bgRows = entry.backgroundTiles ?? 0;
+      const solidH = Math.max(1, entry.footprintH - bgRows);
+      const solidCenterZ = item.row + bgRows + solidH * 0.5;
+      node = buildTableMesh(pool, entry.footprintW, solidH, 0.44, woodHex, false, true);
+      node.position.set(centerX, 0, solidCenterZ);
+      centerZ = solidCenterZ;
     } else if (baseId.startsWith('SMALL_TABLE_')) {
       const woodHex = sampleFurnitureTintHex(colorizedSprite, DIORAMA_PALETTE.woodWarm);
-      node = buildTableMesh(pool, entry.footprintW, entry.footprintH, 0.68, woodHex, false, false);
-      node.position.set(centerX, 0, centerZ);
+      const bgRows = entry.backgroundTiles ?? 0;
+      const solidH = Math.max(1, entry.footprintH - bgRows);
+      const solidCenterZ = item.row + bgRows + solidH * 0.5;
+      node = buildTableMesh(pool, entry.footprintW, solidH, 0.68, woodHex, false, false);
+      node.position.set(centerX, 0, solidCenterZ);
+      centerZ = solidCenterZ;
     } else if (baseId === 'WHITEBOARD') {
       const wallR = findWallRowForItem(layout, item.col, item.row, entry.footprintH);
       const mountZ = wallR + 0.96;
@@ -1505,7 +1834,7 @@ export function populateVolumetricFurniture(
       node.position.set(centerX, 0, item.row + entry.footprintH - 0.5);
     } else if (baseId === 'LARGE_PLANT') {
       node = buildPlantMesh(pool, 'large');
-      node.position.set(centerX, 0, item.row + entry.footprintH - 0.8);
+      node.position.set(centerX, 0, item.row + entry.footprintH - 0.5);
     } else if (baseId === 'CACTUS') {
       node = buildPlantMesh(pool, 'cactus');
       node.position.set(centerX, 0, item.row + entry.footprintH - 0.5);
@@ -1518,32 +1847,44 @@ export function populateVolumetricFurniture(
       node.position.set(centerX, 0, wallR + 0.96);
       attachToNorthWall = wallR === minWallRow;
     } else if (baseId === 'COFFEE') {
-      const surfaceY = findSurfaceHeightUnder(layout.furniture, item.uid, item.col, item.row);
+      const deskErgo = ergonomics ? findDeskErgonomicsForPlacedItem(ergonomics, item) : null;
+      const surfaceY = deskErgo ? deskErgo.topY : findSurfaceHeightUnder(layout.furniture, item.uid, item.col, item.row);
       const mugGrp = new THREE.Group();
+      const ceramicMat = pool.trackMat(
+        new THREE.MeshPhysicalMaterial({
+          color: DIORAMA_PALETTE.ceramicWhite,
+          roughness: 0.24,
+          metalness: 0.0,
+          clearcoat: 0.65,
+          clearcoatRoughness: 0.16,
+          envMapIntensity: 0.6,
+        }),
+      );
       const saucer = new THREE.Mesh(
-        pool.trackGeo(new THREE.CylinderGeometry(0.14, 0.11, 0.022, 12)),
-        pool.mat(DIORAMA_PALETTE.ceramicWhite, 0.35, 0.05),
+        pool.trackGeo(new THREE.CylinderGeometry(0.14, 0.11, 0.022, 14)),
+        ceramicMat,
       );
       saucer.position.y = 0.011;
       mugGrp.add(saucer);
 
       const cup = new THREE.Mesh(
-        pool.trackGeo(new THREE.CylinderGeometry(0.085, 0.072, 0.16, 12)),
-        pool.mat(DIORAMA_PALETTE.ceramicWhite, 0.3, 0.05),
+        pool.trackGeo(new THREE.CylinderGeometry(0.085, 0.072, 0.16, 14)),
+        ceramicMat,
       );
       cup.position.y = 0.095;
       mugGrp.add(cup);
 
       const brew = new THREE.Mesh(
-        pool.trackGeo(new THREE.CircleGeometry(0.074, 12)),
-        pool.mat(DIORAMA_PALETTE.espressoDark, 0.25),
+        pool.trackGeo(new THREE.CircleGeometry(0.074, 14)),
+        pool.mat(DIORAMA_PALETTE.espressoDark, 0.2, 0.02, 0.55),
       );
       brew.rotation.x = -Math.PI / 2;
       brew.position.y = 0.176;
       mugGrp.add(brew);
 
       enableShadows(mugGrp, true, true);
-      mugGrp.position.set(centerX, surfaceY, centerZ);
+      const mugZ = deskErgo ? deskErgo.centerZ + 0.12 : centerZ;
+      mugGrp.position.set(centerX, surfaceY, mugZ);
       node = mugGrp;
     } else if (baseId === 'BIN') {
       const binGrp = new THREE.Group();
@@ -1607,6 +1948,7 @@ export function populateVolumetricFurniture(
 
   return {
     pcScreens,
+    deskLampMaterials,
     deskLightPositions,
     ceoBeaconPos,
     memoryStripPos,

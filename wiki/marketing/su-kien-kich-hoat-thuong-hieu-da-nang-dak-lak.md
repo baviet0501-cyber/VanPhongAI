@@ -3,7 +3,7 @@ title: "Sự kiện kích hoạt thương hiệu Đà Nẵng & Đắk Lắk"
 department: marketing
 category: campaign
 subject_key: 
-updated_at: 2026-11-29
+updated_at: 2026-12-01
 ---
 
 # Sự kiện kích hoạt thương hiệu Đà Nẵng & Đắk Lắk

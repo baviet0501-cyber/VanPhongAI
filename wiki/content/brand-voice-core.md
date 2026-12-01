@@ -3,7 +3,7 @@ title: "Quy chuẩn giọng văn thương hiệu chống văn mẫu AI"
 department: content
 category: brand_rule
 subject_key: brand/voice-core
-updated_at: 2026-11-29
+updated_at: 2026-12-01
 ---
 
 # Quy chuẩn giọng văn thương hiệu chống văn mẫu AI

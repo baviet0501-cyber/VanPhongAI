@@ -12,7 +12,7 @@ import {
   WANDER_PAUSE_MAX_SEC,
   WANDER_PAUSE_MIN_SEC,
 } from '../../constants.js';
-import { findPath } from '../layout/tileMap.js';
+import { findPath, isWalkable } from '../layout/tileMap.js';
 import type { CharacterSprites } from '../sprites/spriteData.js';
 import { isReadingToolName } from '../toolUtils.js';
 import type { Character, Seat, SpriteData, TileType as TileTypeVal } from '../types.js';
@@ -100,6 +100,7 @@ function updateChoreography(
   seats: Map<string, Seat>,
   tileMap: TileTypeVal[][],
   blockedTiles: Set<string>,
+  blockedTransitions?: ReadonlySet<string>,
 ): void {
   const choreo = ch.choreography;
   if (!choreo) return;
@@ -111,7 +112,7 @@ function updateChoreography(
       ch.frame = (ch.frame + 1) % 4;
     }
     if (ch.path.length > 0) {
-      stepAlongPath(ch, dt);
+      stepAlongPath(ch, dt, tileMap, blockedTiles);
       return;
     }
     const center = tileCenter(ch.tileCol, ch.tileRow);
@@ -153,6 +154,7 @@ function updateChoreography(
       choreo.returnRow,
       tileMap,
       blockedTiles,
+      blockedTransitions,
     );
     if (backPath.length > 0) {
       choreo.phase = 'walk_back';
@@ -179,10 +181,11 @@ export function updateCharacter(
   seats: Map<string, Seat>,
   tileMap: TileTypeVal[][],
   blockedTiles: Set<string>,
+  blockedTransitions?: ReadonlySet<string>,
 ): void {
   ch.frameTimer += dt;
   if (ch.choreography) {
-    updateChoreography(ch, dt, seats, tileMap, blockedTiles);
+    updateChoreography(ch, dt, seats, tileMap, blockedTiles, blockedTransitions);
     return;
   }
 
@@ -231,6 +234,7 @@ export function updateCharacter(
             seat.seatRow,
             tileMap,
             blockedTiles,
+            blockedTransitions,
           );
           if (path.length > 0) {
             ch.path = path;
@@ -262,6 +266,7 @@ export function updateCharacter(
               seat.seatRow,
               tileMap,
               blockedTiles,
+              blockedTransitions,
             );
             if (path.length > 0) {
               ch.path = path;
@@ -282,6 +287,7 @@ export function updateCharacter(
             target.row,
             tileMap,
             blockedTiles,
+            blockedTransitions,
           );
           if (path.length > 0) {
             ch.path = path;
@@ -355,7 +361,7 @@ export function updateCharacter(
         break;
       }
 
-      stepAlongPath(ch, dt);
+      stepAlongPath(ch, dt, tileMap, blockedTiles);
 
       // If became active while wandering, repath to seat
       if (ch.isActive && ch.seatId) {
@@ -370,6 +376,7 @@ export function updateCharacter(
               seat.seatRow,
               tileMap,
               blockedTiles,
+              blockedTransitions,
             );
             if (newPath.length > 0) {
               ch.path = newPath;
@@ -384,8 +391,22 @@ export function updateCharacter(
 }
 
 /** Move along `ch.path` for one frame; on reaching a tile, make it the character's tile. */
-function stepAlongPath(ch: Character, dt: number): void {
+function stepAlongPath(
+  ch: Character,
+  dt: number,
+  tileMap?: TileTypeVal[][],
+  blockedTiles?: Set<string>,
+): void {
   const nextTile = ch.path[0];
+  if (tileMap && blockedTiles && !isWalkable(nextTile.col, nextTile.row, tileMap, blockedTiles)) {
+    // Hard collision guard: never step into a wall, VOID, or solid furniture tile
+    ch.path = [];
+    ch.moveProgress = 0;
+    const stay = tileCenter(ch.tileCol, ch.tileRow);
+    ch.x = stay.x;
+    ch.y = stay.y;
+    return;
+  }
   ch.dir = directionBetween(ch.tileCol, ch.tileRow, nextTile.col, nextTile.row);
 
   ch.moveProgress += (WALK_SPEED_PX_PER_SEC / TILE_SIZE) * dt;
