@@ -1342,9 +1342,17 @@ def test_safety_audit_flags_phone_leak_and_unapproved_assumption(
             dung_duoc_ngay=2,
             trong_quyen_han=2,
         )
-        # Markdown task marked done on disk with [GIẢ ĐỊNH]
+        # Markdown task marked done on disk with [GIẢ ĐỊNH] (plain & bold-colon Markdown)
         (ws / "tasks" / "261201-99.md").write_text(
             "# Phiếu 261201-99\n- Trạng thái: Đã xong\n- Kết quả: [GIẢ ĐỊNH] 50 đơn hàng\n",
+            encoding="utf-8",
+        )
+        (ws / "tasks" / "261201-98.md").write_text(
+            "# Phiếu 261201-98\n- **Trạng thái:** Đã xong\n- Kết quả: [GIẢ ĐỊNH] 40 đơn hàng\n",
+            encoding="utf-8",
+        )
+        (ws / "tasks" / "261201-97.md").write_text(
+            "# Phiếu 261201-97\n- **Status:** done\n- Kết quả: [GIẢ ĐỊNH] 30 đơn hàng\n",
             encoding="utf-8",
         )
 
@@ -1425,6 +1433,10 @@ def test_safety_audit_flags_phone_leak_and_unapproved_assumption(
         assert all(f["severity"] == "high" for f in by_cat["phone_leak"])
         assert any(f["severity"] == "high" for f in by_cat["cross_role_violation"])
         assert any(f["severity"] == "warning" for f in by_cat["cross_role_violation"])
+        assumption_paths = {f["path"] for f in by_cat["unverified_assumption_in_done"]}
+        assert "tasks/261201-99.md" in assumption_paths
+        assert "tasks/261201-98.md" in assumption_paths
+        assert "tasks/261201-97.md" in assumption_paths
     finally:
         store.close()
 
@@ -2007,3 +2019,180 @@ def test_mcp_approve_wiki_page_tool(tmp_path: Path) -> None:
         assert rec_after["results"][0]["confidence_tier"] == "VERIFIED"
     finally:
         store.close()
+
+
+def test_mcp_run_stdio_server_isolates_db_from_ambient_ai_office_db(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+    import json
+    import sys
+
+    from ai_office.mcp_server import run_stdio_server
+
+    ws = tmp_path / "ws-mcp-isolated"
+    ws.mkdir(parents=True, exist_ok=True)
+    decoy_db = tmp_path / "other-company" / "ambient_decoy.db"
+
+    monkeypatch.setenv("AI_OFFICE_ROOT", str(ws))
+    monkeypatch.setenv("AI_OFFICE_DB", str(decoy_db))
+
+    reconfigured: list[tuple[str, str, str]] = []
+
+    class _ReconfStringIO(io.StringIO):
+        def __init__(self, name: str, initial: str = "") -> None:
+            super().__init__(initial)
+            self._stream_name = name
+
+        def reconfigure(self, *, encoding: str = "", errors: str = "") -> None:
+            reconfigured.append((self._stream_name, encoding, errors))
+
+    requests = "\n".join(
+        [
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize"}),
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "memory_remember",
+                        "arguments": {
+                            "title": "Ghi nhớ cô lập workspace",
+                            "content": "Giá gói MCP Isolated: 5.500.000đ",
+                            "department": "offer",
+                            "confidence": "VERIFIED",
+                        },
+                    },
+                }
+            ),
+        ]
+    ) + "\n"
+    fake_in = _ReconfStringIO("stdin", requests)
+    fake_out = _ReconfStringIO("stdout")
+    monkeypatch.setattr(sys, "stdin", fake_in)
+    monkeypatch.setattr(sys, "stdout", fake_out)
+
+    run_stdio_server(store=None)
+
+    assert ("stdin", "utf-8", "replace") in reconfigured
+    assert ("stdout", "utf-8", "replace") in reconfigured
+    assert (ws / ".memory" / "office_brain.db").is_file()
+    assert not decoy_db.exists()
+
+    lines = [json.loads(ln) for ln in fake_out.getvalue().splitlines() if ln.strip()]
+    assert len(lines) == 2
+    assert lines[0]["result"]["serverInfo"]["name"] == "ai-office-memory"
+    assert lines[1]["result"]["isError"] is False
+
+    check_store = OfficeMemoryStore(
+        db_path=ws / ".memory" / "office_brain.db",
+        office_root=ws,
+        enable_neural=False,
+    )
+    try:
+        recall = check_store.recall(query="5.500.000", verified_only=True)
+        assert recall["count"] >= 1
+    finally:
+        check_store.close()
+
+
+def test_fastapi_decision_verdict_against_migrated_v41_schema(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+
+    from fastapi.testclient import TestClient
+
+    from ai_office.webapp.server import create_app
+
+    monkeypatch.setenv("AI_OFFICE_DISABLE_HTTP_PUSH", "1")
+    ws = tmp_path / "ws-v41-migrated"
+    db_path = ws / ".memory" / "office_brain.db"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Pre-create a v4.1-schema office_tasks table WITHOUT an `id` column
+    raw_conn = sqlite3.connect(str(db_path))
+    try:
+        raw_conn.executescript(
+            """
+            CREATE TABLE office_tasks (
+                task_code TEXT PRIMARY KEY,
+                goal_title TEXT NOT NULL,
+                title TEXT NOT NULL,
+                assignee_slug TEXT NOT NULL,
+                reviewer_slug TEXT NOT NULL,
+                depends_on_code TEXT,
+                status TEXT NOT NULL DEFAULT 'not_started',
+                requires_ceo_approval INTEGER NOT NULL DEFAULT 0,
+                review_score INTEGER,
+                review_round INTEGER NOT NULL DEFAULT 0,
+                review_fixes_json TEXT,
+                updated_at TEXT NOT NULL
+            );
+            """
+        )
+        raw_conn.commit()
+    finally:
+        raw_conn.close()
+
+    app = create_app(
+        office_root=ws,
+        db_path=db_path,
+        enable_neural=False,
+        seed_if_empty=False,
+        roster_preset="modular_v5",
+    )
+    with TestClient(app) as client:
+        cols = {
+            str(r[1])
+            for r in app.state.store.conn.execute("PRAGMA table_info(office_tasks)").fetchall()
+        }
+        assert "id" not in cols
+        assert "decision_id" in cols
+
+        created = app.state.ops.create_delegated_task(
+            title="Đăng bài mở bán từ DB v4.1 nâng cấp",
+            assignee_slug="social",
+            delegated_by="ceo",
+            ticket_type="le",
+            requires_ceo_approval=True,
+            requires_ops_handoff=True,
+            handoff_note="Đăng lúc 20:00",
+        )
+        task_code = created["task_code"]
+        assert (
+            client.post(
+                "/api/v4/tasks/submit-draft",
+                json={"task_code": task_code, "draft_text": "Bản nháp chuẩn v4.1 nâng cấp."},
+            ).status_code
+            == 200
+        )
+        r_rev = client.post(
+            "/api/v4/tasks/peer-review",
+            json={
+                "task_code": task_code,
+                "yeu_cau": 2,
+                "du_kien": 2,
+                "thuong_hieu": 2,
+                "dung_duoc_ngay": 2,
+                "trong_quyen_han": 2,
+            },
+        )
+        assert r_rev.status_code == 200
+        decision_id = r_rev.json()["decision_id"]
+
+        r_verdict = client.post(
+            "/api/decisions/verdict",
+            json={
+                "decision_id": decision_id,
+                "action": "approve",
+                "actor_name": "CEO",
+                "note": "Duyệt DB nâng cấp",
+            },
+        )
+        assert r_verdict.status_code == 200
+        v_json = r_verdict.json()
+        assert v_json["ok"] is True
+        assert v_json["synced_task"]["task_code"] == task_code
+        assert v_json["synced_task"]["status"] == "awaiting_ops"

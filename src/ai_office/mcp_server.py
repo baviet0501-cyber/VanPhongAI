@@ -17,7 +17,9 @@ OpenMausBot, and Rowboat exposing:
 from __future__ import annotations
 
 import json
+import os
 import sys
+from pathlib import Path
 from typing import Any
 
 from .copy_qa import verify_vietnamese_copy
@@ -243,8 +245,23 @@ def dispatch_tool(store: OfficeMemoryStore, name: str, args: dict[str, Any]) -> 
 
 
 def run_stdio_server(store: OfficeMemoryStore | None = None) -> None:
+    for stream in (sys.stdin, sys.stdout):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:  # noqa: BLE001
+                pass
+
     owns_store = store is None
-    mem_store = store or OfficeMemoryStore()
+    if store is None:
+        raw_root = os.environ.get("AI_OFFICE_ROOT", "").strip()
+        root = Path(raw_root or Path(__file__).resolve().parents[2]).expanduser().resolve()
+        mem_store = OfficeMemoryStore(
+            db_path=root / ".memory" / "office_brain.db",
+            office_root=root,
+        )
+    else:
+        mem_store = store
     try:
         for raw_line in sys.stdin:
             line = raw_line.strip()

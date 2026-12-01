@@ -46,7 +46,7 @@ _ENV_FILENAMES: tuple[str, ...] = (".env", ".env.local", ".env.production")
 _VN_PHONE_RE = re.compile(r"(?<!\d)(0[35789]\d{8})(?!\d)")
 _ASSUMPTION_RE = re.compile(r"\[\s*giả\s+định\s*\]", flags=re.IGNORECASE)
 _TASK_DONE_RE = re.compile(
-    r"(?:^|\n)[ \t]*(?:[-*>][ \t]*)?(?:\*\*)?(?:status|trạng[ \t]+thái)(?:\*\*)?[ \t]*:[ \t]*(?:\*\*)?"
+    r"(?:^|\n)[ \t]*(?:[-*>][ \t]*)?(?:\*\*)?(?:status|trạng[ \t]+thái)(?:\*\*)?[ \t]*:[ \t]*(?:\*\*)?[ \t]*(?:\*\*)?"
     r"(?:done|đã\s+xong|hoàn\s+thành)\b",
     flags=re.IGNORECASE,
 )

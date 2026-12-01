@@ -569,7 +569,7 @@ def create_app(
 
         resolved_did = str(res.get("decision_id") or req.decision_id).strip()
         linked_rows = store.conn.execute(
-            "SELECT task_code FROM office_tasks WHERE UPPER(decision_id) = UPPER(?) ORDER BY id ASC",
+            "SELECT task_code FROM office_tasks WHERE UPPER(decision_id) = UPPER(?) ORDER BY rowid ASC",
             (resolved_did,),
         ).fetchall()
         synced_tasks: list[dict[str, Any]] = []
