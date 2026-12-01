@@ -1,0 +1,9 @@
+[Unit]
+Description=VN AI Office v4.0 — 03:15 Nightly SQLite WAL Backup & Log Hygiene
+
+[Service]
+Type=oneshot
+User=__APP_USER__
+WorkingDirectory=__REPO_DIR__
+Environment="TZ=Asia/Ho_Chi_Minh"
+ExecStart=/bin/bash -c 'mkdir -p __REPO_DIR__/ops/backups && if [ -f __REPO_DIR__/.ai-office/office_brain.db ]; then sqlite3 __REPO_DIR__/.ai-office/office_brain.db ".backup __REPO_DIR__/ops/backups/office_brain_$(date +%%Y%%m%%d).db" && zstd -q -f --rm __REPO_DIR__/ops/backups/office_brain_$(date +%%Y%%m%%d).db; fi && find __REPO_DIR__/ops/backups -name "*.zst" -mtime +14 -delete'

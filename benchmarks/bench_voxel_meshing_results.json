@@ -1,0 +1,495 @@
+{
+  "categories": {
+    "Characters (8 Cast x 32 frames = 256 frames)": {
+      "naive": {
+        "boxes": 69584,
+        "quads": 417504,
+        "tris": 835008,
+        "verts": 1670016,
+        "bytes": 65130624,
+        "ms": 11.286657983873738
+      },
+      "rle_1d": {
+        "boxes": 41868,
+        "quads": 251208,
+        "tris": 502416,
+        "verts": 1004832,
+        "bytes": 39188448,
+        "ms": 10.82908600801602
+      },
+      "greedy_2d_box": {
+        "boxes": 30216,
+        "quads": 181296,
+        "tris": 362592,
+        "verts": 725184,
+        "bytes": 28282176,
+        "ms": 102.00393596824142
+      },
+      "culled_greedy_surf": {
+        "boxes": 30216,
+        "quads": 76052,
+        "tris": 152104,
+        "verts": 304208,
+        "bytes": 11864112,
+        "ms": 169.79757097942638
+      },
+      "textured_silhouette": {
+        "boxes": 4192,
+        "quads": 22608,
+        "tris": 45216,
+        "verts": 90432,
+        "bytes": 3165120,
+        "ms": 138.25111500409548
+      }
+    },
+    "Furniture Catalog (38 unique PNG sprites)": {
+      "naive": {
+        "boxes": 14926,
+        "quads": 89556,
+        "tris": 179112,
+        "verts": 358224,
+        "bytes": 13970736,
+        "ms": 2.160357998945983
+      },
+      "rle_1d": {
+        "boxes": 4624,
+        "quads": 27744,
+        "tris": 55488,
+        "verts": 110976,
+        "bytes": 4328064,
+        "ms": 1.766946996212937
+      },
+      "greedy_2d_box": {
+        "boxes": 2457,
+        "quads": 14742,
+        "tris": 29484,
+        "verts": 58968,
+        "bytes": 2299752,
+        "ms": 12.34914501037565
+      },
+      "culled_greedy_surf": {
+        "boxes": 2457,
+        "quads": 6165,
+        "tris": 12330,
+        "verts": 24660,
+        "bytes": 961740,
+        "ms": 24.42969599724165
+      },
+      "textured_silhouette": {
+        "boxes": 330,
+        "quads": 1656,
+        "tris": 3312,
+        "verts": 6624,
+        "bytes": 231840,
+        "ms": 22.406029980629683
+      }
+    },
+    "Wall Auto-Tiles (16 bitmask pieces, 16x32)": {
+      "naive": {
+        "boxes": 8192,
+        "quads": 49152,
+        "tris": 98304,
+        "verts": 196608,
+        "bytes": 7667712,
+        "ms": 0.9166119925794192
+      },
+      "rle_1d": {
+        "boxes": 1180,
+        "quads": 7080,
+        "tris": 14160,
+        "verts": 28320,
+        "bytes": 1104480,
+        "ms": 0.5359849965316243
+      },
+      "greedy_2d_box": {
+        "boxes": 87,
+        "quads": 522,
+        "tris": 1044,
+        "verts": 2088,
+        "bytes": 81432,
+        "ms": 3.5858450064552017
+      },
+      "culled_greedy_surf": {
+        "boxes": 87,
+        "quads": 314,
+        "tris": 628,
+        "verts": 1256,
+        "bytes": 48984,
+        "ms": 7.523904998379294
+      },
+      "textured_silhouette": {
+        "boxes": 16,
+        "quads": 96,
+        "tris": 192,
+        "verts": 384,
+        "bytes": 13440,
+        "ms": 7.566988992039114
+      }
+    },
+    "Carpet Marching-Squares (45 pieces, 16x16)": {
+      "naive": {
+        "boxes": 7600,
+        "quads": 45600,
+        "tris": 91200,
+        "verts": 182400,
+        "bytes": 7113600,
+        "ms": 1.0847679986909498
+      },
+      "rle_1d": {
+        "boxes": 1327,
+        "quads": 7962,
+        "tris": 15924,
+        "verts": 31848,
+        "bytes": 1242072,
+        "ms": 0.8037820116442163
+      },
+      "greedy_2d_box": {
+        "boxes": 231,
+        "quads": 1386,
+        "tris": 2772,
+        "verts": 5544,
+        "bytes": 216216,
+        "ms": 4.423544007295277
+      },
+      "culled_greedy_surf": {
+        "boxes": 231,
+        "quads": 882,
+        "tris": 1764,
+        "verts": 3528,
+        "bytes": 137592,
+        "ms": 9.712129016406834
+      },
+      "textured_silhouette": {
+        "boxes": 67,
+        "quads": 362,
+        "tris": 724,
+        "verts": 1448,
+        "bytes": 50680,
+        "ms": 10.479011991264997
+      }
+    },
+    "Floor Patterns (9 tiles, 16x16)": {
+      "naive": {
+        "boxes": 2304,
+        "quads": 13824,
+        "tris": 27648,
+        "verts": 55296,
+        "bytes": 2156544,
+        "ms": 0.259241001913324
+      },
+      "rle_1d": {
+        "boxes": 358,
+        "quads": 2148,
+        "tris": 4296,
+        "verts": 8592,
+        "bytes": 335088,
+        "ms": 0.17133199435193092
+      },
+      "greedy_2d_box": {
+        "boxes": 77,
+        "quads": 462,
+        "tris": 924,
+        "verts": 1848,
+        "bytes": 72072,
+        "ms": 1.1078639945480973
+      },
+      "culled_greedy_surf": {
+        "boxes": 77,
+        "quads": 246,
+        "tris": 492,
+        "verts": 984,
+        "bytes": 38376,
+        "ms": 2.7721600054064766
+      },
+      "textured_silhouette": {
+        "boxes": 9,
+        "quads": 54,
+        "tris": 108,
+        "verts": 216,
+        "bytes": 7560,
+        "ms": 2.1887119983148295
+      }
+    },
+    "Pets: Claudio + Gitcat (36 frames)": {
+      "naive": {
+        "boxes": 6858,
+        "quads": 41148,
+        "tris": 82296,
+        "verts": 164592,
+        "bytes": 6419088,
+        "ms": 2.205086002504686
+      },
+      "rle_1d": {
+        "boxes": 4166,
+        "quads": 24996,
+        "tris": 49992,
+        "verts": 99984,
+        "bytes": 3899376,
+        "ms": 2.1833889950357843
+      },
+      "greedy_2d_box": {
+        "boxes": 2965,
+        "quads": 17790,
+        "tris": 35580,
+        "verts": 71160,
+        "bytes": 2775240,
+        "ms": 13.16954500725842
+      },
+      "culled_greedy_surf": {
+        "boxes": 2965,
+        "quads": 8140,
+        "tris": 16280,
+        "verts": 32560,
+        "bytes": 1269840,
+        "ms": 29.11741599382367
+      },
+      "textured_silhouette": {
+        "boxes": 641,
+        "quads": 3394,
+        "tris": 6788,
+        "verts": 13576,
+        "bytes": 475160,
+        "ms": 25.850064001133433
+      }
+    },
+    "Speech Bubbles (3 JSON sprites, 11x13)": {
+      "naive": {
+        "boxes": 334,
+        "quads": 2004,
+        "tris": 4008,
+        "verts": 8016,
+        "bytes": 312624,
+        "ms": 0.0517959997523576
+      },
+      "rle_1d": {
+        "boxes": 116,
+        "quads": 696,
+        "tris": 1392,
+        "verts": 2784,
+        "bytes": 108576,
+        "ms": 0.04324700421420857
+      },
+      "greedy_2d_box": {
+        "boxes": 64,
+        "quads": 384,
+        "tris": 768,
+        "verts": 1536,
+        "bytes": 59904,
+        "ms": 0.3604810008255299
+      },
+      "culled_greedy_surf": {
+        "boxes": 64,
+        "quads": 180,
+        "tris": 360,
+        "verts": 720,
+        "bytes": 28080,
+        "ms": 0.9270310038118623
+      },
+      "textured_silhouette": {
+        "boxes": 13,
+        "quads": 78,
+        "tris": 156,
+        "verts": 312,
+        "bytes": 10920,
+        "ms": 0.4523640018305741
+      }
+    }
+  },
+  "office_8_agents_40_furniture": {
+    "live_props_and_agents": {
+      "naive": {
+        "boxes": 19450,
+        "quads": 116700,
+        "tris": 233400,
+        "verts": 466800,
+        "bytes": 18205200,
+        "ms": 2.8102940086682793
+      },
+      "rle_1d": {
+        "boxes": 6918,
+        "quads": 41508,
+        "tris": 83016,
+        "verts": 166032,
+        "bytes": 6475248,
+        "ms": 2.4702260016056243
+      },
+      "greedy_2d_box": {
+        "boxes": 3904,
+        "quads": 23424,
+        "tris": 46848,
+        "verts": 93696,
+        "bytes": 3654144,
+        "ms": 18.142846998671303
+      },
+      "culled_greedy_surf": {
+        "boxes": 3904,
+        "quads": 9855,
+        "tris": 19710,
+        "verts": 39420,
+        "bytes": 1537380,
+        "ms": 36.4506160003657
+      },
+      "textured_silhouette": {
+        "boxes": 535,
+        "quads": 2792,
+        "tris": 5584,
+        "verts": 11168,
+        "bytes": 390880,
+        "ms": 31.934781007294077
+      }
+    },
+    "architectural_shell": {
+      "wall_tiles": 46,
+      "floor_tiles": 174,
+      "greedy_wall_slabs": 5,
+      "greedy_floor_slabs": 4,
+      "naive_tris": 817152,
+      "greedy_tris": 108,
+      "naive_bytes": 63737856,
+      "greedy_bytes": 7560
+    },
+    "full_geometry_cache": {
+      "naive": {
+        "boxes": 92602,
+        "quads": 555612,
+        "tris": 1111224,
+        "verts": 2222448,
+        "bytes": 86675472,
+        "ms": 15.862394004216185
+      },
+      "rle_1d": {
+        "boxes": 51172,
+        "quads": 307032,
+        "tris": 614064,
+        "verts": 1228128,
+        "bytes": 47896992,
+        "ms": 15.188870980637148
+      },
+      "greedy_2d_box": {
+        "boxes": 35833,
+        "quads": 214998,
+        "tris": 429996,
+        "verts": 859992,
+        "bytes": 33539688,
+        "ms": 131.6670809792413
+      },
+      "culled_greedy_surf": {
+        "boxes": 35833,
+        "quads": 90882,
+        "tris": 181764,
+        "verts": 363528,
+        "bytes": 14177592,
+        "ms": 227.34521600432345
+      },
+      "textured_silhouette": {
+        "boxes": 5201,
+        "quads": 27852,
+        "tris": 55704,
+        "verts": 111408,
+        "bytes": 3899280,
+        "ms": 192.95935905756778
+      }
+    },
+    "representative_sprites": [
+      {
+        "asset": "Agent 'Suit' Down Walk0 (16x32)",
+        "opaque_px": 297,
+        "naive_tris": 3564,
+        "greedy_box_tris": 1704,
+        "culled_surf_tris": 688,
+        "tex_sil_tris": 164,
+        "culled_surf_reduction_pct": 80.7
+      },
+      {
+        "asset": "Agent 'Dress' Down Type0 (16x32)",
+        "opaque_px": 323,
+        "naive_tris": 3876,
+        "greedy_box_tris": 1812,
+        "culled_surf_tris": 686,
+        "tex_sil_tris": 124,
+        "culled_surf_reduction_pct": 82.3
+      },
+      {
+        "asset": "DESK_FRONT (32x32, 2x2 tiles)",
+        "opaque_px": 914,
+        "naive_tris": 10968,
+        "greedy_box_tris": 264,
+        "culled_surf_tris": 112,
+        "tex_sil_tris": 24,
+        "culled_surf_reduction_pct": 98.98
+      },
+      {
+        "asset": "TABLE_FRONT Meeting (48x64, 3x4)",
+        "opaque_px": 2534,
+        "naive_tris": 30408,
+        "greedy_box_tris": 264,
+        "culled_surf_tris": 112,
+        "tex_sil_tris": 24,
+        "culled_surf_reduction_pct": 99.63
+      },
+      {
+        "asset": "DOUBLE_BOOKSHELF Memory (32x32)",
+        "opaque_px": 526,
+        "naive_tris": 6312,
+        "greedy_box_tris": 1308,
+        "culled_surf_tris": 522,
+        "tex_sil_tris": 84,
+        "culled_surf_reduction_pct": 91.73
+      },
+      {
+        "asset": "PC_FRONT_ON_1 (16x32)",
+        "opaque_px": 317,
+        "naive_tris": 3804,
+        "greedy_box_tris": 1068,
+        "culled_surf_tris": 440,
+        "tex_sil_tris": 108,
+        "culled_surf_reduction_pct": 88.43
+      },
+      {
+        "asset": "SOFA_FRONT (32x24)",
+        "opaque_px": 510,
+        "naive_tris": 6120,
+        "greedy_box_tris": 240,
+        "culled_surf_tris": 112,
+        "tex_sil_tris": 28,
+        "culled_surf_reduction_pct": 98.17
+      },
+      {
+        "asset": "LARGE_PLANT (32x48)",
+        "opaque_px": 826,
+        "naive_tris": 9912,
+        "greedy_box_tris": 5040,
+        "culled_surf_tris": 2034,
+        "tex_sil_tris": 544,
+        "culled_surf_reduction_pct": 79.48
+      },
+      {
+        "asset": "WHITEBOARD (32x32)",
+        "opaque_px": 448,
+        "naive_tris": 5376,
+        "greedy_box_tris": 480,
+        "culled_surf_tris": 168,
+        "tex_sil_tris": 12,
+        "culled_surf_reduction_pct": 96.88
+      },
+      {
+        "asset": "Pet 'Claudio' WalkRight0 (32x32)",
+        "opaque_px": 258,
+        "naive_tris": 3096,
+        "greedy_box_tris": 1056,
+        "culled_surf_tris": 496,
+        "tex_sil_tris": 224,
+        "culled_surf_reduction_pct": 83.98
+      },
+      {
+        "asset": "Bubble Permission (11x13)",
+        "opaque_px": 114,
+        "naive_tris": 1368,
+        "greedy_box_tris": 204,
+        "culled_surf_tris": 92,
+        "tex_sil_tris": 36,
+        "culled_surf_reduction_pct": 93.27
+      }
+    ]
+  }
+}

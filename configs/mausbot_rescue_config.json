@@ -1,0 +1,20 @@
+{
+  "_comment": "Cấu hình cứu thương cho ~/.openmausbot/config.json nếu bạn vẫn muốn dùng giao diện MausBot tạm thời. LƯU Ý: Đặt memory.tidy = false để chặn tiến trình 3h sáng của MausBot xóa nhầm các quy tắc tiếng Việt ra khỏi MEMORY.md!",
+  "features": {
+    "roomMemoryCapture": true,
+    "autoRecall": true
+  },
+  "memory": {
+    "capture": true,
+    "captureQuietMs": 60000,
+    "tidy": false
+  },
+  "context": {
+    "roomSessions": true,
+    "compactAt": 0.85
+  },
+  "helper": {
+    "instanceId": "claude",
+    "model": "claude-haiku-5-5"
+  }
+}

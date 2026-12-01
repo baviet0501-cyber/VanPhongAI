@@ -1,0 +1,20 @@
+# ==============================================================================
+# Cloudflare Tunnel (`cloudflared`) — 0 Open Inbound Ports on VPS
+# ==============================================================================
+# Hướng dẫn:
+# 1. Tạo Cloudflare Access Application chặn OTP/Google SSO cho `office.example.com`.
+# 2. Chỉ bypass Access riêng cho `webhook.example.com/api/v4/sepay/webhook`
+#    (đã có lớp xác thực timing-safe `Authorization: Apikey <SEPAY_API_KEY>`).
+# ==============================================================================
+tunnel: vn-ai-office-24x7
+credentials-file: /etc/cloudflared/vn-ai-office-24x7.json
+
+ingress:
+  - hostname: office.example.com
+    service: http://127.0.0.1:3100
+    originRequest:
+      noTLSVerify: true
+  - hostname: webhook.example.com
+    path: ^/api/v4/sepay/webhook$
+    service: http://127.0.0.1:8080
+  - service: http_status:404

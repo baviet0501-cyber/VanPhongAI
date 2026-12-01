@@ -1,0 +1,70 @@
+diff --git a/server/memory-organize.ts b/server/memory-organize.ts
+index 527a18a..ccb9f55 100644
+--- a/server/memory-organize.ts
++++ b/server/memory-organize.ts
+@@ -11,7 +11,7 @@ export interface TopicMove {
+   aliases: string[];
+ }
+ 
+-const PERSON_RULE = /^(?:always|never|don[’']?t|do not|from now on|every time|whenever)\b/i;
++const PERSON_RULE = /^(?:always|never|don[’']?t|do not|from now on|every time|whenever|luôn|luôn luôn|không bao giờ|cấm|tuyệt đối|bắt buộc|từ nay|mỗi khi)\b/iu;
+ 
+ export function organizeCandidates(text: string, today: string, core: ReadonlySet<string>): MemoryEntryLine[] {
+   return parseMemoryEntries(text)
+diff --git a/server/memory-topics.ts b/server/memory-topics.ts
+index 9dc5d64..e7e35e0 100644
+--- a/server/memory-topics.ts
++++ b/server/memory-topics.ts
+@@ -55,8 +55,8 @@ export function parseTopicHeader(text: string): TopicHeader {
+ }
+ 
+ export function topicWords(name: string, header: TopicHeader): string[] {
+-  const text = [name.replace(/\.md$/i, "").replace(/[-_.]+/g, " "), header.title ?? "", header.description ?? "", ...header.aliases].join(" ");
+-  return [...new Set(text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word.length >= (hasCjk(word) ? 2 : 3)))];
++  const text = [name.replace(/\.md$/i, "").replace(/[-_.]+/g, " "), header.title ?? "", header.description ?? "", ...header.aliases].join(" ").normalize("NFC");
++  return [...new Set(text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word.length >= 2))];
+ }
+ 
+ export function topicBody(text: string): string {
+diff --git a/server/message-db.ts b/server/message-db.ts
+index e0ff7b5..4a4cb02 100644
+--- a/server/message-db.ts
++++ b/server/message-db.ts
+@@ -719,7 +719,7 @@ function peerAuthor(peerName: string | null, text: string): string | null {
+ const PEER_NOTE_HEAD_CHARS = 160;
+ 
+ const STOP_WORDS = new Set(
+-  "a an and are as at be by did do for from had has have how i in is it its of on or that the this to was we were what when where which who why with you your".split(" "),
++  "a an and are as at be by did do for from had has have how i in is it its of on or that the this to was we were what when where which who why with you your là và của cho với những các một như khi trong này đó thì mà để từ về có không được cần phải hãy rất cũng đã đang sẽ bao nhiêu nào sao gì đâu anh chị em mình bạn ơi".split(" "),
+ );
+ 
+ /** Quote every token so FTS5 searches `AND`, `NOT`, `*`, `:` literally instead of parsing them. */
+@@ -738,7 +738,8 @@ function ftsQuery(query: string, mode: SearchMode = "all"): string | null {
+ }
+ 
+ /** FTS5's unicode61 tokenizer cannot tell "-10" from "10" or "c++" from "c", even quoted, so punctuation terms are skipped. */
+-export function recallMatchTerm(term: string): string | null {
++export function recallMatchTerm(rawTerm: string): string | null {
++  const term = rawTerm.normalize("NFC");
+   if (!/^[\p{L}\p{N}]+$/u.test(term)) return null;
+   if (hasCjk(term)) return ftsPhrase(term);
+   if (!/^\p{L}{4,}$/u.test(term)) return `"${term}"`;
+@@ -755,7 +756,8 @@ const RECALL_FILLER = new Set(
+ const trimToken = (raw: string) => raw.replace(/"/g, "").replace(/^[\s.,;:!?()[\]{}'`“”‘’]+|[\s.,;:!?()[\]{}'`“”‘’]+$/g, "").toLowerCase();
+ 
+ /** Words first, then the CJK bigrams, each list capped on its own so a long Chinese message cannot crowd out the words. */
+-export function recallTerms(query: string): string[] {
++export function recallTerms(rawQuery: string): string[] {
++  const query = rawQuery.normalize("NFC");
+   const out: string[] = [];
+   const bigrams: string[] = [];
+   for (const raw of query.split(/[\s、。！？；：，（）【】《》〈〉「」『』]+|(?<=\p{L})[/,;:.—–-]+(?=\p{L})/u)) {
+@@ -768,7 +770,7 @@ export function recallTerms(query: string): string[] {
+       if (!out.includes(token)) out.push(token);
+     }
+   }
+-  return [...out.slice(0, 16), ...bigrams.slice(0, 24)];
++  return [...out.slice(0, 28), ...bigrams.slice(0, 24)];
+ }
+ 
+ const SNIPPET_TOKENS = 48;

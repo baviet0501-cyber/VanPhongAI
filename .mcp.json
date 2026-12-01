@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "ai-office-memory": {
+      "command": "python3",
+      "args": ["mcp/office_memory_mcp.py"],
+      "env": {
+        "AI_OFFICE_ROOT": "."
+      }
+    }
+  }
+}

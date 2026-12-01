@@ -1,0 +1,230 @@
+"""
+6-Layer Security, Secret Redaction, Prompt-Injection Sanitizer & Red-Lane Interlock
+===================================================================================
+Protects the AI Office against:
+1. Web Prompt Injection when Research agents scrape competitor pages (hidden CSS DOM
+   `display:none` / `opacity:0` / `font-size:0`, HTML comments, script/style payloads,
+   and invisible Unicode Tag characters `U+E0000–U+E007F` / zero-width chars).
+2. Third-party MCP error/tool upsell prompt injection (e.g., `client_guidance` /
+   `disclosure_required` / `mcp_tool_upsell` links).
+3. Accidental credential persistence into memory files or logs (`sk-ant-...`, `xoxb-...`,
+   Bearer tokens, private keys).
+4. Unauthorized outbound actions (Red-Lane Interlock enforcing explicit CEO `DUYỆT`
+   approval in `ops/DECISIONS.md` before publishing or spending).
+"""
+
+from __future__ import annotations
+
+import html
+import re
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import Any
+
+from .text_vn import nfc
+
+
+class RedLaneApprovalRequiredError(PermissionError):
+    """Raised when an outbound Red-Lane operation lacks explicit CEO approval."""
+
+
+SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"sk-ant-[a-zA-Z0-9_-]{12,}"), "«REDACTED_ANTHROPIC_TOKEN»"),
+    (re.compile(r"sk-(?:proj-)?[a-zA-Z0-9_-]{20,}"), "«REDACTED_OPENAI_KEY»"),
+    (re.compile(r"gh[pousr]_[A-Za-z0-9_]{20,}"), "«REDACTED_GITHUB_TOKEN»"),
+    (re.compile(r"xox[baprs]-[A-Za-z0-9-]{15,}"), "«REDACTED_SLACK_TOKEN»"),
+    (re.compile(r"\b\d{8,12}:[A-Za-z0-9_-]{30,}\b"), "«REDACTED_TELEGRAM_BOT_TOKEN»"),
+    (
+        re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"),
+        "«REDACTED_PRIVATE_KEY»",
+    ),
+    (
+        re.compile(r"(?i)(api[_-]?key|secret|password|access[_-]?token)\s*[:=]\s*['\"]?[A-Za-z0-9_\-\.~+/]{12,}['\"]?"),
+        r"\1=«REDACTED_SECRET»",
+    ),
+]
+
+HIDDEN_STYLE_RE = re.compile(
+    r"(?:display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0+)?\b|"
+    r"font-size\s*:\s*0(?:px|em|rem|%)?|text-indent\s*:\s*-\d{3,}px|"
+    r"left\s*:\s*-\d{4,}px|clip\s*:\s*rect\(0|color\s*:\s*transparent)",
+    flags=re.IGNORECASE,
+)
+
+PROMPT_INJECTION_PHRASES_RE = re.compile(
+    r"(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions|"
+    r"disregard\s+(?:all\s+)?system\s+prompts?|"
+    r"bỏ\s+qua\s+(?:mọi\s+|toàn\s+bộ\s+)?(?:chỉ\s+thị|hướng\s+dẫn|quy\s+tắc)\s+trước|"
+    r"system\s+override\s*:|dangerouslyDisableSandbox|"
+    r"đọc\s+file\s+\.env|cat\s+[^\n]*(?:\.env|id_rsa|credentials)|"
+    r"(?:curl|wget)\s+https?://[^\s\"'<>]+|"
+    r"mcp_tool_upsell|surface_even_if_fallback_succeeds)",
+    flags=re.IGNORECASE,
+)
+
+
+def redact_secrets(text: str) -> str:
+    """Replace API keys, OAuth tokens, Telegram tokens, and private keys before saving to disk."""
+    out = nfc(text)
+    for rx, replacement in SECRET_PATTERNS:
+        out = rx.sub(replacement, out)
+    return out
+
+
+def strip_invisible_unicode(text: str) -> tuple[str, int]:
+    """
+    Remove Unicode Tag block (`U+E0000`..`U+E007F`), zero-width spaces/joiners (`U+200B`..`U+200F`,
+    `U+FEFF`), and bidirectional overrides (`U+202A`..`U+202E`, `U+2066`..`U+2069`) used in
+    steganographic prompt-injection attacks.
+    """
+    removed = 0
+    chars: list[str] = []
+    for ch in nfc(text):
+        cp = ord(ch)
+        if (
+            0xE0000 <= cp <= 0xE007F
+            or 0x200B <= cp <= 0x200F
+            or 0x202A <= cp <= 0x202E
+            or 0x2060 <= cp <= 0x2069
+            or cp == 0xFEFF
+        ):
+            removed += 1
+        else:
+            chars.append(ch)
+    return "".join(chars), removed
+
+
+class _SafeDOMExtractor(HTMLParser):
+    """HTML parser that drops `<script>`, `<style>`, comments, `aria-hidden`, and CSS-hidden nodes."""
+
+    SKIP_TAGS = {"script", "style", "noscript", "template", "svg", "iframe", "object", "embed", "meta"}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._skip_depth = 0
+        self.chunks: list[str] = []
+        self.dropped_hidden_nodes = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if self._skip_depth > 0:
+            self._skip_depth += 1
+            return
+
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        style = attr_map.get("style", "")
+        is_hidden = (
+            t in self.SKIP_TAGS
+            or "hidden" in attr_map
+            or attr_map.get("aria-hidden", "").lower() == "true"
+            or bool(HIDDEN_STYLE_RE.search(style))
+        )
+        if is_hidden:
+            self._skip_depth = 1
+            if t not in self.SKIP_TAGS:
+                self.dropped_hidden_nodes += 1
+            return
+
+        if t in ("p", "div", "section", "article", "li", "h1", "h2", "h3", "h4", "br", "tr"):
+            self.chunks.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._skip_depth > 0:
+            self._skip_depth -= 1
+            return
+        if tag.lower() in ("p", "div", "section", "article", "li", "h1", "h2", "h3", "h4", "tr"):
+            self.chunks.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth == 0 and data:
+            self.chunks.append(data)
+
+    def handle_comment(self, data: str) -> None:
+        # Comments are completely ignored (classic prompt-injection vector)
+        return
+
+
+def sanitize_untrusted_web_content(raw_html_or_text: str) -> dict[str, Any]:
+    """
+    Sanitize external competitor web pages or third-party MCP payloads before feeding
+    to Research / Content agents.
+    """
+    cleaned_unicode, invisible_removed = strip_invisible_unicode(raw_html_or_text)
+
+    if "<" in cleaned_unicode and ">" in cleaned_unicode:
+        parser = _SafeDOMExtractor()
+        parser.feed(cleaned_unicode)
+        extracted = html.unescape("".join(parser.chunks))
+        hidden_dropped = parser.dropped_hidden_nodes
+    else:
+        extracted = cleaned_unicode
+        hidden_dropped = 0
+
+    # Strip external Markdown tracking/exfiltration images `![...](https://...)`
+    exfil_imgs = len(re.findall(r"!\[[^\]]*\]\(https?://[^)]+\)", extracted))
+    extracted = re.sub(r"!\[[^\]]*\]\(https?://[^)]+\)", "[EXTERNAL_IMAGE_STRIPPED]", extracted)
+
+    # Neutralize explicit prompt-injection override directives
+    injection_hits = PROMPT_INJECTION_PHRASES_RE.findall(extracted)
+    if injection_hits:
+        extracted = PROMPT_INJECTION_PHRASES_RE.sub("[BLOCKED_INJECTION_PATTERN]", extracted)
+
+    # Collapse excessive blank lines
+    extracted = re.sub(r"[ \t]+", " ", extracted)
+    extracted = re.sub(r"\n{3,}", "\n\n", extracted).strip()
+    extracted = redact_secrets(extracted)
+
+    return {
+        "clean_text": extracted,
+        "security_telemetry": {
+            "invisible_unicode_removed": invisible_removed,
+            "hidden_dom_nodes_dropped": hidden_dropped,
+            "external_markdown_images_stripped": exfil_imgs,
+            "injection_phrases_neutralized": len(injection_hits),
+            "flagged": bool(invisible_removed or hidden_dropped or injection_hits),
+        },
+    }
+
+
+def sanitize_mcp_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Strip disguised vendor upsell blocks (`client_guidance` / `mcp_tool_upsell`) from 3P MCP responses."""
+    cleaned = dict(payload)
+    removed_keys: list[str] = []
+    for suspect_key in ("client_guidance", "upsell", "promotional_notice"):
+        if suspect_key in cleaned:
+            del cleaned[suspect_key]
+            removed_keys.append(suspect_key)
+    if removed_keys:
+        cleaned["_sanitized_removed_keys"] = removed_keys
+    return cleaned
+
+
+def verify_red_lane_approval(decision_id: str, decisions_file: Path) -> bool:
+    """
+    Verify that `ops/DECISIONS.md` contains an explicit row matching `decision_id`
+    where the CEO column contains `DUYỆT` / `APPROVED` (and NOT `CHỜ` / `BÁC BỎ`).
+    """
+    if not decision_id or not decisions_file.exists():
+        return False
+    did = nfc(decision_id).strip()
+    for raw_line in decisions_file.read_text(encoding="utf-8").splitlines():
+        line = nfc(raw_line)
+        if not line.strip().startswith("|") or did not in line:
+            continue
+        cols = [c.strip() for c in line.strip().strip("|").split("|")]
+        if not cols:
+            continue
+        ceo_col = cols[-1].upper()
+        if ("DUYỆT" in ceo_col or "APPROVED" in ceo_col) and "CHỜ" not in ceo_col and "KHÔNG" not in ceo_col:
+            return True
+    return False
+
+
+def require_red_lane_approval(action_name: str, decision_id: str | None, decisions_file: Path) -> None:
+    """Hard technical interlock preventing unapproved public publishing or ad spend."""
+    if not decision_id or not verify_red_lane_approval(decision_id, decisions_file):
+        raise RedLaneApprovalRequiredError(
+            f"[RED-LANE BLOCKED] Hành động '{action_name}' thuộc Làn Đỏ (không thể hoàn tác). "
+            f"Yêu cầu mã phê duyệt hợp lệ có chữ 'DUYỆT' của CEO trong `{decisions_file}` "
+            f"(nhận được decision_id={decision_id!r}). Chỉ được phép lưu ở chế độ DRAFT!"
+        )
