@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import logging
 import re
 import shutil
 import unicodedata
@@ -339,3 +341,261 @@ def test_sync_role_files_preserves_existing_customizations(
     assert skipped["ok"] is True
     assert skipped["skipped"] is True
     assert skipped["reason"] == "no_templates_dir"
+
+
+def test_sync_and_init_reject_path_traversal_slugs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_office.workspace_manager import sync_role_files_to_workspace
+
+    monkeypatch.setenv("AI_OFFICE_HOME", str(tmp_path / "home"))
+    ws_dir = tmp_path / "ws-sec"
+    ws_dir.mkdir(parents=True, exist_ok=True)
+
+    for bad_slug in ("..", "../LUAT-CHUNG", "a/b", "a\\b", ""):
+        with pytest.raises(ValueError, match="Invalid role slug"):
+            sync_role_files_to_workspace(ws_dir, REPO_ROOT, [bad_slug])
+        with pytest.raises(ValueError, match="Invalid module slug"):
+            init_company_workspace(
+                slug="safe-co",
+                display_name="Safe Co",
+                workspace_path=tmp_path / "safe-co",
+                industry_template="an-uong",
+                engine_root=REPO_ROOT,
+                enabled_modules=[bad_slug],
+            )
+
+    assert not (ws_dir / "CLAUDE.md").exists()
+    assert not (ws_dir.parent / "LUAT-CHUNG.md").exists()
+
+
+def test_engine_root_self_pollution_guard_and_legacy_no_v5_sync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_office.workspace_manager import sync_role_files_to_workspace
+
+    monkeypatch.setenv("AI_OFFICE_HOME", str(tmp_path / "home"))
+
+    # 1. sync_role_files_to_workspace skips cleanly when ws_root == eng_root
+    fake_engine = tmp_path / "fake-engine"
+    shutil.copytree(TEMPLATES_ROOT, fake_engine / "templates")
+    skipped = sync_role_files_to_workspace(fake_engine, fake_engine, ["ceo", "facebook-ads"])
+    assert skipped["ok"] is True
+    assert skipped["skipped"] is True
+    assert skipped["reason"] == "workspace_is_engine_root"
+    assert not (fake_engine / "luu-tru").exists()
+    assert not (fake_engine / "CLAUDE.md").exists()
+
+    # 2. enable_role() with company.json pointing engine_root to itself does NOT pollute fake_engine
+    (fake_engine / "company.json").write_text(
+        json.dumps({"slug": "eng", "roster_preset": "modular_v5", "engine_root": str(fake_engine)}),
+        encoding="utf-8",
+    )
+    store_eng = OfficeMemoryStore(office_root=fake_engine, enable_neural=False, sync_wiki=False)
+    try:
+        ops_eng = OfficeOperationsEngine(store_eng)
+        ops_eng.enable_role("facebook-ads")
+    finally:
+        store_eng.close()
+    assert not (fake_engine / "luu-tru").exists()
+    assert not (fake_engine / "ops" / "danh-muc").exists()
+    assert not (fake_engine / ".claude" / "agents" / "facebook-ads.md").exists()
+
+    # 3. legacy_9_elite workspace with .claude/ dir and NO company.json does NOT trigger v5 template sync
+    legacy_ws = tmp_path / "legacy-ws"
+    (legacy_ws / ".claude" / "agents").mkdir(parents=True, exist_ok=True)
+    store_leg = OfficeMemoryStore(office_root=legacy_ws, enable_neural=False, sync_wiki=False)
+    try:
+        ops_leg = OfficeOperationsEngine(store_leg)
+        assert ops_leg.roster_preset == "legacy_9_elite"
+        ops_leg.enable_role("web-seo")
+    finally:
+        store_leg.close()
+    assert not (legacy_ws / ".claude" / "agents" / "web-seo.md").exists()
+    assert not (legacy_ws / "luu-tru" / "khuon-goc").exists()
+    assert not (legacy_ws / "ops" / "kho-skill-ngoai.md").exists()
+
+
+def test_no_baseline_fabrication_when_khuon_goc_missing_for_modified_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_office.workspace_manager import sync_role_files_to_workspace
+
+    monkeypatch.setenv("AI_OFFICE_HOME", str(tmp_path / "home"))
+    ws = init_company_workspace(
+        slug="diff-co",
+        display_name="Diff Co",
+        workspace_path=tmp_path / "diff-co",
+        industry_template="an-uong",
+        engine_root=REPO_ROOT,
+    )
+    wroot = Path(ws["workspace_path"])
+    baseline_root = wroot / "luu-tru" / "khuon-goc"
+
+    # Customize CLAUDE.md and one skill, leave another skill unmodified, then delete khuon-goc
+    claude_md = wroot / "CLAUDE.md"
+    claude_md.write_text("# Custom Constitution\n", encoding="utf-8")
+    mod_skill = wroot / ".claude" / "skills" / "quet-noi-dau" / "SKILL.md"
+    mod_skill.write_text("---\nname: quet-noi-dau\ndescription: Custom\n---\nEdited\n", encoding="utf-8")
+    shutil.rmtree(baseline_root)
+
+    # Re-sync and enable a brand new module role (facebook-ads)
+    sync_role_files_to_workspace(wroot, REPO_ROOT, ["ceo", "facebook-ads"])
+
+    # Modified existing files MUST NOT get a fabricated baseline
+    assert not (baseline_root / "CLAUDE.md").exists()
+    assert not (baseline_root / ".claude" / "skills" / "quet-noi-dau" / "SKILL.md").exists()
+    # Unmodified existing file matching normalized template byte-for-byte CAN restore baseline
+    assert (baseline_root / ".claude" / "agents" / "ceo.md").is_file()
+    # Newly installed role files MUST get baselines
+    assert (baseline_root / ".claude" / "agents" / "facebook-ads.md").is_file()
+    assert (baseline_root / ".claude" / "skills" / "ke-hoach-quang-cao-facebook" / "SKILL.md").is_file()
+    assert (baseline_root / "ops" / "danh-muc" / "facebook-ads.md").is_file()
+
+
+def test_enable_disable_syncs_company_json_model_override_and_logs_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("AI_OFFICE_HOME", str(tmp_path / "home"))
+    ws = init_company_workspace(
+        slug="sync-co",
+        display_name="Sync Co",
+        workspace_path=tmp_path / "sync-co",
+        industry_template="an-uong",
+        engine_root=REPO_ROOT,
+    )
+    wroot = Path(ws["workspace_path"])
+
+    store = OfficeMemoryStore(office_root=wroot, enable_neural=False, sync_wiki=False)
+    try:
+        ops = OfficeOperationsEngine(store)
+        enabled = ops.enable_role("facebook-ads", model="sonnet")
+        assert enabled["model"] == "sonnet"
+
+        cfg = json.loads((wroot / "company.json").read_text(encoding="utf-8"))
+        assert cfg["slug"] == "sync-co"
+        assert cfg["enabled_modules"] == ["facebook-ads"]
+
+        agent_fm = _parse_frontmatter(wroot / ".claude" / "agents" / "facebook-ads.md")
+        assert agent_fm["model"] == "sonnet"
+
+        # Enabling core role must not add core slug into enabled_modules
+        ops.enable_role("ceo")
+        cfg_core = json.loads((wroot / "company.json").read_text(encoding="utf-8"))
+        assert cfg_core["enabled_modules"] == ["facebook-ads"]
+
+        # Disabling module role removes it from company.json["enabled_modules"]
+        ops.disable_role("facebook-ads")
+        cfg_after = json.loads((wroot / "company.json").read_text(encoding="utf-8"))
+        assert cfg_after["enabled_modules"] == []
+
+        # Warning is logged (not silently swallowed) if template sync raises
+        def _boom(*args, **kwargs):
+            raise RuntimeError("simulated sync failure")
+
+        monkeypatch.setattr("ai_office.workspace_manager.sync_role_files_to_workspace", _boom)
+        with caplog.at_level(logging.WARNING, logger="ai_office.office_ops"):
+            ops.enable_role("web-seo")
+        assert any("Failed to sync role files for web-seo" in rec.message for rec in caplog.records)
+    finally:
+        store.close()
+
+
+def test_legacy_workspace_does_not_receive_kho_skill_ngoai(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AI_OFFICE_HOME", str(tmp_path / "home"))
+    ws = init_company_workspace(
+        slug="legacy-co",
+        display_name="Legacy Co",
+        workspace_path=tmp_path / "legacy-co",
+        industry_template="an-uong",
+        engine_root=REPO_ROOT,
+        roster_preset="legacy_9_elite",
+    )
+    wroot = Path(ws["workspace_path"])
+    assert not (wroot / "ops" / "kho-skill-ngoai.md").exists()
+    assert not (wroot / "luu-tru" / "khuon-goc" / "ops" / "kho-skill-ngoai.md").exists()
+
+
+def test_validate_template_tree_yaml_ast_and_negative_cases(tmp_path: Path) -> None:
+    validate_template_tree = _load_validate_template_tree()
+
+    def _fresh_templates(name: str) -> Path:
+        dst = tmp_path / name / "templates"
+        shutil.copytree(TEMPLATES_ROOT, dst)
+        return dst
+
+    # 1. Valid single-line description followed by indented YAML comment MUST pass
+    tpl_comment = _fresh_templates("valid-comment")
+    skill_path = tpl_comment / "skills" / "quet-noi-dau" / "SKILL.md"
+    skill_path.write_text(
+        "---\nname: quet-noi-dau\ndescription: Single line valid\n  # indented comment\n---\n\n# Body\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    assert validate_template_tree(tpl_comment)["ok"] is True
+
+    # 2. Column-0 multiline quoted string MUST fail
+    tpl_col0 = _fresh_templates("col0-multiline")
+    (tpl_col0 / "skills" / "quet-noi-dau" / "SKILL.md").write_text(
+        '---\nname: quet-noi-dau\ndescription: "Hello\nworld"\n---\n\n# Body\n',
+        encoding="utf-8",
+        newline="\n",
+    )
+    rep_col0 = validate_template_tree(tpl_col0)
+    assert rep_col0["ok"] is False
+    assert any(item["path"] == "skills/quet-noi-dau/SKILL.md" for item in rep_col0["invalid_skill_descriptions"])
+
+    # 3. Duplicate description keys MUST fail
+    tpl_dup = _fresh_templates("dup-desc")
+    (tpl_dup / "skills" / "quet-noi-dau" / "SKILL.md").write_text(
+        "---\nname: quet-noi-dau\ndescription: First\ndescription: Second\n---\n\n# Body\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    rep_dup = validate_template_tree(tpl_dup)
+    assert rep_dup["ok"] is False
+    assert any(item["reason"] == "duplicate_description_key" for item in rep_dup["invalid_skill_descriptions"])
+
+    # 4. Block scalar > and | MUST fail
+    for idx, marker in enumerate((">", "|")):
+        tpl_block = _fresh_templates(f"block-{idx}")
+        (tpl_block / "skills" / "quet-noi-dau" / "SKILL.md").write_text(
+            f"---\nname: quet-noi-dau\ndescription: {marker}\n  Line one\n---\n\n# Body\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        rep_block = validate_template_tree(tpl_block)
+        assert rep_block["ok"] is False
+        assert rep_block["invalid_skill_descriptions"]
+
+    # 5. Description > 1024 chars MUST fail
+    tpl_long = _fresh_templates("too-long")
+    (tpl_long / "skills" / "quet-noi-dau" / "SKILL.md").write_text(
+        f"---\nname: quet-noi-dau\ndescription: {'a' * 1025}\n---\n\n# Body\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    rep_long = validate_template_tree(tpl_long)
+    assert rep_long["ok"] is False
+    assert rep_long["invalid_skill_descriptions"]
+
+    # 6. Stale brain/, forbidden CLAUDE.md, oversized agent, NFD & BOM MUST fail
+    tpl_misc = _fresh_templates("misc-errors")
+    (tpl_misc / "CLAUDE.md").write_text("# Forbidden\n", encoding="utf-8", newline="\n")
+    (tpl_misc / "wiki" / "ho-so-doanh-nghiep.md").write_text(
+        (tpl_misc / "wiki" / "ho-so-doanh-nghiep.md").read_text(encoding="utf-8") + "\nbrain/wiki/x.md\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    (tpl_misc / "agents" / "ceo.md").write_bytes(b"a" * 24_001)
+    (tpl_misc / "forms" / "phieu-viec.md").write_bytes(
+        b"\xef\xbb\xbf" + unicodedata.normalize("NFD", "# Phiếu\n").encode("utf-8")
+    )
+    rep_misc = validate_template_tree(tpl_misc)
+    assert rep_misc["ok"] is False
+    assert rep_misc["forbidden_claude_md_exists"] is True
+    assert "wiki/ho-so-doanh-nghiep.md" in rep_misc["stale_brain_refs"]
+    assert "agents/ceo.md" in rep_misc["oversized_agents"]
+    assert "forms/phieu-viec.md" in rep_misc["nfd_files"]

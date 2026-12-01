@@ -117,35 +117,104 @@ def _write_text_nfc(path: Path, content: str) -> None:
     path.write_bytes(normalized.encode("utf-8"))
 
 
-def _copy_template_file_if_missing(src: Path, dst: Path) -> bool:
+def _assert_contained(path: Path, root: Path, label: str) -> Path:
+    resolved = path.resolve()
+    resolved_root = root.resolve()
+    if not resolved.is_relative_to(resolved_root):
+        raise ValueError(f"{label} path escapes allowed root: {resolved} not inside {resolved_root}")
+    return resolved
+
+
+def _read_normalized_template_bytes(src: Path) -> bytes:
+    raw = src.read_bytes()
+    if src.suffix.lower() in _TEXT_TEMPLATE_SUFFIXES:
+        if raw.startswith(b"\xef\xbb\xbf"):
+            raw = raw[3:]
+        text = nfc(raw.decode("utf-8")).replace("\r\n", "\n").replace("\r", "\n")
+        return text.encode("utf-8")
+    return raw
+
+
+def _copy_template_file_if_missing(
+    src: Path,
+    dst: Path,
+    *,
+    templates_root: Path | None = None,
+    ws_root: Path | None = None,
+) -> bool:
     """Copy a template file into `dst` only if `dst` does not exist yet (preserving user edits)."""
+    if templates_root is not None:
+        _assert_contained(src, templates_root, "Template source")
+    if ws_root is not None:
+        _assert_contained(dst, ws_root, "Workspace destination")
     if dst.exists() or not src.is_file():
         return False
     dst.parent.mkdir(parents=True, exist_ok=True)
     if src.suffix.lower() in _TEXT_TEMPLATE_SUFFIXES:
-        raw = src.read_bytes()
-        if raw.startswith(b"\xef\xbb\xbf"):
-            raw = raw[3:]
-        text = nfc(raw.decode("utf-8")).replace("\r\n", "\n").replace("\r", "\n")
-        dst.write_bytes(text.encode("utf-8"))
+        dst.write_bytes(_read_normalized_template_bytes(src))
     else:
         shutil.copy2(src, dst)
     return True
+
+
+def _sync_template_with_baseline(
+    src: Path,
+    dst: Path,
+    baseline: Path,
+    *,
+    templates_root: Path,
+    ws_root: Path,
+) -> tuple[bool, bool]:
+    """Copy `src` to `dst` if missing; snapshot `baseline` only if copied or `dst` matches `src`."""
+    _assert_contained(src, templates_root, "Template source")
+    _assert_contained(dst, ws_root, "Workspace destination")
+    _assert_contained(baseline, ws_root, "Workspace baseline")
+    if not src.is_file():
+        return False, False
+
+    copied_dst = _copy_template_file_if_missing(
+        src, dst, templates_root=templates_root, ws_root=ws_root
+    )
+    if not copied_dst:
+        try:
+            matches_src = dst.is_file() and dst.read_bytes() == _read_normalized_template_bytes(src)
+        except OSError:
+            matches_src = False
+        if not matches_src:
+            return False, False
+
+    copied_baseline = _copy_template_file_if_missing(
+        src, baseline, templates_root=templates_root, ws_root=ws_root
+    )
+    return copied_dst, copied_baseline
 
 
 def _copy_skill_dir_if_missing(
     src_dir: Path,
     dst_dir: Path,
     baseline_dir: Path,
+    *,
+    templates_root: Path,
+    ws_root: Path,
 ) -> tuple[bool, int]:
-    """Copy all files in a skill folder to `dst_dir` (if missing) and snapshot baseline into `baseline_dir`."""
+    """Copy all files in a skill folder to `dst_dir` (if missing) and snapshot matching baselines."""
+    _assert_contained(src_dir, templates_root, "Skill template dir")
+    _assert_contained(dst_dir, ws_root, "Workspace skill dir")
+    _assert_contained(baseline_dir, ws_root, "Workspace skill baseline dir")
     copied_any = False
     baseline_written = 0
     for src_file in sorted(p for p in src_dir.rglob("*") if p.is_file()):
         rel = src_file.relative_to(src_dir)
-        if _copy_template_file_if_missing(src_file, dst_dir / rel):
+        copied_dst, copied_baseline = _sync_template_with_baseline(
+            src_file,
+            dst_dir / rel,
+            baseline_dir / rel,
+            templates_root=templates_root,
+            ws_root=ws_root,
+        )
+        if copied_dst:
             copied_any = True
-        if _copy_template_file_if_missing(src_file, baseline_dir / rel):
+        if copied_baseline:
             baseline_written += 1
     return copied_any, baseline_written
 
@@ -158,14 +227,38 @@ def sync_role_files_to_workspace(
     copy_constitution: bool = True,
     copy_wiki_if_missing: bool = True,
     copy_forms_if_missing: bool = True,
+    copy_external_registry_if_missing: bool = False,
 ) -> dict[str, Any]:
     """Selectively install constitution, wiki/forms, active role agents, active skills, and `khuon-goc` baselines.
 
     Never overwrites existing customized files in the workspace. When `(engine_root / "templates")`
-    does not exist, returns a clean skipped result for backward compatibility.
+    does not exist or `workspace_path` points to `engine_root`, returns a clean skipped result.
     """
     ws_root = Path(workspace_path).expanduser().resolve()
     eng_root = Path(engine_root).expanduser().resolve()
+
+    seen: set[str] = set()
+    normalized_slugs: list[str] = []
+    for raw_slug in active_slugs:
+        clean = resolve_canonical_slug(str(raw_slug))
+        if not _SLUG_RE.fullmatch(clean):
+            raise ValueError(
+                f"Invalid role slug {raw_slug!r}; expected lowercase ASCII kebab/snake identifier."
+            )
+        if clean not in seen:
+            seen.add(clean)
+            normalized_slugs.append(clean)
+
+    if ws_root == eng_root:
+        return {
+            "ok": True,
+            "skipped": True,
+            "reason": "workspace_is_engine_root",
+            "copied_agents": [],
+            "copied_skills": [],
+            "baseline_files": 0,
+        }
+
     templates_root = eng_root / "templates"
     if not templates_root.is_dir():
         return {
@@ -176,14 +269,7 @@ def sync_role_files_to_workspace(
             "copied_skills": [],
             "baseline_files": 0,
         }
-
-    seen: set[str] = set()
-    normalized_slugs: list[str] = []
-    for raw_slug in active_slugs:
-        clean = resolve_canonical_slug(str(raw_slug))
-        if clean and clean not in seen:
-            seen.add(clean)
-            normalized_slugs.append(clean)
+    templates_resolved = templates_root.resolve()
 
     baseline_root = ws_root / "luu-tru" / "khuon-goc"
     copied_agents: list[str] = []
@@ -196,65 +282,100 @@ def sync_role_files_to_workspace(
     baseline_files = 0
 
     # 1. Constitution: templates/LUAT-CHUNG.md -> <ws>/CLAUDE.md + baseline snapshot
-    luat_chung = templates_root / "LUAT-CHUNG.md"
+    luat_chung = templates_resolved / "LUAT-CHUNG.md"
     if copy_constitution and luat_chung.is_file():
-        if _copy_template_file_if_missing(luat_chung, ws_root / "CLAUDE.md"):
+        copied, b_written = _sync_template_with_baseline(
+            luat_chung,
+            ws_root / "CLAUDE.md",
+            baseline_root / "CLAUDE.md",
+            templates_root=templates_resolved,
+            ws_root=ws_root,
+        )
+        if copied:
             constitution_copied = True
-        if _copy_template_file_if_missing(luat_chung, baseline_root / "CLAUDE.md"):
+        if b_written:
             baseline_files += 1
 
     # 2. Canonical Wiki pages (missing only)
-    wiki_src_dir = templates_root / "wiki"
+    wiki_src_dir = templates_resolved / "wiki"
     if copy_wiki_if_missing and wiki_src_dir.is_dir():
         for wiki_src in sorted(wiki_src_dir.glob("*.md")):
-            if _copy_template_file_if_missing(wiki_src, ws_root / "wiki" / wiki_src.name):
+            if _copy_template_file_if_missing(
+                wiki_src,
+                ws_root / "wiki" / wiki_src.name,
+                templates_root=templates_resolved,
+                ws_root=ws_root,
+            ):
                 copied_wiki.append(wiki_src.name)
 
     # 3. Operational forms (missing only)
-    forms_src_dir = templates_root / "forms"
+    forms_src_dir = templates_resolved / "forms"
     if copy_forms_if_missing and forms_src_dir.is_dir():
         for form_src in sorted(forms_src_dir.glob("*.md")):
-            if _copy_template_file_if_missing(form_src, ws_root / "forms" / form_src.name):
+            if _copy_template_file_if_missing(
+                form_src,
+                ws_root / "forms" / form_src.name,
+                templates_root=templates_resolved,
+                ws_root=ws_root,
+            ):
                 copied_forms.append(form_src.name)
 
     # 4. External vetted skill registry: templates/kho-skill-ngoai.md -> <ws>/ops/kho-skill-ngoai.md
-    kho_src = templates_root / "kho-skill-ngoai.md"
-    if kho_src.is_file():
-        if _copy_template_file_if_missing(kho_src, ws_root / "ops" / "kho-skill-ngoai.md"):
+    kho_src = templates_resolved / "kho-skill-ngoai.md"
+    if copy_external_registry_if_missing and kho_src.is_file():
+        copied, b_written = _sync_template_with_baseline(
+            kho_src,
+            ws_root / "ops" / "kho-skill-ngoai.md",
+            baseline_root / "ops" / "kho-skill-ngoai.md",
+            templates_root=templates_resolved,
+            ws_root=ws_root,
+        )
+        if copied:
             kho_skill_copied = True
-        if _copy_template_file_if_missing(kho_src, baseline_root / "ops" / "kho-skill-ngoai.md"):
+        if b_written:
             baseline_files += 1
 
     # 5. Active role agent profiles (.claude/agents/<slug>.md)
-    agents_src_dir = templates_root / "agents"
+    agents_src_dir = templates_resolved / "agents"
     for slug in normalized_slugs:
         agent_src = agents_src_dir / f"{slug}.md"
+        _assert_contained(agent_src, templates_resolved, "Agent template")
         if not agent_src.is_file():
             continue
-        if _copy_template_file_if_missing(agent_src, ws_root / ".claude" / "agents" / f"{slug}.md"):
+        copied, b_written = _sync_template_with_baseline(
+            agent_src,
+            ws_root / ".claude" / "agents" / f"{slug}.md",
+            baseline_root / ".claude" / "agents" / f"{slug}.md",
+            templates_root=templates_resolved,
+            ws_root=ws_root,
+        )
+        if copied:
             copied_agents.append(slug)
-        if _copy_template_file_if_missing(agent_src, baseline_root / ".claude" / "agents" / f"{slug}.md"):
+        if b_written:
             baseline_files += 1
 
     # 6. Core skills (discover directly from templates/skills/* whenever any core role is active)
     core_slug_set = set(CORE_ROLE_SLUGS)
-    core_skills_src = templates_root / "skills"
+    core_skills_src = templates_resolved / "skills"
     if core_skills_src.is_dir() and any(s in core_slug_set for s in normalized_slugs):
         for skill_dir in sorted(p for p in core_skills_src.iterdir() if p.is_dir() and (p / "SKILL.md").is_file()):
             copied, b_count = _copy_skill_dir_if_missing(
                 skill_dir,
                 ws_root / ".claude" / "skills" / skill_dir.name,
                 baseline_root / ".claude" / "skills" / skill_dir.name,
+                templates_root=templates_resolved,
+                ws_root=ws_root,
             )
             if copied:
                 copied_skills.append(skill_dir.name)
             baseline_files += b_count
 
     # 7. Selective module skills & module catalogs (ONLY for active module slugs)
-    modules_src_dir = templates_root / "modules"
+    modules_src_dir = templates_resolved / "modules"
     if modules_src_dir.is_dir():
         for slug in normalized_slugs:
             mod_dir = modules_src_dir / slug
+            _assert_contained(mod_dir, templates_resolved, "Module template dir")
             if not mod_dir.is_dir():
                 continue
             mod_skills_dir = mod_dir / "skills"
@@ -266,15 +387,24 @@ def sync_role_files_to_workspace(
                         skill_dir,
                         ws_root / ".claude" / "skills" / skill_dir.name,
                         baseline_root / ".claude" / "skills" / skill_dir.name,
+                        templates_root=templates_resolved,
+                        ws_root=ws_root,
                     )
                     if copied:
                         copied_skills.append(skill_dir.name)
                     baseline_files += b_count
             danh_muc_src = mod_dir / "DANH-MUC-SKILL.md"
             if danh_muc_src.is_file():
-                if _copy_template_file_if_missing(danh_muc_src, ws_root / "ops" / "danh-muc" / f"{slug}.md"):
+                copied, b_written = _sync_template_with_baseline(
+                    danh_muc_src,
+                    ws_root / "ops" / "danh-muc" / f"{slug}.md",
+                    baseline_root / "ops" / "danh-muc" / f"{slug}.md",
+                    templates_root=templates_resolved,
+                    ws_root=ws_root,
+                )
+                if copied:
                     copied_danh_muc.append(slug)
-                if _copy_template_file_if_missing(danh_muc_src, baseline_root / "ops" / "danh-muc" / f"{slug}.md"):
+                if b_written:
                     baseline_files += 1
 
     return {
@@ -489,7 +619,17 @@ def init_company_workspace(
     clean_name = nfc(display_name).strip() or clean_slug
     ws_root = Path(workspace_path).expanduser().resolve()
     eng_root = Path(engine_root).expanduser().resolve()
-    modules = list(enabled_modules or [])
+    modules: list[str] = []
+    seen_modules: set[str] = set()
+    for raw_mod in enabled_modules or []:
+        clean_mod = resolve_canonical_slug(str(raw_mod))
+        if not _SLUG_RE.fullmatch(clean_mod):
+            raise ValueError(
+                f"Invalid module slug {raw_mod!r}; expected lowercase ASCII kebab/snake identifier."
+            )
+        if clean_mod not in seen_modules:
+            seen_modules.add(clean_mod)
+            modules.append(clean_mod)
 
     for rel in WORKSPACE_SUBDIRS:
         (ws_root / rel).mkdir(parents=True, exist_ok=True)
@@ -541,6 +681,7 @@ def init_company_workspace(
         copy_constitution=(roster_preset == "modular_v5"),
         copy_wiki_if_missing=(roster_preset == "modular_v5"),
         copy_forms_if_missing=(roster_preset == "modular_v5"),
+        copy_external_registry_if_missing=(roster_preset == "modular_v5"),
     )
 
     registry = _load_registry()

@@ -38,7 +38,6 @@ MAX_AGENT_BYTES = 24_000
 MAX_SKILL_DESCRIPTION_CHARS = 1_024
 MIN_CORE_SKILLS = 40
 MIN_MODULE_SKILLS = 45
-BLOCK_SCALAR_MARKERS: frozenset[str] = frozenset({">", "|", ">-", "|-", ">+", "|+"})
 
 
 def _validate_skill_frontmatter(path: Path, rel_path: str) -> dict[str, str] | None:
@@ -59,38 +58,37 @@ def _validate_skill_frontmatter(path: Path, rel_path: str) -> dict[str, str] | N
             return {"path": rel_path, "reason": "unclosed_yaml_frontmatter"}
 
     fm_raw = norm[4:end_idx]
-    fm_lines = fm_raw.splitlines()
-
-    desc_line_idx: int | None = None
-    for idx, line in enumerate(fm_lines):
-        if re.match(r"^description\s*:", line):
-            desc_line_idx = idx
-            break
-
-    if desc_line_idx is None:
-        return {"path": rel_path, "reason": "missing_description"}
-
-    raw_val = fm_lines[desc_line_idx].split(":", 1)[1].strip()
-    if not raw_val or raw_val in BLOCK_SCALAR_MARKERS:
-        return {"path": rel_path, "reason": "multiline_or_empty_description"}
-
-    # Detect folded/indented multi-line YAML continuation right after description:
-    if desc_line_idx + 1 < len(fm_lines):
-        next_line = fm_lines[desc_line_idx + 1]
-        if next_line.startswith((" ", "\t")) and next_line.strip():
-            return {"path": rel_path, "reason": "multiline_description_continuation"}
-
     try:
-        parsed = yaml.safe_load(fm_raw)
+        root_node = yaml.compose(fm_raw, Loader=yaml.SafeLoader)
     except yaml.YAMLError as exc:
         return {"path": rel_path, "reason": f"yaml_parse_error: {exc}"}
 
-    if not isinstance(parsed, dict):
+    if not isinstance(root_node, yaml.MappingNode):
         return {"path": rel_path, "reason": "frontmatter_not_mapping"}
 
-    desc = parsed.get("description")
-    if not isinstance(desc, str) or not desc.strip():
-        return {"path": rel_path, "reason": "missing_or_empty_description"}
+    desc_nodes: list[yaml.Node] = [
+        val_node
+        for key_node, val_node in root_node.value
+        if isinstance(key_node, yaml.ScalarNode) and key_node.value == "description"
+    ]
+    if not desc_nodes:
+        return {"path": rel_path, "reason": "missing_description"}
+    if len(desc_nodes) > 1:
+        return {"path": rel_path, "reason": "duplicate_description_key"}
+
+    val_node = desc_nodes[0]
+    if not isinstance(val_node, yaml.ScalarNode) or val_node.tag != "tag:yaml.org,2002:str":
+        return {"path": rel_path, "reason": "missing_or_non_string_description"}
+
+    if val_node.style in (">", "|"):
+        return {"path": rel_path, "reason": "multiline_block_scalar_description"}
+
+    if val_node.start_mark.line != val_node.end_mark.line:
+        return {"path": rel_path, "reason": "multiline_description_node"}
+
+    desc = val_node.value
+    if not desc.strip():
+        return {"path": rel_path, "reason": "empty_description"}
 
     if "\n" in desc or "\r" in desc:
         return {"path": rel_path, "reason": "multiline_description_value"}

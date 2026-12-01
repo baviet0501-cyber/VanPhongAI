@@ -19,11 +19,14 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import logging
 import os
 import re
 import urllib.request
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 from .bridges.decision_writer import (
     apply_ceo_decision_to_blackboard,
@@ -415,6 +418,60 @@ class OfficeOperationsEngine:
         except (OSError, ValueError):
             return {}
         return data if isinstance(data, dict) else {}
+
+    def _sync_company_enabled_modules(
+        self,
+        *,
+        enabled_slug: str | None = None,
+        disabled_slug: str | None = None,
+    ) -> None:
+        if self.store.is_memory_db:
+            return
+        cfg_path = self.office_root / "company.json"
+        if not cfg_path.is_file():
+            return
+        try:
+            raw_data = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            logger.warning("Failed to read %s for enabled_modules sync: %s", cfg_path, exc)
+            return
+        if not isinstance(raw_data, dict):
+            return
+
+        existing_raw = raw_data.get("enabled_modules")
+        current_list: list[str] = []
+        seen: set[str] = set()
+        for item in existing_raw if isinstance(existing_raw, list) else []:
+            clean_item = nfc(str(item)).strip()
+            if clean_item and clean_item not in seen:
+                seen.add(clean_item)
+                current_list.append(clean_item)
+
+        if enabled_slug is not None:
+            row = self.conn.execute(
+                "SELECT tier FROM office_roster WHERE slug = ?",
+                (enabled_slug,),
+            ).fetchone()
+            if row is not None and row["tier"] != "core" and enabled_slug not in seen:
+                current_list.append(enabled_slug)
+                seen.add(enabled_slug)
+
+        if disabled_slug is not None:
+            current_list = [
+                item
+                for item in current_list
+                if item != disabled_slug and resolve_canonical_slug(item) != disabled_slug
+            ]
+
+        if existing_raw == current_list:
+            return
+        raw_data["enabled_modules"] = current_list
+        try:
+            from .workspace_manager import _write_json_atomic
+
+            _write_json_atomic(cfg_path, raw_data)
+        except OSError as exc:
+            logger.warning("Failed to update %s enabled_modules: %s", cfg_path, exc)
 
     def _init_ops_schema(self) -> None:
         self.conn.executescript(
@@ -1037,22 +1094,25 @@ class OfficeOperationsEngine:
                         (target_slug, clean_skill, now),
                     )
         self.conn.commit()
+        self._sync_company_enabled_modules(enabled_slug=target_slug)
         self._sync_trust_markdown()
         self._sync_bots_markdown()
 
         if not self.store.is_memory_db:
+            repo_root_path = Path(__file__).resolve().parents[2].resolve()
+            ws_resolved = self.office_root.resolve()
             company_cfg = self._load_company_config()
             raw_eng = company_cfg.get("engine_root")
             eng_path: Path | None = None
             if isinstance(raw_eng, str) and raw_eng.strip():
-                candidate = Path(raw_eng).expanduser()
+                candidate = Path(raw_eng).expanduser().resolve()
                 if (candidate / "templates").is_dir():
                     eng_path = candidate
-            elif (self.office_root / "company.json").is_file() or (self.office_root / ".claude").is_dir():
-                repo_candidate = Path(__file__).resolve().parents[2]
-                if (repo_candidate / "templates").is_dir():
-                    eng_path = repo_candidate
-            if eng_path is not None:
+            elif self.roster_preset == "modular_v5":
+                if (repo_root_path / "templates").is_dir():
+                    eng_path = repo_root_path
+
+            if eng_path is not None and ws_resolved != eng_path.resolve():
                 try:
                     from .workspace_manager import sync_role_files_to_workspace
 
@@ -1068,9 +1128,22 @@ class OfficeOperationsEngine:
                         copy_constitution=False,
                         copy_wiki_if_missing=False,
                         copy_forms_if_missing=False,
+                        copy_external_registry_if_missing=False,
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to sync role files for %s in %s: %s",
+                        target_slug,
+                        self.office_root,
+                        exc,
+                    )
+
+            if ws_resolved != repo_root_path and (eng_path is None or ws_resolved != eng_path.resolve()):
+                agent_md_path = self.office_root / ".claude" / "agents" / f"{target_slug}.md"
+                if agent_md_path.is_file():
+                    current_fm_model = self._extract_frontmatter_model(agent_md_path)
+                    if current_fm_model != resolved_model:
+                        self._update_agent_frontmatter_model(agent_md_path, resolved_model)
 
         updated = self.conn.execute("SELECT * FROM office_roster WHERE slug = ?", (target_slug,)).fetchone()
         return self._parse_roster_row(updated)
@@ -1088,6 +1161,7 @@ class OfficeOperationsEngine:
             (now_iso(), target_slug),
         )
         self.conn.commit()
+        self._sync_company_enabled_modules(disabled_slug=target_slug)
         self._sync_bots_markdown()
         updated = self.conn.execute("SELECT * FROM office_roster WHERE slug = ?", (target_slug,)).fetchone()
         return self._parse_roster_row(updated)
@@ -3314,6 +3388,20 @@ class OfficeOperationsEngine:
 
         lines.append("")
         (ops_dir / "mo-hinh.md").write_text(nfc("\n".join(lines)), encoding="utf-8")
+
+    @staticmethod
+    def _extract_frontmatter_model(agent_md_path: Path) -> str | None:
+        if not agent_md_path.is_file():
+            return None
+        lines = agent_md_path.read_text(encoding="utf-8-sig").splitlines()
+        if not lines or lines[0].strip() != "---":
+            return None
+        for idx in range(1, len(lines)):
+            if lines[idx].strip() == "---":
+                break
+            if _FRONTMATTER_MODEL_RE.match(lines[idx]):
+                return lines[idx].split(":", 1)[1].strip().strip("'\"")
+        return None
 
     @staticmethod
     def _update_agent_frontmatter_model(agent_md_path: Path, new_model: str) -> bool:
