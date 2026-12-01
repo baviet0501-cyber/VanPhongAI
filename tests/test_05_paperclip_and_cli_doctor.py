@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -82,9 +83,10 @@ def test_openmausbot_vietnamese_patch_and_cli_doctor() -> None:
         )
         assert chk.returncode == 0, f"git apply --check failed: {chk.stderr}"
 
-    # Verify `./bin/ai-office doctor` CLI
+    # Verify `./bin/ai-office doctor` (or `bin/ai-office.cmd` on Windows) CLI
+    cli_bin = REPO_ROOT / "bin" / ("ai-office.cmd" if os.name == "nt" else "ai-office")
     doc_proc = subprocess.run(
-        [str(REPO_ROOT / "bin" / "ai-office"), "doctor"],
+        [str(cli_bin), "doctor"],
         cwd=str(REPO_ROOT),
         capture_output=True,
         text=True,

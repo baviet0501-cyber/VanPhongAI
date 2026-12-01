@@ -9,6 +9,14 @@ export PYTHONPATH="$ROOT_DIR/src${PYTHONPATH:+:$PYTHONPATH}"
 # while using the isolated .venv Python runtime when available.
 if [[ -x "$ROOT_DIR/.venv/bin/python" ]]; then
   exec "$ROOT_DIR/.venv/bin/python" -m ai_office.cli "$@"
-else
+elif [[ -x "$ROOT_DIR/.venv/Scripts/python.exe" ]]; then
+  exec "$ROOT_DIR/.venv/Scripts/python.exe" -m ai_office.cli "$@"
+elif [[ -n "${AI_OFFICE_PYTHON:-}" ]] && ([[ -x "$AI_OFFICE_PYTHON" ]] || command -v "$AI_OFFICE_PYTHON" >/dev/null 2>&1); then
+  exec "$AI_OFFICE_PYTHON" -m ai_office.cli "$@"
+elif [[ -n "${ALL1_PYTHON:-}" ]] && ([[ -x "$ALL1_PYTHON" ]] || command -v "$ALL1_PYTHON" >/dev/null 2>&1); then
+  exec "$ALL1_PYTHON" -m ai_office.cli "$@"
+elif command -v python3 >/dev/null 2>&1; then
   exec python3 -m ai_office.cli "$@"
+else
+  exec python -m ai_office.cli "$@"
 fi
