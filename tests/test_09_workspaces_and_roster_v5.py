@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import unicodedata
 from pathlib import Path
@@ -231,3 +232,50 @@ def test_windows_cmd_launcher_runs_ai_office_help() -> None:
     )
     assert py_proc.returncode == 0, py_proc.stderr or py_proc.stdout
     assert "python" in (py_proc.stdout + py_proc.stderr).lower()
+
+
+def test_windows_ps1_launcher_runs_help_without_leaking_env() -> None:
+    if os.name != "nt":
+        pytest.skip("Windows .ps1 launcher test only runs on Windows")
+
+    ps_exe = shutil.which("powershell") or shutil.which("pwsh")
+    if not ps_exe:
+        pytest.skip("PowerShell executable not available")
+
+    ps1_path = str(REPO_ROOT / "bin" / "ai-office.ps1").replace("'", "''")
+    probe_script = (
+        f"& '{ps1_path}' --help | Out-Null; "
+        "$rc1 = $LASTEXITCODE; "
+        "$unsetAfter = @("
+        "(Test-Path Env:AI_OFFICE_ROOT), "
+        "(Test-Path Env:PYTHONPATH), "
+        "(Test-Path Env:PYTHONUTF8)"
+        "); "
+        "$env:AI_OFFICE_ROOT = 'C:\\orig-ai-root'; "
+        "$env:PYTHONPATH = 'C:\\orig-pythonpath'; "
+        "$env:PYTHONUTF8 = '1'; "
+        f"& '{ps1_path}' --help | Out-Null; "
+        "$rc2 = $LASTEXITCODE; "
+        "$restored = @($env:AI_OFFICE_ROOT, $env:PYTHONPATH, $env:PYTHONUTF8); "
+        "@{ rc1 = $rc1; unsetAfter = $unsetAfter; rc2 = $rc2; restored = $restored } "
+        "| ConvertTo-Json -Compress"
+    )
+
+    clean_env = os.environ.copy()
+    for var in ("AI_OFFICE_ROOT", "PYTHONPATH", "PYTHONUTF8"):
+        clean_env.pop(var, None)
+
+    proc = subprocess.run(
+        [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", probe_script],
+        cwd=str(REPO_ROOT),
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+    payload = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert payload["rc1"] == 0
+    assert payload["unsetAfter"] == [False, False, False]
+    assert payload["rc2"] == 0
+    assert payload["restored"] == ["C:\\orig-ai-root", "C:\\orig-pythonpath", "1"]
