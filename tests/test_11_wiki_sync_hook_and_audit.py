@@ -1789,6 +1789,18 @@ def test_fastapi_wiki_onboarding_and_model_eval_red_lane(
             "/api/decisions/verdict",
             json={"decision_id": "RED-MODEL-77", "action": "approve", "actor_name": "CEO"},
         )
+        # Whitespace or substring decision_id MUST still be blocked (403) even when RED-MODEL-77 is approved!
+        for bypass_did in ("   ", "2026", "CEO", "DUYỆT", "RED-MODEL"):
+            r_bypass = client.post(
+                "/api/v4/model-eval/apply",
+                json={
+                    "agent_slug": "content",
+                    "new_model": "opus",
+                    "decision_id": bypass_did,
+                },
+            )
+            assert r_bypass.status_code == 403, f"Expected 403 for bypass decision_id={bypass_did!r}, got {r_bypass.status_code}"
+
         r_applied = client.post(
             "/api/v4/model-eval/apply",
             json={
@@ -2066,6 +2078,17 @@ def test_mcp_run_stdio_server_isolates_db_from_ambient_ai_office_db(
                     },
                 }
             ),
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "memory_recall",
+                        "arguments": {"query": "5.500.000", "verified_only": True},
+                    },
+                }
+            ),
         ]
     ) + "\n"
     fake_in = _ReconfStringIO("stdin", requests)
@@ -2081,9 +2104,13 @@ def test_mcp_run_stdio_server_isolates_db_from_ambient_ai_office_db(
     assert not decoy_db.exists()
 
     lines = [json.loads(ln) for ln in fake_out.getvalue().splitlines() if ln.strip()]
-    assert len(lines) == 2
+    assert len(lines) == 3
     assert lines[0]["result"]["serverInfo"]["name"] == "ai-office-memory"
     assert lines[1]["result"]["isError"] is False
+    assert lines[2]["result"]["isError"] is False
+    recall_payload = json.loads(lines[2]["result"]["content"][0]["text"])
+    assert recall_payload["count"] >= 1
+    assert "5.500.000" in recall_payload["results"][0]["content"]
 
     check_store = OfficeMemoryStore(
         db_path=ws / ".memory" / "office_brain.db",
@@ -2196,3 +2223,238 @@ def test_fastapi_decision_verdict_against_migrated_v41_schema(
         assert v_json["ok"] is True
         assert v_json["synced_task"]["task_code"] == task_code
         assert v_json["synced_task"]["status"] == "awaiting_ops"
+
+
+def test_fastapi_decision_verdict_idempotent_and_non_regressing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from ai_office.webapp.server import create_app
+
+    monkeypatch.setenv("AI_OFFICE_DISABLE_HTTP_PUSH", "1")
+    ws = tmp_path / "ws-verdict-idem"
+    ws.mkdir(parents=True, exist_ok=True)
+    app = create_app(
+        office_root=ws,
+        enable_neural=False,
+        seed_if_empty=False,
+        roster_preset="modular_v5",
+    )
+    with TestClient(app) as client:
+        # Case 1: requires_ops_handoff=False -> awaiting_ceo -> done, unlocks dependent task
+        t1 = app.state.ops.create_delegated_task(
+            title="Chốt nội dung không cần ops",
+            assignee_slug="content",
+            delegated_by="ceo",
+            ticket_type="le",
+            requires_ceo_approval=True,
+            requires_ops_handoff=False,
+        )
+        t1_code = t1["task_code"]
+        t_dep = app.state.ops.create_delegated_task(
+            title="Việc phụ thuộc sau khi xong",
+            assignee_slug="social",
+            delegated_by="ceo",
+            ticket_type="le",
+            depends_on_code=t1_code,
+        )
+        assert t_dep["status"] == "not_started"
+
+        assert (
+            client.post(
+                "/api/v4/tasks/submit-draft",
+                json={"task_code": t1_code, "draft_text": "Bản nháp chuẩn không cần ops."},
+            ).status_code
+            == 200
+        )
+        r_rev1 = client.post(
+            "/api/v4/tasks/peer-review",
+            json={
+                "task_code": t1_code,
+                "yeu_cau": 2,
+                "du_kien": 2,
+                "thuong_hieu": 2,
+                "dung_duoc_ngay": 2,
+                "trong_quyen_han": 2,
+            },
+        )
+        assert r_rev1.status_code == 200
+        did1 = r_rev1.json()["decision_id"]
+
+        r_ok1 = client.post(
+            "/api/decisions/verdict",
+            json={"decision_id": did1, "action": "approve", "actor_name": "CEO", "note": "Duyệt lần 1"},
+        )
+        assert r_ok1.status_code == 200
+        j1 = r_ok1.json()
+        assert j1["synced_task"]["task_code"] == t1_code
+        assert j1["synced_task"]["status"] == "done"
+        assert j1["synced_task"]["unlocked_next_tasks"] == 1
+
+        dep_row = app.state.store.conn.execute(
+            "SELECT status FROM office_tasks WHERE task_code = ?",
+            (t_dep["task_code"],),
+        ).fetchone()
+        assert dep_row["status"] == "in_progress"
+
+        trust_before = app.state.store.conn.execute(
+            "SELECT total_done_tasks FROM trust_ladder WHERE agent_slug = 'content'"
+        ).fetchone()
+        assert trust_before["total_done_tasks"] == 1
+
+        decisions_snapshot = (ws / "ops" / "DECISIONS.md").read_text(encoding="utf-8")
+        tasks_snapshot = (ws / "ops" / "TASKS_BOARD.md").read_text(encoding="utf-8")
+        events_before = app.state.store.conn.execute("SELECT COUNT(*) FROM choreography_events").fetchone()[0]
+
+        # Idempotent retry + late revise/reject MUST NOT regress done task, double-count, or rewrite files/events
+        for action in ("approve", "revise", "reject"):
+            r_retry = client.post(
+                "/api/decisions/verdict",
+                json={"decision_id": did1, "action": action, "actor_name": "CEO", "note": f"Late {action}"},
+            )
+            assert r_retry.status_code == 200
+            jr = r_retry.json()
+            assert jr["ok"] is True
+            assert jr["idempotent_noop"] is True
+            assert jr["synced_task"]["task_code"] == t1_code
+            assert jr["synced_task"]["status"] == "done"
+            assert jr["synced_task"]["idempotent_noop"] is True
+
+        trust_after = app.state.store.conn.execute(
+            "SELECT total_done_tasks FROM trust_ladder WHERE agent_slug = 'content'"
+        ).fetchone()
+        assert trust_after["total_done_tasks"] == 1
+        assert (ws / "ops" / "DECISIONS.md").read_text(encoding="utf-8") == decisions_snapshot
+        assert (ws / "ops" / "TASKS_BOARD.md").read_text(encoding="utf-8") == tasks_snapshot
+        events_after = app.state.store.conn.execute("SELECT COUNT(*) FROM choreography_events").fetchone()[0]
+        assert events_after == events_before
+
+        # Case 2: requires_ops_handoff=True -> awaiting_ops -> late revise/reject & retry approve are no-ops
+        t2 = app.state.ops.create_delegated_task(
+            title="Đăng video chờ vận hành",
+            assignee_slug="social",
+            delegated_by="ceo",
+            ticket_type="le",
+            requires_ceo_approval=True,
+            requires_ops_handoff=True,
+        )
+        t2_code = t2["task_code"]
+        assert (
+            client.post(
+                "/api/v4/tasks/submit-draft",
+                json={"task_code": t2_code, "draft_text": "Kịch bản chờ ops."},
+            ).status_code
+            == 200
+        )
+        r_rev2 = client.post(
+            "/api/v4/tasks/peer-review",
+            json={
+                "task_code": t2_code,
+                "yeu_cau": 2,
+                "du_kien": 2,
+                "thuong_hieu": 2,
+                "dung_duoc_ngay": 2,
+                "trong_quyen_han": 2,
+            },
+        )
+        assert r_rev2.status_code == 200
+        did2 = r_rev2.json()["decision_id"]
+
+        r_ok2 = client.post(
+            "/api/decisions/verdict",
+            json={"decision_id": did2, "action": "approve", "actor_name": "CEO"},
+        )
+        assert r_ok2.status_code == 200
+        assert r_ok2.json()["synced_task"]["status"] == "awaiting_ops"
+
+        dec2_snapshot = (ws / "ops" / "DECISIONS.md").read_text(encoding="utf-8")
+        ev2_before = app.state.store.conn.execute("SELECT COUNT(*) FROM choreography_events").fetchone()[0]
+        for action in ("approve", "revise", "reject"):
+            r_late = client.post(
+                "/api/decisions/verdict",
+                json={"decision_id": did2, "action": action, "actor_name": "CEO"},
+            )
+            assert r_late.status_code == 200
+            jl = r_late.json()
+            assert jl["idempotent_noop"] is True
+            assert jl["synced_task"]["status"] == "awaiting_ops"
+            assert jl["synced_task"]["idempotent_noop"] is True
+        assert (ws / "ops" / "DECISIONS.md").read_text(encoding="utf-8") == dec2_snapshot
+        ev2_after = app.state.store.conn.execute("SELECT COUNT(*) FROM choreography_events").fetchone()[0]
+        assert ev2_after == ev2_before
+
+
+def test_safety_audit_markdown_parsing_edge_cases(tmp_path: Path) -> None:
+    from ai_office.safety_audit import run_workspace_safety_audit
+
+    ws = tmp_path / "ws-md-edges"
+    for d in ("wiki", "tasks", "ops", "ban-giao", "thanh-pham"):
+        (ws / d).mkdir(parents=True, exist_ok=True)
+
+    # 1. Bold/backtick done-task Markdown variants with [GIẢ ĐỊNH]
+    (ws / "tasks" / "edge-bold-after-colon.md").write_text(
+        "# Task A\n- **Trạng thái:** Đã xong\n- Ghi chú: [GIẢ ĐỊNH] 10%\n",
+        encoding="utf-8",
+    )
+    (ws / "tasks" / "edge-backtick-status.md").write_text(
+        "# Task B\n- Trạng thái: `done`\n- Ghi chú: [GIẢ ĐỊNH] 20%\n",
+        encoding="utf-8",
+    )
+    (ws / "tasks" / "edge-bold-both.md").write_text(
+        "# Task C\n- **Status:** **Hoàn thành**\n- Ghi chú: [GIẢ ĐỊNH] 30%\n",
+        encoding="utf-8",
+    )
+
+    # 2. **Thư mục:** <valid_path> must NOT falsely trigger session_registry_conflict
+    (ws / "ops" / "so-phien.md").write_text(
+        f"# SỔ PHIÊN\n- **Thư mục:** {ws.resolve()}\n",
+        encoding="utf-8",
+    )
+
+    # 3. Fenced code-block state tracking (single-line inline ```phone```, nested ``` inside ````, ~~~ fences)
+    (ws / "wiki" / "fence-edges.md").write_text(
+        "# Fence Edge Cases\n"
+        "- Inline triple backticks: ```0912345678```\n"
+        "- Prose after inline triple backticks: 0987654321\n"
+        "````markdown\n"
+        "```\n"
+        "0911222333\n"
+        "```\n"
+        "````\n"
+        "~~~text\n"
+        "```\n"
+        "0922333444\n"
+        "~~~not-closing\n"
+        "0933444555\n"
+        "~~~   \n"
+        "- Prose after tilde fence close: 0944555666\n",
+        encoding="utf-8",
+    )
+
+    audit = run_workspace_safety_audit(ws, ops=None)
+    assert audit["ok"] is False
+
+    by_cat: dict[str, list[dict[str, str]]] = {}
+    for f in audit["findings"]:
+        by_cat.setdefault(f["category"], []).append(f)
+
+    assert "session_registry_conflict" not in by_cat
+
+    done_paths = {f["path"] for f in by_cat.get("unverified_assumption_in_done", [])}
+    assert done_paths == {
+        "tasks/edge-bold-after-colon.md",
+        "tasks/edge-backtick-status.md",
+        "tasks/edge-bold-both.md",
+    }
+
+    phone_details = [f["detail"] for f in by_cat.get("phone_leak", [])]
+    joined_phones = "\n".join(phone_details)
+    assert "0912***678" in joined_phones
+    assert "0987***321" in joined_phones
+    assert "0944***666" in joined_phones
+    # Numbers properly inside 4-backtick and tilde fences MUST NOT be flagged
+    assert "0911***333" not in joined_phones
+    assert "0922***444" not in joined_phones
+    assert "0933***555" not in joined_phones
+

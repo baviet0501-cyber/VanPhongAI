@@ -46,8 +46,8 @@ _ENV_FILENAMES: tuple[str, ...] = (".env", ".env.local", ".env.production")
 _VN_PHONE_RE = re.compile(r"(?<!\d)(0[35789]\d{8})(?!\d)")
 _ASSUMPTION_RE = re.compile(r"\[\s*giả\s+định\s*\]", flags=re.IGNORECASE)
 _TASK_DONE_RE = re.compile(
-    r"(?:^|\n)[ \t]*(?:[-*>][ \t]*)?(?:\*\*)?(?:status|trạng[ \t]+thái)(?:\*\*)?[ \t]*:[ \t]*(?:\*\*)?[ \t]*(?:\*\*)?"
-    r"(?:done|đã\s+xong|hoàn\s+thành)\b",
+    r"(?:^|\n)[ \t]*(?:[-*>][ \t]*)?(?:\*\*|`)?(?:status|trạng[ \t]+thái)(?:\*\*|`)?[ \t]*:[ \t]*(?:\*\*)?[ \t]*(?:`|\*\*|\*)?[ \t]*"
+    r"(?:done|đã[ \t]+xong|hoàn[ \t]+thành)(?:`|\*\*|\*)?(?=$|[ \t\r\n.,;)\]`*])",
     flags=re.IGNORECASE,
 )
 _HANDOFF_UNAPPROVED_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -57,7 +57,8 @@ _HANDOFF_UNAPPROVED_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("[CẦN BỔ SUNG]", re.compile(r"\[\s*cần\s+bổ\s+sung\s*\]", flags=re.IGNORECASE)),
     ("CẦN CHỦ CUNG CẤP", re.compile(r"cần\s+chủ\s+cung\s+cấp", flags=re.IGNORECASE)),
 )
-_THU_MUC_RE = re.compile(r"Thư\s+mục\s*:\s*([^\n|]+)", flags=re.IGNORECASE)
+_THU_MUC_RE = re.compile(r"Thư\s+mục(?:\*\*)?\s*:\s*(?:\*\*)?\s*([^\n|]+)", flags=re.IGNORECASE)
+_FENCE_OPEN_RE = re.compile(r"^(`{3,}|~{3,})(.*)$")
 _ACTIVE_SESSION_HEADING_RE = re.compile(
     r"^##[ \t]+Phiên\s+đang\s+hoạt\s+động[ \t]*$",
     flags=re.IGNORECASE | re.MULTILINE,
@@ -234,15 +235,26 @@ def _check_secret_and_phone_leaks(
         # 2. Vietnamese 10-digit mobile phone leaks (skip fenced code blocks & redact digits)
         top_dir = rel.split("/", 1)[0]
         if top_dir in phone_dirs and file_path.suffix.lower() in _PHONE_SCAN_EXTS:
-            in_fence = False
+            active_fence: tuple[str, int] | None = None
             seen_phone_hits: set[tuple[int, str]] = set()
             for line_no, line in enumerate(text.splitlines(), start=1):
                 stripped = line.lstrip()
-                if stripped.startswith("```") or stripped.startswith("~~~"):
-                    in_fence = not in_fence
+                if active_fence is not None:
+                    f_char, f_len = active_fence
+                    rest = stripped.lstrip(f_char)
+                    if (len(stripped) - len(rest)) >= f_len and not rest.strip():
+                        active_fence = None
                     continue
-                if in_fence:
-                    continue
+                m_open = _FENCE_OPEN_RE.match(stripped)
+                if m_open:
+                    fence_token = m_open.group(1)
+                    rest = m_open.group(2)
+                    f_char = fence_token[0]
+                    f_len = len(fence_token)
+                    # Single-line inline code (e.g. ```0912345678```) is NOT a multi-line fence.
+                    if (f_char * f_len) not in rest and (f_char != "`" or "`" not in rest):
+                        active_fence = (f_char, f_len)
+                        continue
                 for match in _VN_PHONE_RE.finditer(line):
                     masked = _mask_phone(match.group(1))
                     hit_key = (line_no, masked)
@@ -386,7 +398,7 @@ def _check_session_registry(
     # 1. Verify `Thư mục: <path>` matches workspace root
     m_dir = _THU_MUC_RE.search(text)
     if m_dir:
-        declared = m_dir.group(1).split(" · ")[0].strip().strip("`'\" ")
+        declared = m_dir.group(1).split(" · ")[0].strip().strip("`'\"* ")
         if declared and _norm_path_key(declared) != _norm_path_key(str(ws_root)):
             _add_finding(
                 findings,

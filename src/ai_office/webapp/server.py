@@ -51,6 +51,7 @@ from ..security import (
     require_red_lane_approval,
     sanitize_untrusted_web_content,
 )
+from ..text_vn import nfc
 from ..wiki_sync import approve_canonical_wiki_page, list_canonical_wiki_status
 
 _LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -557,6 +558,62 @@ def create_app(
 
     @app.post("/api/decisions/verdict")
     def api_decision_verdict(req: DecisionVerdictRequest) -> dict[str, Any]:
+        clean_did = nfc(req.decision_id).strip().upper()
+        act = nfc(req.action).strip().lower()
+        if act not in {
+            "approve",
+            "approved",
+            "duyet",
+            "duyệt",
+            "revise",
+            "sua",
+            "sửa",
+            "yeu_cau_sua",
+            "reject",
+            "rejected",
+            "bac_bo",
+            "bác bỏ",
+            "huy",
+        }:
+            raise HTTPException(status_code=400, detail=f"Hành động không hợp lệ: {req.action!r}")
+        if not decisions_file.exists():
+            raise HTTPException(status_code=400, detail=f"Không tìm thấy tệp `{decisions_file}`")
+
+        linked_rows = (
+            store.conn.execute(
+                "SELECT task_code, status, requires_ops_handoff FROM office_tasks WHERE UPPER(decision_id) = UPPER(?) ORDER BY rowid ASC",
+                (clean_did,),
+            ).fetchall()
+            if clean_did
+            else []
+        )
+        if linked_rows and not any(str(lr["status"]) == "awaiting_ceo" for lr in linked_rows):
+            raw_dec_text = nfc(decisions_file.read_text(encoding="utf-8")).upper()
+            if clean_did not in raw_dec_text:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Không tìm thấy mã đề xuất `{clean_did}` trong `{decisions_file}`",
+                )
+            noop_tasks = [
+                {
+                    "ok": True,
+                    "task_code": str(lr["task_code"]),
+                    "status": str(lr["status"]),
+                    "requires_ops_handoff": bool(lr["requires_ops_handoff"]),
+                    "idempotent_noop": True,
+                }
+                for lr in linked_rows
+            ]
+            return {
+                "ok": True,
+                "decision_id": clean_did,
+                "idempotent_noop": True,
+                "decisions_file": str(decisions_file),
+                "decisions": list_decisions(decisions_file),
+                "synced_task": noop_tasks[0],
+                "synced_tasks": noop_tasks,
+            }
+
         res = apply_ceo_decision_to_blackboard(
             decisions_file,
             decision_id=req.decision_id,
@@ -569,11 +626,23 @@ def create_app(
 
         resolved_did = str(res.get("decision_id") or req.decision_id).strip()
         linked_rows = store.conn.execute(
-            "SELECT task_code FROM office_tasks WHERE UPPER(decision_id) = UPPER(?) ORDER BY rowid ASC",
+            "SELECT task_code, status, requires_ops_handoff FROM office_tasks WHERE UPPER(decision_id) = UPPER(?) ORDER BY rowid ASC",
             (resolved_did,),
         ).fetchall()
         synced_tasks: list[dict[str, Any]] = []
+        any_mutated = False
         for lr in linked_rows:
+            if str(lr["status"]) != "awaiting_ceo":
+                synced_tasks.append(
+                    {
+                        "ok": True,
+                        "task_code": str(lr["task_code"]),
+                        "status": str(lr["status"]),
+                        "requires_ops_handoff": bool(lr["requires_ops_handoff"]),
+                        "idempotent_noop": True,
+                    }
+                )
+                continue
             try:
                 synced_tasks.append(
                     ops_engine.apply_ceo_approval_to_task(
@@ -583,16 +652,18 @@ def create_app(
                         note=req.note,
                     )
                 )
+                any_mutated = True
             except (KeyError, ValueError):
                 continue
 
-        ops_engine.emit_choreography(
-            event_type="ceo_verdict_issued",
-            from_slug="chief-of-staff" if ops_engine.roster_preset == "legacy_9_elite" else "ceo",
-            target_station="ceo-red-lane",
-            bubble_text=f"CEO đã xử lý [{resolved_did}] → {req.action.upper()}!",
-            badge_tone="success" if req.action == "approve" else "warning",
-        )
+        if any_mutated or not linked_rows:
+            ops_engine.emit_choreography(
+                event_type="ceo_verdict_issued",
+                from_slug="chief-of-staff" if ops_engine.roster_preset == "legacy_9_elite" else "ceo",
+                target_station="ceo-red-lane",
+                bubble_text=f"CEO đã xử lý [{resolved_did}] → {req.action.upper()}!",
+                badge_tone="success" if req.action == "approve" else "warning",
+            )
         return {
             **res,
             "decisions": list_decisions(decisions_file),
@@ -822,19 +893,36 @@ def create_app(
 
     @app.post("/api/v4/model-eval/apply")
     def api_v4_model_eval_apply(req: ModelEvalApplyRequest) -> dict[str, Any]:
+        clean_did = nfc(req.decision_id).strip().upper()
+        if not clean_did:
+            raise HTTPException(
+                status_code=403,
+                detail="[RED-LANE BLOCKED] Thiếu mã phê duyệt CEO hợp lệ (`decision_id`).",
+            )
         try:
             require_red_lane_approval(
                 "modify_rules_agents_skills",
-                req.decision_id,
+                clean_did,
                 decisions_file,
             )
         except RedLaneApprovalRequiredError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
+        if not any(
+            str(d.get("decision_id", "")).strip().upper() == clean_did and d.get("state") == "approved"
+            for d in list_decisions(decisions_file)
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    f"[RED-LANE BLOCKED] Không tìm thấy quyết định DUYỆT khớp chính xác `{clean_did}` "
+                    "trong `ops/DECISIONS.md`."
+                ),
+            )
         try:
             return ops_engine.apply_approved_model_change(
                 req.agent_slug,
                 req.new_model,
-                decision_id=req.decision_id,
+                decision_id=clean_did,
                 skill_name=req.skill_name,
             )
         except KeyError as exc:
