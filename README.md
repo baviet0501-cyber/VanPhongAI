@@ -58,10 +58,10 @@ Plugin cục bộ tại `.claude-plugin/` chỉ đăng ký đúng **9 lệnh vò
 
 1. **Giải nén gói bàn giao** `VanPhongAI-v5.0.0.zip` vào một thư mục cố định (ví dụ `C:\VanPhongAI` hoặc `D:\VanPhongAI`). Không đặt workspace công ty bên trong thư mục này.
 2. **Chạy trình cài đặt 1-click:**
-   - **Windows:** Nhấp đúp tệp **`CAI-DAT-NHANH.cmd`** ngay tại thư mục vừa giải nén (tự chạy `deploy\windows-vps\cai-dat.ps1 -Muc 0 -DangKyPlugin` để cài môi trường Python bền vững ở `%LOCALAPPDATA%\ai-office`, cài nhanh 4 gói runtime Fastify cho bản `pixel-office/dist` dựng sẵn, đặt biến `AI_OFFICE_ENGINE_ROOT`, và tự đăng ký Plugin nội bộ `vanphong-ai`).
+   - **Windows:** Nhấp đúp tệp **`CAI-DAT-NHANH.cmd`** ngay tại thư mục vừa giải nén (tự chạy `deploy\windows-vps\cai-dat.ps1 -Muc 1 -DangKyPlugin` để tự kiểm/cài Node.js LTS >= 20 nếu máy sạch chưa có, dựng môi trường Python bền vững ở `%LOCALAPPDATA%\ai-office`, cài nhanh gói runtime Fastify cho bản `pixel-office/dist` dựng sẵn, đặt biến `AI_OFFICE_ENGINE_ROOT`, và tự đăng ký Plugin nội bộ `vanphong-ai`; nếu gọi riêng `-Muc 0` thì script vẫn tự động cài Node.js LTS portable nếu máy thiếu `npm`).
    - **macOS / Linux:**
      ```bash
-     AI_OFFICE_DANG_KY_PLUGIN=1 bash deploy/windows-vps/cai-dat.sh 0
+     AI_OFFICE_DANG_KY_PLUGIN=1 bash deploy/windows-vps/cai-dat.sh 1
      ```
    - *Ghi chú khi chưa có lệnh `claude` trên PATH:* Trong **Claude Desktop**, mở **Plugins → Add local marketplace → chọn thư mục giải nén `VanPhongAI-v5.0.0`** để kích hoạt Plugin `vanphong-ai`.
 3. **Khởi tạo doanh nghiệp đầu tiên:**
@@ -103,9 +103,11 @@ Khi vận hành 24/7 trên **Windows Server 2022 / Windows 11 VPS** theo mô hì
 
 ---
 
-## 4. Cách 3 — Triển Khai Linux VPS Ubuntu 24.04 (24/7 `systemd` + `tmux`)
+## 4. Cách 3 — Triển Khai Linux VPS Ubuntu 24.04 (24/7 `systemd` + `tmux` — Kho Git Engine)
 
-Bộ kịch bản triển khai độc lập cho Linux VPS Ubuntu 24.04 LTS nằm tại thư mục **`deploy/vps/`**:
+> **Lưu ý phạm vi gói bàn giao:** Bộ kịch bản Linux VPS tại **`deploy/vps/`** chỉ có trong **kho Git Engine nguồn** (không đóng gói kèm trong file `.zip` bàn giao Windows/desktop cho khách hàng).
+
+Bộ kịch bản triển khai độc lập cho Linux VPS Ubuntu 24.04 LTS nằm tại thư mục **`deploy/vps/`** trong kho Git Engine:
 
 ```bash
 # 1. Cài đặt trọn gói Python Core (:8080), Build 2D/3D Web Office (:3100), zram & systemd
@@ -123,9 +125,11 @@ bash deploy/vps/zero-trust/tailscale-serve.sh
 
 ---
 
-## 5. Đóng Gói Bản Phát Hành `.zip` Bàn Giao Doanh Nghiệp
+## 5. Đóng Gói Bản Phát Hành `.zip` Bàn Giao Doanh Nghiệp (Kho Git Engine)
 
-Để xuất gói `.zip` thương mại sạch (tự chạy `scripts/validate_templates.py`, đóng gói sẵn bản dựng `pixel-office/dist/`, tự loại bỏ 100% `.git/`, `.venv/`, `node_modules/`, `.memory/`, `tests/`, `.claude/`, `*.map`, `*.env`, `secrets/`, và xuất kèm tệp `.sha256` kiểm chứng):
+> **Lưu ý phạm vi gói bàn giao:** Các script phát hành & kiểm thử khuôn mẫu **`scripts/package_release.py`** và **`scripts/validate_templates.py`** nằm trong **kho Git Engine nguồn** dành cho đội phát hành/kỹ thuật (không cần và không đóng gói trong file `.zip` bàn giao khách hàng).
+
+Để xuất gói `.zip` thương mại sạch (tự chạy `scripts/validate_templates.py`, đóng gói sẵn bản dựng `pixel-office/dist/`, tự loại bỏ 100% `.git/`, `.venv/`, `node_modules/`, `.memory/`, `tests/`, `.claude/`, `agents/`, `.mcp.json`, `CLAUDE.md`, `*.map`, `*.env`, `secrets/`, và xuất kèm tệp `.sha256` kiểm chứng):
 
 ```bash
 # Chạy kiểm thử trước khi đóng gói (không ghi file)
@@ -133,13 +137,16 @@ python scripts/package_release.py --dry-run
 
 # Đóng gói bản phát hành chuẩn vào dist/VanPhongAI-v5.0.0.zip + .sha256
 python scripts/package_release.py
+
+# Hoặc xuất trực tiếp cây plugin sạch ra thư mục riêng (0 agents/, 0 .mcp.json)
+python scripts/package_release.py --extract-to /path/to/clean-plugin
 ```
 
 ---
 
 ## 6. Kiểm Chứng Nhanh & Bản Đồ Mã Nguồn
 
-- **Kiểm tra khuôn mẫu (93/93 skills, 16 vai, 13 wiki, UTF-8 NFC/LF):** `python scripts/validate_templates.py`
+- **Kiểm tra khuôn mẫu (93/93 skills, 16 vai, 13 wiki, UTF-8 NFC/LF — trong kho Git Engine):** `python scripts/validate_templates.py`
 - **Kiểm tra sức khỏe & kiểm toán an toàn workspace:** `.\bin\ai-office.cmd --workspace "<ws>" doctor --audit-safety`
 - **Kiểm tra môi trường dây chuyền video:** `.\bin\ai-office.cmd video check-env`
 - **Các thư mục lõi:**
@@ -148,5 +155,6 @@ python scripts/package_release.py
   - `mcp/office_memory_mcp.py` — Máy chủ MCP kết nối trực tiếp vào `.memory/office_brain.db`, wiki, tác vụ và kiểm tra video.
   - `templates/` — Khuôn mẫu chuẩn v5.0 (16 hồ sơ vai, 13 trang wiki, 13 sổ `ops/` & `campaigns/`, 40+1 skill lõi, 45 skill module, 8 skill vòng đời, 6 mẫu ngành).
   - `pixel-office/` — Văn phòng Sống 2D Flat / 3D Chibi / 3D Pixel Voxel (16+ bàn làm việc + `VnOfficeDrawer`).
-  - `deploy/windows-vps/` & `deploy/vps/` — Bộ cài đặt SHA256 và vận hành 24/7 cho Windows VPS & Linux VPS.
+  - `deploy/windows-vps/` — Bộ cài đặt SHA256 và vận hành 24/7 cho Windows/macOS/Linux desktop & Windows VPS (có trong cả gói `.zip`).
+  - `deploy/vps/` & `scripts/` *(chỉ có trong kho Git Engine)* — Kịch bản Linux VPS Ubuntu 24.04 (`systemd` + `tmux`) và công cụ đóng gói/kiểm định phát hành (`package_release.py`, `validate_templates.py`).
   - `THIRD-PARTY-NOTICES.md` & `LICENSES/` — Thông báo nguồn mở & giấy phép bên thứ ba đầy đủ.

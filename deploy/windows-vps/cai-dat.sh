@@ -128,6 +128,28 @@ python_chon() {
 
 nhap_duoc() { [ -n "$1" ] && "$1" -c "$2" >/dev/null 2>&1; }
 
+vanphong_core_dung_thu_muc() {
+  local py="$1"
+  [ -n "$py" ] || return 1
+  "$py" -c '
+import os, sys
+from pathlib import Path
+import ai_office, yaml, fastapi, uvicorn, sqlite_vec, onnxruntime, PIL, playwright
+mod = Path(os.path.normcase(str(Path(ai_office.__file__).resolve())))
+root = Path(os.path.normcase(str(Path(sys.argv[1]).resolve())))
+sys.exit(0 if mod.is_relative_to(root) else 2)
+' "$ENGINE_ROOT" >/dev/null 2>&1
+}
+
+python_de_chay_script() {
+  local py
+  py="$(python_chon)"
+  if [ -n "$py" ]; then echo "$py"; return 0; fi
+  if co_lenh python3; then command -v python3; return 0; fi
+  if co_lenh python; then command -v python; return 0; fi
+  return 1
+}
+
 trang_thai() { # phần -> 0 nếu đã có
   local py
   py="$(python_chon)"
@@ -136,7 +158,7 @@ trang_thai() { # phần -> 0 nếu đã có
     ffmpeg) co_lenh ffmpeg && co_lenh ffprobe ;;
     python) nhap_duoc "$py" 'import numpy, cv2, faster_whisper, edge_tts' ;;
     python-day-du) nhap_duoc "$py" 'import PIL, scipy, playwright, rembg, yt_dlp, resemblyzer, torch' ;;
-    vanphong-core) nhap_duoc "$py" 'import ai_office, yaml, fastapi, uvicorn, sqlite_vec, onnxruntime, PIL, playwright' ;;
+    vanphong-core) vanphong_core_dung_thu_muc "$py" ;;
     pixel-office) [ -f "$ENGINE_ROOT/pixel-office/dist/cli.js" ] && [ -f "$ENGINE_ROOT/pixel-office/dist/webview/index.html" ] && [ -d "$ENGINE_ROOT/pixel-office/node_modules/fastify" ] ;;
     git) co_lenh git && co_lenh gh ;;
     zerotts) nhap_duoc "$py" 'import zerotts' ;;
@@ -206,6 +228,7 @@ python_moi_truong() {
 }
 
 cai_node() {
+  mkdir -p "$TOOLS" "$TAI"
   local v ten sha
   v="$(curl -fsSL https://nodejs.org/dist/index.json | tr '{' '\n' | grep -v '"lts":false' | grep -o '"version":"v[0-9.]*"' | head -n1 | cut -d'"' -f4)"
   [ -n "$v" ] || { ghi "Không tìm thấy bản Node.js LTS"; return 1; }
@@ -291,15 +314,44 @@ cai_pixel_office() {
   nap_path_all1
   local pixel_dir="$ENGINE_ROOT/pixel-office"
   [ -f "$pixel_dir/package.json" ] || { ghi "Không tìm thấy $pixel_dir/package.json"; return 1; }
-  co_lenh npm || { ghi "Chưa có npm trên PATH. Cài phần node trước."; return 1; }
-  if [ "${ALL1_TAI_MOI:-0}" != 1 ] && [ -f "$pixel_dir/dist/cli.js" ] && [ -f "$pixel_dir/dist/webview/index.html" ]; then
+  if ! co_lenh npm; then
+    ghi "Chưa có npm trên PATH — tự động cài Node.js LTS portable trước khi cài Pixel Office..."
+    cai_node || return 1
+    nap_path_all1
+    co_lenh npm || { ghi "Đã cài Node.js nhưng vẫn chưa tìm thấy npm trên PATH."; return 1; }
+  fi
+  local has_prebuilt=0 has_sources=0
+  if [ -f "$pixel_dir/dist/cli.js" ] && [ -f "$pixel_dir/dist/webview/index.html" ]; then
+    has_prebuilt=1
+  fi
+  if [ -f "$pixel_dir/esbuild.js" ] && [ -d "$pixel_dir/server" ]; then
+    has_sources=1
+  fi
+  if [ "$has_prebuilt" -eq 1 ] && [ "$has_sources" -eq 0 ]; then
+    if [ "${ALL1_TAI_MOI:-0}" = 1 ] && [ -d "$pixel_dir/node_modules" ]; then
+      ghi "Gỡ node_modules cũ tại $pixel_dir để cài mới gói runtime (--omit=dev)..."
+      rm -rf "$pixel_dir/node_modules"
+    fi
+    if [ "${ALL1_TAI_MOI:-0}" = 1 ] || [ ! -d "$pixel_dir/node_modules/fastify" ]; then
+      ghi "Gói .zip dựng sẵn (dist/): chỉ cài gói runtime (--omit=dev) tại $pixel_dir"
+      npm --prefix "$pixel_dir" install --omit=dev --ignore-scripts --workspaces=false --no-save || return 1
+    else
+      ghi "Pixel Office đã dựng sẵn và đủ gói runtime Fastify, bỏ qua bước cài lại."
+    fi
+    return 0
+  fi
+  if [ "$has_prebuilt" -eq 1 ] && [ "${ALL1_TAI_MOI:-0}" != 1 ]; then
     if [ ! -d "$pixel_dir/node_modules/fastify" ]; then
       ghi "Phát hiện Pixel Office đã dựng sẵn (dist/); chỉ cài gói runtime (--omit=dev) tại $pixel_dir"
-      npm --prefix "$pixel_dir" install --omit=dev --ignore-scripts --workspaces=false || return 1
+      npm --prefix "$pixel_dir" install --omit=dev --ignore-scripts --workspaces=false --no-save || return 1
     else
       ghi "Pixel Office đã dựng sẵn và đủ gói runtime Fastify, bỏ qua bước build lại."
     fi
     return 0
+  fi
+  if [ "$has_sources" -eq 0 ]; then
+    ghi "Thiếu cả pixel-office/dist dựng sẵn lẫn mã nguồn build (esbuild.js / server/) tại $pixel_dir"
+    return 1
   fi
   if [ "${ALL1_TAI_MOI:-0}" = 1 ] || [ ! -d "$pixel_dir/node_modules" ]; then
     npm --prefix "$pixel_dir" install || return 1
@@ -311,38 +363,75 @@ dang_ky_plugin() {
   local mkt="$ENGINE_ROOT/.claude-plugin/marketplace.json"
   local plg="$ENGINE_ROOT/.claude-plugin/plugin.json"
   if [ ! -f "$mkt" ] || [ ! -f "$plg" ]; then
-    ghi "CẢNH BÁO: Thiếu .claude-plugin/marketplace.json hoặc .claude-plugin/plugin.json tại $ENGINE_ROOT."
+    ghi "LỖI: Thiếu .claude-plugin/marketplace.json hoặc .claude-plugin/plugin.json tại $ENGINE_ROOT."
     return 1
+  fi
+
+  local plugin_source_dir="$ENGINE_ROOT"
+  if [ -d "$ENGINE_ROOT/agents" ] || [ -f "$ENGINE_ROOT/.mcp.json" ]; then
+    local packager="$ENGINE_ROOT/scripts/package_release.py"
+    if [ ! -f "$packager" ]; then
+      ghi "LỖI: Phát hiện kho Git có agents/ hoặc .mcp.json gốc nhưng thiếu scripts/package_release.py tại $ENGINE_ROOT."
+      return 1
+    fi
+    local py_stage
+    py_stage="$(python_de_chay_script || true)"
+    if [ -z "$py_stage" ]; then
+      ghi "LỖI: Không tìm thấy Python để dựng thư mục plugin sạch (package_release.py --extract-to)."
+      return 1
+    fi
+    local staged_dir="$AI_OFFICE_HOME/plugin-src"
+    buoc "Phát hiện kho Git phát triển — lọc cây plugin sạch vào $staged_dir"
+    local out_stage rc_stage=0
+    out_stage="$("$py_stage" "$packager" --repo-root "$ENGINE_ROOT" --extract-to "$staged_dir" 2>&1)" || rc_stage=$?
+    if [ "$rc_stage" -ne 0 ]; then
+      ghi "LỖI: Không thể dựng cây plugin sạch tại $staged_dir (mã $rc_stage): $out_stage"
+      return 1
+    fi
+    plugin_source_dir="$staged_dir"
   fi
 
   if ! co_lenh claude; then
     buoc "Đăng ký Plugin nội bộ (vanphong-ai): chưa thấy lệnh claude trên PATH"
-    ghi "Claude Desktop: mở Plugins -> Add local marketplace -> chọn thư mục $ENGINE_ROOT"
-    ghi "Claude Code CLI (sau khi cài): claude plugin marketplace add \"$ENGINE_ROOT\" && claude plugin install vanphong-ai@vanphong-ai"
+    ghi "Claude Desktop: mở Plugins -> Add local marketplace -> chọn thư mục $plugin_source_dir"
+    ghi "Claude Code CLI (sau khi cài): claude plugin marketplace add \"$plugin_source_dir\" && claude plugin install vanphong-ai@vanphong-ai"
     return 0
   fi
 
-  buoc "Đăng ký Plugin nội bộ vanphong-ai từ $ENGINE_ROOT"
-  local out_add rc_add=0 out_inst rc_inst=0
-  out_add="$(claude plugin marketplace add "$ENGINE_ROOT" 2>&1)" || rc_add=$?
-  if [ "$rc_add" -eq 0 ]; then
-    ghi "Đã thêm local marketplace: $ENGINE_ROOT"
-  elif printf '%s' "$out_add" | grep -qiE 'already|exists|đã có|đã tồn tại'; then
-    ghi "Local marketplace đã đăng ký trước đó ($ENGINE_ROOT): $out_add"
-  else
-    ghi "Kết quả marketplace add (mã $rc_add): $out_add"
+  buoc "Đăng ký Plugin nội bộ vanphong-ai từ $plugin_source_dir"
+  local out_rm rc_rm=0 out_add rc_add=0 out_inst rc_inst=0 out_upd rc_upd=0
+  out_rm="$(claude plugin marketplace remove vanphong-ai 2>&1)" || rc_rm=$?
+  if [ "$rc_rm" -eq 0 ]; then
+    ghi "Đã gỡ liên kết local marketplace cũ (vanphong-ai) để trỏ sang phiên bản mới."
+  elif [ -n "$out_rm" ] && ! printf '%s' "$out_rm" | grep -qiE 'not found|not installed|does not exist|không tìm thấy|chưa có'; then
+    ghi "Ghi chú marketplace remove (mã $rc_rm): $out_rm"
   fi
 
-  out_inst="$(claude plugin install vanphong-ai@vanphong-ai 2>&1)" || rc_inst=$?
-  if [ "$rc_inst" -eq 0 ]; then
-    ghi "Đã cài plugin vanphong-ai@vanphong-ai thành công."
-  elif printf '%s' "$out_inst" | grep -qiE 'already|installed|exists|đã cài|đã tồn tại'; then
-    ghi "Plugin vanphong-ai@vanphong-ai đã cài trước đó: $out_inst"
-  else
-    ghi "Kết quả plugin install (mã $rc_inst): $out_inst"
-    ghi "Nếu cần gắn thủ công trên Claude Desktop: Plugins -> Add local marketplace -> chọn thư mục $ENGINE_ROOT"
+  out_add="$(claude plugin marketplace add "$plugin_source_dir" 2>&1)" || rc_add=$?
+  if [ "$rc_add" -ne 0 ]; then
+    ghi "LỖI: claude plugin marketplace add thất bại (mã $rc_add): $out_add"
+    return 1
   fi
-  return 0
+  ghi "Đã thêm local marketplace: $plugin_source_dir"
+
+  out_inst="$(claude plugin install vanphong-ai@vanphong-ai 2>&1)" || rc_inst=$?
+  if [ "$rc_inst" -eq 0 ] && ! printf '%s' "$out_inst" | grep -qiE 'already|exists|đã tồn tại'; then
+    ghi "Đã cài plugin vanphong-ai@vanphong-ai thành công."
+    return 0
+  elif printf '%s' "$out_inst" | grep -qiE 'already|exists|đã tồn tại' || { [ "$rc_inst" -ne 0 ] && printf '%s' "$out_inst" | grep -qiE 'installed|đã cài'; }; then
+    ghi "Plugin vanphong-ai@vanphong-ai đã cài trước đó — chạy cập nhật để trỏ sang $plugin_source_dir..."
+    out_upd="$(claude plugin update vanphong-ai@vanphong-ai 2>&1)" || rc_upd=$?
+    if [ "$rc_upd" -eq 0 ]; then
+      ghi "Đã cập nhật plugin vanphong-ai@vanphong-ai thành công."
+      return 0
+    fi
+    ghi "LỖI: claude plugin update vanphong-ai@vanphong-ai thất bại (mã $rc_upd): $out_upd"
+    return 1
+  else
+    ghi "LỖI: claude plugin install vanphong-ai@vanphong-ai thất bại (mã $rc_inst): $out_inst"
+    ghi "Nếu cần gắn thủ công trên Claude Desktop: Plugins -> Add local marketplace -> chọn thư mục $plugin_source_dir"
+    return 1
+  fi
 }
 
 cai_phan() {
@@ -443,7 +532,9 @@ if [ -n "$PY" ] && [ -f "$KIEM" ]; then
   echo "Python của VanPhongAI: $PY (biến AI_OFFICE_PYTHON)"
 fi
 if [ "${AI_OFFICE_DANG_KY_PLUGIN:-0}" = 1 ]; then
-  dang_ky_plugin || true
+  if ! dang_ky_plugin; then
+    LOI=$((LOI + 1))
+  fi
 fi
 echo "Kiểm tra nhanh: ./bin/ai-office doctor --audit-safety  và  ./bin/ai-office video check-env"
 if [ "$LOI" -gt 0 ]; then

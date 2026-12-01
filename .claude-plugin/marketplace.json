@@ -3,6 +3,9 @@
   "owner": {
     "name": "VanPhongAI"
   },
+  "metadata": {
+    "description": "Kho Plugin nội bộ thương mại của VanPhongAI OS v5.0 dành cho doanh nghiệp Việt Nam: cung cấp đúng 9 lệnh vòng đời & dây chuyền video toàn cục cho Claude Desktop và Claude Code mà giữ toàn bộ dữ liệu và skill nghiệp vụ cô lập theo từng công ty."
+  },
   "plugins": [
     {
       "name": "vanphong-ai",

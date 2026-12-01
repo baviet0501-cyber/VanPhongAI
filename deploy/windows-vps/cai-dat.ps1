@@ -16,8 +16,8 @@
 
 .PARAMETER Muc
   kiem  Chỉ kiểm tra môi trường, hoàn toàn chỉ đọc (mặc định)
-  0     Lõi VanPhongAI: Python venv [neural,web,creative] + cài/dựng pixel-office
-  1     Văn phòng trực quan 2D/3D: node, vanphong-core, pixel-office
+  0     Lõi VanPhongAI: Python venv [neural,web,creative] + cài/dựng pixel-office (tự cài Node.js LTS nếu thiếu npm)
+  1     Văn phòng trực quan 2D/3D (mặc định của CAI-DAT-NHANH.cmd): node, vanphong-core, pixel-office
   2     Video cơ bản + lõi: ffmpeg, python, vanphong-core
   3     Video đầy đủ + Văn phòng 2D/3D: ffmpeg, python, python-day-du, node, vanphong-core, pixel-office
   4     Đầy đủ VPS 24/7: mức 3 cộng git (PortableGit + GitHub CLI)
@@ -26,11 +26,11 @@
   Chọn từng phần riêng lẻ thay cho -Muc: node, ffmpeg, python, python-day-du, git, zerotts, vanphong-core, pixel-office.
 
 .PARAMETER DangKyPlugin
-  Đăng ký Plugin nội bộ vanphong-ai (.claude-plugin\) vào Claude Code CLI cục bộ (hoặc in hướng dẫn gắn trong Claude Desktop nếu chưa có lệnh claude).
+  Đăng ký Plugin nội bộ vanphong-ai (.claude-plugin\) vào Claude Code CLI cục bộ (tự lọc cây plugin sạch nếu chạy từ kho Git, và in hướng dẫn gắn trong Claude Desktop nếu chưa có lệnh claude).
 
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows-vps\cai-dat.ps1 -Muc kiem
-  powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows-vps\cai-dat.ps1 -Muc 0 -DangKyPlugin
+  powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows-vps\cai-dat.ps1 -Muc 1 -DangKyPlugin
   powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows-vps\cai-dat.ps1 -Muc 3
   powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows-vps\cai-dat.ps1 -Phan zerotts
   powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows-vps\cai-dat.ps1 -Go
@@ -45,6 +45,7 @@ param(
     [string]$EngineRoot = '',
     [switch]$KhongSuaPath,
     [switch]$TaiMoi,
+    [Alias('CapNhatPlugin')]
     [switch]$DangKyPlugin,
     [switch]$Go,
     [string]$Json
@@ -149,6 +150,86 @@ function Test-NhapDuoc([string]$py, [string]$maPython) {
     } finally {
         $ErrorActionPreference = $prev
     }
+}
+
+function Test-VanPhongCoreDungThuMuc([string]$py, [string]$engineDir) {
+    if (-not $py -or -not $engineDir) { return $false }
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $code = 'import os, sys; from pathlib import Path; import ai_office, yaml, fastapi, uvicorn, sqlite_vec, onnxruntime, PIL, playwright; mod = Path(os.path.normcase(str(Path(ai_office.__file__).resolve()))); root = Path(os.path.normcase(str(Path(sys.argv[1]).resolve()))); sys.exit(0 if mod.is_relative_to(root) else 2)'
+        $null = & $py -c $code $engineDir 2>$null
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
+function Get-PythonDeChayScript {
+    $py = Get-PythonChon
+    if ($py) { return [pscustomobject]@{ Exe = $py; Prefix = @() } }
+    foreach ($name in @('python', 'python3')) {
+        $cand = Get-Lenh $name
+        if ($cand) { return [pscustomobject]@{ Exe = $cand; Prefix = @() } }
+    }
+    $pyLauncher = Get-Lenh 'py'
+    if ($pyLauncher) { return [pscustomobject]@{ Exe = $pyLauncher; Prefix = @('-3') } }
+    return $null
+}
+
+function Get-ClaudeLenh {
+    $all = @(Get-Command 'claude' -All -ErrorAction SilentlyContinue | Where-Object {
+        $_.Source -and $_.Source -notmatch '\\WindowsApps\\'
+    })
+    if ($all.Count -eq 0) { return $null }
+
+    # Ưu tiên .exe/.cmd/.bat hơn .ps1 trong cùng thư mục, bỏ qua tệp shim POSIX không có phần mở rộng trên Windows
+    $byDir = New-Object System.Collections.Specialized.OrderedDictionary
+    foreach ($cmd in $all) {
+        $src = $cmd.Source
+        $ext = [System.IO.Path]::GetExtension($src).ToLowerInvariant()
+        if ($ext -notin @('.exe', '.cmd', '.bat', '.ps1')) { continue }
+        $dir = (Split-Path -Parent $src).ToLowerInvariant()
+        $rank = switch ($ext) {
+            '.exe' { 1 }
+            '.cmd' { 2 }
+            '.bat' { 3 }
+            default { 4 }
+        }
+        if (-not $byDir.Contains($dir) -or $rank -lt $byDir[$dir].Rank) {
+            $byDir[$dir] = [pscustomobject]@{ Source = $src; Rank = $rank }
+        }
+    }
+
+    $candidates = @($byDir.Values | ForEach-Object { $_.Source })
+    if ($candidates.Count -eq 0) {
+        return (Get-Lenh 'claude')
+    }
+    if ($candidates.Count -eq 1) {
+        return $candidates[0]
+    }
+
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        foreach ($cand in $candidates) {
+            $global:LASTEXITCODE = 0
+            $probe = @(& $cand --version 2>&1 | ForEach-Object { "$_" })
+            $rcProbe = $LASTEXITCODE
+            $txtProbe = ($probe -join ' ').Trim()
+            if ($rcProbe -eq 0) {
+                return $cand
+            }
+            if ($txtProbe -notmatch 'is not recognized|cannot find|ENOENT|không nhận dạng') {
+                return $cand
+            }
+        }
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+    return $candidates[0]
 }
 
 function Get-TaiSanGitHub([string]$repo, [string]$mau, [switch]$MoiNhat) {
@@ -259,6 +340,7 @@ function Get-TrangThai {
     $pyDayDu = $false
     $zerotts = $false
     $coreOk = $false
+    $coreNote = ''
     $pyVer = ''
     $py = Get-PythonChon
     if ($py) {
@@ -266,7 +348,10 @@ function Get-TrangThai {
         $pyOk = Test-NhapDuoc $py 'import numpy, cv2, faster_whisper, edge_tts'
         $pyDayDu = Test-NhapDuoc $py 'import PIL, scipy, playwright, rembg, yt_dlp, resemblyzer, torch'
         $zerotts = Test-NhapDuoc $py 'import zerotts'
-        $coreOk = Test-NhapDuoc $py 'import ai_office, yaml, fastapi, uvicorn, sqlite_vec, onnxruntime, PIL, playwright'
+        $coreOk = Test-VanPhongCoreDungThuMuc $py $EngineRoot
+        if (-not $coreOk -and (Test-NhapDuoc $py 'import ai_office')) {
+            $coreNote = '(đang trỏ Engine cũ -> cần cập nhật)'
+        }
     }
 
     $pixelCli = Join-Path (Join-Path (Join-Path $EngineRoot 'pixel-office') 'dist') 'cli.js'
@@ -306,7 +391,7 @@ function Get-TrangThai {
         ffmpeg          = [pscustomobject]@{ co = [bool]($ff -and $fp); noi = $ff; phienBan = $(if ($ff) { Get-PhienBan $ff @('-version') } else { '' }) }
         python          = [pscustomobject]@{ co = $pyOk; noi = $py; phienBan = $pyVer }
         'python-day-du' = [pscustomobject]@{ co = $pyDayDu }
-        'vanphong-core' = [pscustomobject]@{ co = $coreOk; noi = $py; phienBan = $pyVer }
+        'vanphong-core' = [pscustomobject]@{ co = $coreOk; noi = $py; phienBan = $(if ($coreNote) { "$pyVer $coreNote".Trim() } else { $pyVer }) }
         'pixel-office'  = [pscustomobject]@{ co = $pixelOk; noi = $pixelCli }
         git             = [pscustomobject]@{ co = [bool]($git -and $gh); noi = $git; phienBan = $(if ($git) { Get-PhienBan $git @('--version') } else { '' }); gh = $gh }
         zerotts         = [pscustomobject]@{ co = $zerotts }
@@ -434,24 +519,60 @@ function Install-PixelOffice {
     }
     $npm = Get-Lenh 'npm'
     if (-not $npm) {
-        throw 'Chưa có npm trên PATH. Hãy cài phần node trước (-Phan node).'
+        Write-Ghi 'Chưa có npm trên PATH — tự động cài Node.js LTS portable trước khi cài Pixel Office...'
+        Install-Node
+        if (-not $KhongSuaPath) { Update-PathPhien }
+        $nodeDir = Join-Path $Tools 'node'
+        if (Test-Path -LiteralPath $nodeDir -PathType Container) {
+            Add-DuongDan $nodeDir
+        }
+        $npm = Get-Lenh 'npm'
+        if (-not $npm) {
+            $npmLocal = Join-Path $nodeDir 'npm.cmd'
+            if (Test-Path -LiteralPath $npmLocal -PathType Leaf) { $npm = $npmLocal }
+        }
+        if (-not $npm) {
+            throw 'Đã cài Node.js nhưng vẫn chưa tìm thấy npm trên PATH.'
+        }
     }
     $pixelCli = Join-Path (Join-Path $pixelDir 'dist') 'cli.js'
     $pixelWeb = Join-Path (Join-Path (Join-Path $pixelDir 'dist') 'webview') 'index.html'
     $fastifyDir = Join-Path (Join-Path $pixelDir 'node_modules') 'fastify'
-    $daDungSan = (Test-Path -LiteralPath $pixelCli -PathType Leaf) -and (Test-Path -LiteralPath $pixelWeb -PathType Leaf)
-    if ($daDungSan -and -not $TaiMoi) {
+    $nodeMods = Join-Path $pixelDir 'node_modules'
+    $hasPrebuiltDist = (Test-Path -LiteralPath $pixelCli -PathType Leaf) -and (Test-Path -LiteralPath $pixelWeb -PathType Leaf)
+    $hasBuildSources = (Test-Path -LiteralPath (Join-Path $pixelDir 'esbuild.js') -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $pixelDir 'server') -PathType Container)
+
+    if ($hasPrebuiltDist -and -not $hasBuildSources) {
+        if ($TaiMoi -and (Test-Path -LiteralPath $nodeMods -PathType Container)) {
+            Write-Ghi "Gỡ node_modules cũ tại $pixelDir để cài mới gói runtime (--omit=dev)..."
+            Remove-ThuMuc $nodeMods
+        }
+        if ($TaiMoi -or -not (Test-Path -LiteralPath $fastifyDir -PathType Container)) {
+            Write-Ghi "Gói .zip dựng sẵn (dist\): chỉ cài gói runtime (--omit=dev) tại $pixelDir"
+            & $npm --prefix $pixelDir install --omit=dev --ignore-scripts --workspaces=false --no-save
+            if ($LASTEXITCODE -ne 0) { throw "npm install --omit=dev cho pixel-office thất bại (mã $LASTEXITCODE)" }
+        } else {
+            Write-Ghi 'Pixel Office đã dựng sẵn và đủ gói runtime Fastify, bỏ qua bước cài lại.'
+        }
+        return
+    }
+
+    if ($hasPrebuiltDist -and -not $TaiMoi) {
         if (-not (Test-Path -LiteralPath $fastifyDir -PathType Container)) {
             Write-Ghi "Phát hiện Pixel Office đã dựng sẵn (dist\); chỉ cài gói runtime (--omit=dev) tại $pixelDir"
-            & $npm --prefix $pixelDir install --omit=dev --ignore-scripts --workspaces=false
+            & $npm --prefix $pixelDir install --omit=dev --ignore-scripts --workspaces=false --no-save
             if ($LASTEXITCODE -ne 0) { throw "npm install --omit=dev cho pixel-office thất bại (mã $LASTEXITCODE)" }
         } else {
             Write-Ghi 'Pixel Office đã dựng sẵn và đủ gói runtime Fastify, bỏ qua bước build lại.'
         }
         return
     }
+
+    if (-not $hasBuildSources) {
+        throw "Thiếu cả pixel-office\dist dựng sẵn lẫn mã nguồn build (esbuild.js / server\) tại $pixelDir."
+    }
+
     Write-Ghi "Kiểm tra & dựng Pixel Office 2D/3D tại $pixelDir"
-    $nodeMods = Join-Path $pixelDir 'node_modules'
     if ($TaiMoi -or -not (Test-Path -LiteralPath $nodeMods -PathType Container)) {
         & $npm --prefix $pixelDir install
         if ($LASTEXITCODE -ne 0) { throw "npm install cho pixel-office thất bại (mã $LASTEXITCODE)" }
@@ -465,45 +586,104 @@ function Register-LocalClaudePlugin {
     $mktFile = Join-Path $pluginDir 'marketplace.json'
     $plgFile = Join-Path $pluginDir 'plugin.json'
     if (-not (Test-Path -LiteralPath $mktFile -PathType Leaf) -or -not (Test-Path -LiteralPath $plgFile -PathType Leaf)) {
-        Write-Host "    CẢNH BÁO: Thiếu .claude-plugin\marketplace.json hoặc .claude-plugin\plugin.json tại $EngineRoot."
+        Write-Host "    LỖI: Thiếu .claude-plugin\marketplace.json hoặc .claude-plugin\plugin.json tại $EngineRoot."
         return $false
     }
 
-    $claudeExe = Get-Lenh 'claude'
+    $pluginSourceDir = $EngineRoot
+    $isDevCheckout = (Test-Path -LiteralPath (Join-Path $EngineRoot 'agents') -PathType Container) -or (Test-Path -LiteralPath (Join-Path $EngineRoot '.mcp.json') -PathType Leaf)
+    if ($isDevCheckout) {
+        $packager = Join-Path (Join-Path $EngineRoot 'scripts') 'package_release.py'
+        if (-not (Test-Path -LiteralPath $packager -PathType Leaf)) {
+            Write-Host "    LỖI: Phát hiện kho Git có agents\ hoặc .mcp.json gốc nhưng thiếu scripts\package_release.py tại $EngineRoot."
+            return $false
+        }
+        $pyInfo = Get-PythonDeChayScript
+        if (-not $pyInfo) {
+            Write-Host '    LỖI: Không tìm thấy Python để dựng thư mục plugin sạch (package_release.py --extract-to).'
+            return $false
+        }
+        $stagedDir = Join-Path $ThuMuc 'plugin-src'
+        Write-Buoc "Phát hiện kho Git phát triển — lọc cây plugin sạch vào $stagedDir"
+        $prevStage = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $global:LASTEXITCODE = 0
+            $stageArgs = @()
+            if ($pyInfo.Prefix) { $stageArgs += $pyInfo.Prefix }
+            $stageArgs += @($packager, '--repo-root', $EngineRoot, '--extract-to', $stagedDir)
+            $outStage = @(& $pyInfo.Exe @stageArgs 2>&1 | ForEach-Object { "$_" })
+            $rcStage = $LASTEXITCODE
+            if ($rcStage -ne 0) {
+                $txtStage = ($outStage -join ' ').Trim()
+                Write-Host "    LỖI: Không thể dựng cây plugin sạch tại $stagedDir (mã $rcStage): $txtStage"
+                return $false
+            }
+        } finally {
+            $ErrorActionPreference = $prevStage
+        }
+        $pluginSourceDir = $stagedDir
+    }
+
+    $claudeExe = Get-ClaudeLenh
     if (-not $claudeExe) {
         Write-Buoc 'Đăng ký Plugin nội bộ (vanphong-ai): chưa thấy lệnh claude trên PATH'
-        Write-Ghi "Claude Desktop: mở Plugins -> Add local marketplace -> chọn thư mục $EngineRoot"
-        Write-Ghi "Claude Code CLI (sau khi cài): claude plugin marketplace add `"$EngineRoot`"  và  claude plugin install vanphong-ai@vanphong-ai"
+        Write-Ghi "Claude Desktop: mở Plugins -> Add local marketplace -> chọn thư mục $pluginSourceDir"
+        Write-Ghi "Claude Code CLI (sau khi cài): claude plugin marketplace add `"$pluginSourceDir`"  và  claude plugin install vanphong-ai@vanphong-ai"
         return $true
     }
 
-    Write-Buoc "Đăng ký Plugin nội bộ vanphong-ai từ $EngineRoot"
+    Write-Buoc "Đăng ký Plugin nội bộ vanphong-ai từ $pluginSourceDir"
     $prev = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        $outAdd = @(& $claudeExe plugin marketplace add "$EngineRoot" 2>&1 | ForEach-Object { "$_" })
-        $rcAdd = $LASTEXITCODE
-        $txtAdd = ($outAdd -join ' ').Trim()
-        if ($rcAdd -eq 0) {
-            Write-Ghi "Đã thêm local marketplace: $EngineRoot"
-        } elseif ($txtAdd -match 'already|exists|đã có|đã tồn tại') {
-            Write-Ghi "Local marketplace đã đăng ký trước đó ($EngineRoot): $txtAdd"
+        $global:LASTEXITCODE = 0
+        $outRm = @(& $claudeExe plugin marketplace remove 'vanphong-ai' 2>&1 | ForEach-Object { "$_" })
+        $rcRm = $LASTEXITCODE
+        if ($rcRm -eq 0) {
+            Write-Ghi 'Đã gỡ liên kết local marketplace cũ (vanphong-ai) để trỏ sang phiên bản mới.'
         } else {
-            Write-Ghi "Kết quả marketplace add (mã $rcAdd): $txtAdd"
+            $txtRm = ($outRm -join ' ').Trim()
+            if ($txtRm -and $txtRm -notmatch 'not found|not installed|does not exist|không tìm thấy|chưa có') {
+                Write-Ghi "Ghi chú marketplace remove (mã $rcRm): $txtRm"
+            }
         }
 
+        $global:LASTEXITCODE = 0
+        $outAdd = @(& $claudeExe plugin marketplace add "$pluginSourceDir" 2>&1 | ForEach-Object { "$_" })
+        $rcAdd = $LASTEXITCODE
+        $txtAdd = ($outAdd -join ' ').Trim()
+        if ($rcAdd -ne 0) {
+            Write-Host "    LỖI: claude plugin marketplace add thất bại (mã $rcAdd): $txtAdd"
+            return $false
+        }
+        Write-Ghi "Đã thêm local marketplace: $pluginSourceDir"
+
+        $global:LASTEXITCODE = 0
         $outInst = @(& $claudeExe plugin install 'vanphong-ai@vanphong-ai' 2>&1 | ForEach-Object { "$_" })
         $rcInst = $LASTEXITCODE
         $txtInst = ($outInst -join ' ').Trim()
-        if ($rcInst -eq 0) {
+        if ($rcInst -eq 0 -and $txtInst -notmatch 'already|exists|đã tồn tại') {
             Write-Ghi 'Đã cài plugin vanphong-ai@vanphong-ai thành công.'
-        } elseif ($txtInst -match 'already|installed|exists|đã cài|đã tồn tại') {
-            Write-Ghi "Plugin vanphong-ai@vanphong-ai đã cài trước đó: $txtInst"
-        } else {
-            Write-Ghi "Kết quả plugin install (mã $rcInst): $txtInst"
-            Write-Ghi "Nếu cần gắn thủ công trên Claude Desktop: Plugins -> Add local marketplace -> chọn thư mục $EngineRoot"
+            return $true
         }
-        return $true
+        if ($txtInst -match 'already|exists|đã tồn tại' -or ($rcInst -ne 0 -and $txtInst -match 'installed|đã cài')) {
+            Write-Ghi "Plugin vanphong-ai@vanphong-ai đã cài trước đó — chạy cập nhật để trỏ sang $pluginSourceDir..."
+            $global:LASTEXITCODE = 0
+            $outUpd = @(& $claudeExe plugin update 'vanphong-ai@vanphong-ai' 2>&1 | ForEach-Object { "$_" })
+            $rcUpd = $LASTEXITCODE
+            $txtUpd = ($outUpd -join ' ').Trim()
+            if ($rcUpd -eq 0) {
+                Write-Ghi 'Đã cập nhật plugin vanphong-ai@vanphong-ai thành công.'
+                return $true
+            }
+            Write-Host "    LỖI: claude plugin update vanphong-ai@vanphong-ai thất bại (mã $rcUpd): $txtUpd"
+            return $false
+        }
+
+        Write-Host "    LỖI: claude plugin install vanphong-ai@vanphong-ai thất bại (mã $rcInst): $txtInst"
+        Write-Ghi "Nếu cần gắn thủ công trên Claude Desktop: Plugins -> Add local marketplace -> chọn thư mục $pluginSourceDir"
+        return $false
     } finally {
         $ErrorActionPreference = $prev
     }
@@ -656,7 +836,9 @@ if ($pyChon -and ($canCai -match 'python|zerotts|vanphong-core')) {
 }
 
 if ($DangKyPlugin) {
-    [void](Register-LocalClaudePlugin)
+    if (-not (Register-LocalClaudePlugin)) {
+        $loi++
+    }
 }
 
 $kiemVideo = Join-Path (Join-Path (Join-Path (Join-Path (Join-Path $EngineRoot 'templates') 'skills') 'autovideo') 'scripts') 'kiem_moi_truong.py'

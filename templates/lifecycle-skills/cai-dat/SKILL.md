@@ -11,7 +11,7 @@ Mọi việc cài do bộ script portable có kiểm mã SHA256 của **VanPhong
 
 | Máy | Script chuẩn của VanPhongAI Engine |
 |---|---|
-| Windows / Windows VPS (1-click từ gói `.zip`) | `CAI-DAT-NHANH.cmd` (gọi `cai-dat.ps1 -Muc 0 -DangKyPlugin`) hoặc `deploy/windows-vps/cai-dat.ps1` |
+| Windows / Windows VPS (1-click từ gói `.zip`) | `CAI-DAT-NHANH.cmd` (mặc định gọi `cai-dat.ps1 -Muc 1 -DangKyPlugin`) hoặc `deploy/windows-vps/cai-dat.ps1` |
 | macOS, Linux | `deploy/windows-vps/cai-dat.sh` (hỗ trợ `AI_OFFICE_DANG_KY_PLUGIN=1` hoặc lệnh `dang-ky-plugin`) |
 
 Chạy trên Windows: `powershell -NoProfile -ExecutionPolicy Bypass -File "<ENGINE_ROOT>\deploy\windows-vps\cai-dat.ps1" <tham số>` (thêm `-DangKyPlugin` để tự đăng ký Plugin nội bộ `vanphong-ai`, hoặc nhấp đúp `<ENGINE_ROOT>\CAI-DAT-NHANH.cmd`). Chạy trên macOS/Linux: `bash "<ENGINE_ROOT>/deploy/windows-vps/cai-dat.sh" <tham số>`. Không chuyển hướng stderr của script (`2>&1`).
@@ -34,8 +34,8 @@ Người dùng nói rõ việc họ định làm thì chọn mức tương ứng
 
 | Mức | Dùng cho | Script cài phần | Tải khoảng |
 |---|---|---|---|
-| 0 | Lõi VanPhongAI + dựng sẵn giao diện văn phòng | `vanphong-core`, `pixel-office` | 150 MB |
-| 1 | Văn phòng trực quan 2D/3D (`van-phong`) | `node`, `vanphong-core`, `pixel-office` | 200 MB |
+| 0 | Lõi VanPhongAI + dựng sẵn giao diện văn phòng (tự cài Node.js LTS nếu máy chưa có `npm`) | `vanphong-core`, `pixel-office` (+ tự cài `node` nếu thiếu) | 150 MB |
+| 1 | Cài nhanh chuẩn 1-click (`CAI-DAT-NHANH.cmd`) + Văn phòng trực quan 2D/3D (`van-phong`) | `node`, `vanphong-core`, `pixel-office` | 200 MB |
 | 2 | Video cơ bản: phân tích mẫu, kiểm clip, chép lời, giọng đọc; nén video khi đăng | `ffmpeg`, `python`, `vanphong-core` | 450 MB |
 | 3 | Video đầy đủ (`autovideo` mọi bước) + Văn phòng 2D/3D | `ffmpeg`, `python`, `python-day-du`, `node`, `vanphong-core`, `pixel-office` | 1,2 GB |
 | 4 | Đầy đủ VPS 24/7 (Mức 3 cộng cập nhật qua Git & GitHub CLI) | như mức 3, cộng `git` | 1,3 GB |
@@ -112,7 +112,7 @@ Nêu những việc cần tài khoản cá nhân của chủ, mỗi việc một
 
 | Chủ muốn | Làm gì |
 |---|---|
-| Cập nhật mã nguồn Engine VanPhongAI (Git hoặc gói `.zip` bàn giao mới) | Kéo bản mới qua Git **hoặc** giải nén gói `.zip` bàn giao mới rồi chạy lại `CAI-DAT-NHANH.cmd` (`cai-dat.ps1 -Muc 0 -DangKyPlugin` / `AI_OFFICE_DANG_KY_PLUGIN=1 bash cai-dat.sh 0`) để cập nhật `AI_OFFICE_ENGINE_ROOT` và Plugin `vanphong-ai` mà không làm mất `%LOCALAPPDATA%\ai-office`, `wiki/`, `ops/` hay `.memory/`; sau đó chạy `/nang-cap` (`ai-office --workspace "<ws>" upgrade-company`) trong từng công ty để so sánh 3 chiều an toàn |
+| Cập nhật mã nguồn Engine VanPhongAI (Git hoặc gói `.zip` bàn giao mới) | Kéo bản mới qua Git **hoặc** giải nén gói `.zip` bàn giao mới rồi chạy lại `CAI-DAT-NHANH.cmd` (`cai-dat.ps1 -Muc 1 -DangKyPlugin` / `AI_OFFICE_DANG_KY_PLUGIN=1 bash cai-dat.sh 1`) để trỏ lại editable venv `vanphong-core`, cập nhật `AI_OFFICE_ENGINE_ROOT` và Plugin `vanphong-ai` mà không làm mất `%LOCALAPPDATA%\ai-office`, `wiki/`, `ops/` hay `.memory/`; sau đó chạy `/nang-cap` (`ai-office --workspace "<ws>" upgrade-company`) trong từng công ty để so sánh 3 chiều an toàn |
 | Gỡ công cụ portable đã cài | Hỏi xác nhận trước, rồi chạy `cai-dat.ps1 -Go` hoặc `cai-dat.sh go`. Script chỉ xoá `tools/`, `venv/`, `python/`, `cache/`, `tai-ve/` và dòng PATH của nó trong `AI_OFFICE_HOME`, **giữ nguyên 100% `workspaces.json`, `secrets/` và mọi workspace doanh nghiệp** |
 | Cài lại một phần bị hỏng | Hỏi xác nhận trước, rồi chạy `cai-dat.ps1 -Phan <phần> -TaiMoi` (Windows) hoặc `ALL1_TAI_MOI=1 bash cai-dat.sh phan <phần>` (macOS/Linux) |
 
