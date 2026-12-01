@@ -547,3 +547,397 @@ def test_current_rules_marker_hardening_and_reedit_preserves_sibling(tmp_path: P
         assert by_name["doi-thu.md"]["exists"] is False
     finally:
         store.close()
+
+
+# ---------------------------------------------------------------------------
+# Task 6: Unified Cross-Platform Python Hook (`ai_office.hooks.office_hook`)
+# ---------------------------------------------------------------------------
+
+
+def test_unified_hook_session_title_and_nhan_vai_and_pretool_audit(tmp_path: Path) -> None:
+    import json
+
+    from ai_office.hooks.office_hook import process_hook_event, sanitize_session_id
+
+    # Path traversal protection on session_id
+    safe_traversal = sanitize_session_id("../../etc/passwd\\evil")
+    assert "/" not in safe_traversal
+    assert "\\" not in safe_traversal
+    assert ".." not in safe_traversal
+    assert safe_traversal
+
+    out_start = process_hook_event(
+        {
+            "hook_event_name": "SessionStart",
+            "source": "startup",
+            "session_id": "s1",
+            "model": "claude-opus-4-6",
+        },
+        tmp_path,
+        pixel_url="",
+    )
+    assert out_start is not None
+    assert out_start["hookSpecificOutput"]["hookEventName"] == "SessionStart"
+    assert out_start["hookSpecificOutput"]["sessionTitle"] == "CEO"
+
+    out_role = process_hook_event(
+        {
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": "s1",
+            "prompt": "/nhan-vai Nghiên cứu",
+        },
+        tmp_path,
+        pixel_url="",
+    )
+    assert out_role is not None
+    assert out_role["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
+    assert out_role["hookSpecificOutput"]["sessionTitle"] == "Nghiên cứu"
+
+    # Regular private prompt MUST return None and NEVER be persisted to ops/phien-tu-dong.jsonl
+    out_private = process_hook_event(
+        {
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": "s1",
+            "prompt": "Bí mật nội bộ riêng tư PRIVATE_CEO_PROMPT_8842",
+        },
+        tmp_path,
+        pixel_url="",
+    )
+    assert out_private is None
+
+    # PreToolUse Agent extracts ticket code YYMMDD-NN without storing private prompt body
+    process_hook_event(
+        {
+            "hook_event_name": "PreToolUse",
+            "session_id": "s1",
+            "tool_name": "Agent",
+            "tool_input": {
+                "subagent_type": "nghien-cuu",
+                "prompt": "Làm phiếu 261201-01 với bí mật SUBAGENT_PRIVATE_BODY_7731",
+            },
+        },
+        tmp_path,
+        pixel_url="",
+    )
+
+    log_path = tmp_path / "ops" / "phien-tu-dong.jsonl"
+    assert log_path.is_file()
+    log_text = log_path.read_text(encoding="utf-8")
+    assert '"ma_phieu": "261201-01"' in log_text
+    assert "PRIVATE_CEO_PROMPT_8842" not in log_text
+    assert "SUBAGENT_PRIVATE_BODY_7731" not in log_text
+
+    records = [json.loads(line) for line in log_text.splitlines() if line.strip()]
+    pretool_recs = [r for r in records if r.get("event") == "sinh_tac_vu"]
+    assert len(pretool_recs) == 1
+    assert pretool_recs[0]["role"] == "nghien-cuu"
+    assert pretool_recs[0]["target_role"] == "nghien-cuu"
+    assert pretool_recs[0]["cross_role_warning"] is None
+
+    # Traversal session_id stays strictly inside .claude/state/
+    process_hook_event(
+        {
+            "hook_event_name": "Stop",
+            "session_id": "../escape/sess",
+            "last_assistant_message": "Checkpoint test",
+        },
+        tmp_path,
+        pixel_url="",
+    )
+    assert not (tmp_path / ".claude" / "escape").exists()
+    state_files = list((tmp_path / ".claude" / "state").glob("wal_*.jsonl"))
+    assert len(state_files) >= 1
+
+
+def test_unified_hook_cross_role_warning_and_subagent_lifecycle(tmp_path: Path) -> None:
+    import json
+
+    from ai_office.hooks.office_hook import process_hook_event
+
+    # Switch session to Content role
+    out_role = process_hook_event(
+        {
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": "s_cross",
+            "prompt": "/nhan-vai Content",
+        },
+        tmp_path,
+        pixel_url="",
+    )
+    assert out_role is not None
+    assert out_role["hookSpecificOutput"]["sessionTitle"] == "Content"
+
+    # Non-CEO/non-leader role (`content`) spawning `nghien-cuu` triggers cross_role_warning
+    out_pre = process_hook_event(
+        {
+            "hook_event_name": "PreToolUse",
+            "session_id": "s_cross",
+            "tool_name": "Agent",
+            "tool_input": {
+                "subagent_type": "nghien-cuu",
+                "prompt": "Phân tích đối thủ cho phiếu 261201-09 SECRET_CROSS_PROMPT",
+            },
+        },
+        tmp_path,
+        pixel_url="",
+    )
+    assert out_pre is not None
+    assert "additionalContext" in out_pre["hookSpecificOutput"]
+    assert "content" in out_pre["hookSpecificOutput"]["additionalContext"]
+    assert "nghien-cuu" in out_pre["hookSpecificOutput"]["additionalContext"]
+
+    # SubagentStart, SubagentStop, Stop, PreCompact, PostCompact lifecycle
+    process_hook_event(
+        {
+            "hook_event_name": "SubagentStart",
+            "session_id": "s_cross",
+            "agent_id": "agt-101",
+            "agent_type": "nghien-cuu",
+            "description": "Phiếu 261201-09",
+        },
+        tmp_path,
+        pixel_url="",
+    )
+    process_hook_event(
+        {
+            "hook_event_name": "SubagentStop",
+            "session_id": "s_cross",
+            "agent_id": "agt-101",
+            "agent_type": "nghien-cuu",
+            "agent_transcript_path": str(tmp_path / "sub_transcript.jsonl"),
+            "last_assistant_message": "PRIVATE_SUBAGENT_REPLY_5512",
+        },
+        tmp_path,
+        pixel_url="",
+    )
+    process_hook_event(
+        {
+            "hook_event_name": "Stop",
+            "session_id": "s_cross",
+            "last_assistant_message": "PRIVATE_ASSISTANT_BODY_4491",
+        },
+        tmp_path,
+        pixel_url="",
+    )
+    process_hook_event(
+        {
+            "hook_event_name": "PreCompact",
+            "session_id": "s_cross",
+            "trigger": "auto",
+        },
+        tmp_path,
+        pixel_url="",
+    )
+    process_hook_event(
+        {
+            "hook_event_name": "PostCompact",
+            "session_id": "s_cross",
+            "compact_summary": "Tóm tắt nén ngữ cảnh PRIVATE_COMPACT_SUMMARY_3311",
+        },
+        tmp_path,
+        pixel_url="",
+    )
+
+    # SessionStart(source="compact") restores saved sessionTitle ("Content") + handover additionalContext
+    out_resume = process_hook_event(
+        {
+            "hook_event_name": "SessionStart",
+            "source": "compact",
+            "session_id": "s_cross",
+        },
+        tmp_path,
+        pixel_url="",
+    )
+    assert out_resume is not None
+    assert out_resume["hookSpecificOutput"]["sessionTitle"] == "Content"
+    assert len(out_resume["hookSpecificOutput"]["additionalContext"]) <= 8500
+    assert (tmp_path / ".claude" / "state" / "compact_audit_s_cross.log").is_file()
+
+    log_text = (tmp_path / "ops" / "phien-tu-dong.jsonl").read_text(encoding="utf-8")
+    assert "SECRET_CROSS_PROMPT" not in log_text
+    assert "PRIVATE_SUBAGENT_REPLY_5512" not in log_text
+    assert "PRIVATE_ASSISTANT_BODY_4491" not in log_text
+    assert "PRIVATE_COMPACT_SUMMARY_3311" not in log_text
+
+    records = [json.loads(line) for line in log_text.splitlines() if line.strip()]
+    events = [r["event"] for r in records]
+    for expected in ("nhan_vai", "sinh_tac_vu", "subagent_start", "subagent_stop", "stop", "pre_compact", "post_compact"):
+        assert expected in events
+
+    cross_rec = next(r for r in records if r["event"] == "sinh_tac_vu")
+    assert cross_rec["cross_role_warning"]
+    assert cross_rec["ma_phieu"] == "261201-09"
+
+
+def test_unified_hook_post_tool_use_resets_canonical_wiki_and_normalizes_nfc(tmp_path: Path) -> None:
+    import json
+
+    from ai_office.hooks.office_hook import process_hook_event
+
+    p = tmp_path / "wiki" / "san-pham.md"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    nfc_text = "# Sản phẩm\n- Trạng thái: ĐÃ DUYỆT\n- Giá gói VIP Đà Nẵng: 4.500.000đ\n"
+    p.write_bytes(b"\xef\xbb\xbf" + unicodedata.normalize("NFD", nfc_text).encode("utf-8"))
+
+    process_hook_event(
+        {
+            "hook_event_name": "PostToolUse",
+            "session_id": "s_wiki",
+            "tool_name": "Edit",
+            "tool_input": {"file_path": str(p)},
+        },
+        tmp_path,
+        pixel_url="",
+    )
+
+    raw_bytes = p.read_bytes()
+    assert not raw_bytes.startswith(b"\xef\xbb\xbf")
+    disk_text = raw_bytes.decode("utf-8")
+    assert unicodedata.is_normalized("NFC", disk_text)
+    assert "CHƯA DUYỆT" in disk_text
+    assert "Trạng thái: ĐÃ DUYỆT" not in disk_text
+
+    store = OfficeMemoryStore(office_root=tmp_path, enable_neural=False)
+    try:
+        verified = store.recall(query="4.500.000", verified_only=True)
+        assert verified["results"] == []
+        all_hits = store.recall(query="4.500.000", verified_only=False)
+        assert all_hits["count"] >= 1
+        assert all_hits["results"][0]["confidence_tier"] == "HYPOTHESIS"
+    finally:
+        store.close()
+
+    log_lines = (tmp_path / "ops" / "phien-tu-dong.jsonl").read_text(encoding="utf-8").splitlines()
+    recs = [json.loads(line) for line in log_lines if line.strip()]
+    assert any(r.get("event") == "wiki_edit_reset" and r.get("page_name") == "san-pham.md" for r in recs)
+
+
+def test_unified_hook_never_blocks_when_pixel_office_offline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    from ai_office.hooks.office_hook import _push_choreography, process_hook_event
+
+    monkeypatch.delenv("AI_OFFICE_DISABLE_HTTP_PUSH", raising=False)
+
+    # Non-loopback URLs must be rejected immediately (SSRF guard)
+    assert _push_choreography("http://example.com:3100", {"event_type": "handoff_walk"}) is False
+
+    t0 = time.perf_counter()
+    process_hook_event(
+        {
+            "hook_event_name": "PreToolUse",
+            "session_id": "s_offline",
+            "tool_name": "Agent",
+            "tool_input": {"subagent_type": "content", "prompt": "261201-02"},
+        },
+        tmp_path,
+        pixel_url="http://127.0.0.1:59999",
+    )
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 0.6
+
+
+def test_unified_hook_pushes_choreography_to_local_mock_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import http.server
+    import json
+    import threading
+
+    from ai_office.hooks.office_hook import process_hook_event
+
+    monkeypatch.delenv("AI_OFFICE_DISABLE_HTTP_PUSH", raising=False)
+
+    received: list[tuple[str, dict]] = []
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
+            received.append((self.path, json.loads(body)))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"ok": true}')
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+        process_hook_event(
+            {
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": "s_mock",
+                "prompt": "/nhan-vai Nghiên cứu",
+            },
+            tmp_path,
+            pixel_url=base_url,
+        )
+        process_hook_event(
+            {
+                "hook_event_name": "PreToolUse",
+                "session_id": "s_mock",
+                "tool_name": "Agent",
+                "tool_input": {
+                    "subagent_type": "content",
+                    "prompt": "Bàn giao phiếu 261201-05",
+                },
+            },
+            tmp_path,
+            pixel_url=base_url,
+        )
+        process_hook_event(
+            {
+                "hook_event_name": "SubagentStart",
+                "session_id": "s_mock",
+                "agent_id": "agt-55",
+                "agent_type": "content",
+                "description": "261201-05",
+            },
+            tmp_path,
+            pixel_url=base_url,
+        )
+        process_hook_event(
+            {
+                "hook_event_name": "SubagentStop",
+                "session_id": "s_mock",
+                "agent_id": "agt-55",
+                "agent_type": "content",
+            },
+            tmp_path,
+            pixel_url=base_url,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
+
+    assert len(received) == 4
+    assert all(path == "/api/internal/choreography" for path, _ in received)
+
+    ev_types = [payload["event_type"] for _, payload in received]
+    assert ev_types == ["agent_seat_active", "handoff_walk", "subagent_active", "subagent_idle"]
+
+    seat_ev = received[0][1]
+    assert seat_ev["from_slug"] == "nghien-cuu"
+    assert seat_ev["from_agent_id"] == 3
+
+    handoff_ev = received[1][1]
+    assert handoff_ev["from_slug"] == "nghien-cuu"
+    assert handoff_ev["to_slug"] == "content"
+    assert handoff_ev["payload"]["ma_phieu"] == "261201-05"
+
+    start_ev = received[2][1]
+    assert start_ev["from_slug"] == "content"
+    assert start_ev["badge_tone"] == "info"
+
+    stop_ev = received[3][1]
+    assert stop_ev["from_slug"] == "content"
+    assert stop_ev["badge_tone"] == "success"

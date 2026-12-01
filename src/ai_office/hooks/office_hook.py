@@ -1,0 +1,965 @@
+"""
+Unified Cross-Platform Python Hook (`ai_office.hooks.office_hook`)
+==================================================================
+Single zero-bash Python hook engine for Windows, Linux, and macOS handling all
+9 Claude Code lifecycle events:
+1. `SessionStart`: Restores post-compaction handover or SQLite Office Brief,
+   assigns/restores `sessionTitle` ("CEO" on fresh startup), logs `session_start`.
+2. `UserPromptSubmit`: Handles `/nhan-vai <tên>` role switching, updates
+   `sessionTitle`, persists role mapping, logs `nhan_vai`, pushes `agent_seat_active`.
+3. `PreToolUse` (`Agent` | `Task`): Extracts ticket code `YYMMDD-NN` without
+   logging private prompt text, flags cross-role spawns by non-`ceo`/non-`leader`
+   sessions, logs `sinh_tac_vu`, pushes `handoff_walk`.
+4. `PostToolUse` (`Edit` | `Write`): Normalizes `.md`/`.mdx`/`.txt` files to
+   BOM-free Unicode NFC, appends WAL, resets canonical `wiki/*.md` edits to
+   `CHƯA DUYỆT` + re-ingests as `HYPOTHESIS` in `office_brain.db`.
+5. `SubagentStart`: Logs `subagent_start`, pushes `subagent_active`.
+6. `SubagentStop`: Logs `subagent_stop` (metadata + transcript path only),
+   pushes `subagent_idle`.
+7. `PreCompact`: Archives raw `.jsonl` transcript, synthesizes `< 8,500`-char
+   `handover_<session_id>.md`, logs `pre_compact`.
+8. `PostCompact`: Appends `compact_audit_<session_id>.log`, logs `post_compact`.
+9. `Stop`: Writes WAL turn checkpoint for compaction recovery and logs metadata-only
+   `stop` event (never writing private assistant bodies into `ops/phien-tu-dong.jsonl`).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from ai_office.memory_store import OfficeMemoryStore
+from ai_office.roster_catalog import (
+    CANONICAL_ROLE_BY_SLUG,
+    SIXTEEN_CANONICAL_ROLES,
+    resolve_canonical_slug,
+)
+from ai_office.text_vn import fold_vn, nfc, slugify_vn
+from ai_office.wiki_sync import ingest_canonical_wiki_page, is_canonical_wiki_page
+
+MAX_INJECT_CHARS = 8500
+DEFAULT_PIXEL_URL = "http://127.0.0.1:3100"
+DEFAULT_HTTP_TIMEOUT = 0.3
+
+_LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
+_TICKET_CODE_RE = re.compile(r"\b\d{6}-\d{2}\b")
+_NHAN_VAI_RE = re.compile(r"^/nhan-vai(?:\s+(.*))?$", flags=re.IGNORECASE)
+_LEADING_ROLE_NUM_RE = re.compile(r"^\d+\.\s*")
+_SESSION_ID_UNSAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def sanitize_session_id(session_id: Any) -> str:
+    """Sanitize a session identifier into a single safe filename component."""
+    raw = nfc(str(session_id or "")).strip()
+    cleaned = _SESSION_ID_UNSAFE_RE.sub("_", raw)
+    while ".." in cleaned:
+        cleaned = cleaned.replace("..", "_")
+    cleaned = cleaned.strip("._-")[:80].strip("._-")
+    return cleaned or "default"
+
+
+def _sanitize_token(value: Any, fallback: str = "auto") -> str:
+    raw = nfc(str(value or "")).strip()
+    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", raw).strip("_-")[:32]
+    return cleaned or fallback
+
+
+def resolve_project_root(cwd: str) -> Path:
+    env_dir = os.environ.get("CLAUDE_PROJECT_DIR")
+    if env_dir:
+        return Path(env_dir).resolve()
+    if cwd:
+        return Path(cwd).resolve()
+    return Path(__file__).resolve().parents[3]
+
+
+def _infer_project_root(state_dir: Path, project_root: Path | None) -> Path:
+    if project_root is not None:
+        return Path(project_root).resolve()
+    resolved = state_dir.resolve()
+    if resolved.name == "state" and resolved.parent.name == ".claude":
+        return resolved.parent.parent
+    return resolve_project_root("")
+
+
+def _resolve_pixel_url(pixel_url: str | None) -> str:
+    if pixel_url is not None:
+        return pixel_url
+    return os.environ.get("AI_OFFICE_PIXEL_URL", DEFAULT_PIXEL_URL)
+
+
+def _extract_ticket_code(*values: Any) -> str | None:
+    for val in values:
+        if not val:
+            continue
+        m = _TICKET_CODE_RE.search(str(val))
+        if m:
+            return m.group(0)
+    return None
+
+
+def resolve_role_label(label: str) -> tuple[str, str]:
+    """
+    Resolve a `/nhan-vai` role label or subagent type to `(canonical_or_custom_slug, clean_title)`.
+    Matches v5 canonical slugs, v4.1 legacy aliases, Vietnamese `short_name`/`display_name`,
+    segment labels, and department names (case-insensitive & accent-tolerant).
+    """
+    clean_title = re.sub(r"\s+", " ", nfc(label)).strip()[:80]
+    if not clean_title:
+        return "ceo", "CEO"
+
+    # 1. Direct canonical slug or legacy alias match
+    direct = resolve_canonical_slug(clean_title)
+    if direct in CANONICAL_ROLE_BY_SLUG:
+        return direct, clean_title
+
+    # 2. Slugified Vietnamese label match (e.g. "Nghiên cứu" -> "nghien-cuu", "Content" -> "content")
+    slugified = slugify_vn(clean_title)
+    via_slug = resolve_canonical_slug(slugified)
+    if via_slug in CANONICAL_ROLE_BY_SLUG:
+        return via_slug, clean_title
+
+    folded = fold_vn(clean_title)
+
+    # 3. Exact folded match against short_name or display_name (without leading "01. ")
+    for role in SIXTEEN_CANONICAL_ROLES:
+        short_f = fold_vn(role["short_name"])
+        disp_clean = _LEADING_ROLE_NUM_RE.sub("", role["display_name"])
+        disp_f = fold_vn(disp_clean)
+        if folded in (short_f, disp_f):
+            return role["slug"], clean_title
+
+    # 4. Folded segment match (e.g. "Kế toán", "Thiết kế", "Sale", "CSKH", "Sản phẩm")
+    for role in SIXTEEN_CANONICAL_ROLES:
+        disp_clean = _LEADING_ROLE_NUM_RE.sub("", role["display_name"])
+        segments = [
+            fold_vn(seg)
+            for src in (role["short_name"], disp_clean)
+            for seg in re.split(r"[&/()]+", src)
+            if seg.strip()
+        ]
+        if folded in segments:
+            return role["slug"], clean_title
+
+    # 5. Folded department match (map to department head when unambiguous)
+    dept_matches = [
+        role for role in SIXTEEN_CANONICAL_ROLES if fold_vn(role["department_name"]) == folded
+    ]
+    if dept_matches:
+        head = next((r for r in dept_matches if r.get("is_department_head")), dept_matches[0])
+        return head["slug"], clean_title
+
+    return slugified, clean_title
+
+
+def _agent_id_for_slug(slug: str | None) -> int | None:
+    if not slug:
+        return None
+    canonical = resolve_canonical_slug(slug)
+    role = CANONICAL_ROLE_BY_SLUG.get(canonical)
+    return int(role["id"]) if role else None
+
+
+def _build_choreography_event(
+    *,
+    event_type: str,
+    from_slug: str,
+    to_slug: str | None = None,
+    target_station: str | None = None,
+    bubble_text: str = "",
+    badge_tone: str = "info",
+    payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    return {
+        "event_type": event_type,
+        "from_slug": from_slug,
+        "from_agent_id": _agent_id_for_slug(from_slug) or 1,
+        "to_slug": to_slug,
+        "to_agent_id": _agent_id_for_slug(to_slug) if to_slug else None,
+        "target_station": target_station,
+        "bubble_text": nfc(bubble_text)[:140],
+        "badge_tone": badge_tone,
+        "payload": payload or {},
+        "created_at": now_iso(),
+    }
+
+
+def _push_choreography(
+    pixel_url: str,
+    event: dict[str, Any],
+    *,
+    timeout: float = DEFAULT_HTTP_TIMEOUT,
+) -> bool:
+    """
+    Best-effort, non-blocking loopback HTTP POST to `<pixel_url>/api/internal/choreography`.
+    Strictly validates http/https + loopback host, bypasses system proxies, enforces a short
+    timeout, and swallows all transport errors so Claude Code is never blocked.
+    """
+    if os.environ.get("AI_OFFICE_DISABLE_HTTP_PUSH") == "1":
+        return False
+    raw_url = (pixel_url or "").strip()
+    if not raw_url:
+        return False
+
+    try:
+        parsed = urllib.parse.urlsplit(raw_url)
+        if parsed.scheme.lower() not in ("http", "https"):
+            return False
+        if parsed.username or parsed.password:
+            return False
+        host = (parsed.hostname or "").strip().lower()
+        if host not in _LOOPBACK_HOSTS:
+            return False
+        _ = parsed.port  # Validates numeric port range if specified
+    except ValueError:
+        return False
+
+    if parsed.path.rstrip("/") == "/api/internal/choreography":
+        endpoint = raw_url.rstrip("/")
+    else:
+        endpoint = f"{raw_url.rstrip('/')}/api/internal/choreography"
+
+    try:
+        body = json.dumps(event, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            endpoint,
+            data=body,
+            headers={"Content-Type": "application/json; charset=utf-8"},
+            method="POST",
+        )
+        with _NO_PROXY_OPENER.open(req, timeout=timeout) as resp:
+            status = int(getattr(resp, "status", 200))
+            return 200 <= status < 300
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _session_roles_path(state_dir: Path) -> Path:
+    return state_dir / "session_roles.json"
+
+
+def _load_session_roles(state_dir: Path) -> dict[str, dict[str, str]]:
+    path = _session_roles_path(state_dir)
+    if not path.is_file():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+        if isinstance(raw, dict):
+            return {
+                str(k): v
+                for k, v in raw.items()
+                if isinstance(v, dict)
+            }
+    except Exception:  # noqa: BLE001
+        pass
+    return {}
+
+
+def _save_session_role(state_dir: Path, safe_sid: str, *, title: str, role_slug: str) -> None:
+    state_dir.mkdir(parents=True, exist_ok=True)
+    roles = _load_session_roles(state_dir)
+    roles[safe_sid] = {
+        "title": nfc(title),
+        "role_slug": role_slug,
+        "updated_at": now_iso(),
+    }
+    path = _session_roles_path(state_dir)
+    tmp_path = state_dir / f".session_roles.{os.getpid()}.tmp"
+    try:
+        tmp_path.write_text(
+            json.dumps(roles, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        os.replace(tmp_path, path)
+    except Exception:  # noqa: BLE001
+        try:
+            path.write_text(
+                json.dumps(roles, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+        except Exception:  # noqa: BLE001
+            pass
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
+def _get_session_role(state_dir: Path, safe_sid: str) -> dict[str, str] | None:
+    return _load_session_roles(state_dir).get(safe_sid)
+
+
+def _append_session_audit(project_root: Path, record: dict[str, Any]) -> None:
+    """Append a structured metadata-only JSONL record to `ops/phien-tu-dong.jsonl`."""
+    try:
+        ops_dir = project_root / "ops"
+        ops_dir.mkdir(parents=True, exist_ok=True)
+        audit_path = ops_dir / "phien-tu-dong.jsonl"
+        with audit_path.open("a", encoding="utf-8", newline="\n") as f:
+            f.write(nfc(json.dumps(record, ensure_ascii=False)) + "\n")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def get_db_brief(project_root: Path) -> str:
+    """Load the institutional startup brief from `office_brain.db` or legacy MCP CLI."""
+    db_file = project_root / ".memory" / "office_brain.db"
+    if db_file.is_file():
+        store: OfficeMemoryStore | None = None
+        try:
+            store = OfficeMemoryStore(
+                office_root=project_root,
+                enable_neural=False,
+                sync_wiki=False,
+            )
+            return store.build_startup_brief(department="global", max_chars=MAX_INJECT_CHARS).strip()
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            if store is not None:
+                try:
+                    store.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    mcp_script = project_root / "mcp" / "office_memory_mcp.py"
+    if not mcp_script.is_file():
+        return ""
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(mcp_script), "--cli", "brief", "--dept", "global"],
+            cwd=str(project_root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+            check=False,
+        )
+        return proc.stdout.strip() if proc.returncode == 0 else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def extract_transcript_signals(transcript_path: str) -> dict[str, list[str]]:
+    prompts: list[str] = []
+    touched_files: list[str] = []
+    constraints: list[str] = []
+
+    p = Path(transcript_path) if transcript_path else None
+    if not p or not p.is_file():
+        return {"prompts": prompts, "touched_files": touched_files, "constraints": constraints}
+
+    lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+    for raw in lines[-400:]:
+        try:
+            entry = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+
+        msg = entry.get("message", {}) if isinstance(entry, dict) else {}
+        if not isinstance(msg, dict):
+            msg = {}
+        role = msg.get("role") or (entry.get("type") if isinstance(entry, dict) else "")
+        content = msg.get("content", "")
+
+        texts: list[str] = []
+        if isinstance(content, str):
+            texts.append(content)
+        elif isinstance(content, list):
+            for block in content:
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") == "text":
+                    texts.append(str(block.get("text", "")))
+                elif block.get("type") == "tool_use" and block.get("name") in ("Edit", "Write", "Read"):
+                    tool_in = block.get("input")
+                    fp = tool_in.get("file_path") if isinstance(tool_in, dict) else None
+                    if fp and fp not in touched_files:
+                        touched_files.append(str(fp))
+
+        joined = nfc("\n".join(t.strip() for t in texts if t.strip()))
+        if role == "user" and joined and not joined.startswith("<system-reminder>"):
+            prompts.append(joined[:350])
+            c_pat = (
+                r"(?:không được|bắt buộc|luôn luôn|cấm|deadline|ngân sách|"
+                r"kpi|giá|chiết khấu|tối đa|tối thiểu)[^.\n]{0,140}"
+            )
+            for m in re.findall(c_pat, joined, flags=re.IGNORECASE):
+                clean_m = m.strip()
+                if clean_m and clean_m not in constraints:
+                    constraints.append(clean_m)
+
+    return {
+        "prompts": prompts[-8:],
+        "touched_files": touched_files[-15:],
+        "constraints": constraints[-15:],
+    }
+
+
+def _normalize_text_file_nfc(path: Path) -> None:
+    """Normalize `.md`/`.mdx`/`.txt` files on disk to BOM-free Unicode NFC."""
+    if not path.is_file() or path.suffix.lower() not in (".md", ".mdx", ".txt"):
+        return
+    try:
+        raw_bytes = path.read_bytes()
+        has_bom = raw_bytes.startswith(b"\xef\xbb\xbf")
+        raw_txt = raw_bytes.decode("utf-8-sig")
+        norm_txt = nfc(raw_txt)
+        if has_bom or norm_txt != raw_txt:
+            path.write_text(norm_txt, encoding="utf-8", newline="\n")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def handle_post_tool_use(
+    data: dict[str, Any],
+    state_dir: Path,
+    project_root: Path | None = None,
+) -> dict[str, Any] | None:
+    safe_sid = sanitize_session_id(data.get("session_id"))
+    if data.get("tool_name") not in ("Edit", "Write"):
+        return None
+
+    tool_input = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+    fp = str(tool_input.get("file_path") or "").strip()
+    if not fp:
+        return None
+
+    root = _infer_project_root(state_dir, project_root)
+    p = Path(fp)
+    if not p.is_absolute():
+        p = root / p
+    _normalize_text_file_nfc(p)
+
+    state_dir.mkdir(parents=True, exist_ok=True)
+    rec = {"ts": now_iso(), "event": "file_modified", "file_path": fp}
+    with (state_dir / f"wal_{safe_sid}.jsonl").open("a", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+    if (
+        os.environ.get("AI_OFFICE_SKIP_WIKI_RESET") != "1"
+        and p.is_file()
+        and is_canonical_wiki_page(p, root)
+    ):
+        saved_role = _get_session_role(state_dir, safe_sid)
+        editor_role = saved_role.get("role_slug") if saved_role else None
+        store: OfficeMemoryStore | None = None
+        try:
+            store = OfficeMemoryStore(office_root=root, enable_neural=False)
+            ing = ingest_canonical_wiki_page(
+                store,
+                p,
+                reset_unapproved=True,
+                editor_role=editor_role,
+            )
+        except Exception:  # noqa: BLE001
+            return None
+        finally:
+            if store is not None:
+                try:
+                    store.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+        _append_session_audit(
+            root,
+            {
+                "ts": now_iso(),
+                "event": "wiki_edit_reset",
+                "session_id": safe_sid,
+                "role": editor_role or str(ing.get("owner_role") or ""),
+                "page_name": ing.get("page_name"),
+                "approval_status": ing.get("approval_status"),
+                "confidence_tier": ing.get("confidence_tier"),
+                "owner_warning": ing.get("owner_warning"),
+            },
+        )
+        if ing.get("owner_warning"):
+            return {
+                "hookSpecificOutput": {
+                    "hookEventName": "PostToolUse",
+                    "additionalContext": str(ing["owner_warning"]),
+                }
+            }
+    return None
+
+
+def handle_stop(
+    data: dict[str, Any],
+    state_dir: Path,
+    project_root: Path | None = None,
+) -> None:
+    if data.get("stop_hook_active"):
+        return
+    safe_sid = sanitize_session_id(data.get("session_id"))
+    state_dir.mkdir(parents=True, exist_ok=True)
+    last_msg = nfc((data.get("last_assistant_message") or "").strip())
+    if last_msg:
+        rec = {"ts": now_iso(), "event": "turn_checkpoint", "summary_tail": last_msg[:600]}
+        with (state_dir / f"wal_{safe_sid}.jsonl").open("a", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+    root = _infer_project_root(state_dir, project_root)
+    saved_role = _get_session_role(state_dir, safe_sid)
+    _append_session_audit(
+        root,
+        {
+            "ts": now_iso(),
+            "event": "stop",
+            "session_id": safe_sid,
+            "role": (saved_role or {}).get("role_slug", "ceo"),
+            "model": str(data.get("model") or ""),
+        },
+    )
+
+
+def handle_pre_compact(data: dict[str, Any], project_root: Path, state_dir: Path) -> None:
+    safe_sid = sanitize_session_id(data.get("session_id"))
+    transcript_path = str(data.get("transcript_path") or "")
+    transcript_file = Path(transcript_path) if transcript_path else None
+    if transcript_file is not None and not transcript_file.is_absolute():
+        transcript_file = project_root / transcript_file
+    safe_trigger = _sanitize_token(data.get("trigger"), fallback="auto")
+
+    state_dir.mkdir(parents=True, exist_ok=True)
+    if transcript_file is not None and transcript_file.is_file():
+        arch_dir = state_dir / "transcript_archives"
+        arch_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        try:
+            shutil.copy2(transcript_file, arch_dir / f"{safe_sid}_{stamp}_{safe_trigger}.jsonl")
+        except OSError:
+            pass
+
+    signals = extract_transcript_signals(str(transcript_file) if transcript_file else "")
+    wal_path = state_dir / f"wal_{safe_sid}.jsonl"
+    mod_files: list[str] = []
+    checkpoints: list[str] = []
+
+    if wal_path.is_file():
+        for raw in wal_path.read_text(encoding="utf-8", errors="replace").splitlines()[-100:]:
+            try:
+                rec = json.loads(raw)
+                if rec.get("event") == "file_modified" and rec.get("file_path") not in mod_files:
+                    mod_files.append(str(rec["file_path"]))
+                elif rec.get("event") == "turn_checkpoint" and rec.get("summary_tail"):
+                    checkpoints.append(str(rec["summary_tail"]))
+            except json.JSONDecodeError:
+                continue
+
+    all_files = list(dict.fromkeys(mod_files + signals["touched_files"]))
+    db_brief = get_db_brief(project_root)
+
+    lines = [
+        f"# [KHIÊN BẢO TOÀN KÝ ỨC HẬU COMPACTION] Phiên `{safe_sid}` ({safe_trigger} @ {now_iso()})",
+        "",
+        "## 1. Ràng Buộc & Con Số Cứng Trong Phiên (BẮT BUỘC GIỮ NGUYÊN)",
+    ]
+    for c in signals["constraints"] or ["(Xem CURRENT_RULES.md và mục 3 bên dưới)"]:
+        lines.append(f"- {c}")
+
+    if all_files:
+        lines.append(
+            "\n## 2. File Phòng Ban Đang Thao Tác (Gọi `Read` 1 file để kích hoạt lại Subfolder `CLAUDE.md` & `.claude/rules/`!)"
+        )
+        for fp in all_files[-10:]:
+            lines.append(f"- `{fp}`")
+
+    if checkpoints:
+        lines.append("\n## 3. Điểm Dừng Ngay Trước Khi Nén")
+        lines.append(checkpoints[-1][:700])
+
+    if db_brief:
+        lines.append("\n## 4. Trạng Thái Tổ Chức Từ `office_brain.db`")
+        lines.append(db_brief[:3000])
+
+    handover_text = nfc("\n".join(lines))[:MAX_INJECT_CHARS]
+    (state_dir / f"handover_{safe_sid}.md").write_text(handover_text, encoding="utf-8", newline="\n")
+
+    saved_role = _get_session_role(state_dir, safe_sid)
+    _append_session_audit(
+        project_root,
+        {
+            "ts": now_iso(),
+            "event": "pre_compact",
+            "session_id": safe_sid,
+            "role": (saved_role or {}).get("role_slug", "ceo"),
+            "trigger": safe_trigger,
+            "model": str(data.get("model") or ""),
+        },
+    )
+
+
+def handle_post_compact(
+    data: dict[str, Any],
+    state_dir: Path,
+    project_root: Path | None = None,
+) -> None:
+    safe_sid = sanitize_session_id(data.get("session_id"))
+    summary_len = len(str(data.get("compact_summary") or ""))
+    state_dir.mkdir(parents=True, exist_ok=True)
+    with (state_dir / f"compact_audit_{safe_sid}.log").open("a", encoding="utf-8", newline="\n") as f:
+        f.write(f"[{now_iso()}] PostCompact completed (summary_chars={summary_len})\n")
+
+    root = _infer_project_root(state_dir, project_root)
+    saved_role = _get_session_role(state_dir, safe_sid)
+    _append_session_audit(
+        root,
+        {
+            "ts": now_iso(),
+            "event": "post_compact",
+            "session_id": safe_sid,
+            "role": (saved_role or {}).get("role_slug", "ceo"),
+            "summary_chars": summary_len,
+            "model": str(data.get("model") or ""),
+        },
+    )
+
+
+def handle_session_start(
+    data: dict[str, Any],
+    project_root: Path,
+    state_dir: Path,
+) -> dict[str, Any] | None:
+    safe_sid = sanitize_session_id(data.get("session_id"))
+    source = str(data.get("source") or "startup")
+    handover_file = state_dir / f"handover_{safe_sid}.md"
+
+    if source in ("compact", "resume") and handover_file.is_file():
+        injected = handover_file.read_text(encoding="utf-8", errors="replace")[:MAX_INJECT_CHARS]
+    else:
+        injected = get_db_brief(project_root)[:MAX_INJECT_CHARS]
+
+    saved_role = _get_session_role(state_dir, safe_sid)
+    if saved_role:
+        role_slug = saved_role.get("role_slug", "ceo")
+        session_title = saved_role.get("title", "CEO")
+    else:
+        role_slug = "ceo"
+        session_title = "CEO"
+
+    _append_session_audit(
+        project_root,
+        {
+            "ts": now_iso(),
+            "event": "session_start",
+            "session_id": safe_sid,
+            "source": source,
+            "role": role_slug,
+            "model": str(data.get("model") or ""),
+        },
+    )
+
+    hook_out: dict[str, Any] = {
+        "hookEventName": "SessionStart",
+        "sessionTitle": session_title,
+    }
+    if injected:
+        hook_out["additionalContext"] = injected
+    return {"hookSpecificOutput": hook_out}
+
+
+def handle_user_prompt_submit(
+    data: dict[str, Any],
+    project_root: Path,
+    state_dir: Path,
+    *,
+    pixel_url: str,
+) -> dict[str, Any] | None:
+    prompt = nfc(str(data.get("prompt") or "")).strip()
+    if not prompt:
+        return None
+    first_line = prompt.splitlines()[0].strip()
+    m = _NHAN_VAI_RE.match(first_line)
+    if not m:
+        return None
+
+    safe_sid = sanitize_session_id(data.get("session_id"))
+    raw_label = (m.group(1) or "").strip()
+    role_slug, role_title = resolve_role_label(raw_label)
+
+    _save_session_role(state_dir, safe_sid, title=role_title, role_slug=role_slug)
+    _append_session_audit(
+        project_root,
+        {
+            "ts": now_iso(),
+            "event": "nhan_vai",
+            "session_id": safe_sid,
+            "role": role_slug,
+            "title": role_title,
+            "model": str(data.get("model") or ""),
+        },
+    )
+    _push_choreography(
+        pixel_url,
+        _build_choreography_event(
+            event_type="agent_seat_active",
+            from_slug=role_slug,
+            bubble_text=f"Nhận vai: {role_title}",
+            badge_tone="info",
+            payload={"session_id": safe_sid, "title": role_title},
+        ),
+    )
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit",
+            "sessionTitle": role_title,
+        }
+    }
+
+
+def handle_pre_tool_use(
+    data: dict[str, Any],
+    project_root: Path,
+    state_dir: Path,
+    *,
+    pixel_url: str,
+) -> dict[str, Any] | None:
+    if data.get("tool_name") not in ("Agent", "Task"):
+        return None
+
+    safe_sid = sanitize_session_id(data.get("session_id"))
+    tool_input = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+    raw_target = str(
+        tool_input.get("subagent_type")
+        or tool_input.get("role")
+        or tool_input.get("agent")
+        or ""
+    ).strip()
+    target_role = resolve_role_label(raw_target)[0] if raw_target else ""
+
+    ma_phieu = _extract_ticket_code(
+        tool_input.get("ma_phieu"),
+        tool_input.get("prompt"),
+        tool_input.get("description"),
+    )
+
+    saved_role = _get_session_role(state_dir, safe_sid)
+    caller_role = (saved_role or {}).get("role_slug", "ceo")
+
+    cross_role_warning: str | None = None
+    if caller_role not in ("ceo", "leader") and target_role and target_role != caller_role:
+        cross_role_warning = nfc(
+            f"Cảnh báo gọi tác vụ sai vai: phiên '{caller_role}' không được tự gọi tác vụ sang vai "
+            f"'{target_role}' (chỉ 'ceo' hoặc 'leader' mới điều phối liên vai)."
+        )
+
+    _append_session_audit(
+        project_root,
+        {
+            "ts": now_iso(),
+            "event": "sinh_tac_vu",
+            "session_id": safe_sid,
+            "role": caller_role,
+            "target_role": target_role,
+            "subagent_type": raw_target,
+            "ma_phieu": ma_phieu,
+            "cross_role_warning": cross_role_warning,
+            "model": str(data.get("model") or ""),
+        },
+    )
+
+    bubble = f"Giao phiếu {ma_phieu}" if ma_phieu else f"Bàn giao -> {target_role or 'agent'}"
+    _push_choreography(
+        pixel_url,
+        _build_choreography_event(
+            event_type="handoff_walk",
+            from_slug=caller_role,
+            to_slug=target_role or None,
+            bubble_text=bubble,
+            badge_tone="warning" if cross_role_warning else "info",
+            payload={
+                "ma_phieu": ma_phieu,
+                "session_id": safe_sid,
+                "subagent_type": raw_target,
+            },
+        ),
+    )
+
+    if cross_role_warning:
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "additionalContext": cross_role_warning,
+            }
+        }
+    return None
+
+
+def handle_subagent_start(
+    data: dict[str, Any],
+    project_root: Path,
+    state_dir: Path,
+    *,
+    pixel_url: str,
+) -> None:
+    safe_sid = sanitize_session_id(data.get("session_id"))
+    agent_id = str(data.get("agent_id") or "")
+    raw_role = str(
+        data.get("agent_type") or data.get("subagent_type") or data.get("role") or ""
+    ).strip()
+    saved_role = _get_session_role(state_dir, safe_sid)
+    role_slug = (
+        resolve_role_label(raw_role)[0]
+        if raw_role
+        else (saved_role or {}).get("role_slug", "ceo")
+    )
+    ma_phieu = _extract_ticket_code(
+        data.get("ma_phieu"),
+        data.get("task_code"),
+        data.get("description"),
+    )
+
+    _append_session_audit(
+        project_root,
+        {
+            "ts": now_iso(),
+            "event": "subagent_start",
+            "session_id": safe_sid,
+            "agent_id": agent_id,
+            "role": role_slug,
+            "ma_phieu": ma_phieu,
+            "model": str(data.get("model") or ""),
+        },
+    )
+    _push_choreography(
+        pixel_url,
+        _build_choreography_event(
+            event_type="subagent_active",
+            from_slug=role_slug,
+            bubble_text=f"Đang xử lý {ma_phieu}" if ma_phieu else f"Bắt đầu tác vụ ({role_slug})",
+            badge_tone="info",
+            payload={"agent_id": agent_id, "ma_phieu": ma_phieu, "session_id": safe_sid},
+        ),
+    )
+
+
+def handle_subagent_stop(
+    data: dict[str, Any],
+    project_root: Path,
+    state_dir: Path,
+    *,
+    pixel_url: str,
+) -> None:
+    safe_sid = sanitize_session_id(data.get("session_id"))
+    agent_id = str(data.get("agent_id") or "")
+    raw_role = str(
+        data.get("agent_type") or data.get("subagent_type") or data.get("role") or ""
+    ).strip()
+    saved_role = _get_session_role(state_dir, safe_sid)
+    role_slug = (
+        resolve_role_label(raw_role)[0]
+        if raw_role
+        else (saved_role or {}).get("role_slug", "ceo")
+    )
+    transcript_path = str(data.get("agent_transcript_path") or data.get("transcript_path") or "")
+
+    _append_session_audit(
+        project_root,
+        {
+            "ts": now_iso(),
+            "event": "subagent_stop",
+            "session_id": safe_sid,
+            "agent_id": agent_id,
+            "role": role_slug,
+            "transcript_path": transcript_path,
+            "model": str(data.get("model") or ""),
+        },
+    )
+    _push_choreography(
+        pixel_url,
+        _build_choreography_event(
+            event_type="subagent_idle",
+            from_slug=role_slug,
+            bubble_text=f"Hoàn tất tác vụ ({role_slug})",
+            badge_tone="success",
+            payload={"agent_id": agent_id, "session_id": safe_sid},
+        ),
+    )
+
+
+def process_hook_event(
+    data: dict[str, Any],
+    project_root: Path,
+    *,
+    pixel_url: str | None = None,
+) -> dict[str, Any] | None:
+    """Dispatch any of the 9 Claude Code lifecycle hook events cleanly across platforms."""
+    if not isinstance(data, dict):
+        return None
+    root = Path(project_root).resolve()
+    state_dir = root / ".claude" / "state"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    resolved_pixel_url = _resolve_pixel_url(pixel_url)
+    ev = str(data.get("hook_event_name") or "")
+
+    if ev == "SessionStart":
+        return handle_session_start(data, root, state_dir)
+    if ev == "UserPromptSubmit":
+        return handle_user_prompt_submit(data, root, state_dir, pixel_url=resolved_pixel_url)
+    if ev == "PreToolUse":
+        return handle_pre_tool_use(data, root, state_dir, pixel_url=resolved_pixel_url)
+    if ev == "PostToolUse":
+        return handle_post_tool_use(data, state_dir, project_root=root)
+    if ev == "SubagentStart":
+        handle_subagent_start(data, root, state_dir, pixel_url=resolved_pixel_url)
+        return None
+    if ev == "SubagentStop":
+        handle_subagent_stop(data, root, state_dir, pixel_url=resolved_pixel_url)
+        return None
+    if ev == "PreCompact":
+        handle_pre_compact(data, root, state_dir)
+        return None
+    if ev == "PostCompact":
+        handle_post_compact(data, state_dir, project_root=root)
+        return None
+    if ev == "Stop":
+        handle_stop(data, state_dir, project_root=root)
+        return None
+    return None
+
+
+def main() -> None:
+    try:
+        if hasattr(sys.stdin, "reconfigure"):
+            try:
+                sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:  # noqa: BLE001
+                pass
+        raw = sys.stdin.read().strip()
+        data = json.loads(raw) if raw else {}
+        if not isinstance(data, dict):
+            sys.exit(0)
+        project_root = resolve_project_root(str(data.get("cwd") or ""))
+        result = process_hook_event(data, project_root)
+        if result:
+            # Pure ASCII-escaped JSON (\uXXXX) is 100% lossless in json.loads() / JSON.parse()
+            # while never raising UnicodeEncodeError/UnicodeDecodeError on Windows CP1252 pipes.
+            sys.stdout.write(json.dumps(result, ensure_ascii=True) + "\n")
+            sys.stdout.flush()
+    except Exception:  # noqa: BLE001
+        pass
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()
