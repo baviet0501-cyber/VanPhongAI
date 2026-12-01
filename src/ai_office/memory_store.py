@@ -355,8 +355,13 @@ class OfficeMemoryStore:
     def sync_wiki_mirror(self, *, department: str, subject_key: str | None, fallback_title: str) -> str | None:
         if not self.sync_wiki_enabled:
             return None
-        wiki_root = self.office_root / "wiki"
-        dept_dir = wiki_root / department
+        dept = nfc(department).lower().strip()
+        if dept not in self.VALID_DEPARTMENTS:
+            dept = "global"
+        wiki_root = (self.office_root / "wiki").resolve()
+        dept_dir = (wiki_root / dept).resolve()
+        if dept_dir.parent != wiki_root:
+            raise ValueError(f"Unsafe wiki mirror department directory: {dept_dir}")
         dept_dir.mkdir(parents=True, exist_ok=True)
 
         if subject_key:
@@ -369,18 +374,23 @@ class OfficeMemoryStore:
             slug = slugify_vn(fallback_title)
             rows = self.conn.execute(
                 "SELECT * FROM memories WHERE department = ? AND title = ? ORDER BY id DESC",
-                (department, fallback_title),
+                (dept, fallback_title),
             ).fetchall()
 
-        page_path = dept_dir / f"{slug}.md"
+        page_path = (dept_dir / f"{slug}.md").resolve()
+        # Strict guard: mirror writes ONLY to wiki/<department>/<slug>.md — NEVER top-level canonical wiki/*.md!
+        if page_path.parent != dept_dir or page_path.parent == wiki_root:
+            raise ValueError(f"Refusing to overwrite top-level wiki path: {page_path}")
         if rows:
             latest = rows[0]
+            latest_tier = latest["confidence_tier"] if "confidence_tier" in latest.keys() else "VERIFIED"
             md = [
                 "---",
                 f'title: "{latest["title"]}"',
-                f"department: {department}",
+                f"department: {dept}",
                 f"category: {latest['category']}",
                 f"subject_key: {subject_key or ''}",
+                f"confidence_tier: {latest_tier}",
                 f"updated_at: {today_iso()}",
                 "---",
                 "",
@@ -389,7 +399,9 @@ class OfficeMemoryStore:
                 "## Sự thật đang hiệu lực (Active Truth)",
             ]
             for r in [x for x in rows if x["status"] == "active"]:
-                md.append(f"- **[#{r['id']} | Hiệu lực từ {r['valid_from']}]** {r['content']}")
+                r_tier = r["confidence_tier"] if "confidence_tier" in r.keys() else "VERIFIED"
+                tier_tag = " | HYPOTHESIS — CHƯA DUYỆT" if r_tier != "VERIFIED" else ""
+                md.append(f"- **[#{r['id']} | Hiệu lực từ {r['valid_from']}{tier_tag}]** {r['content']}")
                 if r["source_ref"]:
                     md.append(f"  - *Nguồn kiểm chứng:* `{r['source_ref']}`")
                 if r["valid_until"]:
@@ -408,7 +420,7 @@ class OfficeMemoryStore:
                         + ")*"
                     )
             md.append("")
-            page_path.write_text("\n".join(md), encoding="utf-8")
+            page_path.write_text(nfc("\n".join(md)), encoding="utf-8")
 
         active_all = self.conn.execute(
             """
@@ -428,14 +440,15 @@ class OfficeMemoryStore:
             "| :-: | :--- | :--- | :--- | :--- | :--- |",
         ]
         for r in active_all:
+            r_dept = r["department"] if r["department"] in self.VALID_DEPARTMENTS else "global"
             s_slug = slugify_vn((r["subject_key"] or r["title"]).replace("/", "-"))
-            rel_link = f"{r['department']}/{s_slug}.md"
+            rel_link = f"{r_dept}/{s_slug}.md"
             idx_lines.append(
-                f"| #{r['id']} | `{r['department']}` | `{r['category']}` | {r['title']} | [{rel_link}]({rel_link}) | {r['valid_from']} |"
+                f"| #{r['id']} | `{r_dept}` | `{r['category']}` | {r['title']} | [{rel_link}]({rel_link}) | {r['valid_from']} |"
             )
         idx_lines.append("")
         wiki_root.mkdir(parents=True, exist_ok=True)
-        (wiki_root / "_INDEX.md").write_text("\n".join(idx_lines), encoding="utf-8")
+        (wiki_root / "_INDEX.md").write_text(nfc("\n".join(idx_lines)), encoding="utf-8")
         return str(page_path)
 
     def remember(
