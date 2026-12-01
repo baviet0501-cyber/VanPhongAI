@@ -1040,6 +1040,38 @@ class OfficeOperationsEngine:
         self._sync_trust_markdown()
         self._sync_bots_markdown()
 
+        if not self.store.is_memory_db:
+            company_cfg = self._load_company_config()
+            raw_eng = company_cfg.get("engine_root")
+            eng_path: Path | None = None
+            if isinstance(raw_eng, str) and raw_eng.strip():
+                candidate = Path(raw_eng).expanduser()
+                if (candidate / "templates").is_dir():
+                    eng_path = candidate
+            elif (self.office_root / "company.json").is_file() or (self.office_root / ".claude").is_dir():
+                repo_candidate = Path(__file__).resolve().parents[2]
+                if (repo_candidate / "templates").is_dir():
+                    eng_path = repo_candidate
+            if eng_path is not None:
+                try:
+                    from .workspace_manager import sync_role_files_to_workspace
+
+                    sync_slugs = (
+                        [r["slug"] for r in self.get_roster(active_only=True)]
+                        if self.roster_preset == "modular_v5"
+                        else [target_slug]
+                    )
+                    sync_role_files_to_workspace(
+                        self.office_root,
+                        eng_path,
+                        sync_slugs,
+                        copy_constitution=False,
+                        copy_wiki_if_missing=False,
+                        copy_forms_if_missing=False,
+                    )
+                except Exception:
+                    pass
+
         updated = self.conn.execute("SELECT * FROM office_roster WHERE slug = ?", (target_slug,)).fetchone()
         return self._parse_roster_row(updated)
 

@@ -12,13 +12,17 @@ import datetime as dt
 import json
 import os
 import re
+import shutil
 import sqlite3
 from pathlib import Path
 from typing import Any
 
+from .roster_catalog import CORE_ROLE_SLUGS, resolve_canonical_slug
 from .text_vn import nfc
 
 SCHEMA_VERSION = "5.0.0"
+
+_TEXT_TEMPLATE_SUFFIXES: frozenset[str] = frozenset({".md", ".txt", ".json", ".yaml", ".yml", ".sh", ".ps1", ".cmd"})
 
 WORKSPACE_SUBDIRS: tuple[str, ...] = (
     "wiki",
@@ -109,7 +113,182 @@ def _registry_file_path() -> Path:
 
 def _write_text_nfc(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(nfc(content), encoding="utf-8")
+    normalized = nfc(content).replace("\r\n", "\n").replace("\r", "\n")
+    path.write_bytes(normalized.encode("utf-8"))
+
+
+def _copy_template_file_if_missing(src: Path, dst: Path) -> bool:
+    """Copy a template file into `dst` only if `dst` does not exist yet (preserving user edits)."""
+    if dst.exists() or not src.is_file():
+        return False
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if src.suffix.lower() in _TEXT_TEMPLATE_SUFFIXES:
+        raw = src.read_bytes()
+        if raw.startswith(b"\xef\xbb\xbf"):
+            raw = raw[3:]
+        text = nfc(raw.decode("utf-8")).replace("\r\n", "\n").replace("\r", "\n")
+        dst.write_bytes(text.encode("utf-8"))
+    else:
+        shutil.copy2(src, dst)
+    return True
+
+
+def _copy_skill_dir_if_missing(
+    src_dir: Path,
+    dst_dir: Path,
+    baseline_dir: Path,
+) -> tuple[bool, int]:
+    """Copy all files in a skill folder to `dst_dir` (if missing) and snapshot baseline into `baseline_dir`."""
+    copied_any = False
+    baseline_written = 0
+    for src_file in sorted(p for p in src_dir.rglob("*") if p.is_file()):
+        rel = src_file.relative_to(src_dir)
+        if _copy_template_file_if_missing(src_file, dst_dir / rel):
+            copied_any = True
+        if _copy_template_file_if_missing(src_file, baseline_dir / rel):
+            baseline_written += 1
+    return copied_any, baseline_written
+
+
+def sync_role_files_to_workspace(
+    workspace_path: Path,
+    engine_root: Path,
+    active_slugs: list[str],
+    *,
+    copy_constitution: bool = True,
+    copy_wiki_if_missing: bool = True,
+    copy_forms_if_missing: bool = True,
+) -> dict[str, Any]:
+    """Selectively install constitution, wiki/forms, active role agents, active skills, and `khuon-goc` baselines.
+
+    Never overwrites existing customized files in the workspace. When `(engine_root / "templates")`
+    does not exist, returns a clean skipped result for backward compatibility.
+    """
+    ws_root = Path(workspace_path).expanduser().resolve()
+    eng_root = Path(engine_root).expanduser().resolve()
+    templates_root = eng_root / "templates"
+    if not templates_root.is_dir():
+        return {
+            "ok": True,
+            "skipped": True,
+            "reason": "no_templates_dir",
+            "copied_agents": [],
+            "copied_skills": [],
+            "baseline_files": 0,
+        }
+
+    seen: set[str] = set()
+    normalized_slugs: list[str] = []
+    for raw_slug in active_slugs:
+        clean = resolve_canonical_slug(str(raw_slug))
+        if clean and clean not in seen:
+            seen.add(clean)
+            normalized_slugs.append(clean)
+
+    baseline_root = ws_root / "luu-tru" / "khuon-goc"
+    copied_agents: list[str] = []
+    copied_skills: list[str] = []
+    copied_danh_muc: list[str] = []
+    copied_wiki: list[str] = []
+    copied_forms: list[str] = []
+    constitution_copied = False
+    kho_skill_copied = False
+    baseline_files = 0
+
+    # 1. Constitution: templates/LUAT-CHUNG.md -> <ws>/CLAUDE.md + baseline snapshot
+    luat_chung = templates_root / "LUAT-CHUNG.md"
+    if copy_constitution and luat_chung.is_file():
+        if _copy_template_file_if_missing(luat_chung, ws_root / "CLAUDE.md"):
+            constitution_copied = True
+        if _copy_template_file_if_missing(luat_chung, baseline_root / "CLAUDE.md"):
+            baseline_files += 1
+
+    # 2. Canonical Wiki pages (missing only)
+    wiki_src_dir = templates_root / "wiki"
+    if copy_wiki_if_missing and wiki_src_dir.is_dir():
+        for wiki_src in sorted(wiki_src_dir.glob("*.md")):
+            if _copy_template_file_if_missing(wiki_src, ws_root / "wiki" / wiki_src.name):
+                copied_wiki.append(wiki_src.name)
+
+    # 3. Operational forms (missing only)
+    forms_src_dir = templates_root / "forms"
+    if copy_forms_if_missing and forms_src_dir.is_dir():
+        for form_src in sorted(forms_src_dir.glob("*.md")):
+            if _copy_template_file_if_missing(form_src, ws_root / "forms" / form_src.name):
+                copied_forms.append(form_src.name)
+
+    # 4. External vetted skill registry: templates/kho-skill-ngoai.md -> <ws>/ops/kho-skill-ngoai.md
+    kho_src = templates_root / "kho-skill-ngoai.md"
+    if kho_src.is_file():
+        if _copy_template_file_if_missing(kho_src, ws_root / "ops" / "kho-skill-ngoai.md"):
+            kho_skill_copied = True
+        if _copy_template_file_if_missing(kho_src, baseline_root / "ops" / "kho-skill-ngoai.md"):
+            baseline_files += 1
+
+    # 5. Active role agent profiles (.claude/agents/<slug>.md)
+    agents_src_dir = templates_root / "agents"
+    for slug in normalized_slugs:
+        agent_src = agents_src_dir / f"{slug}.md"
+        if not agent_src.is_file():
+            continue
+        if _copy_template_file_if_missing(agent_src, ws_root / ".claude" / "agents" / f"{slug}.md"):
+            copied_agents.append(slug)
+        if _copy_template_file_if_missing(agent_src, baseline_root / ".claude" / "agents" / f"{slug}.md"):
+            baseline_files += 1
+
+    # 6. Core skills (discover directly from templates/skills/* whenever any core role is active)
+    core_slug_set = set(CORE_ROLE_SLUGS)
+    core_skills_src = templates_root / "skills"
+    if core_skills_src.is_dir() and any(s in core_slug_set for s in normalized_slugs):
+        for skill_dir in sorted(p for p in core_skills_src.iterdir() if p.is_dir() and (p / "SKILL.md").is_file()):
+            copied, b_count = _copy_skill_dir_if_missing(
+                skill_dir,
+                ws_root / ".claude" / "skills" / skill_dir.name,
+                baseline_root / ".claude" / "skills" / skill_dir.name,
+            )
+            if copied:
+                copied_skills.append(skill_dir.name)
+            baseline_files += b_count
+
+    # 7. Selective module skills & module catalogs (ONLY for active module slugs)
+    modules_src_dir = templates_root / "modules"
+    if modules_src_dir.is_dir():
+        for slug in normalized_slugs:
+            mod_dir = modules_src_dir / slug
+            if not mod_dir.is_dir():
+                continue
+            mod_skills_dir = mod_dir / "skills"
+            if mod_skills_dir.is_dir():
+                for skill_dir in sorted(
+                    p for p in mod_skills_dir.iterdir() if p.is_dir() and (p / "SKILL.md").is_file()
+                ):
+                    copied, b_count = _copy_skill_dir_if_missing(
+                        skill_dir,
+                        ws_root / ".claude" / "skills" / skill_dir.name,
+                        baseline_root / ".claude" / "skills" / skill_dir.name,
+                    )
+                    if copied:
+                        copied_skills.append(skill_dir.name)
+                    baseline_files += b_count
+            danh_muc_src = mod_dir / "DANH-MUC-SKILL.md"
+            if danh_muc_src.is_file():
+                if _copy_template_file_if_missing(danh_muc_src, ws_root / "ops" / "danh-muc" / f"{slug}.md"):
+                    copied_danh_muc.append(slug)
+                if _copy_template_file_if_missing(danh_muc_src, baseline_root / "ops" / "danh-muc" / f"{slug}.md"):
+                    baseline_files += 1
+
+    return {
+        "ok": True,
+        "skipped": False,
+        "constitution_copied": constitution_copied,
+        "kho_skill_copied": kho_skill_copied,
+        "copied_wiki": copied_wiki,
+        "copied_forms": copied_forms,
+        "copied_agents": copied_agents,
+        "copied_skills": copied_skills,
+        "copied_danh_muc": copied_danh_muc,
+        "baseline_files": baseline_files,
+    }
 
 
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
@@ -352,6 +531,18 @@ def init_company_workspace(
             except OSError:
                 pass
 
+    initial_active_slugs: list[str] = (
+        [*CORE_ROLE_SLUGS, *modules] if roster_preset == "modular_v5" else list(modules)
+    )
+    sync_result = sync_role_files_to_workspace(
+        ws_root,
+        eng_root,
+        initial_active_slugs,
+        copy_constitution=(roster_preset == "modular_v5"),
+        copy_wiki_if_missing=(roster_preset == "modular_v5"),
+        copy_forms_if_missing=(roster_preset == "modular_v5"),
+    )
+
     registry = _load_registry()
     registry["engine_root"] = str(eng_root)
     existing_active = registry.get("active_company")
@@ -390,6 +581,7 @@ def init_company_workspace(
         "status": status,
         "active_company": registry["active_company"],
         "secret_env_path": str(secret_path),
+        "template_sync": sync_result,
     }
 
 

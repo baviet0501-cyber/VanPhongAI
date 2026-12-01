@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import importlib.util
 import re
 import shutil
 import unicodedata
 from pathlib import Path
 
+import pytest
 import yaml
 
 from ai_office.memory_store import OfficeMemoryStore
+from ai_office.office_ops import OfficeOperationsEngine
 from ai_office.roster_catalog import SIXTEEN_CANONICAL_ROLES
 from ai_office.wiki_sync import (
     CANONICAL_WIKI_PAGES,
@@ -19,6 +22,7 @@ from ai_office.wiki_sync import (
     approve_canonical_wiki_page,
     ingest_canonical_wiki_page,
 )
+from ai_office.workspace_manager import init_company_workspace
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES_ROOT = REPO_ROOT / "templates"
@@ -203,3 +207,135 @@ def test_ported_wiki_templates_roundtrip_with_wiki_sync(tmp_path: Path) -> None:
             assert "CEO: ĐÃ DUYỆT (Duyệt mẫu khởi tạo)" in updated_text
     finally:
         store.close()
+
+
+def _load_validate_template_tree():
+    script_path = REPO_ROOT / "scripts" / "validate_templates.py"
+    assert script_path.is_file(), f"Missing template validator script: {script_path}"
+    spec = importlib.util.spec_from_file_location("validate_templates", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.validate_template_tree
+
+
+def test_no_stale_brain_paths_or_nfd_in_templates() -> None:
+    validate_template_tree = _load_validate_template_tree()
+    report = validate_template_tree(TEMPLATES_ROOT)
+    assert report["ok"] is True, f"validate_template_tree failed: {report}"
+    assert report["core_skills_count"] >= 40
+    assert report["module_skills_count"] >= 45
+    assert report["agents_count"] == 16
+    assert report["wiki_count"] == 13
+    assert report["stale_brain_refs"] == []
+    assert report["nfd_files"] == []
+    assert report["invalid_skill_descriptions"] == []
+    assert report["oversized_agents"] == []
+
+    # Vietnamese copywriting & content skills must reference verify_vietnamese_copy & memory_recall(verified_only=True)
+    for skill_slug in (
+        "bai-dang-mang-xa-hoi",
+        "bien-tap-giong-that",
+        "kich-ban-video-ngan",
+        "goi-dang-da-kenh",
+        "tai-che-noi-dung",
+    ):
+        skill_text = (TEMPLATES_ROOT / "skills" / skill_slug / "SKILL.md").read_text(encoding="utf-8")
+        assert "verify_vietnamese_copy" in skill_text, f"{skill_slug} must reference verify_vietnamese_copy"
+        assert "memory_recall(verified_only=True)" in skill_text, (
+            f"{skill_slug} must reference memory_recall(verified_only=True)"
+        )
+
+
+def test_modular_workspace_copies_only_active_role_skills(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AI_OFFICE_HOME", str(tmp_path / "home"))
+    ws = init_company_workspace(
+        slug="demo-fb",
+        display_name="Demo F&B",
+        workspace_path=tmp_path / "demo-fb",
+        industry_template="an-uong",
+        engine_root=REPO_ROOT,
+    )
+    wroot = Path(ws["workspace_path"])
+    skills_dir = wroot / ".claude" / "skills"
+    agents_dir = wroot / ".claude" / "agents"
+    baseline_dir = wroot / "luu-tru" / "khuon-goc"
+
+    # Constitution, baseline, wiki, forms, external skill catalog
+    assert (wroot / "CLAUDE.md").is_file()
+    assert (baseline_dir / "CLAUDE.md").is_file()
+    assert (wroot / "ops" / "kho-skill-ngoai.md").is_file()
+    assert (wroot / "wiki" / "ho-so-doanh-nghiep.md").is_file()
+    assert (wroot / "forms" / "phieu-viec.md").is_file()
+
+    # Core role agents & core skills present; inactive module roles & skills strictly absent
+    for core_slug in ("ceo", "leader", "nghien-cuu", "content", "media", "social"):
+        assert (agents_dir / f"{core_slug}.md").is_file()
+        assert (baseline_dir / ".claude" / "agents" / f"{core_slug}.md").is_file()
+    assert not (agents_dir / "facebook-ads.md").exists()
+    assert not (agents_dir / "web-seo.md").exists()
+
+    assert (skills_dir / "quet-noi-dau" / "SKILL.md").is_file()
+    assert (baseline_dir / ".claude" / "skills" / "quet-noi-dau" / "SKILL.md").is_file()
+    assert not (skills_dir / "ho-so-google-doanh-nghiep").exists()
+    assert not (skills_dir / "ke-hoach-quang-cao-facebook").exists()
+
+    # Enabling facebook-ads via OfficeOperationsEngine installs ONLY facebook-ads agent, skills, danh-muc & baseline
+    store = OfficeMemoryStore(office_root=wroot, enable_neural=False, sync_wiki=False)
+    try:
+        ops = OfficeOperationsEngine(store)
+        ops.enable_role("facebook-ads")
+    finally:
+        store.close()
+
+    assert (agents_dir / "facebook-ads.md").is_file()
+    assert (baseline_dir / ".claude" / "agents" / "facebook-ads.md").is_file()
+    assert (skills_dir / "ke-hoach-quang-cao-facebook" / "SKILL.md").is_file()
+    assert (baseline_dir / ".claude" / "skills" / "ke-hoach-quang-cao-facebook" / "SKILL.md").is_file()
+    assert (wroot / "ops" / "danh-muc" / "facebook-ads.md").is_file()
+
+    # web-seo remains strictly absent
+    assert not (skills_dir / "ho-so-google-doanh-nghiep").exists()
+    assert not (agents_dir / "web-seo.md").exists()
+
+
+def test_sync_role_files_preserves_existing_customizations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_office.workspace_manager import sync_role_files_to_workspace
+
+    monkeypatch.setenv("AI_OFFICE_HOME", str(tmp_path / "home"))
+    ws = init_company_workspace(
+        slug="custom-co",
+        display_name="Custom Co",
+        workspace_path=tmp_path / "custom-co",
+        industry_template="b2b-dich-vu",
+        engine_root=REPO_ROOT,
+    )
+    wroot = Path(ws["workspace_path"])
+
+    claude_md = wroot / "CLAUDE.md"
+    skill_md = wroot / ".claude" / "skills" / "bai-dang-mang-xa-hoi" / "SKILL.md"
+    agent_md = wroot / ".claude" / "agents" / "content.md"
+
+    claude_md.write_text(claude_md.read_text(encoding="utf-8") + "\n<!-- custom-claude -->\n", encoding="utf-8")
+    skill_md.write_text(skill_md.read_text(encoding="utf-8") + "\n<!-- custom-skill -->\n", encoding="utf-8")
+    agent_md.write_text(agent_md.read_text(encoding="utf-8") + "\n<!-- custom-agent -->\n", encoding="utf-8")
+
+    sync_role_files_to_workspace(
+        wroot,
+        REPO_ROOT,
+        ["ceo", "leader", "nghien-cuu", "content", "media", "social"],
+    )
+
+    assert "<!-- custom-claude -->" in claude_md.read_text(encoding="utf-8")
+    assert "<!-- custom-skill -->" in skill_md.read_text(encoding="utf-8")
+    assert "<!-- custom-agent -->" in agent_md.read_text(encoding="utf-8")
+
+    # Graceful no-op when engine_root has no templates/ directory
+    skipped = sync_role_files_to_workspace(tmp_path / "no-tpl-ws", tmp_path / "missing-engine", ["ceo"])
+    assert skipped["ok"] is True
+    assert skipped["skipped"] is True
+    assert skipped["reason"] == "no_templates_dir"
