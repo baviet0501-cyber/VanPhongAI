@@ -1,97 +1,152 @@
-# VN AI Office OS v4.1 — Văn Phòng AI Sống 2D Pixel + 3D Cozy Diorama Treo VPS 24/7 Trên Gói Claude Max (`20x`)
+# VanPhongAI OS v5.0 — Hệ Điều Hành Văn Phòng AI Đa Phòng Ban Cho Doanh Nghiệp Việt Nam
 
-> **Hệ điều hành Văn phòng AI tự chủ 100% Self-Hosted trên VPS Linux (KHÔNG phụ thuộc Notion)**, kết hợp giao diện **Văn Phòng Sống 2D Pixel <-> 3D Cozy Diorama (`Vanilla Three.js r187` khớp 1:1 phòng 2D)** chuyển đổi tức thì `<16ms`, **9 Nhân Sự AI Tinh Nhuệ (4 Khối)**, **Thang Độ Tin Cậy 5 Nấc (`Lv.1 -> Lv.5`) kèm Cầu Chì Tự Hạ Cấp Ban Đêm**, **Chấm Chéo Ngược Chiều (`5×2 = 10`)**, **Đối Soát VietQR/SePay Tự Động** và **Bộ Nhớ Đa Thời Gian Tiếng Việt (`VN-FTS5` + `sqlite-vec` ONNX INT8)**.
+> **Nền tảng Văn phòng AI v5.0 hoàn toàn tự chủ (`Self-Hosted` / gói `.zip` bàn giao thương mại nội bộ — không phụ thuộc Notion hay GitHub công khai)** dành cho doanh nghiệp Việt Nam chạy trên gói **Claude Pro / Max 20x**. Tích hợp **16 vai mô-đun (6 lõi + 10 module mở rộng + ghế `#17+`)**, **93/93 kỹ năng chuẩn hóa**, **Bộ nhớ SQLite đa thời gian (`VN-FTS5` + `sqlite-vec` ONNX INT8) + 13 trang Wiki + 13 sổ `ops/` & `campaigns/`**, **Văn phòng Sống 2D Flat / 3D Chibi / 3D Pixel Voxel (16+ bàn làm việc)**, **Dây chuyền video `autovideo` + Remotion**, và **Vận hành Lai 24/7 (`Hybrid Worker`)**.
 
 ---
 
-## 1. Kiến Trúc Tổng Thể 5 Tầng (`VN AI Office v4.1`)
+## 1. Tổng Quan Kiến Trúc VanPhongAI OS v5.0
 
 ```text
 ┌────────────────────────────────────────────────────────────────────────────────────────────┐
-│ TẦNG 5: VĂN PHÒNG SỐNG 2D PIXEL <-> 3D COZY DIORAMA KHỚP 1:1 (`pixel-office`, `:3100`)     │
-│ • Chuyển 2D <-> 3D `<16ms` (Phím `V`) • Tường kem tự hạ thấp theo góc xoay Camera 360°     │
-│ • Sàn PBR vân gỗ/gạch + 25 Nội thất 3D gầm rỗng + Nhân vật `Chibi 3D <-> GazPrash Voxel`   │
-│ • 3 Mood (`Chiều Nắng`, `Hoàng Hôn`, `Ca Đêm 24/7`) • 4 Bàn Chỉ Huy + Vũ Đạo `0-Token`     │
+│ TẦNG 5: VĂN PHÒNG SỐNG 2D FLAT / 3D CHIBI / 3D PIXEL VOXEL (`pixel-office/`, `:3100`)     │
+│ • 16+ bàn làm việc (6 vai lõi + 10 module + ghế mở rộng #17+), chuyển 2D <-> 3D tức thì   │
+│ • Ngăn kéo VnOfficeDrawer: 10 bước triển khai • Đội ngũ mô-đun • Mô hình AI • Chờ duyệt   │
 ├────────────────────────────────────────────────────────────────────────────────────────────┤
-│ TẦNG 4: THANG ĐỘ TIN CẬY 5 NẤC & KỶ LUẬT VẬN HÀNH TỰ ĐỘNG (`office_ops.py`, `:8080`)      │
-│ • `Lv.1 Xem -> Lv.2 Uốn -> Lv.3 Ổn định -> Lv.4 Duyệt mẫu 1/5 (20%) -> Lv.5 Tự động`       │
-│ • Cầu Chì Ban Đêm: `1 lỗi -> Rớt tức thì về Lv.3` • Khóa cứng Làn Đỏ `<= Lv.3`             │
-│ • Chấm Chéo Ngược Chiều `5×2 = 10` (`>= 8/10` mới qua cửa) • Goal 6 dòng & Họp Pre-Mortem  │
+│ TẦNG 4: ĐỘI NGŨ 16 VAI MÔ-ĐUN & 93/93 KỸ NĂNG CHUẨN HÓA (`templates/`)                    │
+│ • 6 vai lõi (bật sẵn): ceo, leader, nghien-cuu, content, media, social                     │
+│ • 10 vai module (bật dần qua /vanphong-ai:them-nhan-su): facebook-ads, google-ads,         │
+│   tiktok-ads, web-seo, san-xuat, sale-cskh, san-pham-dao-tao, seeding, so-lieu, ky-thuat  │
+│ • Plugin toàn cục (.claude-plugin/) CHỈ lộ đúng 9 lệnh vòng đời & autovideo;               │
+│   40 skill lõi + 45 skill module giữ cô lập 100% bên trong từng workspace công ty          │
 ├────────────────────────────────────────────────────────────────────────────────────────────┤
-│ TẦNG 3: 9 NHÂN SỰ AI TINH NHUỆ CHIA 4 KHỐI (CLAUDE CODE SUBAGENTS & PAPERCLIP `v1`)       │
-│ • Ban Điều Hành:  01. `chief-of-staff` (Opus)                                              │
-│ • Khối Tăng Trưởng: 02. `market-researcher` | 03. `content-studio-writer`                  │
-│                     04. `creative-media-producer` | 05. `ads-growth-optimizer` (Sonnet)    │
-│ • Khối Doanh Thu: 06. `offer-sales-copywriter` (Opus) | 07. `sales-cskh-specialist`        │
-│ • Khối Vận Hành:  08. `finance-roi-auditor` (Sonnet) | 09. `tech-payment-guardian` (Opus)  │
+│ TẦNG 3: KỶ LUẬT VẬN HÀNH & DÂY CHUYỀN VIDEO THỰC CHIẾN (`office_ops.py` + `autovideo/`)   │
+│ • Thang tin cậy 5 nấc (Lv.1..Lv.5) + Cầu chì hạ cấp ban đêm + Làn Đỏ khóa cứng <= Lv.3    │
+│ • Sổ chấm mù mô hình (ops/mo-hinh.md) • Chấm chéo 5×2 = 10 • Đối soát VietQR / SePay       │
+│ • Dây chuyền Autovideo (21 script Python, 15 công thức video, 86 SFX, edge-tts/ZeroTTS)    │
+│   + Remotion Kit dựng video khung dọc 1080x1920 tự động kiểm QA (ai-office video)          │
 ├────────────────────────────────────────────────────────────────────────────────────────────┤
-│ TẦNG 2: DOANH THU THỰC CHIẾN — VIETQR / SEPAY, VIDEO 1 KHUNG HÌNH & DÂY CHUYỀN `1 -> 10`  │
-│ • Đối soát `VietQR / SePay` timing-safe + 3 Nguyên Tắc Kế Toán Sắt + Bảng ROI từng Bot    │
-│ • QA Video Faceless `1080x1920` (Safe-Zone + Nhịp thở `<= 18` âm tiết) + GEO `llms.txt`    │
+│ TẦNG 2: BỘ NHỚ ĐA THỜI GIAN TIẾNG VIỆT + 13 WIKI + 13 SỔ VẬN HÀNH (`office_brain.db`)     │
+│ • SQLite WAL + VN-FTS5 (đ/Đ -> d/D) + sqlite-vec E5-Small INT8 ONNX (0 GPU, 0 API ngoài)   │
+│ • 13 trang wiki/*.md phân tầng VERIFIED vs HYPOTHESIS + tự đồng bộ sang CURRENT_RULES.md   │
+│ • 13 sổ ops/ & campaigns/ • Nâng cấp 3 chiều an toàn (ai-office upgrade-company)           │
 ├────────────────────────────────────────────────────────────────────────────────────────────┤
-│ TẦNG 1: BỘ NHỚ ĐA THỜI GIAN TIẾNG VIỆT TỰ CHỦ 100% TRÊN VPS (`office_brain.db` + `wiki/`)  │
-│ • SQLite WAL + `VN-FTS5` (`đ/Đ -> d/D` + Bigrams) + `sqlite-vec` `E5-Small` INT8 ONNX      │
-│ • Phân tầng sự thật `VERIFIED` vs `HYPOTHESIS` + Tự thăng cấp lỗi lặp `N >= 3 -> SOUL`     │
+│ TẦNG 1: CÔ LẬP ĐA DOANH NGHIỆP & VẬN HÀNH LAI 24/7 (`Hybrid Worker`)                       │
+│ • Tách biệt tuyệt đối Engine vs Workspace từng công ty + bí mật ngoài workspace (secrets/) │
+│ • Ngày 1–14: tương tác qua Claude Desktop • Tự chạy 24/7: Windows Task Scheduler / systemd │
 └────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
+### 9 Lệnh Toàn Cục Của Plugin Nội Bộ `vanphong-ai`
+
+Plugin cục bộ tại `.claude-plugin/` chỉ đăng ký đúng **9 lệnh vòng đời & tiện ích** ở phạm vi toàn cục để không làm rối danh sách lệnh khi bạn mở dự án khác:
+
+- `/vanphong-ai:khoi-tao` — Khởi tạo workspace công ty mới (phỏng vấn 6 lượt, duyệt đội hình, hỗ trợ cả chế độ **Đầy đủ SQLite/MCP** lẫn **Nhẹ tức thì thuần Markdown**).
+- `/vanphong-ai:cai-dat` — Kiểm tra và cài đặt portable có kiểm mã SHA256 (Node.js, Python 3.12, FFmpeg, Pixel Office, ZeroTTS).
+- `/vanphong-ai:van-phong` — Dựng, bật, tắt và chuyển nóng Văn phòng Sống 2D/3D (`http://127.0.0.1:3100`).
+- `/vanphong-ai:them-nhan-su` — Bật dần từng vai module trong 10 vai mở rộng sau bước 7.
+- `/vanphong-ai:kiem-tra` — Kiểm tra sức khỏe hệ thống và kiểm toán an toàn (`ai-office doctor --audit-safety`).
+- `/vanphong-ai:nang-cap` — Nâng cấp workspace lên bản Engine mới bằng so sánh 3 chiều an toàn (bảo toàn 100% `wiki/`, `ops/`, `.memory/` và file đã tự sửa).
+- `/vanphong-ai:dang-da-kenh-tu-dong` — Chuẩn bị gói đăng đa kênh & thao tác đăng qua Chrome dưới cổng duyệt Làn Đỏ.
+- `/vanphong-ai:xuat-tai-lieu` — Xuất tài liệu thương hiệu đúng nhận diện (`wiki/bo-nhan-dien.md`) vào `thanh-pham/`.
+- `/vanphong-ai:autovideo` — Dây chuyền sản xuất video dọc & dài thực chiến tích hợp Remotion và 86 hiệu ứng SFX.
+
 ---
 
-## 2. Kết Quả Kiểm Chứng Thực Nghiệm (`VERIFICATION_REPORT.md`)
+## 2. Cách 1 — Cài Đặt Nhanh Từ Gói Bàn Giao `.zip` (Private Local Plugin `vanphong-ai`, 0 Cần GitHub)
 
-1. **Bộ nhớ Đa thời gian Tiếng Việt (`./bin/ai-office benchmark` trên CPU — 0 GPU, 0 API ngoài):**
-   - Đạt **`100.0% Hit@1`**, **`MRR 1.000`**, **`100.0%` truy vấn không dấu + `đ/Đ`**, và **`0.0%` rò rỉ giá/chính sách cũ** (so với `0.0%` không dấu và `100.0%` rò rỉ giá cũ của `OpenMausBot` gốc).
-2. **Engine 3D Voxel Greedy Meshing (`benchmarks/bench_voxel_meshing.py` & `voxelMesher.ts`):**
-   - Giảm **`96.8%` số tam giác** toàn văn phòng 24×19 (`285.696 -> 9.036 triangles`, thời gian gom lưới tĩnh trung vị **`1,94 ms`**) — chạy mượt 60 FPS ngay cả trên iGPU laptop và điện thoại di động.
-3. **3 Bài Test Nghiệm Thu Đội Hình 9 Nhân Sự (`./bin/ai-office verify-team`):**
-   - Vượt 100% cả 3 bài test thực chiến: **Chạy thử 1 nhiệm vụ đơn (chấm chéo `>= 8/10`)**, **Phối hợp liên phòng ban (Research -> Copy -> Content -> Sales)**, và **Diễn tập sự cố thanh toán lúc nửa đêm (`SePay/VietQR` mismatch -> Cầu chì hạ `Lv.4 -> Lv.3`)**.
+Đây là đường triển khai chuẩn cho bản bàn giao thương mại trực tiếp trên Windows 10/11 (hoặc macOS/Linux):
+
+1. **Giải nén gói bàn giao** `VanPhongAI-v5.0.0.zip` vào một thư mục cố định (ví dụ `C:\VanPhongAI` hoặc `D:\VanPhongAI`). Không đặt workspace công ty bên trong thư mục này.
+2. **Chạy trình cài đặt 1-click:**
+   - **Windows:** Nhấp đúp tệp **`CAI-DAT-NHANH.cmd`** ngay tại thư mục vừa giải nén (tự chạy `deploy\windows-vps\cai-dat.ps1 -Muc 0 -DangKyPlugin` để cài môi trường Python bền vững ở `%LOCALAPPDATA%\ai-office`, cài nhanh 4 gói runtime Fastify cho bản `pixel-office/dist` dựng sẵn, đặt biến `AI_OFFICE_ENGINE_ROOT`, và tự đăng ký Plugin nội bộ `vanphong-ai`).
+   - **macOS / Linux:**
+     ```bash
+     AI_OFFICE_DANG_KY_PLUGIN=1 bash deploy/windows-vps/cai-dat.sh 0
+     ```
+   - *Ghi chú khi chưa có lệnh `claude` trên PATH:* Trong **Claude Desktop**, mở **Plugins → Add local marketplace → chọn thư mục giải nén `VanPhongAI-v5.0.0`** để kích hoạt Plugin `vanphong-ai`.
+3. **Khởi tạo doanh nghiệp đầu tiên:**
+   - Tạo một thư mục trống riêng cho công ty nằm ngoài Engine (ví dụ `D:\CongTyAI\ten-thuong-hieu`).
+   - Mở thư mục đó trong **Claude Desktop** và gõ:
+     ```text
+     /vanphong-ai:khoi-tao
+     ```
+   - Nếu sau này cần thêm dây chuyền video đầy đủ (FFmpeg + thư viện xử lý ảnh/giọng đọc), chỉ cần chạy `/vanphong-ai:cai-dat` (hoặc `CAI-DAT-NHANH.cmd -Muc 3 -DangKyPlugin`).
+4. **Nâng cấp khi nhận bản `.zip` mới:**
+   - Giải nén bản `.zip` mới sang thư mục mới, nhấp đúp **`CAI-DAT-NHANH.cmd`** để trỏ `AI_OFFICE_ENGINE_ROOT` và Plugin sang bản mới (dữ liệu trong `%LOCALAPPDATA%\ai-office`, `workspaces.json` và `secrets/` được giữ nguyên), rồi mở từng workspace chạy `/vanphong-ai:nang-cap`.
+
+> **Quy tắc bảo mật bí mật bắt buộc:** Mọi khóa API / token (`CLAUDE_CODE_OAUTH_TOKEN`, `SEPAY_WEBHOOK_API_KEY`, `TELEGRAM_BOT_TOKEN`...) chỉ đặt ngoài workspace tại `%LOCALAPPDATA%\ai-office\secrets\<slug>.env` (Windows) hoặc `~/.ai-office/secrets/<slug>.env` (macOS/Linux). Tuyệt đối không đặt `.env` bên trong thư mục workspace công ty.
 
 ---
 
-## 3. Khởi Chạy Nhanh (Local hoặc VPS Ubuntu 24.04 Treo 24/7)
+## 3. Cách 2 — Triển Khai Windows VPS 24/7 (Private Git + Task Scheduler)
 
-### Cách A: Triển khai tự động lên VPS Ubuntu 24.04 LTS treo 24/7
+Khi vận hành 24/7 trên **Windows Server 2022 / Windows 11 VPS** theo mô hình Lai (Claude Desktop cho Ngày 1–14 + Windows Task Scheduler cho 7 tác vụ định kỳ & vai `Lv.5` không cần mở RDP):
+
+- Xem hướng dẫn vận hành đầy đủ tại [**`deploy/windows-vps/README.md`**](deploy/windows-vps/README.md).
+- Các lệnh vận hành cốt lõi trên Windows VPS:
+  ```powershell
+  # 1. Kiểm tra chỉ đọc 100% và cài đặt đầy đủ môi trường + Plugin nội bộ
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows-vps\cai-dat.ps1 -Muc kiem
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows-vps\cai-dat.ps1 -Muc 3 -DangKyPlugin
+
+  # 2. Khởi chạy / dừng sạch dịch vụ nền (:8080 Core API + :3100 Văn phòng 2D/3D)
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows-vps\start-office.ps1
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows-vps\stop-office.ps1
+
+  # 3. Chuyển nóng sang công ty khác trên cùng VPS (dừng -> checkpoint WAL -> đổi active -> bật lại)
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows-vps\switch-company.ps1 -Company <slug>
+
+  # 4. Xem trước và đăng ký 7 tác vụ Windows Task Scheduler 24/7
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows-vps\register-tasks.ps1 -DryRun
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows-vps\register-tasks.ps1
+  ```
+
+---
+
+## 4. Cách 3 — Triển Khai Linux VPS Ubuntu 24.04 (24/7 `systemd` + `tmux`)
+
+Bộ kịch bản triển khai độc lập cho Linux VPS Ubuntu 24.04 LTS nằm tại thư mục **`deploy/vps/`**:
+
 ```bash
 # 1. Cài đặt trọn gói Python Core (:8080), Build 2D/3D Web Office (:3100), zram & systemd
 bash deploy/vps/install-vps.sh
 
-# 2. Nạp OAuth Token 1 năm của gói Claude Max 20x (tự động chặn ANTHROPIC_API_KEY)
+# 2. Nạp OAuth Token gói Claude Max 20x (tự động chặn ANTHROPIC_API_KEY)
 sudo bash deploy/vps/setup-claude-20x-token.sh
 
-# 3. Khởi động dịch vụ bất tử 24/7 (tmux -L ai-office + KillMode=process)
+# 3. Khởi động dịch vụ nền 24/7 (tmux -L ai-office + KillMode=process)
 sudo systemctl start ai-office-core ai-office-web ai-office-maintenance.timer ai-office-cron.timer
 
 # 4. Mở truy cập từ xa Zero-Trust (không mở port public trên tường lửa VPS)
 bash deploy/vps/zero-trust/tailscale-serve.sh
 ```
 
-### Cách B: Chạy kiểm chứng nhanh bằng `Makefile`
-```bash
-make doctor          # Kiểm tra sức khỏe toàn diện 9 nhân sự, SQLite WAL, cổng SePay & 2D/3D dist
-make verify-team     # Chạy 3 bài test nghiệm thu phối hợp 9 nhân sự + cầu chì Lv.1-5
-make serve-core      # Khởi chạy Singleton Python Core tại 127.0.0.1:8080
-make serve-office    # Khởi chạy Văn Phòng Sống 2D Pixel + 3D Voxel tại 127.0.0.1:3100
-```
+---
 
-### Điền 1 trang thông tin doanh nghiệp duy nhất
-Mở [`CURRENT_RULES.md`](file:///home/antigravity/ai-office-starter-kit/CURRENT_RULES.md) để cập nhật mục tiêu 90 ngày, chân dung khách hàng (ICP), bảng giá chuẩn và quy tắc xưng hô thương hiệu. Toàn bộ tri thức, sổ cái đơn hàng, sổ bài học (`ops/LESSONS_BOOK.md`) và wiki (`wiki/`) đều lưu **100% nội bộ trên VPS của bạn** (SQLite WAL + Markdown thuần, không đẩy dữ liệu ra Notion hay bên thứ ba).
+## 5. Đóng Gói Bản Phát Hành `.zip` Bàn Giao Doanh Nghiệp
+
+Để xuất gói `.zip` thương mại sạch (tự chạy `scripts/validate_templates.py`, đóng gói sẵn bản dựng `pixel-office/dist/`, tự loại bỏ 100% `.git/`, `.venv/`, `node_modules/`, `.memory/`, `tests/`, `.claude/`, `*.map`, `*.env`, `secrets/`, và xuất kèm tệp `.sha256` kiểm chứng):
+
+```bash
+# Chạy kiểm thử trước khi đóng gói (không ghi file)
+python scripts/package_release.py --dry-run
+
+# Đóng gói bản phát hành chuẩn vào dist/VanPhongAI-v5.0.0.zip + .sha256
+python scripts/package_release.py
+```
 
 ---
 
-## 4. Bản Đồ Kho Mã Nguồn & 14 Cẩm Nang Nghiên Cứu (`docs/01..14`)
+## 6. Kiểm Chứng Nhanh & Bản Đồ Mã Nguồn
 
-### Trụ cột 1 — Lõi Bộ Nhớ, Độ Tin Cậy & Kế Toán Thực Chiến (`src/ai_office/`)
-- `src/ai_office/office_ops.py` — Động cơ vận hành 9 nhân sự, Thang tự chủ `Lv.1..Lv.5`, Cầu chì hạ cấp ban đêm, Chấm chéo ngược chiều `5×2 = 10`, Goal 6 dòng, 6 lệnh nhanh CEO & ROI từng bot.
-- `src/ai_office/bridges/sepay_bridge.py` — Cầu nối `VietQR` + xác thực webhook `SePay` an toàn thời gian hằng, đối soát 3 nguyên tắc kế toán sắt & 4 tín hiệu sống còn trang thanh toán.
-- `src/ai_office/memory_store.py` — Bộ nhớ đa thời gian lai `VN-FTS5` + `sqlite-vec` + lọc `VERIFIED` vs `HYPOTHESIS` + đồng bộ Markdown `wiki/`.
-- `src/ai_office/coaching.py` — Huấn luyện AI từ bản sửa bài (`Diff-Coaching` `N >= 2` và tự động thăng cấp lỗi lặp `N >= 3 -> SOUL_EVOLVED_RULES.md`).
-- `src/ai_office/copy_qa.py`, `security.py`, `geo_publisher.py`, `sales_enablement.py` — Chống văn mẫu AI tiếng Việt, khiên 6 lớp chống Prompt Injection, dây chuyền `1 -> 10` và `VN-CHAMP-BANT`.
-
-### Trụ cột 2 — Văn Phòng Sống 2D Pixel + 3D Cozy Diorama Khớp 1:1 (`pixel-office/`)
-- `pixel-office/server/src/vnOfficeBridge.ts` — Khởi tạo 9 nhân sự tinh nhuệ đúng 4 khối phòng ban, reverse-proxy `/api/v4/*` sang `:8080`, đổi `?token=` sang cookie `HttpOnly` và phát sóng vũ đạo `0-token` qua `/ws`.
-- `pixel-office/webview-ui/src/office/diorama/{dioramaTextures,dioramaFurniture,dioramaCharacters,voxelMesher,DioramaCanvas}.ts(x)` — Engine 3D Cozy Diorama (`Three.js r187` + `NeutralToneMapping`): sàn PBR phóng đại từ đúng mẫu gạch/gỗ 2D, tường vữa kem tự hạ thấp theo góc xoay camera 360°, đủ 25 họ nội thất 3D thể tích gầm rỗng + màn hình code sống động, chuyển đổi nhân vật `Chibi 3D <-> GazPrash QUAD Voxel 3D` + `0fps.net` Vertex AO.
-- `pixel-office/webview-ui/src/vn/VnTopControlBar.tsx` & `VnOfficeDrawer.tsx` — Thanh điều khiển chuyển `2D <-> 3D`, đổi kiểu nhân vật 3D và 4 ngăn tủ điều hành (`Bàn CEO & Lv.1-5`, `Trợ Lý & Tasks`, `Tủ Hồ Sơ VN`, `Kế Toán & ROI`).
-
-### Trụ cột 3 — Hạ Tầng Treo VPS Linux 24/7 (`deploy/vps/` & `docs/01..14`)
-- `deploy/vps/` — Trọn bộ `install-vps.sh`, `setup-claude-20x-token.sh`, `tmux.conf`, 6 tệp `systemd/*.{service,timer}` và cấu hình Zero-Trust (`tailscale-serve.sh`, `Caddyfile`, `cloudflare-tunnel.yml`).
-- `docs/01..14` — 14 cẩm nang nghiên cứu & kiểm toán thực nghiệm đầy đủ bằng tiếng Việt (bao gồm kiểm toán 12 dự án chuyển đổi `2D Pixel -> 3D` tại `docs/14`).
+- **Kiểm tra khuôn mẫu (93/93 skills, 16 vai, 13 wiki, UTF-8 NFC/LF):** `python scripts/validate_templates.py`
+- **Kiểm tra sức khỏe & kiểm toán an toàn workspace:** `.\bin\ai-office.cmd --workspace "<ws>" doctor --audit-safety`
+- **Kiểm tra môi trường dây chuyền video:** `.\bin\ai-office.cmd video check-env`
+- **Các thư mục lõi:**
+  - `.claude-plugin/` — Manifest Plugin nội bộ `vanphong-ai` (`marketplace.json`, `plugin.json`).
+  - `src/ai_office/` — Lõi Python v5.0: bộ nhớ đa thời gian, quản trị đa workspace, thang tin cậy `Lv.1..Lv.5`, cầu nối `SePay/VietQR` & `Telegram`, nâng cấp 3 chiều, dây chuyền `autovideo` và worker chạy nền.
+  - `mcp/office_memory_mcp.py` — Máy chủ MCP kết nối trực tiếp vào `.memory/office_brain.db`, wiki, tác vụ và kiểm tra video.
+  - `templates/` — Khuôn mẫu chuẩn v5.0 (16 hồ sơ vai, 13 trang wiki, 13 sổ `ops/` & `campaigns/`, 40+1 skill lõi, 45 skill module, 8 skill vòng đời, 6 mẫu ngành).
+  - `pixel-office/` — Văn phòng Sống 2D Flat / 3D Chibi / 3D Pixel Voxel (16+ bàn làm việc + `VnOfficeDrawer`).
+  - `deploy/windows-vps/` & `deploy/vps/` — Bộ cài đặt SHA256 và vận hành 24/7 cho Windows VPS & Linux VPS.
+  - `THIRD-PARTY-NOTICES.md` & `LICENSES/` — Thông báo nguồn mở & giấy phép bên thứ ba đầy đủ.

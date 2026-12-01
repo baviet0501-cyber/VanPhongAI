@@ -1,0 +1,22 @@
+{
+  "name": "vanphong-ai",
+  "owner": {
+    "name": "VanPhongAI"
+  },
+  "plugins": [
+    {
+      "name": "vanphong-ai",
+      "source": "./",
+      "description": "Hệ điều hành Văn phòng AI v5.0 bàn giao thương mại nội bộ cho doanh nghiệp Việt Nam: khởi tạo workspace cô lập 16 vai mô-đun, bộ nhớ SQLite đa thời gian + 13 trang Wiki, Văn phòng Sống 2D/3D trực quan, dây chuyền video Autovideo + Remotion và vận hành lai 24/7.",
+      "category": "productivity",
+      "tags": [
+        "vanphong-ai",
+        "ai-office",
+        "vietnamese",
+        "multi-agent",
+        "productivity",
+        "commercial-private"
+      ]
+    }
+  ]
+}

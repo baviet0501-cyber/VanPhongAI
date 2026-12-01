@@ -26,3 +26,6 @@ ops/backups/*.db
 test-results/
 playwright-report/
 .superpowers/
+
+# Commercial release archives
+dist/

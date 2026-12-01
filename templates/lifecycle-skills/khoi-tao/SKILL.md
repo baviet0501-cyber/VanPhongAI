@@ -7,7 +7,12 @@ description: "Dùng khi chủ doanh nghiệp muốn khởi tạo một workspace
 
 Skill vòng đời này dẫn 3 bước đầu trong 10 bước triển khai doanh nghiệp trên **VanPhongAI v5**: khảo sát thương hiệu, thiết kế đội hình theo 6 mẫu ngành, và dựng workspace độc lập bằng `ai-office init-company`. Xong 3 bước, thư mục công ty trở thành workspace cô lập hoàn toàn khỏi Engine và phiên mở trong thư mục đó là CEO AI.
 
-Thư mục khuôn mẫu của Engine: `<ENGINE_ROOT>/templates` (mặc định đọc từ biến môi trường hoặc thư mục gốc VanPhongAI Engine). Trước khi bắt đầu, kiểm tra đọc được `<ENGINE_ROOT>/templates/LUAT-CHUNG.md`. Không đọc được thì dừng và báo chủ đường dẫn đã thử.
+Thư mục khuôn mẫu của Engine: `<ENGINE_ROOT>/templates`. Thứ tự dò `<ENGINE_ROOT>`:
+1. Biến plugin `${CLAUDE_PLUGIN_ROOT}` (khi gọi qua Plugin nội bộ `/vanphong-ai:khoi-tao`).
+2. Biến môi trường `AI_OFFICE_ENGINE_ROOT` (do `CAI-DAT-NHANH.cmd` / `cai-dat.ps1` / `cai-dat.sh` ghi sẵn).
+3. Thư mục gốc suy ngược từ thư mục chứa skill này (`<thư-mục-skill>/../../..`).
+
+Trước khi bắt đầu, kiểm tra đọc được `<ENGINE_ROOT>/templates/LUAT-CHUNG.md`. Không đọc được thì dừng và báo chủ đường dẫn đã thử.
 
 ## Trước khi bắt đầu
 
@@ -26,7 +31,13 @@ Sau đó báo chủ trong 4 dòng: sẽ thực hiện 3 bước (khảo sát →
 
 ## Bước 0: Khởi tạo khung workspace độc lập
 
-Chạy lệnh CLI chuẩn của VanPhongAI để tạo workspace cô lập, đăng ký vào sổ host (`%LOCALAPPDATA%\ai-office\workspaces.json` trên Windows hoặc `~/.ai-office/workspaces.json` trên Linux/macOS), khởi tạo SQLite `.memory/office_brain.db`, bảng 10 bước `onboarding_steps` và chép khuôn mẫu lõi kèm bản gốc `luu-tru/khuon-goc/`:
+Trước khi dựng khung, kiểm tra xem lệnh `ai-office` CLI (hoặc môi trường Python bền vững tại `%LOCALAPPDATA%\ai-office\venv` trên Windows / `~/.ai-office/venv` trên macOS/Linux) đã sẵn sàng trên máy chưa.
+
+- **Nếu máy CHƯA có `ai-office` CLI hoặc `%LOCALAPPDATA%\ai-office\venv`**, dừng lại và hỏi chủ **ĐÚNG MỘT LẦN** chọn 1 trong 2 phương án:
+  1. **Đầy đủ (Khuyên dùng):** Chạy `<ENGINE_ROOT>\deploy\windows-vps\cai-dat.ps1 -Muc 0` (hoặc nhấp đúp `<ENGINE_ROOT>\CAI-DAT-NHANH.cmd` trên Windows; trên macOS/Linux chạy `bash "<ENGINE_ROOT>/deploy/windows-vps/cai-dat.sh" 0`) để dựng Python SQLite/MCP + Pixel Office 2D/3D bền vững ở `%LOCALAPPDATA%\ai-office` (hoặc `~/.ai-office`), sau đó chạy `ai-office init-company` ngay bên dưới.
+  2. **Nhẹ tức thì (Thuần Markdown, chưa cần cài Python/Node ngay):** Chép thẳng từ `<ENGINE_ROOT>/templates/` vào thư mục workspace: `CLAUDE.md` (từ `LUAT-CHUNG.md`), đủ 13 trang `wiki/*.md`, 11 `forms/*.md`, các sổ `ops/` & `campaigns/`, 6 hồ sơ vai lõi `.claude/agents/*.md` (`ceo`, `leader`, `nghien-cuu`, `content`, `media`, `social`), 40 core + 7 lifecycle skills vào `.claude/skills/`, đồng thời chụp bản gốc vào `luu-tru/khuon-goc/`. Ghi rõ trong `ops/phien-ban.md` là chế độ thuần Markdown và nhắc chủ có thể bổ sung bộ nhớ SQLite/MCP + Văn phòng 2D/3D bất kỳ lúc nào bằng `/vanphong-ai:cai-dat`.
+
+- **Khi máy ĐÃ có `ai-office` CLI (hoặc sau khi chủ chọn phương án 1 Đầy đủ):** Chạy lệnh CLI chuẩn của VanPhongAI để tạo workspace cô lập, đăng ký vào sổ host (`%LOCALAPPDATA%\ai-office\workspaces.json` trên Windows hoặc `~/.ai-office/workspaces.json` trên Linux/macOS), khởi tạo SQLite `.memory/office_brain.db`, bảng 10 bước `onboarding_steps` và chép khuôn mẫu lõi kèm bản gốc `luu-tru/khuon-goc/`:
 
 ```powershell
 ai-office init-company --slug <ma-cong-ty> --name "<Tên Thương Hiệu>" --path "<Đường-dẫn-workspace>" --industry <mau-nganh> --preset modular_v5
@@ -36,7 +47,7 @@ ai-office init-company --slug <ma-cong-ty> --name "<Tên Thương Hiệu>" --pat
 - **Bảo mật bí mật ngoài workspace:** Lệnh tự tạo tệp bí mật riêng nằm **tuyệt đối ngoài thư mục workspace** tại `%LOCALAPPDATA%\ai-office\secrets\<slug>.env` (Windows) hoặc `~/.ai-office/secrets/<slug>.env` (POSIX). Tuyệt đối không đặt `.env`, mật khẩu, token hay API key bên trong thư mục workspace.
 - Tạo hoặc đồng bộ `ops/tien-do-trien-khai.md` theo 10 bước chuẩn.
 
-**Xong khi:** `company.json`, `CLAUDE.md`, `CURRENT_RULES.md`, `.mcp.json`, `.claude/settings.json`, `ops/so-phien.md`, `ops/tien-do-trien-khai.md`, 13 trang `wiki/*.md` (trạng thái `CHƯA DUYỆT`) và `luu-tru/khuon-goc/` đã tồn tại đầy đủ.
+**Xong khi:** `CLAUDE.md`, `ops/so-phien.md`, `ops/tien-do-trien-khai.md`, 6 hồ sơ vai lõi `.claude/agents/*.md`, 13 trang `wiki/*.md` (trạng thái `CHƯA DUYỆT`) và `luu-tru/khuon-goc/` đã tồn tại đầy đủ (và ở chế độ Đầy đủ có thêm `company.json`, `CURRENT_RULES.md`, `.mcp.json`, `.claude/settings.json` và `.memory/office_brain.db`).
 
 ## Bước 1: Khảo sát thương hiệu (6 lượt)
 

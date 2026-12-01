@@ -11,8 +11,9 @@
 #   bash cai-dat.sh kiem                chỉ kiểm tra (100% chỉ đọc, mã thoát 0)
 #   bash cai-dat.sh 0|1|2|3|4           cài theo mức
 #   bash cai-dat.sh phan node ffmpeg python python-day-du vanphong-core pixel-office git zerotts
+#   bash cai-dat.sh dang-ky-plugin      đăng ký Plugin nội bộ vanphong-ai (.claude-plugin/)
 #   bash cai-dat.sh go                  gỡ công cụ portable đã cài (giữ nguyên workspaces.json & secrets/)
-# Biến môi trường: AI_OFFICE_HOME, ALL1_KHONG_SUA_PATH=1, ALL1_TAI_MOI=1.
+# Biến môi trường: AI_OFFICE_HOME, AI_OFFICE_DANG_KY_PLUGIN=1, ALL1_KHONG_SUA_PATH=1, ALL1_TAI_MOI=1.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -136,7 +137,7 @@ trang_thai() { # phần -> 0 nếu đã có
     python) nhap_duoc "$py" 'import numpy, cv2, faster_whisper, edge_tts' ;;
     python-day-du) nhap_duoc "$py" 'import PIL, scipy, playwright, rembg, yt_dlp, resemblyzer, torch' ;;
     vanphong-core) nhap_duoc "$py" 'import ai_office, yaml, fastapi, uvicorn, sqlite_vec, onnxruntime, PIL, playwright' ;;
-    pixel-office) [ -f "$ENGINE_ROOT/pixel-office/dist/cli.js" ] && [ -f "$ENGINE_ROOT/pixel-office/dist/webview/index.html" ] ;;
+    pixel-office) [ -f "$ENGINE_ROOT/pixel-office/dist/cli.js" ] && [ -f "$ENGINE_ROOT/pixel-office/dist/webview/index.html" ] && [ -d "$ENGINE_ROOT/pixel-office/node_modules/fastify" ] ;;
     git) co_lenh git && co_lenh gh ;;
     zerotts) nhap_duoc "$py" 'import zerotts' ;;
     *) return 1 ;;
@@ -198,6 +199,7 @@ python_moi_truong() {
     them_path "$VENV/bin" >&2
   fi
   dat_bien AI_OFFICE_HOME "$AI_OFFICE_HOME" >&2
+  dat_bien AI_OFFICE_ENGINE_ROOT "$ENGINE_ROOT" >&2
   dat_bien AI_OFFICE_PYTHON "$py" >&2
   dat_bien ALL1_PYTHON "$py" >&2
   echo "$py"
@@ -280,6 +282,7 @@ cai_vanphong_core() {
   local py
   py="$(python_moi_truong)" || return 1
   [ -f "$ENGINE_ROOT/pyproject.toml" ] || { ghi "Không tìm thấy $ENGINE_ROOT/pyproject.toml"; return 1; }
+  dat_bien AI_OFFICE_ENGINE_ROOT "$ENGINE_ROOT"
   ghi "Cài lõi VanPhongAI [neural,web,creative] vào $py"
   uv_chay pip install --python "$py" -e "${ENGINE_ROOT}[neural,web,creative]"
 }
@@ -289,10 +292,57 @@ cai_pixel_office() {
   local pixel_dir="$ENGINE_ROOT/pixel-office"
   [ -f "$pixel_dir/package.json" ] || { ghi "Không tìm thấy $pixel_dir/package.json"; return 1; }
   co_lenh npm || { ghi "Chưa có npm trên PATH. Cài phần node trước."; return 1; }
+  if [ "${ALL1_TAI_MOI:-0}" != 1 ] && [ -f "$pixel_dir/dist/cli.js" ] && [ -f "$pixel_dir/dist/webview/index.html" ]; then
+    if [ ! -d "$pixel_dir/node_modules/fastify" ]; then
+      ghi "Phát hiện Pixel Office đã dựng sẵn (dist/); chỉ cài gói runtime (--omit=dev) tại $pixel_dir"
+      npm --prefix "$pixel_dir" install --omit=dev --ignore-scripts --workspaces=false || return 1
+    else
+      ghi "Pixel Office đã dựng sẵn và đủ gói runtime Fastify, bỏ qua bước build lại."
+    fi
+    return 0
+  fi
   if [ "${ALL1_TAI_MOI:-0}" = 1 ] || [ ! -d "$pixel_dir/node_modules" ]; then
     npm --prefix "$pixel_dir" install || return 1
   fi
   npm --prefix "$pixel_dir" run build
+}
+
+dang_ky_plugin() {
+  local mkt="$ENGINE_ROOT/.claude-plugin/marketplace.json"
+  local plg="$ENGINE_ROOT/.claude-plugin/plugin.json"
+  if [ ! -f "$mkt" ] || [ ! -f "$plg" ]; then
+    ghi "CẢNH BÁO: Thiếu .claude-plugin/marketplace.json hoặc .claude-plugin/plugin.json tại $ENGINE_ROOT."
+    return 1
+  fi
+
+  if ! co_lenh claude; then
+    buoc "Đăng ký Plugin nội bộ (vanphong-ai): chưa thấy lệnh claude trên PATH"
+    ghi "Claude Desktop: mở Plugins -> Add local marketplace -> chọn thư mục $ENGINE_ROOT"
+    ghi "Claude Code CLI (sau khi cài): claude plugin marketplace add \"$ENGINE_ROOT\" && claude plugin install vanphong-ai@vanphong-ai"
+    return 0
+  fi
+
+  buoc "Đăng ký Plugin nội bộ vanphong-ai từ $ENGINE_ROOT"
+  local out_add rc_add=0 out_inst rc_inst=0
+  out_add="$(claude plugin marketplace add "$ENGINE_ROOT" 2>&1)" || rc_add=$?
+  if [ "$rc_add" -eq 0 ]; then
+    ghi "Đã thêm local marketplace: $ENGINE_ROOT"
+  elif printf '%s' "$out_add" | grep -qiE 'already|exists|đã có|đã tồn tại'; then
+    ghi "Local marketplace đã đăng ký trước đó ($ENGINE_ROOT): $out_add"
+  else
+    ghi "Kết quả marketplace add (mã $rc_add): $out_add"
+  fi
+
+  out_inst="$(claude plugin install vanphong-ai@vanphong-ai 2>&1)" || rc_inst=$?
+  if [ "$rc_inst" -eq 0 ]; then
+    ghi "Đã cài plugin vanphong-ai@vanphong-ai thành công."
+  elif printf '%s' "$out_inst" | grep -qiE 'already|installed|exists|đã cài|đã tồn tại'; then
+    ghi "Plugin vanphong-ai@vanphong-ai đã cài trước đó: $out_inst"
+  else
+    ghi "Kết quả plugin install (mã $rc_inst): $out_inst"
+    ghi "Nếu cần gắn thủ công trên Claude Desktop: Plugins -> Add local marketplace -> chọn thư mục $ENGINE_ROOT"
+  fi
+  return 0
 }
 
 cai_phan() {
@@ -348,6 +398,7 @@ LENH="${1:-kiem}"
 shift || true
 case "$LENH" in
   kiem) in_trang_thai; exit 0 ;;
+  dang-ky-plugin) dang_ky_plugin; exit $? ;;
   go) go_cong_cu; exit 0 ;;
   0) PHAN=(vanphong-core pixel-office) ;;
   1) PHAN=(node vanphong-core pixel-office) ;;
@@ -355,7 +406,7 @@ case "$LENH" in
   3) PHAN=(ffmpeg python python-day-du node vanphong-core pixel-office) ;;
   4) PHAN=(ffmpeg python python-day-du node git vanphong-core pixel-office) ;;
   phan) PHAN=("$@") ;;
-  *) echo "Dùng: bash cai-dat.sh kiem|0|1|2|3|4|phan <tên...>|go"; exit 2 ;;
+  *) echo "Dùng: bash cai-dat.sh kiem|0|1|2|3|4|phan <tên...>|dang-ky-plugin|go"; exit 2 ;;
 esac
 
 mkdir -p "$TOOLS" "$TAI"
@@ -380,10 +431,19 @@ in_trang_thai
 
 PY="$(python_chon)"
 KIEM="$ENGINE_ROOT/templates/skills/autovideo/scripts/kiem_moi_truong.py"
+if [ -n "$PY" ]; then
+  dat_bien AI_OFFICE_HOME "$AI_OFFICE_HOME"
+  dat_bien AI_OFFICE_ENGINE_ROOT "$ENGINE_ROOT"
+  dat_bien AI_OFFICE_PYTHON "$PY"
+  dat_bien ALL1_PYTHON "$PY"
+fi
 if [ -n "$PY" ] && [ -f "$KIEM" ]; then
   buoc "Kiểm môi trường Autovideo bằng $PY"
   PYTHONUTF8=1 PYTHONIOENCODING=utf-8 "$PY" "$KIEM" || true
   echo "Python của VanPhongAI: $PY (biến AI_OFFICE_PYTHON)"
+fi
+if [ "${AI_OFFICE_DANG_KY_PLUGIN:-0}" = 1 ]; then
+  dang_ky_plugin || true
 fi
 echo "Kiểm tra nhanh: ./bin/ai-office doctor --audit-safety  và  ./bin/ai-office video check-env"
 if [ "$LOI" -gt 0 ]; then
