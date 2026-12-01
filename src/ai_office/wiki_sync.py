@@ -63,8 +63,15 @@ CURRENT_RULES_SYNC_PAGES: tuple[tuple[str, str], ...] = (
 )
 
 _STATUS_LINE_RE = re.compile(
-    r"^(?P<prefix>[ \t]*(?:[-*>][ \t]+)?(?:\*\*)?Trạng[ \t]+thái(?:\*\*)?[ \t]*:[ \t]*(?:\*\*)?)"
-    r"(?P<value>[^\n]*?)(?P<suffix>(?:\*\*)?)[ \t]*$",
+    r"^(?P<prefix>[ \t]*(?:[-*>][ \t]+)?"
+    r"(?:"
+    r"\*\*Trạng[ \t]+thái[ \t]*:\*\*"
+    r"|\*\*Trạng[ \t]+thái\*\*[ \t]*:"
+    r"|(?P<line_bold>\*\*)Trạng[ \t]+thái[ \t]*:"
+    r"|Trạng[ \t]+thái[ \t]*:"
+    r")"
+    r"[ \t]*)"
+    r"(?P<raw_value>[^\n]*?)[ \t]*$",
     flags=re.IGNORECASE | re.MULTILINE,
 )
 _H1_RE = re.compile(r"^#[ \t]+[^\n]*$", flags=re.MULTILINE)
@@ -115,7 +122,7 @@ def _extract_approval_status(text_nfc: str) -> str:
     m = _STATUS_LINE_RE.search(text_nfc)
     if not m:
         return STATUS_UNAPPROVED
-    val = nfc(m.group("value")).strip().upper()
+    val = nfc(m.group("raw_value")).strip().strip("*").strip().upper()
     if STATUS_UNAPPROVED in val:
         return STATUS_UNAPPROVED
     if STATUS_APPROVED in val:
@@ -123,10 +130,22 @@ def _extract_approval_status(text_nfc: str) -> str:
     return STATUS_UNAPPROVED
 
 
+def _format_status_replacement(match: re.Match[str], new_status: str) -> str:
+    prefix = match.group("prefix")
+    if not prefix.endswith((" ", "\t")):
+        prefix = f"{prefix} "
+    raw_value = match.group("raw_value").strip()
+    if match.group("line_bold"):
+        return f"{prefix}{new_status}**"
+    if raw_value.startswith("**") and raw_value.endswith("**") and len(raw_value) >= 4:
+        return f"{prefix}**{new_status}**"
+    return f"{prefix}{new_status}"
+
+
 def _set_approval_status(text_nfc: str, new_status: str) -> str:
     if _STATUS_LINE_RE.search(text_nfc):
         return _STATUS_LINE_RE.sub(
-            lambda m: f"{m.group('prefix')}{new_status}{m.group('suffix')}",
+            lambda m: _format_status_replacement(m, new_status),
             text_nfc,
             count=1,
         )
@@ -157,8 +176,18 @@ def _append_approval_audit_line(text_nfc: str, audit_line: str) -> str:
     return f"{base}\n{audit_line}\n"
 
 
+def _strip_stray_sync_markers(text: str) -> str:
+    cleaned = re.sub(
+        rf"^[ \t]*(?:{re.escape(CURRENT_RULES_SYNC_START)}|{re.escape(CURRENT_RULES_SYNC_END)})[ \t]*\n?",
+        "",
+        text,
+        flags=re.MULTILINE,
+    )
+    return cleaned.replace(CURRENT_RULES_SYNC_START, "").replace(CURRENT_RULES_SYNC_END, "")
+
+
 def _extract_approved_page_summary(page_path: Path, max_chars: int = 2500) -> str | None:
-    if not page_path.exists():
+    if not page_path.is_file():
         return None
     text_nfc, _ = _read_markdown_nfc(page_path)
     if _extract_approval_status(text_nfc) != STATUS_APPROVED:
@@ -171,16 +200,21 @@ def _extract_approved_page_summary(page_path: Path, max_chars: int = 2500) -> st
         else:
             text_nfc = text_nfc[: m.start()].rstrip()
 
+    text_nfc = redact_secrets(text_nfc)
+    text_nfc = text_nfc.replace(CURRENT_RULES_SYNC_START, "").replace(CURRENT_RULES_SYNC_END, "")
+
     body_lines: list[str] = []
+    skipped_status = False
     for line in text_nfc.splitlines():
         stripped = line.strip()
         if not stripped:
             continue
         if stripped.startswith("# "):
             continue
-        if _STATUS_LINE_RE.match(line):
+        if not skipped_status and _STATUS_LINE_RE.match(line):
+            skipped_status = True
             continue
-        body_lines.append(redact_secrets(line.rstrip()))
+        body_lines.append(line.rstrip())
 
     summary = "\n".join(body_lines).strip()
     if not summary:
@@ -219,18 +253,41 @@ def _refresh_current_rules(office_root: Path) -> bool:
     sync_block = "\n".join(block_lines)
 
     rules_path = office_root / "CURRENT_RULES.md"
-    if rules_path.exists():
+    if rules_path.is_file():
         existing, _ = _read_markdown_nfc(rules_path)
-        start_idx = existing.find(CURRENT_RULES_SYNC_START)
-        end_idx = existing.find(CURRENT_RULES_SYNC_END)
-        if start_idx != -1 and end_idx != -1 and start_idx < end_idx:
-            updated = (
-                existing[:start_idx]
-                + sync_block
-                + existing[end_idx + len(CURRENT_RULES_SYNC_END) :]
-            )
+        blocks: list[tuple[int, int]] = []
+        search_from = 0
+        while True:
+            s_idx = existing.find(CURRENT_RULES_SYNC_START, search_from)
+            if s_idx == -1:
+                break
+            e_idx = existing.find(CURRENT_RULES_SYNC_END, s_idx + len(CURRENT_RULES_SYNC_START))
+            if e_idx == -1:
+                break
+            end_of_marker = e_idx + len(CURRENT_RULES_SYNC_END)
+            blocks.append((s_idx, end_of_marker))
+            search_from = end_of_marker
+
+        if blocks:
+            first_start, first_end = blocks[0]
+            before = _strip_stray_sync_markers(existing[:first_start])
+            tail_parts: list[str] = []
+            prev_end = first_end
+            for dup_start, dup_end in blocks[1:]:
+                between = _strip_stray_sync_markers(existing[prev_end:dup_start])
+                if between.strip():
+                    tail_parts.append(between.strip("\n"))
+                prev_end = dup_end
+            after_last = _strip_stray_sync_markers(existing[prev_end:])
+            if after_last.strip():
+                tail_parts.append(after_last.strip("\n"))
+
+            tail = "\n\n".join(tail_parts)
+            prefix = f"{before.rstrip()}\n\n" if before.strip() else ""
+            suffix = f"\n\n{tail}\n" if tail else "\n"
+            updated = f"{prefix}{sync_block}{suffix}"
         else:
-            base = existing.rstrip("\n")
+            base = _strip_stray_sync_markers(existing).strip("\n")
             updated = f"{base}\n\n{sync_block}\n" if base else f"{sync_block}\n"
     else:
         updated = (
@@ -291,26 +348,27 @@ def ingest_canonical_wiki_page(
     and ingest into `OfficeMemoryStore` under `subject_key="wiki:<stem>"`.
     """
     p = Path(page_path)
-    page_name = p.name
-    if page_name not in CANONICAL_WIKI_PAGES:
+    if not is_canonical_wiki_page(p, store.office_root):
         raise ValueError(
-            f"File {page_name!r} is not one of the 13 canonical wiki pages in wiki/."
+            f"Path {page_path!r} is not one of the 13 canonical top-level wiki pages under {(store.office_root / 'wiki').resolve()}."
         )
-    if not p.exists():
+    if not p.is_file():
         raise FileNotFoundError(f"Canonical wiki page not found: {p}")
 
+    resolved = p.resolve()
+    page_name = resolved.name
     owner_role = CANONICAL_WIKI_PAGES[page_name]
-    normalized_text, needed_norm = _read_markdown_nfc(p)
+    normalized_text, needed_norm = _read_markdown_nfc(resolved)
 
     if reset_unapproved:
         final_text = _set_approval_status(normalized_text, STATUS_UNAPPROVED)
         approval_status = STATUS_UNAPPROVED
-        _write_markdown_nfc(p, final_text)
+        _write_markdown_nfc(resolved, final_text)
     else:
         final_text = normalized_text
         approval_status = _extract_approval_status(final_text)
         if needed_norm:
-            _write_markdown_nfc(p, final_text)
+            _write_markdown_nfc(resolved, final_text)
 
     confidence_tier = (
         "VERIFIED"
@@ -329,7 +387,7 @@ def ingest_canonical_wiki_page(
                 f"nhưng vừa được chỉnh sửa bởi vai '{resolved_editor}'."
             )
 
-    subject_key = f"wiki:{p.stem}"
+    subject_key = f"wiki:{resolved.stem}"
     remember_res = _remember_canonical_page(
         store,
         page_name=page_name,
@@ -338,6 +396,13 @@ def ingest_canonical_wiki_page(
         confidence_tier=confidence_tier,
         created_by=created_by,
     )
+
+    if page_name in ("ho-so-doanh-nghiep.md", "san-pham.md"):
+        rules_path = store.office_root / "CURRENT_RULES.md"
+        if rules_path.is_file():
+            rules_text, _ = _read_markdown_nfc(rules_path)
+            if CURRENT_RULES_SYNC_START in rules_text:
+                _refresh_current_rules(store.office_root)
 
     return {
         "ok": bool(remember_res.get("ok")),
@@ -367,14 +432,18 @@ def approve_canonical_wiki_page(
     """
     canonical_name = _normalize_canonical_page_name(page_name)
     page_path = store.office_root / "wiki" / canonical_name
-    if not page_path.exists():
+    if not is_canonical_wiki_page(page_path, store.office_root):
+        raise ValueError(
+            f"Path {page_path!r} is not a canonical top-level wiki page inside {(store.office_root / 'wiki').resolve()}."
+        )
+    if not page_path.is_file():
         raise FileNotFoundError(f"Canonical wiki page not found: {page_path}")
 
     owner_role = CANONICAL_WIKI_PAGES[canonical_name]
     normalized_text, _ = _read_markdown_nfc(page_path)
 
-    clean_approver = nfc(approver).strip() or "CEO"
-    clean_note = nfc(note).strip()
+    clean_approver = re.sub(r"\s+", " ", nfc(approver)).strip() or "CEO"
+    clean_note = re.sub(r"\s+", " ", nfc(note)).strip()
     ts = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
     audit_line = (
         f"- {ts} — {clean_approver}: {STATUS_APPROVED} ({clean_note})"
@@ -417,7 +486,7 @@ def list_canonical_wiki_status(office_root: Path | str) -> list[dict[str, Any]]:
     statuses: list[dict[str, Any]] = []
     for page_name, owner_role in CANONICAL_WIKI_PAGES.items():
         page_path = wiki_dir / page_name
-        if not page_path.exists():
+        if not is_canonical_wiki_page(page_path, office_root) or not page_path.is_file():
             statuses.append(
                 {
                     "page_name": page_name,

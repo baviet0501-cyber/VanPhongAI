@@ -201,6 +201,9 @@ def test_wiki_re_edit_supersedes_old_price_in_verified_recall(tmp_path: Path) ->
         assert ing2["owner_warning"] is None
         assert store.recall(query="3.500.000", verified_only=True)["results"] == []
         assert store.recall(query="2.900.000", verified_only=True)["results"] == []
+        rules_mid = (tmp_path / "CURRENT_RULES.md").read_text(encoding="utf-8")
+        assert "2.900.000" not in rules_mid
+        assert "3.500.000" not in rules_mid
 
         # Re-approve (also testing stem-only name `"san-pham"`)
         app2 = approve_canonical_wiki_page(store, "san-pham", approver="CEO", note="Điều chỉnh giá mới")
@@ -364,5 +367,183 @@ def test_canonical_wiki_helpers_status_listing_and_error_guards(tmp_path: Path) 
             approve_canonical_wiki_page(store, "not-a-canonical-page.md")
         with pytest.raises(FileNotFoundError):
             approve_canonical_wiki_page(store, "doi-thu.md")
+
+        # Nested & out-of-workspace canonical-named files MUST be rejected with ValueError
+        nested_sp = wiki_dir / "offer" / "san-pham.md"
+        nested_sp.parent.mkdir(parents=True, exist_ok=True)
+        nested_sp.write_text("# Nested\n", encoding="utf-8")
+        with pytest.raises(ValueError):
+            ingest_canonical_wiki_page(store, nested_sp)
+
+        outside_sp = tmp_path / "san-pham.md"
+        outside_sp.write_text("# Outside\n", encoding="utf-8")
+        with pytest.raises(ValueError):
+            ingest_canonical_wiki_page(store, outside_sp)
+
+        # Path traversal rejection in approve_canonical_wiki_page
+        for bad_name in ("../san-pham.md", "wiki/san-pham.md", "..\\san-pham.md"):
+            with pytest.raises(ValueError):
+                approve_canonical_wiki_page(store, bad_name)
+
+        # Pinned status: ho-so-doanh-nghiep.md, san-pham.md, thuong-hieu.md == 1 vs khach-hang.md == 0
+        sp = wiki_dir / "san-pham.md"
+        sp.write_text("# Sản phẩm\n- Trạng thái: ĐÃ DUYỆT\n- Gói A: 1.000.000đ\n", encoding="utf-8")
+        th = wiki_dir / "thuong-hieu.md"
+        th.write_text("# Thương hiệu\n- Trạng thái: ĐÃ DUYỆT\n- Slogan: Chuẩn mực\n", encoding="utf-8")
+        ing_sp = ingest_canonical_wiki_page(store, sp, reset_unapproved=False)
+        ing_th = ingest_canonical_wiki_page(store, th, reset_unapproved=False)
+
+        for mem_id in (ing_hs["memory_id"], ing_sp["memory_id"], ing_th["memory_id"]):
+            pin_row = store.conn.execute("SELECT pinned FROM memories WHERE id = ?", (mem_id,)).fetchone()
+            assert pin_row["pinned"] == 1
+        kh_pin_row = store.conn.execute("SELECT pinned FROM memories WHERE id = ?", (ing_kh["memory_id"],)).fetchone()
+        assert kh_pin_row["pinned"] == 0
+    finally:
+        store.close()
+
+
+def test_multiline_pem_private_key_redacted_in_sqlite_and_current_rules(tmp_path: Path) -> None:
+    store = OfficeMemoryStore(office_root=tmp_path, enable_neural=False, sync_wiki=True)
+    try:
+        p = tmp_path / "wiki" / "san-pham.md"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        pem_block = (
+            "-----BEGIN RSA PRIVATE KEY-----\n"
+            "MIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7M\n"
+            "abcdefghijklmnopqrstuvwxyz0123456789+/\n"
+            "-----END RSA PRIVATE KEY-----"
+        )
+        p.write_text(
+            f"# Sản phẩm\n- Trạng thái: CHƯA DUYỆT\n- Giá: 2.900.000đ\n\n```\n{pem_block}\n```\n",
+            encoding="utf-8",
+        )
+
+        app = approve_canonical_wiki_page(store, "san-pham.md", approver="CEO")
+        assert app["ok"] is True
+
+        row = store.conn.execute("SELECT content FROM memories WHERE id = ?", (app["memory_id"],)).fetchone()
+        assert "BEGIN RSA PRIVATE KEY" not in row["content"]
+        assert "MIIEpAIBAAKCAQEA" not in row["content"]
+        assert "REDACTED_PRIVATE_KEY" in row["content"]
+
+        rules_text = (tmp_path / "CURRENT_RULES.md").read_text(encoding="utf-8")
+        assert "BEGIN RSA PRIVATE KEY" not in rules_text
+        assert "MIIEpAIBAAKCAQEA" not in rules_text
+        assert "REDACTED_PRIVATE_KEY" in rules_text
+        assert "2.900.000đ" in rules_text
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize(
+    ("approved_line", "expected_unapproved_line"),
+    [
+        ("- Trạng thái: ĐÃ DUYỆT", "- Trạng thái: CHƯA DUYỆT"),
+        ("- **Trạng thái:** ĐÃ DUYỆT", "- **Trạng thái:** CHƯA DUYỆT"),
+        ("**Trạng thái:** ĐÃ DUYỆT", "**Trạng thái:** CHƯA DUYỆT"),
+        ("- **Trạng thái:** **ĐÃ DUYỆT**", "- **Trạng thái:** **CHƯA DUYỆT**"),
+        ("**Trạng thái: ĐÃ DUYỆT**", "**Trạng thái: CHƯA DUYỆT**"),
+        ("- **Trạng thái**: ĐÃ DUYỆT", "- **Trạng thái**: CHƯA DUYỆT"),
+        ("- Trạng thái: **ĐÃ DUYỆT**", "- Trạng thái: **CHƯA DUYỆT**"),
+    ],
+)
+def test_status_line_markdown_variants_round_trip(
+    tmp_path: Path, approved_line: str, expected_unapproved_line: str
+) -> None:
+    store = OfficeMemoryStore(office_root=tmp_path, enable_neural=False, sync_wiki=True)
+    try:
+        p = tmp_path / "wiki" / "san-pham.md"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(f"# Sản phẩm\n{approved_line}\n- Giá: 1.500.000đ\n", encoding="utf-8")
+
+        ing_unapproved = ingest_canonical_wiki_page(store, p, reset_unapproved=True)
+        assert ing_unapproved["approval_status"] == "CHƯA DUYỆT"
+        lines_after_reset = p.read_text(encoding="utf-8").splitlines()
+        assert lines_after_reset[1] == expected_unapproved_line
+        assert lines_after_reset[1].count("**") % 2 == 0
+
+        app = approve_canonical_wiki_page(store, "san-pham.md", approver="CEO")
+        assert app["approval_status"] == "ĐÃ DUYỆT"
+        lines_after_approve = p.read_text(encoding="utf-8").splitlines()
+        assert lines_after_approve[1] == approved_line
+        assert lines_after_approve[1].count("**") % 2 == 0
+    finally:
+        store.close()
+
+
+def test_current_rules_marker_hardening_and_reedit_preserves_sibling(tmp_path: Path) -> None:
+    store = OfficeMemoryStore(office_root=tmp_path, enable_neural=False, sync_wiki=True)
+    try:
+        wiki_dir = tmp_path / "wiki"
+        wiki_dir.mkdir(parents=True, exist_ok=True)
+        hs = wiki_dir / "ho-so-doanh-nghiep.md"
+        sp = wiki_dir / "san-pham.md"
+
+        # 1. Re-editing san-pham.md without CURRENT_RULES.md does NOT create CURRENT_RULES.md
+        sp.write_text("# Sản phẩm\n- Trạng thái: ĐÃ DUYỆT\n- Giá: 2.000.000đ\n", encoding="utf-8")
+        ingest_canonical_wiki_page(store, sp, reset_unapproved=True)
+        assert not (tmp_path / "CURRENT_RULES.md").exists()
+
+        # 2. Existing CURRENT_RULES.md WITHOUT markers is NOT modified on ingest
+        rules_path = tmp_path / "CURRENT_RULES.md"
+        rules_path.write_text("# Custom Only\n- KEEP_ONLY\n", encoding="utf-8")
+        ingest_canonical_wiki_page(store, sp, reset_unapproved=True)
+        assert rules_path.read_text(encoding="utf-8") == "# Custom Only\n- KEEP_ONLY\n"
+
+        # 3. Duplicate markers + reversed/stray END before START collapse to 1 canonical block
+        rules_path.write_text(
+            "# Top\n"
+            f"{CURRENT_RULES_SYNC_END}\n"
+            "# Middle Before\n\n"
+            f"{CURRENT_RULES_SYNC_START}\nstale-1\n{CURRENT_RULES_SYNC_END}\n\n"
+            "# Between Duplicates\n\n"
+            f"{CURRENT_RULES_SYNC_START}\nstale-2\n{CURRENT_RULES_SYNC_END}\n\n"
+            "# Bottom\n",
+            encoding="utf-8",
+        )
+        hs.write_text("# Hồ sơ\n- Trạng thái: CHƯA DUYỆT\n- Tên: Công ty Minh An\n", encoding="utf-8")
+        approve_canonical_wiki_page(store, "ho-so-doanh-nghiep.md", approver="CEO\n  Quản  lý", note="Duyệt\n  lần 1")
+
+        # Audit line collapses multi-line/extra whitespace
+        hs_disk = hs.read_text(encoding="utf-8")
+        assert "CEO Quản lý: ĐÃ DUYỆT (Duyệt lần 1)" in hs_disk
+
+        # Marker injection inside san-pham.md + product-level status line preserved
+        sp.write_text(
+            "# Sản phẩm\n"
+            "- **Trạng thái:** CHƯA DUYỆT\n"
+            f"- Mô tả: chữ thường {CURRENT_RULES_SYNC_END} tiêm {CURRENT_RULES_SYNC_START}\n"
+            "### Gói Pro\n"
+            "- Trạng thái: Đang mở bán\n"
+            "- Giá: 4.200.000đ\n",
+            encoding="utf-8",
+        )
+        approve_canonical_wiki_page(store, "san-pham.md", approver="CEO")
+
+        rules_after = rules_path.read_text(encoding="utf-8")
+        assert rules_after.count(CURRENT_RULES_SYNC_START) == 1
+        assert rules_after.count(CURRENT_RULES_SYNC_END) == 1
+        assert "# Top" in rules_after
+        assert "# Middle Before" in rules_after
+        assert "# Between Duplicates" in rules_after
+        assert "# Bottom" in rules_after
+        assert "stale-1" not in rules_after
+        assert "stale-2" not in rules_after
+        assert "Công ty Minh An" in rules_after
+        assert "4.200.000đ" in rules_after
+        assert "- Trạng thái: Đang mở bán" in rules_after
+
+        # Re-editing san-pham.md clears 4.200.000đ immediately while preserving approved sibling + custom sections
+        ingest_canonical_wiki_page(store, sp, reset_unapproved=True)
+        rules_after_reset = rules_path.read_text(encoding="utf-8")
+        assert "4.200.000đ" not in rules_after_reset
+        assert "Công ty Minh An" in rules_after_reset
+        assert "# Top" in rules_after_reset
+        assert "# Bottom" in rules_after_reset
+
+        # Directory at canonical path reported as exists=False by list_canonical_wiki_status
+        (wiki_dir / "doi-thu.md").mkdir()
+        by_name = {s["page_name"]: s for s in list_canonical_wiki_status(tmp_path)}
+        assert by_name["doi-thu.md"]["exists"] is False
     finally:
         store.close()
