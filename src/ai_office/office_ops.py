@@ -1886,6 +1886,7 @@ class OfficeOperationsEngine:
         if any(s < 0 or s > 2 for s in scores):
             raise ValueError("Each of the 5 criteria must be scored 0, 1, or 2")
 
+        task_code = nfc(task_code).strip()
         row = self.conn.execute("SELECT * FROM office_tasks WHERE task_code = ?", (task_code,)).fetchone()
         if not row:
             raise KeyError(f"Task not found: {task_code}")
@@ -2389,12 +2390,15 @@ class OfficeOperationsEngine:
             sc = f"{t['review_score']}/10" if t["review_score"] is not None else "—"
             ceo_flag = "🔴 Có" if t["requires_ceo_approval"] else "🟢 Không"
             t_type = t.get("ticket_type") or "le"
-            ops_ev = t.get("ops_evidence_url") or ("⏳ Chờ bàn giao" if t.get("requires_ops_handoff") else "—")
+            title_cell = str(t["title"]).replace("|", "/")
+            ops_ev = str(
+                t.get("ops_evidence_url") or ("⏳ Chờ bàn giao" if t.get("requires_ops_handoff") else "—")
+            ).replace("|", "/")
             status_display = (
                 "awaiting_ops (CHỜ VẬN HÀNH)" if t["status"] == "awaiting_ops" else str(t["status"])
             )
             lines.append(
-                f"| `{t['task_code']}` | `{t_type}` | {t['title']} | `{t['assignee_slug']}` | `{t['reviewer_slug']}` | "
+                f"| `{t['task_code']}` | `{t_type}` | {title_cell} | `{t['assignee_slug']}` | `{t['reviewer_slug']}` | "
                 f"**{status_display}** | {sc} | {ceo_flag} | {ops_ev} |"
             )
         lines.append("")

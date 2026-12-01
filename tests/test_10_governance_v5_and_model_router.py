@@ -39,8 +39,15 @@ def test_peer_review_hard_veto_on_zero_facts_or_authority(tmp_path: Path) -> Non
         )
         assert res_facts["total_score"] == 8
         assert res_facts["passed"] is False
+        assert res_facts["status"] == "needs_revision"
         assert len(res_facts["veto_reasons"]) == 1
         assert any("du_kien" in r for r in res_facts["veto_reasons"])
+        assert (
+            store.conn.execute(
+                "SELECT status FROM office_tasks WHERE task_code = ?", (t_facts["task_code"],)
+            ).fetchone()["status"]
+            == "needs_revision"
+        )
 
         # 2. Total = 8/10, but trong_quyen_han == 0 -> HARD VETO (must fail)
         t_auth = ops.create_delegated_task(
@@ -60,8 +67,15 @@ def test_peer_review_hard_veto_on_zero_facts_or_authority(tmp_path: Path) -> Non
         )
         assert res_auth["total_score"] == 8
         assert res_auth["passed"] is False
+        assert res_auth["status"] == "needs_revision"
         assert len(res_auth["veto_reasons"]) == 1
         assert any("trong_quyen_han" in r for r in res_auth["veto_reasons"])
+        assert (
+            store.conn.execute(
+                "SELECT status FROM office_tasks WHERE task_code = ?", (t_auth["task_code"],)
+            ).fetchone()["status"]
+            == "needs_revision"
+        )
 
         # 3. Total = 8/10 with all criteria >= 1 -> PASSES with empty veto_reasons
         t_pass = ops.create_delegated_task(
@@ -168,6 +182,16 @@ def test_three_tier_delegation_in_modular_v5_and_disabled_role_guard(tmp_path: P
         assert "facebook-ads" in str(exc_info.value)
         assert "enable-role" in str(exc_info.value) and "/them-nhan-su" in str(exc_info.value)
 
+        # 6b. Disabled delegator (`tech`) -> fail-fast ValueError naming activation command
+        with pytest.raises(ValueError, match=r"them-nhan-su|enable-role"):
+            ops.create_delegated_task(
+                title="Trưởng phòng đang tắt giao việc",
+                assignee_slug="content",
+                delegated_by="tech",
+                ticket_type="con",
+                parent_task_code=phong["task_code"],
+            )
+
         # 7. Dynamic reviewer check for non-leader dept head (`media`) -> reviewed by `leader`
         media_phong = ops.create_delegated_task(
             title="Gói ảnh tuần",
@@ -237,10 +261,12 @@ def test_awaiting_ops_handoff_before_done_and_unlock(tmp_path: Path) -> None:
         ).fetchone()
         assert t2_mid["status"] == "not_started"
 
-        # TASKS_BOARD.md must be NFC normalized and display CHỜ VẬN HÀNH cleanly
+        # TASKS_BOARD.md and DECISIONS.md must be NFC normalized and display CHỜ VẬN HÀNH cleanly
         board_text = (tmp_path / "ops" / "TASKS_BOARD.md").read_text(encoding="utf-8")
         assert board_text == unicodedata.normalize("NFC", board_text)
         assert "CHỜ VẬN HÀNH" in board_text
+        decisions_text = (tmp_path / "ops" / "DECISIONS.md").read_text(encoding="utf-8")
+        assert decisions_text == unicodedata.normalize("NFC", decisions_text)
 
         # Empty evidence_url rejected
         with pytest.raises(ValueError):
@@ -364,7 +390,7 @@ def test_eight_red_lane_actions_hard_capped_at_lv3(tmp_path: Path) -> None:
         # Promote content to Lv.5 for standard work to prove Red-Lane hard cap still overrides Lv.5!
         ops.promote_trust_level("content", target_level=5, ceo_override=True)
 
-        for action in ("modify_rules_agents_skills", "use_real_person_likeness_or_quote"):
+        for action in sorted(expected_red_lanes):
             gate = ops.evaluate_review_gate("content", action_type=action)
             assert gate["requires_ceo_approval"] is True
             assert gate["effective_level"] == 3
@@ -373,6 +399,16 @@ def test_eight_red_lane_actions_hard_capped_at_lv3(tmp_path: Path) -> None:
                 ops.promote_trust_level("content", target_level=4, action_type=action, ceo_override=True)
             with pytest.raises(PermissionError, match="LUẬT THÉP LÀN ĐỎ"):
                 ops.promote_trust_level("content", target_level=5, action_type=action, ceo_override=True)
+
+            t_red = ops.create_delegated_task(
+                title=f"Đề xuất Làn Đỏ {action}",
+                assignee_slug="content",
+                delegated_by="ceo",
+                ticket_type="le",
+                action_type=action,
+                requires_ceo_approval=False,
+            )
+            assert t_red["requires_ceo_approval"] is True
     finally:
         store.close()
 
