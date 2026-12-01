@@ -1481,7 +1481,175 @@ def test_run_headless_task_passes_mixed_case_windows_path_to_shutil_which(
     assert which_calls == [("claude", r"C:\custom-claude-bin")]
 
 
+# ---------------------------------------------------------------------------
+# Task 4: Windows VPS 24/7 Deployment Kit (`deploy/windows-vps/`)
+# ---------------------------------------------------------------------------
 
 
+def _run_ps1(script: Path, args: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None):
+    import os
+    import subprocess
 
+    child_env = dict(os.environ)
+    if env:
+        child_env.update(env)
+    cmd = [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        str(script),
+        *args,
+    ]
+    return subprocess.run(
+        cmd,
+        cwd=str(cwd) if cwd is not None else None,
+        env=child_env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+        check=False,
+    )
+
+
+def test_windows_vps_powershell_scripts_parse_cleanly() -> None:
+    import subprocess
+
+    vps_dir = REPO_ROOT / "deploy" / "windows-vps"
+    assert vps_dir.is_dir(), "deploy/windows-vps/ directory must exist"
+
+    scripts = sorted(vps_dir.glob("*.ps1"))
+    assert len(scripts) >= 7, f"Expected >= 7 .ps1 scripts in deploy/windows-vps/, found {len(scripts)}"
+
+    expected_names = {
+        "cai-dat.ps1",
+        "start-office.ps1",
+        "stop-office.ps1",
+        "switch-company.ps1",
+        "run-scheduled-ops.ps1",
+        "register-tasks.ps1",
+    }
+    actual_names = {p.name for p in scripts}
+    missing = expected_names - actual_names
+    assert not missing, f"Missing expected .ps1 scripts: {sorted(missing)}"
+
+    # Every .ps1 must be UTF-8 (with BOM for Windows PowerShell 5.1 Vietnamese safety), NFC, and 0 AST errors
+    for script in scripts:
+        raw = script.read_bytes()
+        assert raw.startswith(b"\xef\xbb\xbf"), f"{script.name} must have UTF-8 BOM for PowerShell 5.1 compatibility"
+        text = raw.decode("utf-8-sig")
+        assert unicodedata.is_normalized("NFC", text), f"NFD Unicode found in {script.name}"
+
+        ps_cmd = (
+            "$err = $null; "
+            f"[System.Management.Automation.Language.Parser]::ParseFile('{str(script)}', [ref]$null, [ref]$err) | Out-Null; "
+            "if ($err -and $err.Count -gt 0) { $err | ForEach-Object { $_.ToString() }; exit 1 }"
+        )
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_cmd],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            check=False,
+        )
+        assert proc.returncode == 0, f"PowerShell AST parse error in {script.name}: {proc.stdout}\n{proc.stderr}"
+
+    # POSIX mirror cai-dat.sh and README.md must exist, be UTF-8 without BOM, LF, and NFC
+    for posix_doc in (vps_dir / "cai-dat.sh", vps_dir / "README.md"):
+        assert posix_doc.is_file(), f"Missing required file: {posix_doc}"
+        raw = posix_doc.read_bytes()
+        assert not raw.startswith(b"\xef\xbb\xbf"), f"{posix_doc.name} must not have UTF-8 BOM"
+        text = raw.decode("utf-8")
+        assert "\r" not in text, f"CRLF found in {posix_doc.name}"
+        assert unicodedata.is_normalized("NFC", text), f"NFD Unicode found in {posix_doc.name}"
+
+
+def test_cai_dat_ps1_kiem_mode_is_read_only_and_exits_zero(tmp_path: Path) -> None:
+    script = REPO_ROOT / "deploy" / "windows-vps" / "cai-dat.ps1"
+    assert script.is_file(), f"Missing installer script: {script}"
+
+    clean_cwd = tmp_path / "clean_cwd"
+    clean_cwd.mkdir()
+    ro_home = tmp_path / "ai_office_ro_home"
+
+    proc = _run_ps1(
+        script,
+        ["-Muc", "kiem"],
+        cwd=clean_cwd,
+        env={"AI_OFFICE_HOME": str(ro_home)},
+    )
+    assert proc.returncode == 0, f"cai-dat.ps1 -Muc kiem failed ({proc.returncode}):\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert list(clean_cwd.iterdir()) == [], f"Read-only -Muc kiem modified cwd: {list(clean_cwd.iterdir())}"
+    assert not ro_home.exists(), f"Read-only -Muc kiem must not create AI_OFFICE_HOME dir: {ro_home}"
+    assert "Node.js" in proc.stdout
+    assert "FFmpeg" in proc.stdout
+    assert "Máy:" in proc.stdout, f"Expected clean UTF-8 Vietnamese output, got:\n{proc.stdout}"
+
+
+def test_run_scheduled_ops_ps1_exits_zero_when_company_paused(tmp_path: Path) -> None:
+    import json
+
+    script = REPO_ROOT / "deploy" / "windows-vps" / "run-scheduled-ops.ps1"
+    assert script.is_file(), f"Missing scheduler script: {script}"
+
+    home_dir = tmp_path / "paused_home"
+    home_dir.mkdir()
+    (home_dir / "workspaces.json").write_text(
+        json.dumps(
+            {
+                "engine_root": str(REPO_ROOT),
+                "active_company": None,
+                "companies": {
+                    "cong-ty-a": {
+                        "slug": "cong-ty-a",
+                        "display_name": "Công Ty A",
+                        "workspace_path": str(tmp_path / "cong-ty-a"),
+                        "status": "paused",
+                    }
+                },
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    proc = _run_ps1(
+        script,
+        ["-Job", "3h"],
+        env={
+            "AI_OFFICE_HOME": str(home_dir),
+            "ANTHROPIC_API_KEY": "sk-ant-api03-must-be-ignored",
+        },
+    )
+    assert proc.returncode == 0, f"run-scheduled-ops.ps1 failed ({proc.returncode}):\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    combined = (proc.stdout + "\n" + proc.stderr).lower()
+    assert "skipped" in combined and "paused" in combined, f"Expected 'skipped' + 'paused' in output, got:\n{combined}"
+
+
+def test_register_tasks_ps1_dry_run_exits_zero() -> None:
+    script = REPO_ROOT / "deploy" / "windows-vps" / "register-tasks.ps1"
+    assert script.is_file(), f"Missing task registration script: {script}"
+
+    proc = _run_ps1(script, ["-DryRun"])
+    assert proc.returncode == 0, f"register-tasks.ps1 -DryRun failed ({proc.returncode}):\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+
+    for expected_task in (
+        "AI-Office-Startup",
+        "AI-Office-Ops-3h",
+        "AI-Office-Daily-07h",
+        "AI-Office-Daily-08h",
+        "AI-Office-Daily-21h",
+        "AI-Office-Daily-22h",
+        "AI-Office-Backup-03h",
+    ):
+        assert expected_task in proc.stdout, f"Missing scheduled task {expected_task!r} in -DryRun output:\n{proc.stdout}"
+
+    proc_unreg = _run_ps1(script, ["-Unregister", "-DryRun"])
+    assert proc_unreg.returncode == 0, f"register-tasks.ps1 -Unregister -DryRun failed:\n{proc_unreg.stdout}\n{proc_unreg.stderr}"
 

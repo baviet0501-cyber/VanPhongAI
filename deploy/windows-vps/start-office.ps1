@@ -1,0 +1,266 @@
+﻿<#
+.SYNOPSIS
+  Khởi chạy dịch vụ nền singleton của VanPhongAI trên Windows VPS:
+    - Python FastAPI Core (127.0.0.1:8080, `ai-office serve`)
+    - Pixel Office 2D/3D (127.0.0.1:3100, `node pixel-office/dist/cli.js`)
+
+.DESCRIPTION
+  Đọc `active_company` từ `<AI_OFFICE_HOME>\workspaces.json` (mặc định `%LOCALAPPDATA%\ai-office`),
+  nạp bí mật riêng của công ty từ `<AI_OFFICE_HOME>\secrets\<slug>.env` vào tiến trình `:8080`
+  (tuyệt đối không đọc `.env` trong workspace, không in giá trị bí mật ra log/stdout, không truyền
+  `ANTHROPIC_API_KEY`), ghi PID vào `<AI_OFFICE_HOME>\pids.json` và kiểm chứng
+  `http://127.0.0.1:8080/api/overview`.
+#>
+[CmdletBinding()]
+param(
+    [string]$Company = '',
+    [int]$CorePort = 8080,
+    [int]$PixelPort = 3100,
+    [string]$BindHost = '127.0.0.1',
+    [int]$HealthTimeoutSec = 30,
+    [switch]$SkipPixel
+)
+
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '_common.ps1')
+Initialize-AiOfficeConsole
+
+$AiOfficeHome = Get-AiOfficeHome
+$EngineRoot = Get-AiOfficeEngineRoot -ScriptDir $PSScriptRoot
+$Registry = Read-AiOfficeRegistry -AiOfficeHome $AiOfficeHome
+
+if ($null -eq $Registry) {
+    Write-Error "Không tìm thấy sổ đăng ký doanh nghiệp tại $(Join-Path $AiOfficeHome 'workspaces.json'). Hãy chạy ai-office init-company trước."
+    exit 1
+}
+
+$activeSlug = [string](Get-SafeProp -Obj $Registry -Name 'active_company' -Default '')
+if (-not [string]::IsNullOrWhiteSpace($Company)) {
+    $requestedSlug = $Company.Trim()
+    if (-not (Test-AiOfficeSlug -Slug $requestedSlug)) {
+        Write-Error "Slug công ty không hợp lệ: $requestedSlug"
+        exit 1
+    }
+    if ($activeSlug -and $activeSlug -ne $requestedSlug) {
+        Write-Error "Công ty đang active hiện tại là '$activeSlug', không phải '$requestedSlug'. Hãy chạy switch-company.ps1 -Company $requestedSlug để chuyển đổi an toàn."
+        exit 1
+    }
+    $targetSlug = $requestedSlug
+} else {
+    $targetSlug = $activeSlug
+}
+
+if ([string]::IsNullOrWhiteSpace($targetSlug)) {
+    Write-Host 'Không có công ty nào đang active trong workspaces.json (active_company = null). Dùng switch-company.ps1 -Company <slug> để bật.'
+    exit 1
+}
+
+if (-not (Test-AiOfficeSlug -Slug $targetSlug)) {
+    Write-Error "Slug trong workspaces.json không hợp lệ: $targetSlug"
+    exit 1
+}
+
+$entry = Get-RegistryCompanyEntry -Registry $Registry -Slug $targetSlug
+if ($null -eq $entry) {
+    Write-Error "Không tìm thấy thông tin công ty '$targetSlug' trong workspaces.json."
+    exit 1
+}
+$entryStatus = [string](Get-SafeProp -Obj $entry -Name 'status' -Default '')
+if ($entryStatus -ne 'active') {
+    Write-Error "Công ty '$targetSlug' đang ở trạng thái '$entryStatus'. Hãy chạy switch-company.ps1 -Company $targetSlug để kích hoạt."
+    exit 1
+}
+
+$workspacePath = [string](Get-SafeProp -Obj $entry -Name 'workspace_path' -Default '')
+if ([string]::IsNullOrWhiteSpace($workspacePath) -or -not (Test-Path -LiteralPath $workspacePath -PathType Container)) {
+    Write-Error "Thư mục workspace của '$targetSlug' không tồn tại: $workspacePath"
+    exit 1
+}
+$workspacePath = (Resolve-Path -LiteralPath $workspacePath).Path
+
+# Kiểm tra pids.json cũ để tránh chạy trùng dịch vụ
+$pidFile = Join-Path $AiOfficeHome 'pids.json'
+if (Test-Path -LiteralPath $pidFile -PathType Leaf) {
+    try {
+        $oldPids = Get-Content -LiteralPath $pidFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        $oldCore = Get-SafeProp -Obj $oldPids -Name 'core' -Default $null
+        $oldCorePid = Get-SafeProp -Obj $oldCore -Name 'pid' -Default 0
+        $oldCompany = [string](Get-SafeProp -Obj $oldPids -Name 'company_slug' -Default '')
+        $coreAlive = $false
+        if ($oldCorePid -and ([int]$oldCorePid -gt 0)) {
+            $coreAlive = ($null -ne (Get-Process -Id ([int]$oldCorePid) -ErrorAction SilentlyContinue))
+        }
+        if ($coreAlive) {
+            Write-Host "[start] Đang có phiên cũ (công ty '$oldCompany', PID $oldCorePid). Dừng sạch trước khi khởi chạy lại..."
+            & (Join-Path $PSScriptRoot 'stop-office.ps1') -CorePort $CorePort -PixelPort $PixelPort
+        }
+    } catch {}
+}
+
+$runtimeLogDir = Join-Path (Join-Path $workspacePath 'nhat-ky') 'runtime'
+New-Item -ItemType Directory -Force -Path $runtimeLogDir | Out-Null
+
+$coreOutLog = Join-Path $runtimeLogDir ("core-{0}.out.log" -f $CorePort)
+$coreErrLog = Join-Path $runtimeLogDir ("core-{0}.err.log" -f $CorePort)
+$pixelOutLog = Join-Path $runtimeLogDir ("pixel-{0}.out.log" -f $PixelPort)
+$pixelErrLog = Join-Path $runtimeLogDir ("pixel-{0}.err.log" -f $PixelPort)
+foreach ($lf in $coreOutLog, $coreErrLog, $pixelOutLog, $pixelErrLog) {
+    Invoke-LogRotation -LogPath $lf
+}
+
+# Giải quyết Python & nạp bí mật công ty (CHỈ từ <AI_OFFICE_HOME>\secrets\<slug>.env, KHÔNG bao giờ in giá trị)
+$pyInfo = Resolve-AiOfficePython -EngineRoot $EngineRoot
+$secretMap = Import-AiOfficeSecretEnv -CompanySlug $targetSlug -AiOfficeHome $AiOfficeHome -ForbiddenKeysUpper @('ANTHROPIC_API_KEY', 'AI_OFFICE_DB')
+$srcDir = Join-Path $EngineRoot 'src'
+
+# Sao lưu env trước khi nạp bí mật tạm thời cho tiến trình con :8080
+$savedEnv = @{}
+$injectedKeys = New-Object System.Collections.Generic.List[string]
+$prevPythonPath = $env:PYTHONPATH
+$prevAiOfficeRoot = $env:AI_OFFICE_ROOT
+$prevPixelUrl = $env:AI_OFFICE_PIXEL_URL
+
+$corePid = 0
+try {
+    Remove-ForbiddenChildEnvVars -Keys @('ANTHROPIC_API_KEY', 'AI_OFFICE_DB')
+    foreach ($k in $secretMap.Keys) {
+        if (Test-Path -Path ("Env:{0}" -f $k)) {
+            $savedEnv[$k] = (Get-Item -Path ("Env:{0}" -f $k)).Value
+        } else {
+            [void]$injectedKeys.Add($k)
+        }
+        Set-Item -Path ("Env:{0}" -f $k) -Value $secretMap[$k]
+    }
+
+    $env:AI_OFFICE_ROOT = $workspacePath
+    $env:AI_OFFICE_PIXEL_URL = ("http://127.0.0.1:{0}" -f $PixelPort)
+    if ($prevPythonPath) {
+        $env:PYTHONPATH = "$srcDir$([System.IO.Path]::PathSeparator)$prevPythonPath"
+    } else {
+        $env:PYTHONPATH = $srcDir
+    }
+
+    $coreArgs = @()
+    if ($pyInfo.Prefix.Count -gt 0) {
+        $coreArgs += $pyInfo.Prefix
+    }
+    $coreArgs += @('-m', 'ai_office.cli', '--workspace', $workspacePath, 'serve', '--host', $BindHost, '--port', [string]$CorePort)
+
+    Write-Host ("[start] Khởi chạy Python FastAPI Core (:{0}) cho công ty '{1}' (đã nạp {2} biến cấu hình ngoài workspace)..." -f $CorePort, $targetSlug, $secretMap.Count)
+    $corePid = Start-DetachedOfficeProcess `
+        -PythonExe $pyInfo.Exe `
+        -PythonPrefix $pyInfo.Prefix `
+        -FilePath $pyInfo.Exe `
+        -ArgumentList $coreArgs `
+        -WorkingDirectory $workspacePath `
+        -StdoutPath $coreOutLog `
+        -StderrPath $coreErrLog
+} finally {
+    # Xóa sạch bí mật khỏi phiên cha ngay sau khi spawn :8080 để không truyền sang :3100
+    foreach ($k in $injectedKeys) {
+        Remove-Item -Path ("Env:{0}" -f $k) -ErrorAction SilentlyContinue
+    }
+    foreach ($k in $savedEnv.Keys) {
+        Set-Item -Path ("Env:{0}" -f $k) -Value $savedEnv[$k]
+    }
+    if ($null -ne $prevPythonPath) { $env:PYTHONPATH = $prevPythonPath } else { Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue }
+    if ($null -ne $prevAiOfficeRoot) { $env:AI_OFFICE_ROOT = $prevAiOfficeRoot } else { Remove-Item Env:AI_OFFICE_ROOT -ErrorAction SilentlyContinue }
+    if ($null -ne $prevPixelUrl) { $env:AI_OFFICE_PIXEL_URL = $prevPixelUrl } else { Remove-Item Env:AI_OFFICE_PIXEL_URL -ErrorAction SilentlyContinue }
+}
+
+# Kiểm chứng /api/overview trên :8080
+$overview = $null
+$deadline = (Get-Date).AddSeconds($HealthTimeoutSec)
+while ((Get-Date) -lt $deadline) {
+    if ($corePid -le 0 -or $null -eq (Get-Process -Id $corePid -ErrorAction SilentlyContinue)) {
+        break
+    }
+    $overview = Test-LoopbackOverview -BindHost $BindHost -CorePort $CorePort -TimeoutSec 3
+    if ($null -ne $overview) {
+        break
+    }
+    Start-Sleep -Milliseconds 500
+}
+
+if ($null -eq $overview) {
+    Write-Host ("[start] LỖI: Python Core (:{0}) không phản hồi /api/overview sau {1}s." -f $CorePort, $HealthTimeoutSec)
+    if ($corePid -gt 0 -and $null -ne (Get-Process -Id $corePid -ErrorAction SilentlyContinue)) {
+        Stop-VerifiedOfficeProcess -TargetPid $corePid -ExpectedPatterns @('ai_office\.cli') -ExpectedProcessNames @('python.exe', 'pythonw.exe', 'py.exe') -Label 'ai-office-core' | Out-Null
+    }
+    if (Test-Path -LiteralPath $coreErrLog -PathType Leaf) {
+        Write-Host '--- 20 dòng cuối core stderr ---'
+        Get-Content -LiteralPath $coreErrLog -Tail 20 -Encoding UTF8 | ForEach-Object { Write-Host $_ }
+    }
+    exit 1
+}
+
+Write-Host ("[start] OK: Python Core http://127.0.0.1:{0}/api/overview sẵn sàng (PID {1})." -f $CorePort, $corePid)
+
+# Khởi chạy Pixel Office 2D/3D (:3100)
+$pixelPid = 0
+if (-not $SkipPixel) {
+    $pixelEntry = Join-Path (Join-Path (Join-Path $EngineRoot 'pixel-office') 'dist') 'cli.js'
+    if (-not (Test-Path -LiteralPath $pixelEntry -PathType Leaf)) {
+        Write-Host "[start] CẢNH BÁO: Chưa có $pixelEntry. Chạy 'npm --prefix pixel-office run build' hoặc 'cai-dat.ps1 -Phan pixel-office' để bật Văn phòng 2D/3D."
+    } else {
+        $nodeCmd = Get-Command 'node' -ErrorAction SilentlyContinue | Where-Object { $_.Source -notmatch '\\WindowsApps\\' } | Select-Object -First 1
+        if ($null -eq $nodeCmd) {
+            Write-Host "[start] CẢNH BÁO: Không tìm thấy node trên PATH; bỏ qua Pixel Office (:$PixelPort)."
+        } else {
+            $prevPyUrl = $env:AI_OFFICE_PYTHON_URL
+            try {
+                $env:AI_OFFICE_PYTHON_URL = ("http://127.0.0.1:{0}" -f $CorePort)
+                $pixelArgs = @($pixelEntry, '--host', $BindHost, '--port', [string]$PixelPort)
+                Write-Host ("[start] Khởi chạy Pixel Office 2D/3D (:{0})..." -f $PixelPort)
+                $pixelPid = Start-DetachedOfficeProcess `
+                    -PythonExe $pyInfo.Exe `
+                    -PythonPrefix $pyInfo.Prefix `
+                    -FilePath $nodeCmd.Source `
+                    -ArgumentList $pixelArgs `
+                    -WorkingDirectory $workspacePath `
+                    -StdoutPath $pixelOutLog `
+                    -StderrPath $pixelErrLog
+            } finally {
+                if ($null -ne $prevPyUrl) { $env:AI_OFFICE_PYTHON_URL = $prevPyUrl } else { Remove-Item Env:AI_OFFICE_PYTHON_URL -ErrorAction SilentlyContinue }
+            }
+
+            Start-Sleep -Milliseconds 1200
+            if ($pixelPid -le 0 -or $null -eq (Get-Process -Id $pixelPid -ErrorAction SilentlyContinue)) {
+                Write-Host ("[start] CẢNH BÁO: Pixel Office (:{0}) thoát sớm. Xem log: {1}" -f $PixelPort, $pixelErrLog)
+                $pixelPid = 0
+            } else {
+                Write-Host ("[start] OK: Pixel Office 2D/3D http://127.0.0.1:{0} (PID {1})." -f $PixelPort, $pixelPid)
+            }
+        }
+    }
+}
+
+$pidPayload = [pscustomobject]@{
+    company_slug   = $targetSlug
+    workspace_path = $workspacePath
+    engine_root    = $EngineRoot
+    started_at     = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    core           = [pscustomobject]@{
+        pid    = $corePid
+        port   = $CorePort
+        marker = 'ai_office.cli'
+    }
+    pixel          = $(if ($pixelPid -gt 0) {
+        [pscustomobject]@{
+            pid    = $pixelPid
+            port   = $PixelPort
+            marker = 'pixel-office'
+        }
+    } else { $null })
+}
+Write-JsonAtomicUtf8 -Path $pidFile -Data $pidPayload
+
+Write-Host ''
+Write-Host ("Công ty đang hoạt động : {0}" -f $targetSlug)
+Write-Host ("Thư mục workspace      : {0}" -f $workspacePath)
+Write-Host ("Core API / Web UI      : http://127.0.0.1:{0}/api/overview" -f $CorePort)
+if ($pixelPid -gt 0) {
+    Write-Host ("Văn phòng 2D/3D        : http://127.0.0.1:{0}" -f $PixelPort)
+}
+Write-Host ("Nhật ký vận hành       : {0}" -f $runtimeLogDir)
+exit 0

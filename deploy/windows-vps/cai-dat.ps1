@@ -1,0 +1,599 @@
+﻿<#
+.SYNOPSIS
+  Cài đặt phần mềm portable cho VanPhongAI trên Windows (không cần winget, không cần quyền quản trị).
+
+.DESCRIPTION
+  Port & mở rộng bộ cài SHA256 của all1-company cho nền tảng VanPhongAI v5.0.
+  Mọi công cụ tải về đặt gọn trong thư mục người dùng (mặc định AI_OFFICE_HOME hoặc %LOCALAPPDATA%\ai-office):
+    tools\node    Node.js LTS bản zip từ nodejs.org (kiểm SHASUMS256.txt)
+    tools\ffmpeg  FFmpeg bản GPL từ github.com/BtbN/FFmpeg-Builds (kiểm SHA256 của GitHub)
+    tools\uv      uv từ github.com/astral-sh/uv (kiểm SHA256 của GitHub)
+    tools\git     PortableGit từ github.com/git-for-windows/git (kiểm SHA256 của GitHub)
+    tools\gh      GitHub CLI từ github.com/cli/cli (kiểm SHA256 của GitHub)
+    python        Python 3.12 do uv cài (uv tự kiểm)
+    venv          Môi trường Python riêng chứa thư viện lõi VanPhongAI [neural,web,creative] & video
+  Chế độ mặc định `-Muc kiem` chỉ đọc 100%, không tạo thư mục, không sửa PATH và trả mã thoát 0.
+
+.PARAMETER Muc
+  kiem  Chỉ kiểm tra môi trường, hoàn toàn chỉ đọc (mặc định)
+  0     Lõi VanPhongAI: Python venv [neural,web,creative] + kiểm pixel-office
+  1     Văn phòng trực quan 2D/3D: node, vanphong-core, pixel-office
+  2     Video cơ bản + lõi: ffmpeg, python, vanphong-core
+  3     Video đầy đủ + Văn phòng 2D/3D: ffmpeg, python, python-day-du, node, vanphong-core, pixel-office
+  4     Đầy đủ VPS 24/7: mức 3 cộng git (PortableGit + GitHub CLI)
+
+.PARAMETER Phan
+  Chọn từng phần riêng lẻ thay cho -Muc: node, ffmpeg, python, python-day-du, git, zerotts, vanphong-core, pixel-office.
+
+.EXAMPLE
+  powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows-vps\cai-dat.ps1 -Muc kiem
+  powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows-vps\cai-dat.ps1 -Muc 3
+  powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows-vps\cai-dat.ps1 -Phan zerotts
+  powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows-vps\cai-dat.ps1 -Go
+#>
+[CmdletBinding()]
+param(
+    [ValidateSet('kiem', '0', '1', '2', '3', '4')]
+    [string]$Muc = 'kiem',
+    [ValidateSet('node', 'ffmpeg', 'python', 'python-day-du', 'git', 'zerotts', 'vanphong-core', 'pixel-office')]
+    [string[]]$Phan,
+    [string]$ThuMuc = '',
+    [string]$EngineRoot = '',
+    [switch]$KhongSuaPath,
+    [switch]$TaiMoi,
+    [switch]$Go,
+    [string]$Json
+)
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+} catch {}
+
+if ([string]::IsNullOrWhiteSpace($ThuMuc)) {
+    if ($env:AI_OFFICE_HOME -and $env:AI_OFFICE_HOME.Trim()) {
+        $ThuMuc = $env:AI_OFFICE_HOME.Trim()
+    } else {
+        $localApp = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path $env:USERPROFILE 'AppData\Local' }
+        $ThuMuc = Join-Path $localApp 'ai-office'
+    }
+}
+
+if ([string]::IsNullOrWhiteSpace($EngineRoot)) {
+    $parent1 = Split-Path -Parent $PSScriptRoot
+    $parent2 = Split-Path -Parent $parent1
+    $EngineRoot = (Resolve-Path -LiteralPath $parent2).Path
+}
+
+$Tools = Join-Path $ThuMuc 'tools'
+$Venv = Join-Path $ThuMuc 'venv'
+$VenvPy = Join-Path (Join-Path $Venv 'Scripts') 'python.exe'
+$EngineVenvPy = Join-Path (Join-Path (Join-Path $EngineRoot '.venv') 'Scripts') 'python.exe'
+$Arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
+$KetQua = New-Object System.Collections.ArrayList
+
+$GoiPython = @('numpy', 'opencv-python-headless==4.10.0.84', 'faster-whisper', 'edge-tts')
+# resemblyzer cài riêng với --no-deps: webrtcvad cần trình biên dịch C; webrtcvad-wheels là bản dựng sẵn cùng tên mô-đun.
+$GoiPythonDayDu = @('pillow', 'scipy', 'playwright', 'rembg', 'yt-dlp', 'librosa', 'webrtcvad-wheels')
+$LinkChinhThuc = @{
+    node            = 'https://nodejs.org'
+    ffmpeg          = 'https://ffmpeg.org/download.html'
+    python          = 'https://www.python.org/downloads/windows/'
+    'python-day-du' = 'https://pypi.org'
+    git             = 'https://git-scm.com/download/win  và  https://cli.github.com'
+    zerotts         = 'https://pypi.org/project/zerotts/'
+    'vanphong-core' = 'pyproject.toml ([neural,web,creative])'
+    'pixel-office'  = 'npm --prefix pixel-office run build'
+}
+
+function Write-Buoc([string]$m) { Write-Host "==> $m" }
+function Write-Ghi([string]$m) { Write-Host "    $m" }
+
+function Update-PathPhien {
+    $m = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    $u = [Environment]::GetEnvironmentVariable('Path', 'User')
+    $env:Path = (@($m, $u) | Where-Object { $_ }) -join ';'
+}
+
+function Add-DuongDan([string]$dir) {
+    if (-not ($env:Path -split ';' | Where-Object { $_.TrimEnd('\') -ieq $dir.TrimEnd('\') })) {
+        $env:Path = "$dir;$env:Path"
+    }
+    if ($KhongSuaPath) { return }
+    $u = [Environment]::GetEnvironmentVariable('Path', 'User')
+    $parts = @($u -split ';' | Where-Object { $_ })
+    if ($parts | Where-Object { $_.TrimEnd('\') -ieq $dir.TrimEnd('\') }) { return }
+    [Environment]::SetEnvironmentVariable('Path', ((@($dir) + $parts) -join ';'), 'User')
+}
+
+function Set-BienNguoiDung([string]$ten, [string]$giaTri) {
+    Set-Item -Path "env:$ten" -Value $giaTri
+    if (-not $KhongSuaPath) {
+        [Environment]::SetEnvironmentVariable($ten, $giaTri, 'User')
+    }
+}
+
+function Get-Lenh([string]$ten) {
+    $c = Get-Command $ten -ErrorAction SilentlyContinue | Where-Object { $_.Source -notmatch '\\WindowsApps\\' } | Select-Object -First 1
+    if ($c) { $c.Source } else { $null }
+}
+
+function Get-PhienBan([string]$exe, [string[]]$thamSo) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $o = & $exe @thamSo 2>&1 | Select-Object -First 1
+        "$o".Trim()
+    } catch {
+        ''
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
+function Test-NhapDuoc([string]$py, [string]$maPython) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $null = & $py -c $maPython 2>$null
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
+function Get-TaiSanGitHub([string]$repo, [string]$mau, [switch]$MoiNhat) {
+    $h = @{ 'User-Agent' = 'vanphongai-cai-dat'; Accept = 'application/vnd.github+json' }
+    $rel = Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest" -Headers $h
+    $ds = @($rel.assets | Where-Object { $_.name -match $mau })
+    if ($MoiNhat) {
+        $ds = @($ds | Sort-Object { [regex]::Match($_.name, '\d+(\.\d+)+').Value -as [version] } -Descending)
+    }
+    $a = $ds | Select-Object -First 1
+    if (-not $a) { throw "Không tìm thấy tệp khớp '$mau' trong bản phát hành mới nhất của $repo" }
+    if (-not $a.digest -or $a.digest -notmatch '^sha256:') {
+        throw "GitHub không cung cấp mã SHA256 cho $($a.name); dừng để an toàn"
+    }
+    [pscustomobject]@{
+        Ten      = $a.name
+        Url      = $a.browser_download_url
+        Sha      = $a.digest.Substring(7).ToUpper()
+        PhienBan = $rel.tag_name
+    }
+}
+
+function Save-DaKiem([string]$url, [string]$sha, [string]$ra) {
+    for ($lan = 1; $lan -le 2; $lan++) {
+        try {
+            Invoke-WebRequest $url -OutFile $ra -UseBasicParsing -Headers @{ 'User-Agent' = 'vanphongai-cai-dat' }
+            $th = (Get-FileHash $ra -Algorithm SHA256).Hash
+            if ($th -ne $sha.ToUpper()) {
+                Remove-Item -LiteralPath $ra -Force -ErrorAction SilentlyContinue
+                throw "Mã SHA256 không khớp cho $url"
+            }
+            return
+        } catch {
+            if ($lan -eq 2) { throw }
+            Write-Ghi "Lần tải 1 lỗi: $($_.Exception.Message). Thử lại..."
+        }
+    }
+}
+
+function Remove-ThuMuc([string]$p) {
+    if (-not (Test-Path -LiteralPath $p)) { return }
+    $full = (Resolve-Path -LiteralPath $p).ProviderPath
+    cmd /c "rd /s /q `"\\?\$full`"" | Out-Null
+    if (Test-Path -LiteralPath $p) { throw "Không xoá được $p" }
+}
+
+function Expand-VaoThuMuc([string]$zip, [string]$dich) {
+    $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
+    if (Test-Path -LiteralPath $tar) {
+        $prev = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $ds = @(& $tar -tf $zip | Where-Object { $_ })
+            $goc = @($ds | ForEach-Object { ($_ -split '[\\/]')[0] } | Select-Object -Unique)
+            $boLop = if ($goc.Count -eq 1 -and ($ds | Where-Object { $_ -match '[\\/].' })) { 1 } else { 0 }
+            Remove-ThuMuc $dich
+            New-Item -ItemType Directory -Force $dich | Out-Null
+            & $tar -xf $zip -C $dich --strip-components $boLop
+            if ($LASTEXITCODE -ne 0) { throw "tar giải nén $zip lỗi (mã $LASTEXITCODE)" }
+            return
+        } finally {
+            $ErrorActionPreference = $prev
+        }
+    }
+    $tam = "$dich.tam"
+    Remove-ThuMuc $tam
+    Expand-Archive $zip -DestinationPath $tam -Force
+    $con = @(Get-ChildItem $tam -Force)
+    $nguon = if ($con.Count -eq 1 -and $con[0].PSIsContainer) { $con[0].FullName } else { $tam }
+    Remove-ThuMuc $dich
+    Move-Item $nguon $dich
+    Remove-ThuMuc $tam
+}
+
+function New-ThuMucTai {
+    $d = Join-Path $ThuMuc 'tai-ve'
+    New-Item -ItemType Directory -Force $d | Out-Null
+    $d
+}
+
+# ---------------- Kiểm tra chỉ đọc ----------------
+
+function Get-PythonChon {
+    if (-not $TaiMoi) {
+        if (Test-Path -LiteralPath $EngineVenvPy -PathType Leaf) { return $EngineVenvPy }
+        if (Test-Path -LiteralPath $VenvPy -PathType Leaf) { return $VenvPy }
+        if ($env:AI_OFFICE_PYTHON -and (Test-Path -LiteralPath $env:AI_OFFICE_PYTHON -PathType Leaf)) { return $env:AI_OFFICE_PYTHON }
+        if ($env:ALL1_PYTHON -and (Test-Path -LiteralPath $env:ALL1_PYTHON -PathType Leaf)) { return $env:ALL1_PYTHON }
+        $sys = Get-Lenh 'python'
+        if ($sys -and (Test-NhapDuoc $sys 'import numpy, cv2, faster_whisper, edge_tts')) { return $sys }
+    } elseif (Test-Path -LiteralPath $VenvPy -PathType Leaf) {
+        return $VenvPy
+    }
+    return $null
+}
+
+function Get-TrangThai {
+    $node = Get-Lenh 'node'
+    $ff = Get-Lenh 'ffmpeg'
+    $fp = Get-Lenh 'ffprobe'
+    $git = Get-Lenh 'git'
+    $gh = Get-Lenh 'gh'
+    $nodeVer = if ($node) { Get-PhienBan $node @('-v') } else { '' }
+    $nodeOk = $false
+    if ($nodeVer -match '^v(\d+)') { $nodeOk = ([int]$Matches[1] -ge 20) }
+
+    $pyOk = $false
+    $pyDayDu = $false
+    $zerotts = $false
+    $coreOk = $false
+    $pyVer = ''
+    $py = Get-PythonChon
+    if ($py) {
+        $pyVer = Get-PhienBan $py @('--version')
+        $pyOk = Test-NhapDuoc $py 'import numpy, cv2, faster_whisper, edge_tts'
+        $pyDayDu = Test-NhapDuoc $py 'import PIL, scipy, playwright, rembg, yt_dlp, resemblyzer, torch'
+        $zerotts = Test-NhapDuoc $py 'import zerotts'
+        $coreOk = Test-NhapDuoc $py 'import yaml, fastapi, uvicorn, sqlite_vec, onnxruntime, PIL, playwright'
+    }
+
+    $pixelCli = Join-Path (Join-Path (Join-Path $EngineRoot 'pixel-office') 'dist') 'cli.js'
+    $pixelWeb = Join-Path (Join-Path (Join-Path (Join-Path $EngineRoot 'pixel-office') 'dist') 'webview') 'index.html'
+    $pixelOk = (Test-Path -LiteralPath $pixelCli -PathType Leaf) -and (Test-Path -LiteralPath $pixelWeb -PathType Leaf)
+
+    $osCaption = 'Windows'
+    try { $osCaption = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).Caption } catch {}
+    $laAdmin = $false
+    try {
+        $laAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    } catch {}
+    $trong = 0.0
+    try {
+        $oDia = Split-Path -Qualifier $ThuMuc
+        if ($oDia) {
+            $trong = [math]::Round((Get-PSDrive ($oDia.TrimEnd(':'))).Free / 1GB, 1)
+        }
+    } catch {}
+
+    [pscustomobject]@{
+        may             = [pscustomobject]@{
+            ten           = $env:COMPUTERNAME
+            nguoiDung     = $env:USERNAME
+            heDieuHanh    = $osCaption
+            kienTruc      = $Arch
+            dieuKhienTuXa = [bool]($env:SESSIONNAME -like 'RDP-*')
+            quanTri       = $laAdmin
+            winget        = [bool](Get-Lenh 'winget')
+            choco         = [bool](Get-Lenh 'choco')
+            oDiaTrongGB   = $trong
+            thuMucCaiDat  = $ThuMuc
+            engineRoot    = $EngineRoot
+        }
+        node            = [pscustomobject]@{ co = $nodeOk; noi = $node; phienBan = $nodeVer }
+        ffmpeg          = [pscustomobject]@{ co = [bool]($ff -and $fp); noi = $ff; phienBan = $(if ($ff) { Get-PhienBan $ff @('-version') } else { '' }) }
+        python          = [pscustomobject]@{ co = $pyOk; noi = $py; phienBan = $pyVer }
+        'python-day-du' = [pscustomobject]@{ co = $pyDayDu }
+        'vanphong-core' = [pscustomobject]@{ co = $coreOk; noi = $py; phienBan = $pyVer }
+        'pixel-office'  = [pscustomobject]@{ co = $pixelOk; noi = $pixelCli }
+        git             = [pscustomobject]@{ co = [bool]($git -and $gh); noi = $git; phienBan = $(if ($git) { Get-PhienBan $git @('--version') } else { '' }); gh = $gh }
+        zerotts         = [pscustomobject]@{ co = $zerotts }
+    }
+}
+
+function Show-TrangThai($t) {
+    $m = $t.may
+    Write-Host ''
+    Write-Host "Máy: $($m.ten) | $($m.heDieuHanh) | $($m.kienTruc) | người dùng $($m.nguoiDung)"
+    Write-Host "Engine: $($m.engineRoot) | Thư mục công cụ: $($m.thuMucCaiDat)"
+    if ($m.dieuKhienTuXa) {
+        Write-Host "CHÚ Ý: đây là phiên điều khiển từ xa (Remote Desktop). Phần mềm sẽ cài trên máy '$($m.ten)'."
+    }
+    Write-Host ("Quyền quản trị: {0} (không bắt buộc) | winget: {1} | choco: {2} | ổ đĩa trống: {3} GB" -f `
+        $(if ($m.quanTri) { 'có' } else { 'không' }), `
+        $(if ($m.winget) { 'có' } else { 'không' }), `
+        $(if ($m.choco) { 'có' } else { 'không' }), `
+        $m.oDiaTrongGB)
+    Write-Host ''
+    $hang = @(
+        @('node', 'Node.js >= 20', $t.node.co, $t.node.phienBan),
+        @('ffmpeg', 'FFmpeg + ffprobe', $t.ffmpeg.co, $t.ffmpeg.phienBan),
+        @('vanphong-core', 'VanPhongAI Python [neural,web,creative]', $t.'vanphong-core'.co, $t.'vanphong-core'.phienBan),
+        @('pixel-office', 'Pixel Office 2D/3D (dist/cli.js + webview)', $t.'pixel-office'.co, ''),
+        @('python', 'Python + thư viện video cơ bản (autovideo)', $t.python.co, $t.python.phienBan),
+        @('python-day-du', 'Thư viện video đầy đủ (Pillow, rembg, torch...)', $t.'python-day-du'.co, ''),
+        @('git', 'Git + GitHub CLI', $t.git.co, $t.git.phienBan),
+        @('zerotts', 'ZeroTTS (giọng đọc offline dự phòng)', $t.zerotts.co, '')
+    )
+    foreach ($h in $hang) {
+        Write-Host ("  [{0}] {1,-15} {2,-48} {3}" -f $(if ($h[2]) { ' OK ' } else { 'THIẾU' }), $h[0], $h[1], $h[3])
+    }
+    Write-Host ''
+}
+
+# ---------------- Cài từng phần ----------------
+
+function Install-Node {
+    $idx = @(Invoke-RestMethod 'https://nodejs.org/dist/index.json' | ForEach-Object { $_ })
+    $lts = $idx | Where-Object { $_.lts -and $_.lts -ne $false -and $_.files -contains "win-$Arch-zip" } | Select-Object -First 1
+    if (-not $lts) { throw 'Không tìm thấy bản Node.js LTS trên nodejs.org' }
+    $v = $lts.version
+    $ten = "node-$v-win-$Arch.zip"
+    $sums = (Invoke-WebRequest "https://nodejs.org/dist/$v/SHASUMS256.txt" -UseBasicParsing).Content
+    $dong = ($sums -split "`n") | Where-Object { $_ -match "\s$([regex]::Escape($ten))\s*$" } | Select-Object -First 1
+    if (-not $dong) { throw "SHASUMS256.txt không có $ten" }
+    $sha = ($dong -split '\s+')[0]
+    $zip = Join-Path (New-ThuMucTai) $ten
+    Write-Ghi "Tải Node.js $v từ nodejs.org (kiểm SHA256)"
+    Save-DaKiem "https://nodejs.org/dist/$v/$ten" $sha $zip
+    Expand-VaoThuMuc $zip (Join-Path $Tools 'node')
+    Add-DuongDan (Join-Path $Tools 'node')
+    Add-DuongDan (Join-Path $env:APPDATA 'npm')
+}
+
+function Install-Ffmpeg {
+    $a = Get-TaiSanGitHub 'BtbN/FFmpeg-Builds' "^ffmpeg-n[\d.]+-latest-win64-gpl-[\d.]+\.zip$" -MoiNhat
+    $zip = Join-Path (New-ThuMucTai) $a.Ten
+    Write-Ghi "Tải $($a.Ten) từ github.com/BtbN/FFmpeg-Builds (kiểm SHA256)"
+    Save-DaKiem $a.Url $a.Sha $zip
+    Expand-VaoThuMuc $zip (Join-Path $Tools 'ffmpeg')
+    Add-DuongDan (Join-Path (Join-Path $Tools 'ffmpeg') 'bin')
+}
+
+function Install-Uv {
+    $uvExe = Join-Path (Join-Path $Tools 'uv') 'uv.exe'
+    if (Test-Path -LiteralPath $uvExe -PathType Leaf) { return $uvExe }
+    $kt = if ($Arch -eq 'arm64') { 'aarch64' } else { 'x86_64' }
+    $a = Get-TaiSanGitHub 'astral-sh/uv' "^uv-$kt-pc-windows-msvc\.zip$"
+    $zip = Join-Path (New-ThuMucTai) $a.Ten
+    Write-Ghi "Tải uv $($a.PhienBan) từ github.com/astral-sh/uv (kiểm SHA256)"
+    Save-DaKiem $a.Url $a.Sha $zip
+    Expand-VaoThuMuc $zip (Join-Path $Tools 'uv')
+    $uvExe
+}
+
+function Invoke-Uv([string[]]$thamSo) {
+    $uv = Install-Uv
+    $env:UV_PYTHON_INSTALL_DIR = Join-Path $ThuMuc 'python'
+    $env:UV_PYTHON_BIN_DIR = Join-Path (Join-Path $ThuMuc 'python') 'bin'
+    $env:UV_CACHE_DIR = Join-Path $ThuMuc 'cache'
+    $env:UV_PYTHON_PREFERENCE = 'only-managed'
+    & $uv @thamSo
+    if ($LASTEXITCODE -ne 0) { throw "uv $($thamSo -join ' ') báo lỗi (mã $LASTEXITCODE)" }
+}
+
+function Install-PythonMoiTruong {
+    $py = Get-PythonChon
+    if (-not $py) {
+        Write-Ghi 'Cài Python 3.12 riêng cho VanPhongAI (không đụng Python đang có trên máy)'
+        Invoke-Uv @('python', 'install', '3.12')
+        Invoke-Uv @('venv', $Venv, '--python', '3.12', '--seed')
+        $py = $VenvPy
+    }
+    Set-BienNguoiDung 'AI_OFFICE_HOME' $ThuMuc
+    Set-BienNguoiDung 'AI_OFFICE_PYTHON' $py
+    Set-BienNguoiDung 'ALL1_PYTHON' $py
+    if ($py -eq $VenvPy) {
+        Add-DuongDan (Join-Path $Venv 'Scripts')
+    }
+    $py
+}
+
+function Install-VanPhongCore {
+    $py = Install-PythonMoiTruong
+    $pyproject = Join-Path $EngineRoot 'pyproject.toml'
+    if (-not (Test-Path -LiteralPath $pyproject -PathType Leaf)) {
+        throw "Không tìm thấy pyproject.toml tại $EngineRoot"
+    }
+    $spec = "${EngineRoot}[neural,web,creative]"
+    Write-Ghi "Cài lõi VanPhongAI [neural,web,creative] vào $py"
+    Invoke-Uv @('pip', 'install', '--python', $py, '-e', $spec)
+}
+
+function Install-PixelOffice {
+    $pixelDir = Join-Path $EngineRoot 'pixel-office'
+    if (-not (Test-Path -LiteralPath (Join-Path $pixelDir 'package.json') -PathType Leaf)) {
+        throw "Không tìm thấy pixel-office\package.json tại $pixelDir"
+    }
+    $npm = Get-Lenh 'npm'
+    if (-not $npm) {
+        throw 'Chưa có npm trên PATH. Hãy cài phần node trước (-Phan node).'
+    }
+    Write-Ghi "Kiểm tra & dựng Pixel Office 2D/3D tại $pixelDir"
+    $nodeMods = Join-Path $pixelDir 'node_modules'
+    if ($TaiMoi -or -not (Test-Path -LiteralPath $nodeMods -PathType Container)) {
+        & $npm --prefix $pixelDir install
+        if ($LASTEXITCODE -ne 0) { throw "npm install cho pixel-office thất bại (mã $LASTEXITCODE)" }
+    }
+    & $npm --prefix $pixelDir run build
+    if ($LASTEXITCODE -ne 0) { throw "npm run build cho pixel-office thất bại (mã $LASTEXITCODE)" }
+}
+
+function Install-Python {
+    $py = Install-PythonMoiTruong
+    Write-Ghi "Cài thư viện video cơ bản vào $py : $($GoiPython -join ', ')"
+    Invoke-Uv (@('pip', 'install', '--python', $py) + $GoiPython)
+}
+
+function Install-PythonDayDu {
+    $py = Install-PythonMoiTruong
+    Write-Ghi 'Cài torch bản chạy bằng CPU (nhẹ hơn bản GPU)'
+    Invoke-Uv @('pip', 'install', '--python', $py, 'torch', '--index-url', 'https://download.pytorch.org/whl/cpu')
+    Write-Ghi "Cài thư viện video đầy đủ: $($GoiPythonDayDu -join ', '), resemblyzer"
+    Invoke-Uv (@('pip', 'install', '--python', $py) + $GoiPythonDayDu)
+    Invoke-Uv @('pip', 'install', '--python', $py, '--no-deps', 'resemblyzer')
+}
+
+function Install-Zerotts {
+    $py = Install-PythonMoiTruong
+    Write-Ghi 'Cài zerotts (giọng đọc offline dự phòng; khoảng 900 MB tải ở lần đọc đầu)'
+    Invoke-Uv @('pip', 'install', '--python', $py, 'zerotts')
+}
+
+function Install-Git {
+    if ($TaiMoi -or -not (Get-Lenh 'git')) {
+        $a = Get-TaiSanGitHub 'git-for-windows/git' "^PortableGit-[\d.]+-$(if ($Arch -eq 'arm64') { 'arm64' } else { '64-bit' })\.7z\.exe$"
+        $exe = Join-Path (New-ThuMucTai) $a.Ten
+        Write-Ghi "Tải $($a.Ten) từ github.com/git-for-windows/git (kiểm SHA256)"
+        Save-DaKiem $a.Url $a.Sha $exe
+        $dich = Join-Path $Tools 'git'
+        Remove-ThuMuc $dich
+        $p = Start-Process $exe -ArgumentList @("-o`"$dich`"", '-y') -Wait -PassThru -WindowStyle Hidden
+        if ($p.ExitCode -ne 0) { throw "Giải nén PortableGit lỗi (mã $($p.ExitCode))" }
+        Add-DuongDan (Join-Path $dich 'cmd')
+    }
+    if ($TaiMoi -or -not (Get-Lenh 'gh')) {
+        $a = Get-TaiSanGitHub 'cli/cli' "^gh_[\d.]+_windows_$(if ($Arch -eq 'arm64') { 'arm64' } else { 'amd64' })\.zip$"
+        $zip = Join-Path (New-ThuMucTai) $a.Ten
+        Write-Ghi "Tải $($a.Ten) từ github.com/cli/cli (kiểm SHA256)"
+        Save-DaKiem $a.Url $a.Sha $zip
+        Expand-VaoThuMuc $zip (Join-Path $Tools 'gh')
+        Add-DuongDan (Join-Path (Join-Path $Tools 'gh') 'bin')
+    }
+}
+
+function Remove-CongCuDaCai {
+    if (-not $KhongSuaPath) {
+        $u = [Environment]::GetEnvironmentVariable('Path', 'User')
+        $giu = @($u -split ';' | Where-Object { $_ -and -not $_.StartsWith($ThuMuc, [StringComparison]::OrdinalIgnoreCase) })
+        [Environment]::SetEnvironmentVariable('Path', ($giu -join ';'), 'User')
+        foreach ($b in 'AI_OFFICE_PYTHON', 'ALL1_PYTHON') {
+            [Environment]::SetEnvironmentVariable($b, $null, 'User')
+        }
+    }
+    $marker = Join-Path $ThuMuc '.ai-office-cai-dat'
+    if (Test-Path -LiteralPath $ThuMuc) {
+        if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) {
+            throw "$ThuMuc thiếu tệp đánh dấu .ai-office-cai-dat; từ chối xoá để bảo toàn dữ liệu."
+        }
+        # Chỉ gỡ thư mục công cụ portable, luôn giữ nguyên workspaces.json và secrets\ nếu có!
+        foreach ($sub in 'tools', 'venv', 'python', 'cache', 'tai-ve') {
+            Remove-ThuMuc (Join-Path $ThuMuc $sub)
+        }
+        Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host "Đã gỡ công cụ portable tại $ThuMuc (giữ nguyên workspaces.json và secrets\ nếu có)."
+}
+
+# ---------------- Chạy ----------------
+
+if ($Go) { Remove-CongCuDaCai; exit 0 }
+
+$canCai = @()
+if ($Phan) {
+    $canCai = $Phan
+} else {
+    switch ($Muc) {
+        '0' { $canCai = @('vanphong-core', 'pixel-office') }
+        '1' { $canCai = @('node', 'vanphong-core', 'pixel-office') }
+        '2' { $canCai = @('ffmpeg', 'python', 'vanphong-core') }
+        '3' { $canCai = @('ffmpeg', 'python', 'python-day-du', 'node', 'vanphong-core', 'pixel-office') }
+        '4' { $canCai = @('ffmpeg', 'python', 'python-day-du', 'node', 'git', 'vanphong-core', 'pixel-office') }
+    }
+}
+
+# Chế độ -Muc kiem hoàn toàn chỉ đọc: không sửa PATH phiên, không tạo thư mục
+if (-not $canCai) {
+    $truoc = Get-TrangThai
+    Show-TrangThai $truoc
+    if ($Json) {
+        $truoc | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $Json -Encoding UTF8
+    }
+    exit 0
+}
+
+Update-PathPhien
+$truoc = Get-TrangThai
+
+New-Item -ItemType Directory -Force $Tools | Out-Null
+Set-Content -LiteralPath (Join-Path $ThuMuc '.ai-office-cai-dat') 'Thư mục công cụ do deploy\windows-vps\cai-dat.ps1 tạo. Gỡ công cụ: cai-dat.ps1 -Go' -Encoding UTF8
+
+$loi = 0
+foreach ($p in $canCai) {
+    $daCo = $truoc.$p.co
+    if ($daCo -and -not $TaiMoi) {
+        Write-Buoc "$p : đã có, bỏ qua"
+        [void]$KetQua.Add([pscustomobject]@{ phan = $p; ketQua = 'đã có' })
+        continue
+    }
+    Write-Buoc "$p : đang cài"
+    try {
+        switch ($p) {
+            'node'          { Install-Node }
+            'ffmpeg'        { Install-Ffmpeg }
+            'python'        { Install-Python }
+            'python-day-du' { Install-PythonDayDu }
+            'vanphong-core' { Install-VanPhongCore }
+            'pixel-office'  { Install-PixelOffice }
+            'git'           { Install-Git }
+            'zerotts'       { Install-Zerotts }
+        }
+        [void]$KetQua.Add([pscustomobject]@{ phan = $p; ketQua = 'đã cài' })
+    } catch {
+        $loi++
+        Write-Host "    LỖI: $($_.Exception.Message)"
+        Write-Host "    Hướng dẫn thủ công: $($LinkChinhThuc[$p])"
+        [void]$KetQua.Add([pscustomobject]@{ phan = $p; ketQua = 'lỗi'; loi = $_.Exception.Message; link = $LinkChinhThuc[$p] })
+    }
+}
+
+try { Remove-ThuMuc (Join-Path $ThuMuc 'tai-ve') } catch {}
+
+$sau = Get-TrangThai
+Show-TrangThai $sau
+
+$pyChon = Get-PythonChon
+if ($pyChon -and ($canCai -match 'python|zerotts|vanphong-core')) {
+    Set-BienNguoiDung 'AI_OFFICE_HOME' $ThuMuc
+    Set-BienNguoiDung 'AI_OFFICE_PYTHON' $pyChon
+    Set-BienNguoiDung 'ALL1_PYTHON' $pyChon
+}
+
+$kiemVideo = Join-Path (Join-Path (Join-Path (Join-Path (Join-Path $EngineRoot 'templates') 'skills') 'autovideo') 'scripts') 'kiem_moi_truong.py'
+if ($pyChon -and (Test-Path -LiteralPath $kiemVideo -PathType Leaf) -and ($canCai -match 'python|ffmpeg')) {
+    Write-Buoc "Kiểm môi trường Autovideo bằng $pyChon"
+    $env:PYTHONUTF8 = '1'
+    $env:PYTHONIOENCODING = 'utf-8'
+    & $pyChon $kiemVideo
+}
+if ($pyChon) {
+    Write-Host "Python của VanPhongAI: $pyChon (biến AI_OFFICE_PYTHON)"
+}
+
+if ($Json) {
+    [pscustomobject]@{ truoc = $truoc; sau = $sau; ketQua = $KetQua } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $Json -Encoding UTF8
+}
+
+Write-Host ''
+Write-Host 'Hoàn tất. Kiểm tra nhanh: .\bin\ai-office.cmd doctor --audit-safety  và  .\bin\ai-office.cmd video check-env'
+if ($loi) {
+    Write-Host "Có $loi phần lỗi, xem dòng LỖI ở trên."
+    exit 1
+}
+exit 0
