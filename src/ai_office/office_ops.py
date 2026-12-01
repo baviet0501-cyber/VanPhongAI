@@ -20,6 +20,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import re
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -28,7 +29,18 @@ from .bridges.decision_writer import enqueue_decision_request, list_decisions
 from .bridges.sepay_bridge import extract_order_code_from_transfer_content
 from .copy_qa import verify_vietnamese_copy
 from .memory_store import OfficeMemoryStore, now_iso, today_iso
+from .roster_catalog import (
+    CANONICAL_ROLE_BY_SLUG,
+    SIXTEEN_CANONICAL_ROLES,
+    allocate_custom_visual_profile,
+    department_slug_for_name,
+    get_canonical_role,
+    resolve_canonical_slug,
+)
 from .text_vn import fold_vn, nfc
+
+VALID_ROSTER_PRESETS: frozenset[str] = frozenset({"legacy_9_elite", "modular_v5"})
+_ROLE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
 RED_LANE_HARD_CAPPED_ACTIONS: frozenset[str] = frozenset(
     {
@@ -296,13 +308,48 @@ IMMEDIATE_CEO_ESCALATION_TRIGGERS: tuple[str, ...] = (
 class OfficeOperationsEngine:
     """Self-hosted SQLite Operations, Trust Ladder, Reverse Peer-Review & Bot ROI Engine."""
 
-    def __init__(self, store: OfficeMemoryStore, *, pixel_server_url: str | None = None) -> None:
+    def __init__(
+        self,
+        store: OfficeMemoryStore,
+        *,
+        pixel_server_url: str | None = None,
+        roster_preset: str | None = None,
+    ) -> None:
         self.store = store
         self.conn = store.conn
         self.office_root = store.office_root
         self.pixel_server_url = pixel_server_url or os.environ.get("PIXEL_OFFICE_INTERNAL_URL", "http://127.0.0.1:3100")
+
+        company_cfg = self._load_company_config()
+        resolved_preset = roster_preset
+        if resolved_preset is None:
+            cfg_preset = company_cfg.get("roster_preset")
+            resolved_preset = cfg_preset.strip() if isinstance(cfg_preset, str) and cfg_preset.strip() else "legacy_9_elite"
+        if resolved_preset not in VALID_ROSTER_PRESETS:
+            raise ValueError(f"Unsupported roster_preset: {resolved_preset!r}")
+        self.roster_preset: str = resolved_preset
+
+        raw_modules = company_cfg.get("enabled_modules")
+        self._initial_enabled_modules: list[str] = [
+            resolve_canonical_slug(str(m))
+            for m in (raw_modules if isinstance(raw_modules, list) else [])
+            if str(m).strip()
+        ]
+
         self._init_ops_schema()
-        self._seed_nine_staff_trust_ladder()
+        self._seed_office_roster()
+
+    def _load_company_config(self) -> dict[str, Any]:
+        if self.store.is_memory_db:
+            return {}
+        cfg_path = self.office_root / "company.json"
+        if not cfg_path.is_file():
+            return {}
+        try:
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
 
     def _init_ops_schema(self) -> None:
         self.conn.executescript(
@@ -395,6 +442,23 @@ class OfficeOperationsEngine:
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS office_roster (
+                slug TEXT PRIMARY KEY,
+                legacy_alias TEXT,
+                display_name TEXT NOT NULL,
+                tier TEXT NOT NULL DEFAULT 'module',
+                department_name TEXT NOT NULL,
+                is_department_head INTEGER NOT NULL DEFAULT 0,
+                model TEXT NOT NULL DEFAULT 'sonnet',
+                reviewer_slug TEXT NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1,
+                allowed_tools_json TEXT NOT NULL DEFAULT '[]',
+                default_skills_json TEXT NOT NULL DEFAULT '[]',
+                visual_profile_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS choreography_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 event_type TEXT NOT NULL,
@@ -431,6 +495,415 @@ class OfficeOperationsEngine:
             )
         self.conn.commit()
         self._sync_trust_markdown()
+
+    def _seed_office_roster(self) -> None:
+        now = now_iso()
+        existing_roster_count = int(self.conn.execute("SELECT COUNT(*) FROM office_roster").fetchone()[0])
+
+        if self.roster_preset == "modular_v5":
+            enabled_set = set(self._initial_enabled_modules)
+            for role in SIXTEEN_CANONICAL_ROLES:
+                is_active = 1 if (role["tier"] == "core" or role["slug"] in enabled_set) else 0
+                self.conn.execute(
+                    """
+                    INSERT INTO office_roster (
+                        slug, legacy_alias, display_name, tier, department_name, is_department_head,
+                        model, reviewer_slug, active, allowed_tools_json, default_skills_json,
+                        visual_profile_json, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(slug) DO NOTHING
+                    """,
+                    (
+                        role["slug"],
+                        role["legacy_alias"],
+                        role["display_name"],
+                        role["tier"],
+                        role["department_name"],
+                        1 if role["is_department_head"] else 0,
+                        role["default_model"],
+                        role["default_reviewer"],
+                        is_active,
+                        json.dumps(role["allowed_tools"], ensure_ascii=False),
+                        json.dumps(role["default_skills"], ensure_ascii=False),
+                        json.dumps(role["visual_profile"], ensure_ascii=False),
+                        now,
+                        now,
+                    ),
+                )
+            self.conn.commit()
+
+            if existing_roster_count == 0:
+                for extra_slug in self._initial_enabled_modules:
+                    if extra_slug not in CANONICAL_ROLE_BY_SLUG:
+                        exists = self.conn.execute(
+                            "SELECT 1 FROM office_roster WHERE slug = ?", (extra_slug,)
+                        ).fetchone()
+                        if exists is None:
+                            self.enable_role(extra_slug)
+
+            active_rows = self.conn.execute(
+                "SELECT slug, display_name, department_name FROM office_roster WHERE active = 1 ORDER BY rowid ASC"
+            ).fetchall()
+            for row in active_rows:
+                self.conn.execute(
+                    """
+                    INSERT INTO trust_ladder (
+                        agent_slug, display_name, department, block_name, trust_level, updated_at
+                    ) VALUES (?, ?, ?, ?, 1, ?)
+                    ON CONFLICT(agent_slug) DO NOTHING
+                    """,
+                    (
+                        row["slug"],
+                        row["display_name"],
+                        department_slug_for_name(row["department_name"]),
+                        row["department_name"],
+                        now,
+                    ),
+                )
+            self.conn.commit()
+            self._sync_trust_markdown()
+            self._sync_bots_markdown()
+            return
+
+        # legacy_9_elite preset: preserve exact 9 v4.1 staff slugs + matching visual_profiles
+        for staff in NINE_ELITE_STAFF:
+            canon = get_canonical_role(staff["slug"])
+            visual_profile = (
+                dict(canon["visual_profile"])
+                if canon is not None
+                else {
+                    "avatar_2d_id": int(staff["id"]) - 1,
+                    "glb_file": "character-male-d.glb",
+                    "outfit_tint_hex": None,
+                    "accessory_preset": "custom-role",
+                    "accent_color": "#38bdf8",
+                    "seat_uid": staff["seat_uid"],
+                }
+            )
+            visual_profile["seat_uid"] = staff["seat_uid"]
+            allowed_tools = (
+                list(canon["allowed_tools"])
+                if canon is not None
+                else ["Read", "Write", "Edit", "Glob", "Grep"]
+            )
+            is_head = 1 if (canon is not None and canon["is_department_head"]) else 0
+            self.conn.execute(
+                """
+                INSERT INTO office_roster (
+                    slug, legacy_alias, display_name, tier, department_name, is_department_head,
+                    model, reviewer_slug, active, allowed_tools_json, default_skills_json,
+                    visual_profile_json, created_at, updated_at
+                ) VALUES (?, ?, ?, 'core', ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
+                ON CONFLICT(slug) DO NOTHING
+                """,
+                (
+                    staff["slug"],
+                    staff["slug"],
+                    staff["display_name"],
+                    staff["block"],
+                    is_head,
+                    staff["model"],
+                    staff["peer_reviewer"],
+                    json.dumps(allowed_tools, ensure_ascii=False),
+                    json.dumps(staff["skills"], ensure_ascii=False),
+                    json.dumps(visual_profile, ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+        self._seed_nine_staff_trust_ladder()
+        if (self.office_root / "ops" / "bots.md").exists():
+            self._sync_bots_markdown()
+
+    @staticmethod
+    def _parse_roster_row(row: Any) -> dict[str, Any]:
+        return {
+            "slug": row["slug"],
+            "legacy_alias": row["legacy_alias"],
+            "display_name": row["display_name"],
+            "tier": row["tier"],
+            "department_name": row["department_name"],
+            "is_department_head": bool(row["is_department_head"]),
+            "model": row["model"],
+            "reviewer_slug": row["reviewer_slug"],
+            "active": bool(row["active"]),
+            "allowed_tools": json.loads(row["allowed_tools_json"] or "[]"),
+            "default_skills": json.loads(row["default_skills_json"] or "[]"),
+            "visual_profile": json.loads(row["visual_profile_json"] or "{}"),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def _find_roster_row(self, slug: str) -> Any | None:
+        clean = nfc(slug).strip().lower()
+        row = self.conn.execute("SELECT * FROM office_roster WHERE slug = ?", (clean,)).fetchone()
+        if row is not None:
+            return row
+        canonical = resolve_canonical_slug(clean)
+        if canonical != clean:
+            return self.conn.execute("SELECT * FROM office_roster WHERE slug = ?", (canonical,)).fetchone()
+        return None
+
+    def get_roster(self, *, active_only: bool = True) -> list[dict[str, Any]]:
+        query = (
+            "SELECT * FROM office_roster WHERE active = 1 ORDER BY rowid ASC"
+            if active_only
+            else "SELECT * FROM office_roster ORDER BY rowid ASC"
+        )
+        rows = self.conn.execute(query).fetchall()
+        return [self._parse_roster_row(r) for r in rows]
+
+    def _resolve_custom_reviewer(self, department_name: str, is_head: bool, target_slug: str) -> str:
+        if not is_head:
+            head_row = self.conn.execute(
+                """
+                SELECT slug FROM office_roster
+                WHERE department_name = ? AND is_department_head = 1 AND active = 1 AND slug != ?
+                LIMIT 1
+                """,
+                (department_name, target_slug),
+            ).fetchone()
+            if head_row:
+                return str(head_row["slug"])
+        if target_slug != "leader" and self.conn.execute(
+            "SELECT 1 FROM office_roster WHERE slug = 'leader' AND active = 1"
+        ).fetchone():
+            return "leader"
+        if self.conn.execute("SELECT 1 FROM office_roster WHERE slug = 'ceo'").fetchone():
+            return "ceo"
+        return "chief-of-staff"
+
+    def enable_role(
+        self,
+        slug: str,
+        *,
+        department_name: str | None = None,
+        is_department_head: bool | None = None,
+        model: str | None = None,
+        display_name: str | None = None,
+        custom_skills: list[str] | None = None,
+    ) -> dict[str, Any]:
+        clean_slug = nfc(slug).strip().lower()
+        if not _ROLE_SLUG_RE.fullmatch(clean_slug):
+            raise ValueError(f"Invalid role slug {slug!r}; expected lowercase ASCII kebab/snake identifier.")
+
+        now = now_iso()
+        row = self._find_roster_row(clean_slug)
+
+        if row is not None:
+            target_slug = str(row["slug"])
+            clean_dept = (
+                nfc(department_name).strip()
+                if department_name is not None and department_name.strip()
+                else str(row["department_name"])
+            )
+            head_flag = int(bool(is_department_head)) if is_department_head is not None else int(row["is_department_head"])
+            resolved_model = (
+                nfc(model).strip()
+                if model is not None and model.strip()
+                else str(row["model"])
+            )
+            resolved_name = (
+                nfc(display_name).strip()
+                if display_name is not None and display_name.strip()
+                else str(row["display_name"])
+            )
+            skills_json = (
+                json.dumps([nfc(s).strip() for s in custom_skills if str(s).strip()], ensure_ascii=False)
+                if custom_skills is not None
+                else str(row["default_skills_json"])
+            )
+            self.conn.execute(
+                """
+                UPDATE office_roster
+                SET active = 1,
+                    department_name = ?,
+                    is_department_head = ?,
+                    model = ?,
+                    display_name = ?,
+                    default_skills_json = ?,
+                    updated_at = ?
+                WHERE slug = ?
+                """,
+                (clean_dept, head_flag, resolved_model, resolved_name, skills_json, now, target_slug),
+            )
+        elif (spec := get_canonical_role(clean_slug)) is not None:
+            target_slug = str(spec["slug"])
+            clean_dept = (
+                nfc(department_name).strip()
+                if department_name is not None and department_name.strip()
+                else str(spec["department_name"])
+            )
+            head_flag = int(bool(is_department_head)) if is_department_head is not None else int(spec["is_department_head"])
+            resolved_model = (
+                nfc(model).strip()
+                if model is not None and model.strip()
+                else str(spec["default_model"])
+            )
+            resolved_name = (
+                nfc(display_name).strip()
+                if display_name is not None and display_name.strip()
+                else str(spec["display_name"])
+            )
+            skills_list = (
+                [nfc(s).strip() for s in custom_skills if str(s).strip()]
+                if custom_skills is not None
+                else spec["default_skills"]
+            )
+            self.conn.execute(
+                """
+                INSERT INTO office_roster (
+                    slug, legacy_alias, display_name, tier, department_name, is_department_head,
+                    model, reviewer_slug, active, allowed_tools_json, default_skills_json,
+                    visual_profile_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
+                """,
+                (
+                    target_slug,
+                    spec["legacy_alias"],
+                    resolved_name,
+                    spec["tier"],
+                    clean_dept,
+                    head_flag,
+                    resolved_model,
+                    spec["default_reviewer"],
+                    json.dumps(spec["allowed_tools"], ensure_ascii=False),
+                    json.dumps(skills_list, ensure_ascii=False),
+                    json.dumps(spec["visual_profile"], ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+        else:
+            target_slug = clean_slug
+            clean_dept = (
+                nfc(department_name).strip()
+                if department_name is not None and department_name.strip()
+                else "Kinh doanh"
+            )
+            head_flag = int(bool(is_department_head)) if is_department_head is not None else 0
+            resolved_model = (
+                nfc(model).strip()
+                if model is not None and model.strip()
+                else "sonnet"
+            )
+            resolved_name = (
+                nfc(display_name).strip()
+                if display_name is not None and display_name.strip()
+                else clean_slug
+            )
+            skills_list = (
+                [nfc(s).strip() for s in custom_skills if str(s).strip()]
+                if custom_skills is not None
+                else []
+            )
+
+            existing_rows = self.conn.execute("SELECT visual_profile_json FROM office_roster").fetchall()
+            existing_profiles = [json.loads(r["visual_profile_json"] or "{}") for r in existing_rows]
+            vp = allocate_custom_visual_profile(target_slug, clean_dept, existing_profiles)
+            reviewer_slug = self._resolve_custom_reviewer(clean_dept, bool(head_flag), target_slug)
+            allowed_tools = ["Read", "Write", "Edit", "Glob", "Grep"]
+
+            self.conn.execute(
+                """
+                INSERT INTO office_roster (
+                    slug, legacy_alias, display_name, tier, department_name, is_department_head,
+                    model, reviewer_slug, active, allowed_tools_json, default_skills_json,
+                    visual_profile_json, created_at, updated_at
+                ) VALUES (?, NULL, ?, 'module', ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
+                """,
+                (
+                    target_slug,
+                    resolved_name,
+                    clean_dept,
+                    head_flag,
+                    resolved_model,
+                    reviewer_slug,
+                    json.dumps(allowed_tools, ensure_ascii=False),
+                    json.dumps(skills_list, ensure_ascii=False),
+                    json.dumps(vp, ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+
+        self.conn.execute(
+            """
+            INSERT INTO trust_ladder (
+                agent_slug, display_name, department, block_name, trust_level, updated_at
+            ) VALUES (?, ?, ?, ?, 1, ?)
+            ON CONFLICT(agent_slug) DO NOTHING
+            """,
+            (target_slug, resolved_name, department_slug_for_name(clean_dept), clean_dept, now),
+        )
+        self.conn.commit()
+        self._sync_trust_markdown()
+        self._sync_bots_markdown()
+
+        updated = self.conn.execute("SELECT * FROM office_roster WHERE slug = ?", (target_slug,)).fetchone()
+        return self._parse_roster_row(updated)
+
+    def disable_role(self, slug: str) -> dict[str, Any]:
+        row = self._find_roster_row(slug)
+        if row is None:
+            raise ValueError(f"Role not found in office_roster: {slug}")
+        if row["tier"] == "core":
+            raise ValueError(f"Cannot disable core role: {row['slug']}")
+
+        target_slug = str(row["slug"])
+        self.conn.execute(
+            "UPDATE office_roster SET active = 0, updated_at = ? WHERE slug = ?",
+            (now_iso(), target_slug),
+        )
+        self.conn.commit()
+        self._sync_bots_markdown()
+        updated = self.conn.execute("SELECT * FROM office_roster WHERE slug = ?", (target_slug,)).fetchone()
+        return self._parse_roster_row(updated)
+
+    def _sync_bots_markdown(self) -> None:
+        if self.store.is_memory_db:
+            return
+        ops_dir = self.office_root / "ops"
+        ops_dir.mkdir(parents=True, exist_ok=True)
+        roster = self.get_roster(active_only=False)
+        active_count = sum(1 for r in roster if r["active"])
+        lines = [
+            f"# Danh Sách Nhân Sự AI (`ops/bots.md`) — Chế độ `{self.roster_preset}`",
+            "",
+            f"- **Đang bật:** `{active_count}/{len(roster)}` nhân sự",
+            "",
+            "| Vai (`slug`) | Tên hiển thị | Loại | Phòng ban | Trưởng phòng | Model | Ghế 2D/3D | Trạng thái |",
+            "| :--- | :--- | :-: | :--- | :-: | :-: | :--- | :-: |",
+        ]
+        for r in roster:
+            tier_label = "Lõi" if r["tier"] == "core" else "Module"
+            head_label = "Có" if r["is_department_head"] else "—"
+            status_label = "BẬT" if r["active"] else "TẮT"
+            seat_uid = r["visual_profile"].get("seat_uid", "—")
+            lines.append(
+                f"| `{r['slug']}` | {r['display_name']} | {tier_label} | {r['department_name']} | "
+                f"{head_label} | `{r['model']}` | `{seat_uid}` | **{status_label}** |"
+            )
+        lines.append("")
+        (ops_dir / "bots.md").write_text(nfc("\n".join(lines)), encoding="utf-8")
+
+    def _role_short_name(self, agent_slug: str) -> str:
+        if agent_slug in STAFF_BY_SLUG:
+            return str(STAFF_BY_SLUG[agent_slug]["short_name"])
+        canon = CANONICAL_ROLE_BY_SLUG.get(agent_slug)
+        if canon:
+            return str(canon["short_name"])
+        row = self.conn.execute("SELECT display_name FROM office_roster WHERE slug = ?", (agent_slug,)).fetchone()
+        return str(row["display_name"]) if row else agent_slug
+
+    def _role_department_key(self, agent_slug: str) -> str:
+        if agent_slug in STAFF_BY_SLUG:
+            return str(STAFF_BY_SLUG[agent_slug]["department"])
+        canon = CANONICAL_ROLE_BY_SLUG.get(agent_slug)
+        if canon:
+            return department_slug_for_name(str(canon["department_name"]))
+        row = self.conn.execute("SELECT department_name FROM office_roster WHERE slug = ?", (agent_slug,)).fetchone()
+        return department_slug_for_name(str(row["department_name"])) if row else "ops"
 
     # ── Live 0-Token Choreography Emitter ────────────────────────────────────
 
@@ -521,18 +994,21 @@ class OfficeOperationsEngine:
 
     def get_trust_roster(self) -> list[dict[str, Any]]:
         rows = self.conn.execute("SELECT * FROM trust_ladder ORDER BY rowid ASC").fetchall()
+        roster_by_slug = {r["slug"]: r for r in self.get_roster(active_only=False)}
         out: list[dict[str, Any]] = []
         for r in rows:
-            meta = STAFF_BY_SLUG.get(r["agent_slug"], {})
+            slug = str(r["agent_slug"])
+            meta = STAFF_BY_SLUG.get(slug)
+            roster_meta = roster_by_slug.get(slug, {})
             lvl = int(r["trust_level"])
             out.append(
                 {
                     **dict(r),
                     "trust_label": TRUST_LEVEL_LABELS.get(lvl, f"Lv.{lvl}"),
-                    "model": meta.get("model", "claude-sonnet-4-6"),
-                    "peer_reviewer": meta.get("peer_reviewer", "chief-of-staff"),
-                    "role_one_liner": meta.get("role_one_liner", ""),
-                    "skills": meta.get("skills", []),
+                    "model": meta["model"] if meta else roster_meta.get("model", "sonnet"),
+                    "peer_reviewer": meta["peer_reviewer"] if meta else roster_meta.get("reviewer_slug", "leader"),
+                    "role_one_liner": meta.get("role_one_liner", "") if meta else "",
+                    "skills": meta["skills"] if meta else roster_meta.get("default_skills", []),
                 }
             )
         return out
@@ -633,9 +1109,9 @@ class OfficeOperationsEngine:
         self._sync_trust_markdown()
         self.emit_choreography(
             event_type="trust_promoted",
-            from_slug="chief-of-staff",
+            from_slug="chief-of-staff" if self.roster_preset == "legacy_9_elite" else "ceo",
             to_slug=agent_slug,
-            bubble_text=f"Nâng quyền {STAFF_BY_SLUG[agent_slug]['short_name']}: Lv.{cur_lvl} → Lv.{target_level}!",
+            bubble_text=f"Nâng quyền {self._role_short_name(agent_slug)}: Lv.{cur_lvl} → Lv.{target_level}!",
             badge_tone="success",
         )
         return {"ok": True, "agent_slug": agent_slug, "old_level": cur_lvl, "new_level": target_level}
@@ -678,7 +1154,7 @@ class OfficeOperationsEngine:
         self._sync_trust_markdown()
 
         # Record 4-step incident into `ops/LESSONS_BOOK.md` AND coaching engine
-        dept = STAFF_BY_SLUG.get(agent_slug, {}).get("department", "ops")
+        dept = self._role_department_key(agent_slug)
         coaching_res = self.store.learn_from_feedback(
             department=dept,
             rule_summary=f"[{root_cause_type}] {proposed_fix} (Sự cố: {summary_nfc})",
@@ -1645,7 +2121,7 @@ def run_three_team_acceptance_tests() -> dict[str, Any]:
     store = OfficeMemoryStore(db_path=":memory:", enable_neural=False, sync_wiki=False)
     os.environ["AI_OFFICE_DISABLE_HTTP_PUSH"] = "1"
     try:
-        ops = OfficeOperationsEngine(store)
+        ops = OfficeOperationsEngine(store, roster_preset="legacy_9_elite")
         store.remember(
             title="Giá gói chuẩn Văn phòng AI",
             content="Gói Văn phòng AI tiêu chuẩn có giá niêm yết 4.900.000đ, không áp dụng mã giảm giá tự phát.",

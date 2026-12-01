@@ -13,6 +13,12 @@ from pathlib import Path
 import pytest
 
 from ai_office.memory_store import OfficeMemoryStore
+from ai_office.office_ops import NINE_ELITE_STAFF, OfficeOperationsEngine
+from ai_office.roster_catalog import (
+    SIXTEEN_CANONICAL_ROLES,
+    allocate_custom_visual_profile,
+    resolve_canonical_slug,
+)
 from ai_office.workspace_manager import (
     _checkpoint_workspace_wal,
     get_company_secret_env_path,
@@ -325,3 +331,247 @@ def test_checkpoint_wal_raises_when_busy_and_false_when_missing(
         writer.close()
 
     assert _checkpoint_workspace_wal(busy_ws) is True
+
+
+def test_modular_v5_starts_with_6_core_roles_and_enables_module_role(tmp_path: Path) -> None:
+    store = OfficeMemoryStore(office_root=tmp_path, enable_neural=False, sync_wiki=False)
+    try:
+        ops = OfficeOperationsEngine(store, roster_preset="modular_v5")
+        assert ops.roster_preset == "modular_v5"
+
+        active = ops.get_roster(active_only=True)
+        assert [r["slug"] for r in active] == [
+            "ceo",
+            "leader",
+            "nghien-cuu",
+            "content",
+            "media",
+            "social",
+        ]
+        all_roles = ops.get_roster(active_only=False)
+        assert len(all_roles) == 16
+        assert all(isinstance(r["active"], bool) for r in all_roles)
+        assert all(isinstance(r["is_department_head"], bool) for r in all_roles)
+        assert all(isinstance(r["visual_profile"], dict) for r in all_roles)
+        assert all(isinstance(r["allowed_tools"], list) for r in all_roles)
+        assert all(isinstance(r["default_skills"], list) for r in all_roles)
+
+        enabled = ops.enable_role("web-seo")
+        assert enabled["slug"] == "web-seo"
+        assert enabled["active"] is True
+        assert enabled["visual_profile"]["seat_uid"] == "seat-module-15"
+        assert len(ops.get_roster(active_only=True)) == 7
+
+        t_row = store.conn.execute(
+            "SELECT trust_level FROM trust_ladder WHERE agent_slug = ?",
+            ("web-seo",),
+        ).fetchone()
+        assert t_row is not None and int(t_row["trust_level"]) == 1
+
+        bots_md_path = tmp_path / "ops" / "bots.md"
+        assert bots_md_path.exists()
+        bots_md = bots_md_path.read_text(encoding="utf-8")
+        assert bots_md == unicodedata.normalize("NFC", bots_md)
+        assert "BẬT" in bots_md and "TẮT" in bots_md
+        web_seo_line = next(line for line in bots_md.splitlines() if "`web-seo`" in line)
+        assert "BẬT" in web_seo_line
+
+        with pytest.raises(ValueError):
+            ops.disable_role("ceo")
+
+        with pytest.raises(ValueError):
+            ops.disable_role("khong-ton-tai")
+
+        disabled = ops.disable_role("web-seo")
+        assert disabled["active"] is False
+        assert len(ops.get_roster(active_only=True)) == 6
+
+        bots_md_after = bots_md_path.read_text(encoding="utf-8")
+        assert bots_md_after == unicodedata.normalize("NFC", bots_md_after)
+        web_seo_line_after = next(line for line in bots_md_after.splitlines() if "`web-seo`" in line)
+        assert "TẮT" in web_seo_line_after
+    finally:
+        store.close()
+
+
+def test_legacy_9_elite_preset_preserves_exact_9_staff(tmp_path: Path) -> None:
+    expected_legacy_slugs = [s["slug"] for s in NINE_ELITE_STAFF]
+
+    store_default = OfficeMemoryStore(
+        office_root=tmp_path / "default-no-company-json", enable_neural=False, sync_wiki=False
+    )
+    try:
+        ops_default = OfficeOperationsEngine(store_default)
+        assert ops_default.roster_preset == "legacy_9_elite"
+        roster_default = ops_default.get_roster(active_only=True)
+        assert [r["slug"] for r in roster_default] == expected_legacy_slugs
+        assert [r["visual_profile"]["seat_uid"] for r in roster_default] == [
+            f"seat-staff-0{i}" for i in range(1, 10)
+        ]
+        assert {r["visual_profile"]["avatar_2d_id"] for r in roster_default} == set(range(9))
+    finally:
+        store_default.close()
+
+    store_explicit = OfficeMemoryStore(
+        office_root=tmp_path / "explicit-legacy", enable_neural=False, sync_wiki=False
+    )
+    try:
+        ops_explicit = OfficeOperationsEngine(store_explicit, roster_preset="legacy_9_elite")
+        assert ops_explicit.roster_preset == "legacy_9_elite"
+        assert [r["slug"] for r in ops_explicit.get_roster(active_only=True)] == expected_legacy_slugs
+    finally:
+        store_explicit.close()
+
+    assert resolve_canonical_slug("chief-of-staff") == "ceo"
+    assert resolve_canonical_slug("market-researcher") == "nghien-cuu"
+    assert resolve_canonical_slug("content-studio-writer") == "content"
+    assert resolve_canonical_slug("creative-media-producer") == "media"
+    assert resolve_canonical_slug("ads-growth-optimizer") == "facebook-ads"
+    assert resolve_canonical_slug("offer-sales-copywriter") == "san-pham-dao-tao"
+    assert resolve_canonical_slug("sales-cskh-specialist") == "sale-cskh"
+    assert resolve_canonical_slug("finance-roi-auditor") == "so-lieu"
+    assert resolve_canonical_slug("tech-payment-guardian") == "tech"
+    assert resolve_canonical_slug("ceo") == "ceo"
+
+
+def test_sixteen_canonical_roles_have_unique_visual_profiles_and_custom_17_allocates_cleanly(
+    tmp_path: Path,
+) -> None:
+    assert len(SIXTEEN_CANONICAL_ROLES) == 16
+
+    required_vp_keys = {
+        "avatar_2d_id",
+        "glb_file",
+        "outfit_tint_hex",
+        "accessory_preset",
+        "accent_color",
+        "seat_uid",
+    }
+    visual_tuples: set[tuple[str, int | None, str]] = set()
+    avatar_ids: set[int] = set()
+    seat_uids: set[str] = set()
+    bash_roles: set[str] = set()
+    web_roles: set[str] = set()
+
+    for role in SIXTEEN_CANONICAL_ROLES:
+        vp = role["visual_profile"]
+        assert set(vp.keys()) == required_vp_keys
+        assert isinstance(vp["accent_color"], str) and vp["accent_color"].startswith("#")
+        visual_tuples.add((vp["glb_file"], vp["outfit_tint_hex"], vp["accessory_preset"]))
+        avatar_ids.add(vp["avatar_2d_id"])
+        seat_uids.add(vp["seat_uid"])
+        tools = set(role["allowed_tools"])
+        if "Bash" in tools:
+            bash_roles.add(role["slug"])
+        if tools.intersection({"WebSearch", "WebFetch"}):
+            web_roles.add(role["slug"])
+        assert len(role["default_skills"]) >= 3
+
+    assert len(visual_tuples) == 16
+    assert avatar_ids == set(range(16))
+    assert len(seat_uids) == 16
+    assert bash_roles == {"san-xuat"}
+    assert web_roles == {"nghien-cuu", "seeding", "tech", "web-seo"}
+
+    all_canonical_vps = [r["visual_profile"] for r in SIXTEEN_CANONICAL_ROLES]
+    vp17_a = allocate_custom_visual_profile("livestream-host", "Kinh doanh", all_canonical_vps)
+    vp17_b = allocate_custom_visual_profile("livestream-host", "Kinh doanh", all_canonical_vps)
+    assert vp17_a == vp17_b
+    assert set(vp17_a.keys()) == required_vp_keys
+    assert vp17_a["avatar_2d_id"] >= 16
+    assert isinstance(vp17_a["outfit_tint_hex"], int)
+    assert vp17_a["accessory_preset"] == "custom-role"
+    assert vp17_a["seat_uid"] not in seat_uids
+    assert vp17_a["seat_uid"].startswith("seat-overflow-")
+
+    core_only_vps = [r["visual_profile"] for r in SIXTEEN_CANONICAL_ROLES if r["tier"] == "core"]
+    vp_partial = allocate_custom_visual_profile("livestream-host", "Kinh doanh", core_only_vps)
+    assert vp_partial["seat_uid"].startswith("seat-module-")
+    assert vp_partial["seat_uid"] not in {vp["seat_uid"] for vp in core_only_vps}
+
+    store = OfficeMemoryStore(office_root=tmp_path, enable_neural=False, sync_wiki=False)
+    try:
+        ops = OfficeOperationsEngine(store, roster_preset="modular_v5")
+        custom = ops.enable_role(
+            "livestream-host",
+            department_name="Kinh doanh",
+            display_name="17. MC Livestream",
+            model="sonnet",
+            custom_skills=["kich-ban-livestream", "chot-don-truc-tiep"],
+        )
+        assert custom["slug"] == "livestream-host"
+        assert custom["active"] is True
+        assert custom["tier"] == "module"
+        assert custom["department_name"] == "Kinh doanh"
+        assert custom["default_skills"] == ["kich-ban-livestream", "chot-don-truc-tiep"]
+        assert custom["visual_profile"]["avatar_2d_id"] >= 16
+        assert custom["visual_profile"]["accessory_preset"] == "custom-role"
+        assert custom["visual_profile"]["seat_uid"] not in seat_uids
+
+        # Enabling a canonical module afterwards still yields zero collisions across all 17 roles
+        ops.enable_role("web-seo")
+        full_roster = ops.get_roster(active_only=False)
+        assert len(full_roster) == 17
+        all_seats = [r["visual_profile"]["seat_uid"] for r in full_roster]
+        all_avatars = [r["visual_profile"]["avatar_2d_id"] for r in full_roster]
+        assert len(set(all_seats)) == 17
+        assert len(set(all_avatars)) == 17
+
+        t_row = store.conn.execute(
+            "SELECT trust_level FROM trust_ladder WHERE agent_slug = ?",
+            ("livestream-host",),
+        ).fetchone()
+        assert t_row is not None and int(t_row["trust_level"]) == 1
+    finally:
+        store.close()
+
+
+def test_office_ops_reads_company_json_preset_and_enabled_modules_idempotently(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AI_OFFICE_HOME", str(tmp_path / "home"))
+    ws_dir = tmp_path / "ws-studio-v5"
+    init_company_workspace(
+        slug="studio-v5",
+        display_name="Studio V5",
+        workspace_path=ws_dir,
+        industry_template="ban-hang-online",
+        engine_root=REPO_ROOT,
+        roster_preset="modular_v5",
+        enabled_modules=["san-pham-dao-tao", "web-seo"],
+    )
+
+    store1 = OfficeMemoryStore(office_root=ws_dir, enable_neural=False, sync_wiki=False)
+    try:
+        ops1 = OfficeOperationsEngine(store1)
+        assert ops1.roster_preset == "modular_v5"
+        active_slugs = [r["slug"] for r in ops1.get_roster(active_only=True)]
+        assert active_slugs == [
+            "ceo",
+            "leader",
+            "nghien-cuu",
+            "content",
+            "media",
+            "social",
+            "san-pham-dao-tao",
+            "web-seo",
+        ]
+        trust_slugs = {
+            r["agent_slug"]
+            for r in store1.conn.execute("SELECT agent_slug FROM trust_ladder").fetchall()
+        }
+        assert set(active_slugs).issubset(trust_slugs)
+
+        ops1.disable_role("web-seo")
+        assert len(ops1.get_roster(active_only=True)) == 7
+    finally:
+        store1.close()
+
+    store2 = OfficeMemoryStore(office_root=ws_dir, enable_neural=False, sync_wiki=False)
+    try:
+        ops2 = OfficeOperationsEngine(store2)
+        assert ops2.roster_preset == "modular_v5"
+        assert len(ops2.get_roster(active_only=True)) == 7
+        assert "web-seo" not in [r["slug"] for r in ops2.get_roster(active_only=True)]
+    finally:
+        store2.close()
