@@ -1,13 +1,19 @@
 import { useEffect, useSyncExternalStore } from 'react';
 
 import type { DioramaCharacterStyle } from '../constants.js';
-import { MUGSHOT_CROP_SIDE_PX, MUGSHOT_RENDER_ZOOM } from '../constants.js';
+import {
+  MUGSHOT_3D_BG_GRADIENT,
+  MUGSHOT_3D_DROP_SHADOW,
+  MUGSHOT_CROP_SIDE_PX,
+  MUGSHOT_RENDER_ZOOM,
+} from '../constants.js';
 import {
   get3DPortraitsVersion,
   getCached3DPortraitUrl,
   request3DPortrait,
   subscribe3DPortraits,
 } from '../office/diorama/characterPortraitBaker.js';
+import type { AgentVisualProfile } from '../office/types.js';
 import { CharacterMugShot } from './CharacterMugShot.js';
 
 interface Character3DMugShotProps {
@@ -15,6 +21,8 @@ interface Character3DMugShotProps {
   palette: number;
   repeat: number;
   characterStyle?: DioramaCharacterStyle;
+  roleSlug?: string;
+  visualProfile?: AgentVisualProfile;
   zoom?: number;
   cropTop?: number;
 }
@@ -29,16 +37,20 @@ export function Character3DMugShot({
   palette,
   repeat,
   characterStyle = 'chibi',
+  roleSlug,
+  visualProfile,
   zoom = MUGSHOT_RENDER_ZOOM,
   cropTop,
 }: Character3DMugShotProps) {
-  useSyncExternalStore(subscribe3DPortraits, get3DPortraitsVersion);
+  const portraitsVersion = useSyncExternalStore(subscribe3DPortraits, get3DPortraitsVersion);
+  const portraitUrl = getCached3DPortraitUrl(agentId, false, characterStyle, roleSlug);
 
   useEffect(() => {
-    request3DPortrait(agentId, false, characterStyle);
-  }, [agentId, characterStyle]);
+    if (!portraitUrl) {
+      request3DPortrait(agentId, false, characterStyle, roleSlug, visualProfile);
+    }
+  }, [agentId, characterStyle, roleSlug, visualProfile, portraitUrl, portraitsVersion]);
 
-  const portraitUrl = getCached3DPortraitUrl(agentId, false, characterStyle);
   const side = MUGSHOT_CROP_SIDE_PX * zoom;
 
   if (!portraitUrl) {
@@ -50,13 +62,13 @@ export function Character3DMugShot({
       data-testid="agent-3d-mugshot"
       data-agent-id={agentId}
       data-char-style={characterStyle}
+      data-role-slug={roleSlug || undefined}
       className="relative flex items-center justify-center overflow-hidden shrink-0"
       style={{
         width: side,
         height: side,
         borderRadius: characterStyle === 'voxel' ? '4px' : '6px',
-        background:
-          'radial-gradient(circle at 50% 38%, rgba(255, 246, 232, 0.24) 0%, rgba(44, 42, 66, 0.42) 100%)',
+        background: MUGSHOT_3D_BG_GRADIENT,
       }}
     >
       <img
@@ -68,7 +80,7 @@ export function Character3DMugShot({
           width: side,
           height: side,
           objectFit: 'contain',
-          filter: 'drop-shadow(0 1px 2px rgba(10, 10, 20, 0.4))',
+          filter: MUGSHOT_3D_DROP_SHADOW,
         }}
       />
     </div>

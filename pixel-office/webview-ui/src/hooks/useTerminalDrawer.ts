@@ -8,6 +8,7 @@ import type { ToolActivity } from '../office/types.js';
 import type { TerminalConnectionStatus } from '../terminal/terminalClient.js';
 import { clampDrawerWidth } from './drawerWidth.js';
 import { answersLaunch } from './launchLatch.js';
+import type { AgentRoleMeta } from './useExtensionMessages.js';
 
 /** A character not (yet) in the office — the mug shot falls back to palette 0. */
 const DEFAULT_APPEARANCE: AgentAppearance = { palette: 0, repeat: 0 };
@@ -19,6 +20,8 @@ interface TerminalDrawerInputs {
   agentTools: Record<number, ToolActivity[]>;
   agentStatuses: Record<number, string>;
   agentSeenActivity: Record<number, boolean>;
+  /** Per-agent modular VN AI Office role slug and visual profile metadata. */
+  agentRoleMeta?: Record<number, AgentRoleMeta>;
   /** Desktop: the width taken beside the office and the drawer (the
    *  conversation sidebar while open), so the drawer leaves the office room. */
   besidePx?: number;
@@ -75,6 +78,7 @@ export function useTerminalDrawer({
   agentTools,
   agentStatuses,
   agentSeenActivity,
+  agentRoleMeta,
   besidePx = 0,
 }: TerminalDrawerInputs): TerminalDrawerController {
   const [activeAgentId, setActiveAgentId] = useState<number | null>(null);
@@ -175,9 +179,27 @@ export function useTerminalDrawer({
   const getAppearance = useCallback(
     (id: number): AgentAppearance => {
       const ch = getOfficeState().characters.get(id);
-      return ch ? { palette: ch.palette, repeat: ch.repeat } : DEFAULT_APPEARANCE;
+      const roleMeta = agentRoleMeta?.[id];
+      const roleSlug = roleMeta?.roleSlug ?? ch?.roleSlug;
+      const visualProfile = roleMeta?.visualProfile ?? ch?.visualProfile;
+      if (ch) {
+        return {
+          palette: ch.palette,
+          repeat: ch.repeat,
+          ...(roleSlug !== undefined ? { roleSlug } : {}),
+          ...(visualProfile !== undefined ? { visualProfile } : {}),
+        };
+      }
+      if (roleSlug !== undefined || visualProfile !== undefined) {
+        return {
+          ...DEFAULT_APPEARANCE,
+          ...(roleSlug !== undefined ? { roleSlug } : {}),
+          ...(visualProfile !== undefined ? { visualProfile } : {}),
+        };
+      }
+      return DEFAULT_APPEARANCE;
     },
-    [getOfficeState],
+    [getOfficeState, agentRoleMeta],
   );
 
   // Activity for the tab status dot (green idle / blue working / yellow needs

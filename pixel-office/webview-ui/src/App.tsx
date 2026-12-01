@@ -46,6 +46,7 @@ import { useMobileShell } from './mobile/useMobileShell.js';
 import { MusicPlayer } from './music/MusicPlayer.js';
 import { OfficeCanvas } from './office/components/OfficeCanvas.js';
 import { ToolOverlay } from './office/components/ToolOverlay.js';
+import { invalidate3DPortraits } from './office/diorama/characterPortraitBaker.js';
 import {
   DioramaCanvas,
   type DioramaProjectFn,
@@ -110,6 +111,8 @@ function App() {
     agentTools,
     agentStatuses,
     agentSeenActivity,
+    agentRoleMeta,
+    rosterSyncSeq,
     subagentTools,
     subagentCharacters,
     layoutReady,
@@ -250,8 +253,15 @@ function App() {
       setV4State(data);
       const os = getOfficeState();
       if (Array.isArray(data.trust_roster)) {
+        const charsBySlug = new Map<string, ReturnType<typeof os.characters.get>>();
+        for (const ch of os.characters.values()) {
+          if (ch.roleSlug) {
+            charsBySlug.set(ch.roleSlug.toLowerCase(), ch);
+          }
+        }
         data.trust_roster.forEach((row, idx) => {
-          const ch = os.characters.get(idx + 1);
+          const slugKey = row.agent_slug?.toLowerCase();
+          const ch = (slugKey ? charsBySlug.get(slugKey) : undefined) ?? os.characters.get(idx + 1);
           if (ch) {
             ch.trustLevel = row.trust_level;
           }
@@ -288,6 +298,12 @@ function App() {
     }, 8000);
     return () => window.clearInterval(timer);
   }, [refreshV4State]);
+
+  useEffect(() => {
+    if (rosterSyncSeq === 0) return;
+    invalidate3DPortraits();
+    void refreshV4State();
+  }, [rosterSyncSeq, refreshV4State]);
 
   const handleTriggerDemoChoreo = useCallback(async () => {
     const os = getOfficeState();
@@ -344,6 +360,7 @@ function App() {
     agentTools,
     agentStatuses,
     agentSeenActivity,
+    agentRoleMeta,
     besidePx: hasSidebar && sidebar.open ? CONVERSATION_SIDEBAR_WIDTH_PX : 0,
   });
 
@@ -1023,6 +1040,7 @@ function App() {
           menuSwipe={officeReadOnly ? undefined : menu.swipe}
           viewMode={viewMode}
           characterStyle={dioramaCharStyle}
+          agentRoleMeta={agentRoleMeta}
         />
       ) : (
         <>
@@ -1057,6 +1075,7 @@ function App() {
               onReorder={officeReadOnly ? undefined : saveCardOrder}
               viewMode={viewMode}
               characterStyle={dioramaCharStyle}
+              agentRoleMeta={agentRoleMeta}
               trailing={
                 terminalAvailable && terminalAgentIds.length > 0 ? (
                   <TerminalHideRibbon shown={terminalDrawer.isOpen} onHide={terminalDrawer.close} />

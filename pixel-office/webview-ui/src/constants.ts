@@ -1048,6 +1048,10 @@ export const DIORAMA_MOOD_PRESETS = {
 export type DioramaMoodId = keyof typeof DIORAMA_MOOD_PRESETS;
 export type DioramaCharacterStyle = 'chibi' | 'voxel';
 
+export const MUGSHOT_3D_BG_GRADIENT =
+  'radial-gradient(circle at 50% 38%, rgba(255, 246, 232, 0.24) 0%, rgba(44, 42, 66, 0.42) 100%)';
+export const MUGSHOT_3D_DROP_SHADOW = 'drop-shadow(0 1px 2px rgba(10, 10, 20, 0.4))';
+
 export const VN_BADGE_COLORS = {
   infoBg: '#1b263b',
   infoBorder: '#48dbfb',

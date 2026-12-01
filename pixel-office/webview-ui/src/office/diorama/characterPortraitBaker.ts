@@ -1,32 +1,46 @@
 import * as THREE from 'three';
 
 import type { DioramaCharacterStyle } from '../../constants.js';
+import type { AgentVisualProfile } from '../types.js';
 import {
   ensureGlbLoaded,
   instantiateRiggedGlbActor,
   ROLE_TO_GLB_FILE,
-  selectGlbFileForAgent,
+  select3DVisualForRole,
   subscribeCharacterAssetsReady,
 } from './characterAssetRegistry.js';
 import { createCharacterFaceOverlay } from './characterFaceOverlay.js';
-import { attachRoleAccessoriesToBones } from './characterModularSockets.js';
+import { attachRoleAccessoriesByPreset } from './characterModularSockets.js';
 import { CozyClayMaterialKit } from './cozyClayMaterials.js';
 import { buildArticulatedVoxelActor, createCozyVoxelMaterial } from './voxelCharacterRig.js';
 
 const PORTRAIT_PX = 96;
 
+function normalizeRoleSlug(roleSlug: string | undefined): string {
+  return typeof roleSlug === 'string' ? roleSlug.trim().toLowerCase() : '';
+}
+
 /**
  * Pure cache key for a baked 3D character portrait (Chibi 3D or 3D Pixel Voxel).
- * All 9 canonical VN staff map cleanly to distinct role keys; subagents share the robot key.
+ * - Subagents share the robot key (`subagent` / `voxel-subagent`).
+ * - Modular v5 roles with a non-empty `roleSlug` key directly by slug (`role-leader`,
+ *   `role-web-seo`, `voxel-role-web-seo`, etc.) for zero collision across 16+ roles.
+ * - Legacy numeric callers without `roleSlug` preserve `role-1..role-9` / `voxel-role-1..9`.
  */
 export function getPortraitCacheKey(
   agentId: number,
   isSubagent = false,
   style: DioramaCharacterStyle = 'chibi',
+  roleSlug?: string,
 ): string {
   const prefix = style === 'voxel' ? 'voxel-' : '';
   if (isSubagent) return `${prefix}subagent`;
-  const roleIdx = ((Math.abs(agentId) - 1) % ROLE_TO_GLB_FILE.length) + 1;
+  const cleanSlug = normalizeRoleSlug(roleSlug);
+  if (cleanSlug.length > 0) {
+    return `${prefix}role-${cleanSlug}`;
+  }
+  const safeId = Number.isFinite(agentId) ? Math.abs(Math.trunc(agentId)) : 1;
+  const roleIdx = safeId === 0 ? 1 : ((safeId - 1) % ROLE_TO_GLB_FILE.length) + 1;
   return `${prefix}role-${roleIdx}`;
 }
 
@@ -52,6 +66,8 @@ interface PortraitRequest {
   agentId: number;
   isSubagent: boolean;
   style: DioramaCharacterStyle;
+  roleSlug?: string;
+  visualProfile?: AgentVisualProfile;
 }
 
 const portraitCache = new Map<string, string>();
@@ -83,12 +99,23 @@ export function get3DPortraitsVersion(): number {
   return portraitsVersion;
 }
 
+/**
+ * Clears baked 3D portrait URLs and queued requests (e.g. on company/roster hot-swap)
+ * without creating or leaking WebGL contexts, then notifies subscribers to re-request.
+ */
+export function invalidate3DPortraits(): void {
+  portraitCache.clear();
+  pendingKeys.clear();
+  notifyListeners();
+}
+
 export function getCached3DPortraitUrl(
   agentId: number,
   isSubagent = false,
   style: DioramaCharacterStyle = 'chibi',
+  roleSlug?: string,
 ): string | null {
-  return portraitCache.get(getPortraitCacheKey(agentId, isSubagent, style)) ?? null;
+  return portraitCache.get(getPortraitCacheKey(agentId, isSubagent, style, roleSlug)) ?? null;
 }
 
 interface PortraitCanvasLike {
@@ -129,14 +156,37 @@ export function request3DPortrait(
   agentId: number,
   isSubagent = false,
   style: DioramaCharacterStyle = 'chibi',
+  roleSlug?: string,
+  visualProfile?: AgentVisualProfile,
 ): void {
-  const key = getPortraitCacheKey(agentId, isSubagent, style);
+  const cleanSlug = normalizeRoleSlug(roleSlug);
+  const effectiveSlug = cleanSlug.length > 0 ? cleanSlug : undefined;
+  const key = getPortraitCacheKey(agentId, isSubagent, style, effectiveSlug);
   if (portraitCache.has(key)) return;
 
+  const existing = pendingKeys.get(key);
+  if (
+    existing &&
+    existing.agentId === agentId &&
+    existing.isSubagent === isSubagent &&
+    existing.style === style &&
+    existing.roleSlug === effectiveSlug &&
+    existing.visualProfile === visualProfile
+  ) {
+    return;
+  }
+
   ensureAssetSubscription();
-  pendingKeys.set(key, { agentId, isSubagent, style });
+  pendingKeys.set(key, {
+    agentId,
+    isSubagent,
+    style,
+    roleSlug: effectiveSlug,
+    visualProfile,
+  });
   if (style === 'chibi') {
-    ensureGlbLoaded(selectGlbFileForAgent(agentId, isSubagent));
+    const visual = select3DVisualForRole(effectiveSlug, agentId, isSubagent, visualProfile);
+    ensureGlbLoaded(visual.glbFile);
   }
   scheduleBakeBatch();
 }
@@ -173,21 +223,41 @@ function bakeReadyPendingPortraits(): void {
 
   for (const item of readyItems) {
     if (item.style === 'voxel') {
-      const vActor = buildArticulatedVoxelActor(item.agentId, item.isSubagent, voxelMat, null);
+      const vActor = buildArticulatedVoxelActor(
+        item.agentId,
+        item.isSubagent,
+        voxelMat,
+        null,
+        item.roleSlug,
+        item.visualProfile,
+      );
       readyModels.push({
         key: item.key,
         root: vActor.root,
         dispose: () => vActor.dispose(),
       });
     } else {
-      const actor = instantiateRiggedGlbActor(item.agentId, item.isSubagent);
+      const actor = instantiateRiggedGlbActor(
+        item.agentId,
+        item.isSubagent,
+        item.roleSlug,
+        item.visualProfile,
+      );
       if (!actor) continue;
 
-      let sockets: ReturnType<typeof attachRoleAccessoriesToBones> | null = null;
+      let sockets: ReturnType<typeof attachRoleAccessoriesByPreset> | null = null;
       let faceOverlay: ReturnType<typeof createCharacterFaceOverlay> | null = null;
       if (!item.isSubagent) {
-        const roleIdx = ((Math.abs(item.agentId) - 1) % ROLE_TO_GLB_FILE.length) + 1;
-        sockets = attachRoleAccessoriesToBones(roleIdx, actor.bones.head, actor.bones.torso, clayKit);
+        const visual =
+          actor.visualSpec ??
+          select3DVisualForRole(item.roleSlug, item.agentId, false, item.visualProfile);
+        sockets = attachRoleAccessoriesByPreset(
+          visual.accessoryPreset,
+          actor.bones.head,
+          actor.bones.torso,
+          clayKit,
+          visual.accentColor,
+        );
         faceOverlay = createCharacterFaceOverlay();
         if (actor.bones.head) {
           actor.bones.head.add(faceOverlay.mesh);

@@ -1,6 +1,6 @@
 import type { DioramaCharacterStyle } from '../constants.js';
 import { AGENT_CARD_HEIGHT_PX, ROSTER_ARROW_WIDTH_PX } from '../constants.js';
-import type { Directory } from '../hooks/useExtensionMessages.js';
+import type { AgentRoleMeta, Directory } from '../hooks/useExtensionMessages.js';
 import { useRosterLaunch } from '../hooks/useRosterLaunch.js';
 import { isTypingInTerminal } from '../terminal/terminalDom.js';
 import type { OfficeViewMode } from '../vn/VnTopControlBar.js';
@@ -42,6 +42,7 @@ interface MobileAgentBarProps {
   /** Switch card mugshots between 2D pixel sprites and 3D renders. */
   viewMode?: OfficeViewMode;
   characterStyle?: DioramaCharacterStyle;
+  agentRoleMeta?: Record<number, AgentRoleMeta>;
 }
 
 /**
@@ -72,6 +73,7 @@ export function MobileAgentBar({
   onReorder,
   viewMode = 'flat',
   characterStyle = 'chibi',
+  agentRoleMeta,
 }: MobileAgentBarProps) {
   // The + card's drawer and the roster beside it: a pick opens the drawer for
   // that character. A plain press of + never launches: it opens the plain
@@ -193,6 +195,7 @@ export function MobileAgentBar({
           closeOnlyWhenActive
           viewMode={viewMode}
           characterStyle={characterStyle}
+          agentRoleMeta={agentRoleMeta}
           getAppearance={getAppearance}
           statusFor={statusFor}
           onSelect={onSelectAgent}

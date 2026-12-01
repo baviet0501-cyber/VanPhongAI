@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 
 import type { DioramaCharacterStyle } from '../constants.js';
 import { TERMINAL_SIDEBAR_WIDTH_PX } from '../constants.js';
+import type { AgentRoleMeta } from '../hooks/useExtensionMessages.js';
 import type { OfficeViewMode } from '../vn/VnTopControlBar.js';
 import type { AgentAppearance, TabStatus } from './AgentCard.js';
 import { AgentCardList } from './AgentCardList.js';
@@ -24,6 +25,8 @@ interface AgentCardBarProps {
   /** Switch card mugshots between 2D pixel sprites and 3D renders. */
   viewMode?: OfficeViewMode;
   characterStyle?: DioramaCharacterStyle;
+  /** Per-agent modular VN AI Office role slug & visual profile metadata. */
+  agentRoleMeta?: Record<number, AgentRoleMeta>;
   /** Drawn right below the cards (the terminal's hide ribbon). */
   trailing?: ReactNode;
 }
@@ -54,6 +57,7 @@ export function AgentCardBar({
   onReorder,
   viewMode = 'flat',
   characterStyle = 'chibi',
+  agentRoleMeta,
   trailing,
 }: AgentCardBarProps) {
   return (
@@ -67,6 +71,7 @@ export function AgentCardBar({
       focusedAgentId={focusedAgentId}
       viewMode={viewMode}
       characterStyle={characterStyle}
+      agentRoleMeta={agentRoleMeta}
       getAppearance={getAppearance}
       statusFor={statusFor}
       onSelect={onSelect}

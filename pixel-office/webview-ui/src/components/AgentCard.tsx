@@ -2,6 +2,7 @@ import type { DioramaCharacterStyle } from '../constants.js';
 import { CARD_CONTEXT_BAR_HEIGHT_PX, CARD_MUGSHOT_CROP_TOP_ROW } from '../constants.js';
 import { ContextBar } from '../office/ContextBar.js';
 import { contextLeft, useAgentContextUsed } from '../office/contextGauge.js';
+import type { AgentVisualProfile } from '../office/types.js';
 import type { OfficeViewMode } from '../vn/VnTopControlBar.js';
 import type { CardVariant, CloseMode } from './cardBar.js';
 import { Character3DMugShot } from './Character3DMugShot.js';
@@ -14,6 +15,8 @@ import { PixelIcon } from './ui/PixelIcon.js';
 export interface AgentAppearance {
   palette: number;
   repeat: number;
+  roleSlug?: string;
+  visualProfile?: AgentVisualProfile;
 }
 
 /** Agent activity reflected by the tab's status dot. */
@@ -49,6 +52,8 @@ interface AgentCardProps {
   close?: CloseMode;
   viewMode?: OfficeViewMode;
   characterStyle?: DioramaCharacterStyle;
+  roleSlug?: string;
+  visualProfile?: AgentVisualProfile;
   onSelect: (agentId: number) => void;
   onClose: (agentId: number) => void;
 }
@@ -64,18 +69,22 @@ export function AgentCard({
   close = 'shown',
   viewMode = 'flat',
   characterStyle = 'chibi',
+  roleSlug,
+  visualProfile,
   onSelect,
   onClose,
 }: AgentCardProps) {
   const contextUsed = useAgentContextUsed(agentId);
   const isDiorama = viewMode === 'diorama';
+  const resolvedRoleSlug = roleSlug ?? appearance.roleSlug;
+  const resolvedVisualProfile = visualProfile ?? appearance.visualProfile;
   return (
     <div
       className={`group relative pointer-events-auto flex items-stretch gap-1 p-1 cursor-pointer border-2 shrink-0 ${
         isDiorama ? 'rounded-[7px] overflow-hidden' : ''
       } ${CARD_VARIANT[variant]}`}
       onClick={() => onSelect(agentId)}
-      title={`Agent ${agentId}`}
+      title={resolvedRoleSlug ? `Agent ${agentId} (${resolvedRoleSlug})` : `Agent ${agentId}`}
     >
       {isDiorama ? (
         <Character3DMugShot
@@ -83,6 +92,8 @@ export function AgentCard({
           palette={appearance.palette}
           repeat={appearance.repeat}
           characterStyle={characterStyle}
+          roleSlug={resolvedRoleSlug}
+          visualProfile={resolvedVisualProfile}
           cropTop={CARD_MUGSHOT_CROP_TOP_ROW}
         />
       ) : (

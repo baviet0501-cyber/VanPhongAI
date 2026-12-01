@@ -3,6 +3,7 @@ import { useEffect } from 'react';
 
 import type { DioramaCharacterStyle } from '../constants.js';
 import { CARD_SCROLL_INTO_VIEW_MARGIN_PX } from '../constants.js';
+import type { AgentRoleMeta } from '../hooks/useExtensionMessages.js';
 import type { OfficeViewMode } from '../vn/VnTopControlBar.js';
 import type { AgentAppearance, TabStatus } from './AgentCard.js';
 import { AgentCard } from './AgentCard.js';
@@ -30,6 +31,7 @@ interface AgentCardListProps {
   closeOnlyWhenActive?: boolean;
   viewMode?: OfficeViewMode;
   characterStyle?: DioramaCharacterStyle;
+  agentRoleMeta?: Record<number, AgentRoleMeta>;
   getAppearance: (agentId: number) => AgentAppearance;
   statusFor: (agentId: number) => TabStatus | null;
   onSelect: (agentId: number) => void;
@@ -56,6 +58,7 @@ export function AgentCardList({
   closeOnlyWhenActive = false,
   viewMode = 'flat',
   characterStyle = 'chibi',
+  agentRoleMeta,
   getAppearance,
   statusFor,
   onSelect,
@@ -107,6 +110,8 @@ export function AgentCardList({
               close={closeMode(variant, closeOnlyWhenActive)}
               viewMode={viewMode}
               characterStyle={characterStyle}
+              roleSlug={agentRoleMeta?.[agentId]?.roleSlug}
+              visualProfile={agentRoleMeta?.[agentId]?.visualProfile}
               onSelect={onSelect}
               onClose={onClose}
             />

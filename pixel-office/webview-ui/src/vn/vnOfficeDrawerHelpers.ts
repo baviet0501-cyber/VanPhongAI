@@ -1,0 +1,235 @@
+export interface TrustRosterItem {
+  agent_slug: string;
+  display_name: string;
+  block_name: string;
+  trust_level: number;
+  trust_label: string;
+  consecutive_pass_streak: number;
+  clean_days_streak: number;
+  total_done_tasks: number;
+  total_demotions: number;
+  last_demotion_reason?: string | null;
+  eligible_promotion_to?: number | null;
+  peer_reviewer: string;
+  model?: string;
+  skills?: string[];
+  skills_in_training_count?: number;
+}
+
+export interface OfficeTaskItem {
+  task_code: string;
+  goal_title: string;
+  title: string;
+  assignee_slug: string;
+  assignee_name: string;
+  reviewer_slug: string;
+  status: string;
+  review_score?: number | null;
+  requires_ceo_approval: number;
+  ticket_type?: string;
+  skill_name?: string | null;
+  requires_ops_handoff?: number | boolean;
+  ops_evidence_url?: string | null;
+  handoff_note?: string | null;
+  decision_id?: string | null;
+}
+
+export interface DecisionItem {
+  id: string;
+  department: string;
+  proposal: string;
+  state: string;
+  lane?: string;
+}
+
+export interface BotRoiRow {
+  agent_slug: string;
+  display_name: string;
+  allocated_cost_vnd: number;
+  done_tasks: number;
+  cost_per_task_vnd: number | string;
+  hours_saved: number;
+  value_saved_vnd: number;
+  needs_optimization: boolean;
+}
+
+export interface RosterRoleItem {
+  slug: string;
+  legacy_alias?: string | null;
+  display_name: string;
+  tier: string;
+  department_name: string;
+  is_department_head?: boolean;
+  model: string;
+  reviewer_slug?: string;
+  active: boolean;
+  allowed_tools?: string[];
+  default_skills?: string[];
+  visual_profile?: Record<string, unknown>;
+}
+
+export interface OnboardingStepItem {
+  step_number: number;
+  title: string;
+  owner_role: string;
+  status: 'pending' | 'in_progress' | 'done' | string;
+  status_label?: string;
+  evidence?: string;
+  updated_at?: string;
+}
+
+export interface WikiPageStatusItem {
+  page_name: string;
+  owner_role: string;
+  exists: boolean;
+  approval_status: string;
+  missing_data_count: number;
+}
+
+export interface ModelEvalRecommendation {
+  agent_slug: string;
+  skill_name: string;
+  current_model: string;
+  recommended_model: string;
+  action: 'upgrade' | 'trial_downgrade' | string;
+  sample_size: number;
+  pass_round1_count?: number;
+  fail_round1_count?: number;
+  severe_error_count?: number;
+  avg_round1_score?: number;
+  trial_tickets?: number;
+  max_score_drop?: number;
+  task_codes?: string[];
+  reason: string;
+}
+
+export interface V4StateSnapshot {
+  roster_preset?: string;
+  roster?: RosterRoleItem[];
+  onboarding?: OnboardingStepItem[];
+  wiki_status?: WikiPageStatusItem[];
+  model_eval_recommendations?: ModelEvalRecommendation[];
+  trust_roster: TrustRosterItem[];
+  tasks: OfficeTaskItem[];
+  decisions: DecisionItem[];
+  pending_decisions_count: number;
+  daily_21h_report?: {
+    sections: Record<string, string[]>;
+    formatted_text: string;
+  };
+  finance_roi?: {
+    verified_paid_orders: number;
+    net_revenue_vnd: number;
+    total_cost_vnd: number;
+    net_profit_vnd: number;
+    aov_vnd: number | string;
+    cpa_ads_vnd: number | string;
+    monthly_roi_pct: number | string;
+    per_bot_roi: BotRoiRow[];
+  };
+  knowledge_audit?: {
+    line_6_diagnosis: string;
+    total_active_memories: number;
+  };
+}
+
+export interface OnboardingProgressSummary {
+  total: number;
+  done: number;
+  inProgress: number;
+  pending: number;
+  percent: number;
+}
+
+export interface ModelDistributionSummary {
+  opus: number;
+  sonnet: number;
+  haiku: number;
+  other: number;
+}
+
+export interface OpsHandoffPayload {
+  evidence_url: string;
+  operator_note: string;
+}
+
+const PROTECTED_CORE_SLUGS = new Set<string>(['ceo', 'chief-of-staff']);
+
+export function summarizeOnboardingProgress(
+  steps: readonly OnboardingStepItem[],
+): OnboardingProgressSummary {
+  const total = steps.length;
+  let done = 0;
+  let inProgress = 0;
+  let pending = 0;
+
+  for (const step of steps) {
+    const status = (step.status ?? '').trim().toLowerCase();
+    if (status === 'done') {
+      done++;
+    } else if (status === 'in_progress') {
+      inProgress++;
+    } else {
+      pending++;
+    }
+  }
+
+  const percent = total > 0 ? Math.round((done / total) * 100) : 0;
+  return { total, done, inProgress, pending, percent };
+}
+
+export function nextOnboardingStatus(currentStatus: string): 'pending' | 'in_progress' | 'done' {
+  const normalized = currentStatus.trim().toLowerCase();
+  if (normalized === 'pending') return 'in_progress';
+  if (normalized === 'in_progress') return 'done';
+  return 'pending';
+}
+
+export function canDisableRosterRole(role: RosterRoleItem): boolean {
+  if (!role.active) return false;
+  const normalizedTier = (role.tier ?? '').trim().toLowerCase();
+  const normalizedSlug = (role.slug ?? '').trim().toLowerCase();
+  if (normalizedTier === 'core') return false;
+  if (PROTECTED_CORE_SLUGS.has(normalizedSlug)) return false;
+  return true;
+}
+
+export function buildOpsHandoffPayload(
+  rawUrl: string,
+  rawNote = '',
+): OpsHandoffPayload | null {
+  const evidenceUrl = rawUrl.trim();
+  if (!evidenceUrl) return null;
+  return {
+    evidence_url: evidenceUrl,
+    operator_note: rawNote.trim(),
+  };
+}
+
+export function formatModelTierLabel(model: string | undefined): string {
+  const clean = (model ?? '').trim().toLowerCase();
+  if (clean.includes('opus')) return 'Opus';
+  if (clean.includes('sonnet')) return 'Sonnet';
+  if (clean.includes('haiku')) return 'Haiku';
+  return model?.trim() || 'Sonnet';
+}
+
+export function summarizeModelDistribution(
+  roster: readonly RosterRoleItem[],
+): ModelDistributionSummary {
+  const counts: ModelDistributionSummary = { opus: 0, sonnet: 0, haiku: 0, other: 0 };
+  for (const role of roster) {
+    if (!role.active) continue;
+    const clean = (role.model ?? '').trim().toLowerCase();
+    if (clean.includes('opus')) {
+      counts.opus++;
+    } else if (clean.includes('sonnet')) {
+      counts.sonnet++;
+    } else if (clean.includes('haiku')) {
+      counts.haiku++;
+    } else {
+      counts.other++;
+    }
+  }
+  return counts;
+}

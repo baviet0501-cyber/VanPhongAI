@@ -8,7 +8,7 @@ import type { TerminalInputHandle } from '../components/TerminalPane.js';
 import { Button } from '../components/ui/Button.js';
 import { PixelIcon } from '../components/ui/PixelIcon.js';
 import type { DioramaCharacterStyle } from '../constants.js';
-import type { Directory } from '../hooks/useExtensionMessages.js';
+import type { AgentRoleMeta, Directory } from '../hooks/useExtensionMessages.js';
 import type { TerminalDrawerController } from '../hooks/useTerminalDrawer.js';
 import type { OfficeViewMode } from '../vn/VnTopControlBar.js';
 import type { SwipePanel } from './useEdgeSwipe.js';
@@ -49,6 +49,7 @@ interface MobileShellProps {
   menuSwipe?: RefObject<SwipePanel | null>;
   viewMode?: OfficeViewMode;
   characterStyle?: DioramaCharacterStyle;
+  agentRoleMeta?: Record<number, AgentRoleMeta>;
 }
 
 /**
@@ -77,6 +78,7 @@ export function MobileShell({
   menuSwipe,
   viewMode = 'flat',
   characterStyle = 'chibi',
+  agentRoleMeta,
 }: MobileShellProps) {
   const shellRef = useRef<HTMLDivElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
@@ -167,6 +169,7 @@ export function MobileShell({
         statusFor={drawer.statusFor}
         viewMode={viewMode}
         characterStyle={characterStyle}
+        agentRoleMeta={agentRoleMeta}
       />
 
       {/* Accessory keys for the TUI, only while the software keyboard is up —

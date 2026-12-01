@@ -2,77 +2,35 @@ import { useCallback, useEffect, useState } from 'react';
 
 import { VN_BADGE_COLORS } from '../constants.js';
 import type { StationDrawerTab } from '../office/diorama/DioramaCanvas.js';
+import {
+  type BotRoiRow,
+  buildOpsHandoffPayload,
+  canDisableRosterRole,
+  type DecisionItem,
+  formatModelTierLabel,
+  type ModelEvalRecommendation,
+  nextOnboardingStatus,
+  type OfficeTaskItem,
+  type OnboardingStepItem,
+  type RosterRoleItem,
+  summarizeModelDistribution,
+  summarizeOnboardingProgress,
+  type TrustRosterItem,
+  type V4StateSnapshot,
+  type WikiPageStatusItem,
+} from './vnOfficeDrawerHelpers.js';
 
-export interface TrustRosterItem {
-  agent_slug: string;
-  display_name: string;
-  block_name: string;
-  trust_level: number;
-  trust_label: string;
-  consecutive_pass_streak: number;
-  clean_days_streak: number;
-  total_done_tasks: number;
-  total_demotions: number;
-  last_demotion_reason?: string | null;
-  eligible_promotion_to?: number | null;
-  peer_reviewer: string;
-}
-
-export interface OfficeTaskItem {
-  task_code: string;
-  goal_title: string;
-  title: string;
-  assignee_slug: string;
-  assignee_name: string;
-  reviewer_slug: string;
-  status: string;
-  review_score?: number | null;
-  requires_ceo_approval: number;
-}
-
-export interface DecisionItem {
-  id: string;
-  department: string;
-  proposal: string;
-  state: string;
-  lane?: string;
-}
-
-export interface BotRoiRow {
-  agent_slug: string;
-  display_name: string;
-  allocated_cost_vnd: number;
-  done_tasks: number;
-  cost_per_task_vnd: number | string;
-  hours_saved: number;
-  value_saved_vnd: number;
-  needs_optimization: boolean;
-}
-
-export interface V4StateSnapshot {
-  trust_roster: TrustRosterItem[];
-  tasks: OfficeTaskItem[];
-  decisions: DecisionItem[];
-  pending_decisions_count: number;
-  daily_21h_report?: {
-    sections: Record<string, string[]>;
-    formatted_text: string;
-  };
-  finance_roi?: {
-    verified_paid_orders: number;
-    net_revenue_vnd: number;
-    total_cost_vnd: number;
-    net_profit_vnd: number;
-    aov_vnd: number | string;
-    cpa_ads_vnd: number | string;
-    monthly_roi_pct: number | string;
-    per_bot_roi: BotRoiRow[];
-  };
-  knowledge_audit?: {
-    line_6_diagnosis: string;
-    total_active_memories: number;
-  };
-}
+export type {
+  BotRoiRow,
+  DecisionItem,
+  ModelEvalRecommendation,
+  OfficeTaskItem,
+  OnboardingStepItem,
+  RosterRoleItem,
+  TrustRosterItem,
+  V4StateSnapshot,
+  WikiPageStatusItem,
+};
 
 export interface VnOfficeDrawerProps {
   tab: StationDrawerTab;
@@ -88,6 +46,20 @@ function trustBadgeColor(level: number): string {
   if (level === 3) return VN_BADGE_COLORS.trustLv3;
   if (level === 4) return VN_BADGE_COLORS.trustLv4;
   return VN_BADGE_COLORS.trustLv5;
+}
+
+function onboardingToneColor(status: string): string {
+  const clean = status.trim().toLowerCase();
+  if (clean === 'done') return VN_BADGE_COLORS.successBorder;
+  if (clean === 'in_progress') return VN_BADGE_COLORS.warningBorder;
+  return VN_BADGE_COLORS.trustLv1;
+}
+
+function onboardingNextLabel(status: string): string {
+  const clean = status.trim().toLowerCase();
+  if (clean === 'pending') return 'Bắt đầu';
+  if (clean === 'in_progress') return 'Đánh dấu xong';
+  return 'Đặt lại';
 }
 
 const QUICK_COMMANDS = [
@@ -130,6 +102,58 @@ export function VnOfficeDrawer({
   const [orderCode, setOrderCode] = useState('DH8899');
   const [orderAmount, setOrderAmount] = useState('490000');
   const [createdQrUrl, setCreatedQrUrl] = useState<string>('');
+
+  // v5 Modular Roster (active + inactive), awaiting_ops live URL inputs, & Model Routing state
+  const [allRosterRoles, setAllRosterRoles] = useState<RosterRoleItem[] | null>(null);
+  const [opsUrlByTask, setOpsUrlByTask] = useState<Record<string, string>>({});
+  const [opsNoteByTask, setOpsNoteByTask] = useState<Record<string, string>>({});
+  const [modelEvalRecs, setModelEvalRecs] = useState<ModelEvalRecommendation[] | null>(null);
+  const [modelEvalRoster, setModelEvalRoster] = useState<RosterRoleItem[] | null>(null);
+  const [decisionIdByRec, setDecisionIdByRec] = useState<Record<string, string>>({});
+
+  const fetchFullRoster = useCallback(async () => {
+    try {
+      const res = await fetch('/api/v4/roster?active_only=false');
+      if (!res.ok) return;
+      const data = (await res.json()) as { roster?: RosterRoleItem[] };
+      if (Array.isArray(data.roster)) {
+        setAllRosterRoles(data.roster);
+      }
+    } catch {
+      // Fall back to v4State.roster when standalone without Python Core
+    }
+  }, []);
+
+  const fetchModelEval = useCallback(async () => {
+    try {
+      const res = await fetch('/api/v4/model-eval');
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        recommendations?: ModelEvalRecommendation[];
+        roster?: RosterRoleItem[];
+      };
+      if (Array.isArray(data.recommendations)) {
+        setModelEvalRecs(data.recommendations);
+      }
+      if (Array.isArray(data.roster)) {
+        setModelEvalRoster(data.roster);
+      }
+    } catch {
+      // Fall back to v4State.model_eval_recommendations
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab === 'ceo') {
+      void fetchFullRoster();
+    }
+  }, [tab, fetchFullRoster]);
+
+  useEffect(() => {
+    if (tab === 'finance') {
+      void fetchModelEval();
+    }
+  }, [tab, fetchModelEval]);
 
   const handleDecisionVerdict = async (decisionId: string, action: 'approve' | 'reject') => {
     const res = await fetch('/api/decisions/verdict', {
@@ -177,6 +201,54 @@ export function VnOfficeDrawer({
     }
   };
 
+  const handleToggleOnboardingStep = async (step: OnboardingStepItem) => {
+    const nextStatus = nextOnboardingStatus(step.status);
+    const res = await fetch('/api/v4/onboarding/step', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        step_number: step.step_number,
+        status: nextStatus,
+        evidence: step.evidence ?? '',
+      }),
+    });
+    const data = (await res.json()) as {
+      ok?: boolean;
+      status_label?: string;
+      detail?: string;
+      error?: string;
+    };
+    if (res.ok && data.ok) {
+      setStatusBanner(
+        `Onboarding Bước ${step.step_number} -> ${data.status_label ?? nextStatus.toUpperCase()}`,
+      );
+      await onRefreshState();
+    } else {
+      setStatusBanner(data.detail ?? data.error ?? 'Không thể cập nhật tiến độ Onboarding');
+    }
+  };
+
+  const handleToggleRosterRole = async (role: RosterRoleItem) => {
+    const endpoint = role.active ? '/api/v4/roster/disable' : '/api/v4/roster/enable';
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slug: role.slug }),
+    });
+    const data = (await res.json()) as { ok?: boolean; detail?: string; error?: string };
+    if (res.ok && data.ok) {
+      setStatusBanner(
+        role.active
+          ? `Đã tắt vai [${role.slug}] khỏi đội hình hoạt động`
+          : `Đã bật vai [${role.slug}] vào đội hình & đồng bộ bàn làm việc!`,
+      );
+      await fetchFullRoster();
+      await onRefreshState();
+    } else {
+      setStatusBanner(data.detail ?? data.error ?? 'Không thể cập nhật đội hình modular');
+    }
+  };
+
   const handleRunQuickCmd = async (cmdText: string) => {
     const res = await fetch('/api/v4/commands/quick', {
       method: 'POST',
@@ -202,7 +274,9 @@ export function VnOfficeDrawer({
     });
     const data = (await res.json()) as { ok?: boolean; premortem_top_risk?: string };
     if (res.ok && data.ok) {
-      setStatusBanner(`Đã họp 1 vòng & tạo chuỗi việc! Rủi ro cần canh: ${data.premortem_top_risk ?? ''}`);
+      setStatusBanner(
+        `Đã họp 1 vòng & tạo chuỗi việc! Rủi ro cần canh: ${data.premortem_top_risk ?? ''}`,
+      );
       await onRefreshState();
     }
   };
@@ -231,6 +305,46 @@ export function VnOfficeDrawer({
     if (rev.ok) {
       setStatusBanner(`Nhiệm vụ ${taskCode} đạt 9/10 điểm chấm chéo ngược chiều!`);
       await onRefreshState();
+    }
+  };
+
+  const handleCompleteOpsHandoff = async (taskCode: string) => {
+    const payload = buildOpsHandoffPayload(
+      opsUrlByTask[taskCode] ?? '',
+      opsNoteByTask[taskCode] ?? '',
+    );
+    if (!payload) {
+      setStatusBanner(`Vui lòng nhập URL xuất bản thực tế trước khi hoàn tất Ops [${taskCode}]!`);
+      return;
+    }
+    const res = await fetch(`/api/v4/tasks/${encodeURIComponent(taskCode)}/complete-ops`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = (await res.json()) as {
+      ok?: boolean;
+      unlocked_next_tasks?: number;
+      detail?: string;
+      error?: string;
+    };
+    if (res.ok && data.ok) {
+      setOpsUrlByTask((prev) => {
+        const next = { ...prev };
+        delete next[taskCode];
+        return next;
+      });
+      setOpsNoteByTask((prev) => {
+        const next = { ...prev };
+        delete next[taskCode];
+        return next;
+      });
+      setStatusBanner(
+        `Đã hoàn tất Ops [${taskCode}] với link live (mở khóa ${data.unlocked_next_tasks ?? 0} việc tiếp theo)!`,
+      );
+      await onRefreshState();
+    } else {
+      setStatusBanner(data.detail ?? data.error ?? 'Không thể xác nhận hoàn tất Ops');
     }
   };
 
@@ -283,6 +397,21 @@ export function VnOfficeDrawer({
     }
   };
 
+  const handleApproveWikiPage = async (pageName: string) => {
+    const res = await fetch('/api/v4/wiki/approve', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ page_name: pageName, approver: 'CEO' }),
+    });
+    const data = (await res.json()) as { ok?: boolean; detail?: string; error?: string };
+    if (res.ok && data.ok) {
+      setStatusBanner(`Đã duyệt trang chuẩn wiki/${pageName} -> VERIFIED!`);
+      await onRefreshState();
+    } else {
+      setStatusBanner(data.detail ?? data.error ?? `Không thể duyệt wiki/${pageName}`);
+    }
+  };
+
   const handleCreateVietQrOrder = async () => {
     const res = await fetch('/api/v4/orders/create', {
       method: 'POST',
@@ -302,6 +431,51 @@ export function VnOfficeDrawer({
       await onRefreshState();
     }
   };
+
+  const handleApplyModelEval = async (rec: ModelEvalRecommendation) => {
+    const recKey = `${rec.agent_slug}:${rec.skill_name}`;
+    const decisionId = (decisionIdByRec[recKey] ?? '').trim().toUpperCase();
+    if (!decisionId) {
+      setStatusBanner(
+        `Làn Đỏ: Nhập mã quyết định CEO đã duyệt (VD: DEC-001) để áp dụng đổi model cho ${rec.agent_slug}.`,
+      );
+      return;
+    }
+    const res = await fetch('/api/v4/model-eval/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        agent_slug: rec.agent_slug,
+        new_model: rec.recommended_model,
+        decision_id: decisionId,
+        skill_name: rec.skill_name,
+      }),
+    });
+    const data = (await res.json()) as { ok?: boolean; detail?: string; error?: string };
+    if (res.ok && data.ok) {
+      setStatusBanner(
+        `Đã đổi model vai [${rec.agent_slug}] -> ${formatModelTierLabel(rec.recommended_model)} theo ${decisionId}!`,
+      );
+      await fetchModelEval();
+      await onRefreshState();
+    } else {
+      setStatusBanner(data.detail ?? data.error ?? 'Làn Đỏ chặn đổi model chưa có CEO duyệt');
+    }
+  };
+
+  const onboardingSteps = v4State?.onboarding ?? [];
+  const onboardingSummary = summarizeOnboardingProgress(onboardingSteps);
+  const effectiveRoster = allRosterRoles ?? v4State?.roster ?? [];
+  const activeRosterCount = effectiveRoster.filter((r) => r.active).length;
+  const trustBySlug = new Map<string, TrustRosterItem>();
+  for (const row of v4State?.trust_roster ?? []) {
+    trustBySlug.set(row.agent_slug, row);
+  }
+  const effectiveModelRecs = modelEvalRecs ?? v4State?.model_eval_recommendations ?? [];
+  const effectiveModelRoster = modelEvalRoster ?? v4State?.roster ?? [];
+  const modelDist = summarizeModelDistribution(effectiveModelRoster);
+  const wikiPages = v4State?.wiki_status ?? [];
+  const approvedWikiCount = wikiPages.filter((w) => w.approval_status === 'ĐÃ DUYỆT').length;
 
   return (
     <div
@@ -411,7 +585,8 @@ export function VnOfficeDrawer({
 
             <div>
               <h3 className="font-bold text-sm mb-3">
-                2. Thang Tin Cậy 5 Nấc & Cầu Chì Tự Ngắt Ban Đêm (9 Nhân Sự)
+                2. Thang Tin Cậy 5 Nấc & Cầu Chì Tự Ngắt Ban Đêm (
+                {(v4State?.trust_roster ?? []).length || 9} Nhân Sự)
               </h3>
               <div className="flex flex-col gap-3">
                 {(v4State?.trust_roster ?? []).map((r) => (
@@ -422,20 +597,51 @@ export function VnOfficeDrawer({
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-bold">{r.display_name}</span>
-                      <span
-                        className="px-3 py-0.5 text-2xs font-bold border"
-                        style={{
-                          borderColor: trustBadgeColor(r.trust_level),
-                          color: trustBadgeColor(r.trust_level),
-                        }}
-                      >
-                        {r.trust_label}
-                      </span>
+                      <div className="flex items-center gap-2">
+                        {r.model && (
+                          <span className="px-2 py-0.5 text-2xs border border-border text-text-muted">
+                            {formatModelTierLabel(r.model)}
+                          </span>
+                        )}
+                        <span
+                          className="px-3 py-0.5 text-2xs font-bold border"
+                          style={{
+                            borderColor: trustBadgeColor(r.trust_level),
+                            color: trustBadgeColor(r.trust_level),
+                          }}
+                        >
+                          {r.trust_label}
+                        </span>
+                      </div>
                     </div>
                     <div className="text-2xs text-text-muted flex justify-between">
                       <span>Chuỗi &gt;=8/10: {r.consecutive_pass_streak}/10</span>
                       <span>Chấm chéo bởi: {r.peer_reviewer}</span>
                     </div>
+                    {((r.skills && r.skills.length > 0) ||
+                      (r.skills_in_training_count ?? 0) > 0) && (
+                      <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                        {(r.skills ?? []).slice(0, 4).map((skill) => (
+                          <span
+                            key={skill}
+                            className="px-2 py-0.5 text-2xs border border-border text-text-muted"
+                          >
+                            {skill} · Lv.{r.trust_level}
+                          </span>
+                        ))}
+                        {(r.skills_in_training_count ?? 0) > 0 && (
+                          <span
+                            className="px-2 py-0.5 text-2xs border"
+                            style={{
+                              borderColor: VN_BADGE_COLORS.warningBorder,
+                              color: VN_BADGE_COLORS.warningBorder,
+                            }}
+                          >
+                            {r.skills_in_training_count} kỹ năng luyện Lv.1–2
+                          </span>
+                        )}
+                      </div>
+                    )}
                     <div className="flex gap-2 mt-1">
                       {r.trust_level < 5 && (
                         <button
@@ -463,6 +669,149 @@ export function VnOfficeDrawer({
                 ))}
               </div>
             </div>
+
+            {onboardingSteps.length > 0 && (
+              <div data-testid="v5-onboarding-panel">
+                <div className="flex items-center justify-between mb-2">
+                  <h3 className="font-bold text-sm">3. Tiến Độ Onboarding 10 Bước</h3>
+                  <span className="text-2xs font-bold text-accent">
+                    {onboardingSummary.done}/{onboardingSummary.total} ({onboardingSummary.percent}
+                    %)
+                  </span>
+                </div>
+                <div className="w-full h-2.5 bg-bg border border-border mb-3 overflow-hidden">
+                  <div
+                    data-testid="v5-onboarding-progress-fill"
+                    className="h-full transition-all"
+                    style={{
+                      width: `${onboardingSummary.percent}%`,
+                      background: VN_BADGE_COLORS.successBorder,
+                    }}
+                  />
+                </div>
+                <div className="flex flex-col gap-2">
+                  {onboardingSteps.map((step) => (
+                    <div
+                      key={step.step_number}
+                      data-testid={`onboarding-step-${step.step_number}`}
+                      className="p-3 border border-border bg-bg flex items-center justify-between gap-2 text-2xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="font-bold truncate">
+                          B{step.step_number}. {step.title}
+                        </div>
+                        <div className="text-text-muted flex items-center gap-2">
+                          <span>Phụ trách: {step.owner_role}</span>
+                          <span
+                            className="px-1.5 py-0.25 border uppercase"
+                            style={{
+                              borderColor: onboardingToneColor(step.status),
+                              color: onboardingToneColor(step.status),
+                            }}
+                          >
+                            {step.status_label ?? step.status}
+                          </span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid={`btn-onboarding-step-${step.step_number}`}
+                        onClick={() => void handleToggleOnboardingStep(step)}
+                        className="px-3 py-1 border border-border hover:border-accent cursor-pointer shrink-0"
+                      >
+                        {onboardingNextLabel(step.status)}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {effectiveRoster.length > 0 && (
+              <div data-testid="v5-modular-roster-panel">
+                <div className="flex items-center justify-between mb-3 gap-2">
+                  <h3 className="font-bold text-sm">
+                    4. Đội Hình Modular ({activeRosterCount}/{effectiveRoster.length} Vai)
+                  </h3>
+                  {v4State?.roster_preset && (
+                    <span className="px-2 py-0.5 text-2xs border border-border text-text-muted">
+                      {v4State.roster_preset}
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-col gap-2">
+                  {effectiveRoster.map((role) => {
+                    const matchedTrust =
+                      trustBySlug.get(role.slug) ??
+                      (role.legacy_alias ? trustBySlug.get(role.legacy_alias) : undefined);
+                    const disableAllowed = canDisableRosterRole(role);
+                    const isLockedCore = role.active && !disableAllowed;
+                    return (
+                      <div
+                        key={role.slug}
+                        data-testid={`roster-role-${role.slug}`}
+                        className="p-3 border border-border bg-bg flex flex-col gap-1.5 text-2xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="font-bold block truncate">{role.display_name}</span>
+                            <span className="text-text-muted">
+                              {role.department_name} · {role.tier} ·{' '}
+                              {formatModelTierLabel(role.model)}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            data-testid={`btn-toggle-role-${role.slug}`}
+                            disabled={isLockedCore}
+                            title={
+                              isLockedCore
+                                ? 'Vai lõi mặc định luôn bật'
+                                : role.active
+                                  ? 'Tắt vai khỏi đội hình'
+                                  : 'Bật vai vào đội hình'
+                            }
+                            onClick={() => void handleToggleRosterRole(role)}
+                            className={`px-3 py-1 border shrink-0 ${
+                              isLockedCore
+                                ? 'border-border text-text-muted cursor-not-allowed opacity-60'
+                                : 'cursor-pointer hover:border-accent'
+                            }`}
+                            style={
+                              !isLockedCore
+                                ? {
+                                    background: role.active
+                                      ? VN_BADGE_COLORS.successBg
+                                      : VN_BADGE_COLORS.infoBg,
+                                    borderColor: role.active
+                                      ? VN_BADGE_COLORS.successBorder
+                                      : VN_BADGE_COLORS.infoBorder,
+                                  }
+                                : undefined
+                            }
+                          >
+                            {isLockedCore ? 'Lõi (BẬT)' : role.active ? 'ĐANG BẬT · Tắt' : 'Bật vai'}
+                          </button>
+                        </div>
+                        {(role.default_skills ?? []).length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {(role.default_skills ?? []).slice(0, 4).map((skill) => (
+                              <span
+                                key={skill}
+                                className="px-2 py-0.5 border border-border text-text-muted"
+                              >
+                                {skill}
+                                {matchedTrust ? ` · Lv.${matchedTrust.trust_level}` : ''}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </>
         )}
 
@@ -548,28 +897,108 @@ export function VnOfficeDrawer({
                 3. Bảng Tasks Nội Bộ & Chấm Chéo Ngược Chiều (&gt;= 8/10)
               </h3>
               <div className="flex flex-col gap-3">
-                {(v4State?.tasks ?? []).slice(0, 10).map((t) => (
-                  <div key={t.task_code} className="p-4 border border-border bg-bg flex flex-col gap-2">
-                    <div className="flex justify-between">
+                {(v4State?.tasks ?? []).slice(0, 12).map((t) => (
+                  <div
+                    key={t.task_code}
+                    className="p-4 border border-border bg-bg flex flex-col gap-2"
+                  >
+                    <div className="flex justify-between gap-2">
                       <span className="font-bold">
                         [{t.task_code}] {t.title}
                       </span>
-                      <span className="text-2xs uppercase px-2 border border-border">{t.status}</span>
+                      <span
+                        className="text-2xs uppercase px-2 border shrink-0 self-start"
+                        style={
+                          t.status === 'awaiting_ops'
+                            ? {
+                                borderColor: VN_BADGE_COLORS.warningBorder,
+                                color: VN_BADGE_COLORS.warningBorder,
+                              }
+                            : undefined
+                        }
+                      >
+                        {t.status}
+                      </span>
                     </div>
-                    <div className="text-2xs text-text-muted flex justify-between">
-                      <span>Làm: {t.assignee_name}</span>
+                    <div className="text-2xs text-text-muted flex justify-between flex-wrap gap-1">
+                      <span>
+                        Làm: {t.assignee_name}
+                        {t.skill_name ? ` · [${t.skill_name}]` : ''}
+                      </span>
                       <span>
                         Chấm: {t.reviewer_slug} ({t.review_score ?? '—'}/10)
                       </span>
                     </div>
-                    {t.status !== 'done' && (
-                      <button
-                        type="button"
-                        onClick={() => void handleQuickPeerPass(t.task_code)}
-                        className="self-start px-4 py-1 text-2xs border border-border hover:border-accent cursor-pointer"
+                    {t.ops_evidence_url && (
+                      <div
+                        className="text-2xs break-all"
+                        style={{ color: VN_BADGE_COLORS.successBorder }}
                       >
-                        Nộp & Chấm Chéo (9/10)
-                      </button>
+                        Bằng chứng Ops: {t.ops_evidence_url}
+                      </div>
+                    )}
+                    {t.status === 'awaiting_ops' ? (
+                      <div
+                        data-testid={`ops-handoff-form-${t.task_code}`}
+                        className="mt-1 p-3 border flex flex-col gap-2"
+                        style={{
+                          background: VN_BADGE_COLORS.warningBg,
+                          borderColor: VN_BADGE_COLORS.warningBorder,
+                        }}
+                      >
+                        <span
+                          className="text-2xs font-bold"
+                          style={{ color: VN_BADGE_COLORS.warningBorder }}
+                        >
+                          Chờ vận hành xác nhận URL xuất bản thực tế (Bàn giao Ops)
+                        </span>
+                        <input
+                          data-testid={`input-ops-url-${t.task_code}`}
+                          value={opsUrlByTask[t.task_code] ?? ''}
+                          onChange={(e) =>
+                            setOpsUrlByTask((prev) => ({
+                              ...prev,
+                              [t.task_code]: e.target.value,
+                            }))
+                          }
+                          placeholder="https://... (Link bài/video/trang đã lên sóng)"
+                          className="px-3 py-1.5 bg-surface border border-border text-text text-2xs"
+                        />
+                        <input
+                          data-testid={`input-ops-note-${t.task_code}`}
+                          value={opsNoteByTask[t.task_code] ?? ''}
+                          onChange={(e) =>
+                            setOpsNoteByTask((prev) => ({
+                              ...prev,
+                              [t.task_code]: e.target.value,
+                            }))
+                          }
+                          placeholder="Ghi chú vận hành (tùy chọn)"
+                          className="px-3 py-1.5 bg-surface border border-border text-text text-2xs"
+                        />
+                        <button
+                          type="button"
+                          data-testid={`btn-complete-ops-${t.task_code}`}
+                          onClick={() => void handleCompleteOpsHandoff(t.task_code)}
+                          className="self-start px-4 py-1.5 text-2xs font-bold border cursor-pointer"
+                          style={{
+                            background: VN_BADGE_COLORS.successBg,
+                            borderColor: VN_BADGE_COLORS.successBorder,
+                          }}
+                        >
+                          Xác nhận URL Live & Hoàn tất Ops
+                        </button>
+                      </div>
+                    ) : (
+                      t.status !== 'done' && (
+                        <button
+                          type="button"
+                          onClick={() => void handleQuickPeerPass(t.task_code)}
+                          className="self-start px-4 py-1 text-2xs border border-border hover:border-accent cursor-pointer"
+                        >
+                          Nộp & Chấm Chéo (9/10)
+                        </button>
+                      )
                     )}
                   </div>
                 ))}
@@ -671,6 +1100,64 @@ export function VnOfficeDrawer({
                 </button>
               </div>
             </div>
+
+            {wikiPages.length > 0 && (
+              <div data-testid="v5-wiki-status-panel">
+                <div className="flex items-center justify-between mb-3">
+                  <h3 className="font-bold text-sm">3. 13 Trang Wiki Chuẩn (Single-Writer)</h3>
+                  <span className="text-2xs text-accent font-bold">
+                    {approvedWikiCount}/{wikiPages.length} ĐÃ DUYỆT
+                  </span>
+                </div>
+                <div className="flex flex-col gap-2">
+                  {wikiPages.map((w) => {
+                    const isApproved = w.approval_status === 'ĐÃ DUYỆT';
+                    return (
+                      <div
+                        key={w.page_name}
+                        data-testid={`wiki-status-row-${w.page_name}`}
+                        className="p-3 bg-bg border border-border flex items-center justify-between gap-2 text-2xs"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-bold block truncate">wiki/{w.page_name}</span>
+                          <span className="text-text-muted">
+                            Chủ trang: {w.owner_role}
+                            {w.missing_data_count > 0
+                              ? ` · Thiếu ${w.missing_data_count} mục`
+                              : ''}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span
+                            className="px-2 py-0.5 border"
+                            style={{
+                              borderColor: isApproved
+                                ? VN_BADGE_COLORS.successBorder
+                                : VN_BADGE_COLORS.warningBorder,
+                              color: isApproved
+                                ? VN_BADGE_COLORS.successBorder
+                                : VN_BADGE_COLORS.warningBorder,
+                            }}
+                          >
+                            {w.approval_status}
+                          </span>
+                          {w.exists && !isApproved && (
+                            <button
+                              type="button"
+                              data-testid={`btn-approve-wiki-${w.page_name}`}
+                              onClick={() => void handleApproveWikiPage(w.page_name)}
+                              className="px-2.5 py-0.5 border border-border hover:border-accent cursor-pointer"
+                            >
+                              Duyệt
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </>
         )}
 
@@ -760,6 +1247,123 @@ export function VnOfficeDrawer({
                     </div>
                   </div>
                 ))}
+              </div>
+            </div>
+
+            <div data-testid="v5-model-eval-panel">
+              <div className="flex items-center justify-between mb-2 gap-2">
+                <h3 className="font-bold text-sm">
+                  4. Định Tuyến Model (Opus / Sonnet / Haiku) & Đề Xuất Chấm Mù
+                </h3>
+                <button
+                  type="button"
+                  data-testid="btn-refresh-model-eval"
+                  onClick={() => void fetchModelEval()}
+                  className="px-3 py-1 text-2xs border border-border hover:border-accent cursor-pointer shrink-0"
+                >
+                  Cập nhật
+                </button>
+              </div>
+
+              <div
+                className="p-3 mb-3 border text-2xs"
+                style={{
+                  background: VN_BADGE_COLORS.dangerBg,
+                  borderColor: VN_BADGE_COLORS.dangerBorder,
+                }}
+              >
+                <strong>Cổng Làn Đỏ CEO:</strong> Đổi model vai/kỹ năng chỉ được áp dụng khi có mã
+                phê duyệt đã DUYỆT trong <code>ops/DECISIONS.md</code>.
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 mb-3 text-2xs text-center">
+                <div className="p-2 bg-bg border border-border">
+                  <span className="text-text-muted block">Opus</span>
+                  <strong>{modelDist.opus} vai</strong>
+                </div>
+                <div className="p-2 bg-bg border border-border">
+                  <span className="text-text-muted block">Sonnet</span>
+                  <strong>{modelDist.sonnet} vai</strong>
+                </div>
+                <div className="p-2 bg-bg border border-border">
+                  <span className="text-text-muted block">Haiku</span>
+                  <strong>{modelDist.haiku} vai</strong>
+                </div>
+              </div>
+
+              <div data-testid="v5-model-eval-table" className="flex flex-col gap-2">
+                {effectiveModelRecs.length === 0 ? (
+                  <p className="text-2xs text-text-muted p-3 bg-bg border border-border">
+                    Chưa có đề xuất điều chỉnh model (cần &gt;= 5 phiếu chấm mù/kỹ năng để đề xuất
+                    nâng bậc hoặc &gt;= 10 phiếu đạt &gt;= 9/10 để chạy thử hạ bậc).
+                  </p>
+                ) : (
+                  effectiveModelRecs.map((rec) => {
+                    const recKey = `${rec.agent_slug}:${rec.skill_name}`;
+                    const isUpgrade = rec.action === 'upgrade';
+                    return (
+                      <div
+                        key={recKey}
+                        data-testid={`model-eval-row-${rec.agent_slug}-${rec.skill_name}`}
+                        className="p-3 bg-bg border border-border flex flex-col gap-1.5 text-2xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <strong className="truncate">
+                            {rec.agent_slug} · {rec.skill_name}
+                          </strong>
+                          <span
+                            className="px-2 py-0.5 border font-bold shrink-0"
+                            style={{
+                              borderColor: isUpgrade
+                                ? VN_BADGE_COLORS.warningBorder
+                                : VN_BADGE_COLORS.successBorder,
+                              color: isUpgrade
+                                ? VN_BADGE_COLORS.warningBorder
+                                : VN_BADGE_COLORS.successBorder,
+                            }}
+                          >
+                            {isUpgrade ? 'Nâng bậc' : 'Thử hạ bậc'}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between text-text-muted">
+                          <span>
+                            {formatModelTierLabel(rec.current_model)} -&gt;{' '}
+                            <strong>{formatModelTierLabel(rec.recommended_model)}</strong>
+                          </span>
+                          <span>
+                            Mẫu: {rec.sample_size} phiếu
+                            {rec.avg_round1_score !== undefined
+                              ? ` · TB ${rec.avg_round1_score}/10`
+                              : ''}
+                          </span>
+                        </div>
+                        <p className="text-text-muted">{rec.reason}</p>
+                        <div className="flex gap-2 mt-1">
+                          <input
+                            data-testid={`input-model-dec-${rec.agent_slug}-${rec.skill_name}`}
+                            value={decisionIdByRec[recKey] ?? ''}
+                            onChange={(e) =>
+                              setDecisionIdByRec((prev) => ({
+                                ...prev,
+                                [recKey]: e.target.value,
+                              }))
+                            }
+                            placeholder="Mã DEC đã duyệt (VD: DEC-001)"
+                            className="flex-1 px-2.5 py-1 bg-surface border border-border text-text text-2xs"
+                          />
+                          <button
+                            type="button"
+                            data-testid={`btn-apply-model-${rec.agent_slug}-${rec.skill_name}`}
+                            onClick={() => void handleApplyModelEval(rec)}
+                            className="px-3 py-1 border border-border hover:border-accent cursor-pointer shrink-0"
+                          >
+                            Áp dụng
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
               </div>
             </div>
           </>
