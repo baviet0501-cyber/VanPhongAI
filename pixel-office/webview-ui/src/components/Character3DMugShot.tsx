@@ -23,6 +23,7 @@ interface Character3DMugShotProps {
   characterStyle?: DioramaCharacterStyle;
   roleSlug?: string;
   visualProfile?: AgentVisualProfile;
+  isSubagent?: boolean;
   zoom?: number;
   cropTop?: number;
 }
@@ -39,17 +40,24 @@ export function Character3DMugShot({
   characterStyle = 'chibi',
   roleSlug,
   visualProfile,
+  isSubagent = false,
   zoom = MUGSHOT_RENDER_ZOOM,
   cropTop,
 }: Character3DMugShotProps) {
   const portraitsVersion = useSyncExternalStore(subscribe3DPortraits, get3DPortraitsVersion);
-  const portraitUrl = getCached3DPortraitUrl(agentId, false, characterStyle, roleSlug);
+  const portraitUrl = getCached3DPortraitUrl(
+    agentId,
+    isSubagent,
+    characterStyle,
+    roleSlug,
+    visualProfile,
+  );
 
   useEffect(() => {
     if (!portraitUrl) {
-      request3DPortrait(agentId, false, characterStyle, roleSlug, visualProfile);
+      request3DPortrait(agentId, isSubagent, characterStyle, roleSlug, visualProfile);
     }
-  }, [agentId, characterStyle, roleSlug, visualProfile, portraitUrl, portraitsVersion]);
+  }, [agentId, isSubagent, characterStyle, roleSlug, visualProfile, portraitUrl, portraitsVersion]);
 
   const side = MUGSHOT_CROP_SIDE_PX * zoom;
 

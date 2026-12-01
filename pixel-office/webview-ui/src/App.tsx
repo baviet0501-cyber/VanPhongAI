@@ -68,6 +68,7 @@ import { serverToken } from './transport/serverToken.js';
 import { UsageBars } from './usage/UsageBars.js';
 import { useUsageBridge } from './usage/useUsageBridge.js';
 import { type V4StateSnapshot, VnOfficeDrawer } from './vn/VnOfficeDrawer.js';
+import { applyTrustRosterToCharacters } from './vn/vnOfficeDrawerHelpers.js';
 import { type OfficeViewMode, VnTopControlBar } from './vn/VnTopControlBar.js';
 
 // Game state lives outside React — updated imperatively by message handlers
@@ -253,19 +254,7 @@ function App() {
       setV4State(data);
       const os = getOfficeState();
       if (Array.isArray(data.trust_roster)) {
-        const charsBySlug = new Map<string, ReturnType<typeof os.characters.get>>();
-        for (const ch of os.characters.values()) {
-          if (ch.roleSlug) {
-            charsBySlug.set(ch.roleSlug.toLowerCase(), ch);
-          }
-        }
-        data.trust_roster.forEach((row, idx) => {
-          const slugKey = row.agent_slug?.toLowerCase();
-          const ch = (slugKey ? charsBySlug.get(slugKey) : undefined) ?? os.characters.get(idx + 1);
-          if (ch) {
-            ch.trustLevel = row.trust_level;
-          }
-        });
+        applyTrustRosterToCharacters(data.trust_roster, os.characters, data.roster);
       }
       if (Array.isArray(data.choreography)) {
         const isFirstSync = seenChoreoIdsRef.current.size === 0;
@@ -1258,6 +1247,7 @@ function App() {
           onClose={() => setActiveDrawerTab(null)}
           v4State={v4State}
           onRefreshState={refreshV4State}
+          rosterSyncSeq={rosterSyncSeq}
         />
       )}
     </div>

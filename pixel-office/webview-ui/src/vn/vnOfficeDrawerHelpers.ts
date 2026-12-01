@@ -1,5 +1,6 @@
 export interface TrustRosterItem {
   agent_slug: string;
+  legacy_alias?: string | null;
   display_name: string;
   block_name: string;
   trust_level: number;
@@ -232,4 +233,90 @@ export function summarizeModelDistribution(
     }
   }
   return counts;
+}
+
+export interface V5PostResult<T extends Record<string, unknown>> {
+  ok: boolean;
+  status: number;
+  data: T;
+  networkError: boolean;
+}
+
+export async function postV5Json<T extends Record<string, unknown>>(
+  url: string,
+  payload: unknown,
+  fetchImpl: typeof fetch = fetch,
+): Promise<V5PostResult<T>> {
+  try {
+    const res = await fetchImpl(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = (await res.json().catch(() => ({}))) as T;
+    return {
+      ok: res.ok,
+      status: res.status,
+      data: data ?? ({} as T),
+      networkError: false,
+    };
+  } catch {
+    return {
+      ok: false,
+      status: 0,
+      data: {} as T,
+      networkError: true,
+    };
+  }
+}
+
+export interface TrustSyncCharacterLike {
+  roleSlug?: string;
+  trustLevel?: number;
+}
+
+/**
+ * Synchronizes `trust_roster` levels onto live OfficeState characters without
+ * corrupting active characters when disabled roles remain in `trust_ladder`.
+ */
+export function applyTrustRosterToCharacters(
+  trustRoster: readonly TrustRosterItem[],
+  characters: ReadonlyMap<number, TrustSyncCharacterLike>,
+  roster?: readonly RosterRoleItem[],
+): void {
+  const charsBySlug = new Map<string, TrustSyncCharacterLike>();
+  for (const ch of characters.values()) {
+    const cleanSlug = ch.roleSlug?.trim().toLowerCase();
+    if (cleanSlug) {
+      charsBySlug.set(cleanSlug, ch);
+    }
+  }
+  if (Array.isArray(roster)) {
+    for (const role of roster) {
+      const slug = role.slug?.trim().toLowerCase();
+      const alias = role.legacy_alias?.trim().toLowerCase();
+      if (!slug || !alias) continue;
+      const ch = charsBySlug.get(slug) ?? charsBySlug.get(alias);
+      if (ch) {
+        if (!charsBySlug.has(slug)) charsBySlug.set(slug, ch);
+        if (!charsBySlug.has(alias)) charsBySlug.set(alias, ch);
+      }
+    }
+  }
+  trustRoster.forEach((row, idx) => {
+    const slugKey = row.agent_slug?.trim().toLowerCase();
+    const aliasKey = row.legacy_alias?.trim().toLowerCase();
+    const matchedBySlug = slugKey ? charsBySlug.get(slugKey) : undefined;
+    const matchedByAlias = !matchedBySlug && aliasKey ? charsBySlug.get(aliasKey) : undefined;
+    let ch = matchedBySlug ?? matchedByAlias;
+    if (!ch) {
+      const positional = characters.get(idx + 1);
+      if (positional && (charsBySlug.size === 0 || !positional.roleSlug?.trim())) {
+        ch = positional;
+      }
+    }
+    if (ch) {
+      ch.trustLevel = row.trust_level;
+    }
+  });
 }

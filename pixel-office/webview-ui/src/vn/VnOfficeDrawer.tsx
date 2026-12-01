@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { VN_BADGE_COLORS } from '../constants.js';
 import type { StationDrawerTab } from '../office/diorama/DioramaCanvas.js';
@@ -12,6 +12,7 @@ import {
   nextOnboardingStatus,
   type OfficeTaskItem,
   type OnboardingStepItem,
+  postV5Json,
   type RosterRoleItem,
   summarizeModelDistribution,
   summarizeOnboardingProgress,
@@ -38,6 +39,7 @@ export interface VnOfficeDrawerProps {
   onClose: () => void;
   v4State: V4StateSnapshot | null;
   onRefreshState: () => Promise<void>;
+  rosterSyncSeq?: number;
 }
 
 function trustBadgeColor(level: number): string {
@@ -75,6 +77,7 @@ export function VnOfficeDrawer({
   onClose,
   v4State,
   onRefreshState,
+  rosterSyncSeq = 0,
 }: VnOfficeDrawerProps) {
   const [statusBanner, setStatusBanner] = useState<string>('');
   const [quickCmdResult, setQuickCmdResult] = useState<string>('');
@@ -111,12 +114,33 @@ export function VnOfficeDrawer({
   const [modelEvalRoster, setModelEvalRoster] = useState<RosterRoleItem[] | null>(null);
   const [decisionIdByRec, setDecisionIdByRec] = useState<Record<string, string>>({});
 
+  const rosterPreset = v4State?.roster_preset ?? '';
+  const syncEpochRef = useRef(0);
+  const prevSyncKeyRef = useRef(`${rosterSyncSeq}:${rosterPreset}`);
+
+  useEffect(() => {
+    const nextKey = `${rosterSyncSeq}:${rosterPreset}`;
+    if (prevSyncKeyRef.current !== nextKey) {
+      prevSyncKeyRef.current = nextKey;
+      syncEpochRef.current += 1;
+      setAllRosterRoles(null);
+      setModelEvalRecs(null);
+      setModelEvalRoster(null);
+      setOpsUrlByTask({});
+      setOpsNoteByTask({});
+      setDecisionIdByRec({});
+      setQuickCmdResult('');
+      setMemResults([]);
+    }
+  }, [rosterSyncSeq, rosterPreset]);
+
   const fetchFullRoster = useCallback(async () => {
+    const reqEpoch = syncEpochRef.current;
     try {
       const res = await fetch('/api/v4/roster?active_only=false');
       if (!res.ok) return;
-      const data = (await res.json()) as { roster?: RosterRoleItem[] };
-      if (Array.isArray(data.roster)) {
+      const data = (await res.json().catch(() => ({}))) as { roster?: RosterRoleItem[] };
+      if (reqEpoch === syncEpochRef.current && Array.isArray(data.roster)) {
         setAllRosterRoles(data.roster);
       }
     } catch {
@@ -125,13 +149,15 @@ export function VnOfficeDrawer({
   }, []);
 
   const fetchModelEval = useCallback(async () => {
+    const reqEpoch = syncEpochRef.current;
     try {
       const res = await fetch('/api/v4/model-eval');
       if (!res.ok) return;
-      const data = (await res.json()) as {
+      const data = (await res.json().catch(() => ({}))) as {
         recommendations?: ModelEvalRecommendation[];
         roster?: RosterRoleItem[];
       };
+      if (reqEpoch !== syncEpochRef.current) return;
       if (Array.isArray(data.recommendations)) {
         setModelEvalRecs(data.recommendations);
       }
@@ -146,14 +172,10 @@ export function VnOfficeDrawer({
   useEffect(() => {
     if (tab === 'ceo') {
       void fetchFullRoster();
-    }
-  }, [tab, fetchFullRoster]);
-
-  useEffect(() => {
-    if (tab === 'finance') {
+    } else if (tab === 'finance') {
       void fetchModelEval();
     }
-  }, [tab, fetchModelEval]);
+  }, [tab, rosterSyncSeq, rosterPreset, fetchFullRoster, fetchModelEval]);
 
   const handleDecisionVerdict = async (decisionId: string, action: 'approve' | 'reject') => {
     const res = await fetch('/api/decisions/verdict', {
@@ -203,49 +225,73 @@ export function VnOfficeDrawer({
 
   const handleToggleOnboardingStep = async (step: OnboardingStepItem) => {
     const nextStatus = nextOnboardingStatus(step.status);
-    const res = await fetch('/api/v4/onboarding/step', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+    try {
+      const result = await postV5Json<{
+        ok?: boolean;
+        status_label?: string;
+        detail?: string;
+        error?: string;
+      }>('/api/v4/onboarding/step', {
         step_number: step.step_number,
         status: nextStatus,
         evidence: step.evidence ?? '',
-      }),
-    });
-    const data = (await res.json()) as {
-      ok?: boolean;
-      status_label?: string;
-      detail?: string;
-      error?: string;
-    };
-    if (res.ok && data.ok) {
+      });
+      if (result.networkError) {
+        setStatusBanner(
+          `Không kết nối được Python Core (:8080) khi cập nhật Onboarding Bước ${step.step_number}.`,
+        );
+        return;
+      }
+      if (result.ok && result.data.ok) {
+        setStatusBanner(
+          `Onboarding Bước ${step.step_number} -> ${result.data.status_label ?? nextStatus.toUpperCase()}`,
+        );
+        await onRefreshState();
+      } else {
+        setStatusBanner(
+          result.data.detail ??
+            result.data.error ??
+            `Không thể cập nhật tiến độ Onboarding (HTTP ${result.status})`,
+        );
+      }
+    } catch {
       setStatusBanner(
-        `Onboarding Bước ${step.step_number} -> ${data.status_label ?? nextStatus.toUpperCase()}`,
+        `Lỗi kết nối Python Core (:8080) khi cập nhật Onboarding Bước ${step.step_number}.`,
       );
-      await onRefreshState();
-    } else {
-      setStatusBanner(data.detail ?? data.error ?? 'Không thể cập nhật tiến độ Onboarding');
     }
   };
 
   const handleToggleRosterRole = async (role: RosterRoleItem) => {
     const endpoint = role.active ? '/api/v4/roster/disable' : '/api/v4/roster/enable';
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ slug: role.slug }),
-    });
-    const data = (await res.json()) as { ok?: boolean; detail?: string; error?: string };
-    if (res.ok && data.ok) {
+    try {
+      const result = await postV5Json<{ ok?: boolean; detail?: string; error?: string }>(endpoint, {
+        slug: role.slug,
+      });
+      if (result.networkError) {
+        setStatusBanner(
+          `Không kết nối được Python Core (:8080) khi cập nhật vai [${role.slug}].`,
+        );
+        return;
+      }
+      if (result.ok && result.data.ok) {
+        setStatusBanner(
+          role.active
+            ? `Đã tắt vai [${role.slug}] khỏi đội hình hoạt động`
+            : `Đã bật vai [${role.slug}] vào đội hình & đồng bộ bàn làm việc!`,
+        );
+        await fetchFullRoster();
+        await onRefreshState();
+      } else {
+        setStatusBanner(
+          result.data.detail ??
+            result.data.error ??
+            `Không thể cập nhật đội hình modular (HTTP ${result.status})`,
+        );
+      }
+    } catch {
       setStatusBanner(
-        role.active
-          ? `Đã tắt vai [${role.slug}] khỏi đội hình hoạt động`
-          : `Đã bật vai [${role.slug}] vào đội hình & đồng bộ bàn làm việc!`,
+        `Lỗi kết nối Python Core (:8080) khi cập nhật vai [${role.slug}].`,
       );
-      await fetchFullRoster();
-      await onRefreshState();
-    } else {
-      setStatusBanner(data.detail ?? data.error ?? 'Không thể cập nhật đội hình modular');
     }
   };
 
@@ -317,55 +363,73 @@ export function VnOfficeDrawer({
       setStatusBanner(`Vui lòng nhập URL xuất bản thực tế trước khi hoàn tất Ops [${taskCode}]!`);
       return;
     }
-    const res = await fetch(`/api/v4/tasks/${encodeURIComponent(taskCode)}/complete-ops`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const data = (await res.json()) as {
-      ok?: boolean;
-      unlocked_next_tasks?: number;
-      detail?: string;
-      error?: string;
-    };
-    if (res.ok && data.ok) {
-      setOpsUrlByTask((prev) => {
-        const next = { ...prev };
-        delete next[taskCode];
-        return next;
-      });
-      setOpsNoteByTask((prev) => {
-        const next = { ...prev };
-        delete next[taskCode];
-        return next;
-      });
+    try {
+      const result = await postV5Json<{
+        ok?: boolean;
+        unlocked_next_tasks?: number;
+        detail?: string;
+        error?: string;
+      }>(`/api/v4/tasks/${encodeURIComponent(taskCode)}/complete-ops`, payload);
+      if (result.networkError) {
+        setStatusBanner(
+          `Không kết nối được Python Core (:8080) khi hoàn tất Ops [${taskCode}].`,
+        );
+        return;
+      }
+      if (result.ok && result.data.ok) {
+        setOpsUrlByTask((prev) => {
+          const next = { ...prev };
+          delete next[taskCode];
+          return next;
+        });
+        setOpsNoteByTask((prev) => {
+          const next = { ...prev };
+          delete next[taskCode];
+          return next;
+        });
+        setStatusBanner(
+          `Đã hoàn tất Ops [${taskCode}] với link live (mở khóa ${result.data.unlocked_next_tasks ?? 0} việc tiếp theo)!`,
+        );
+        await onRefreshState();
+      } else {
+        setStatusBanner(
+          result.data.detail ??
+            result.data.error ??
+            `Không thể xác nhận hoàn tất Ops (HTTP ${result.status})`,
+        );
+      }
+    } catch {
       setStatusBanner(
-        `Đã hoàn tất Ops [${taskCode}] với link live (mở khóa ${data.unlocked_next_tasks ?? 0} việc tiếp theo)!`,
+        `Lỗi kết nối Python Core (:8080) khi xác nhận hoàn tất Ops [${taskCode}].`,
       );
-      await onRefreshState();
-    } else {
-      setStatusBanner(data.detail ?? data.error ?? 'Không thể xác nhận hoàn tất Ops');
     }
   };
 
   const runMemorySearch = useCallback(async () => {
     if (!memQuery.trim()) return;
-    const res = await fetch('/api/memory/recall', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query: memQuery, verified_only: verifiedOnly, limit: 6 }),
-    });
-    if (res.ok) {
-      const data = (await res.json()) as {
-        results?: Array<{
-          id: number;
-          title: string;
-          content: string;
-          department: string;
-          confidence_tier?: string;
-        }>;
-      };
-      setMemResults(data.results ?? []);
+    const reqEpoch = syncEpochRef.current;
+    try {
+      const res = await fetch('/api/memory/recall', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: memQuery, verified_only: verifiedOnly, limit: 6 }),
+      });
+      if (res.ok) {
+        const data = (await res.json().catch(() => ({}))) as {
+          results?: Array<{
+            id: number;
+            title: string;
+            content: string;
+            department: string;
+            confidence_tier?: string;
+          }>;
+        };
+        if (reqEpoch === syncEpochRef.current) {
+          setMemResults(data.results ?? []);
+        }
+      }
+    } catch {
+      // Python Core (:8080) optional when running standalone UI only
     }
   }, [memQuery, verifiedOnly]);
 
@@ -373,7 +437,7 @@ export function VnOfficeDrawer({
     if (tab === 'memory') {
       void runMemorySearch();
     }
-  }, [tab, runMemorySearch]);
+  }, [tab, rosterSyncSeq, rosterPreset, runMemorySearch]);
 
   const handleSaveMemory = async () => {
     if (!newFactTitle.trim() || !newFactContent.trim()) return;
@@ -398,17 +462,31 @@ export function VnOfficeDrawer({
   };
 
   const handleApproveWikiPage = async (pageName: string) => {
-    const res = await fetch('/api/v4/wiki/approve', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ page_name: pageName, approver: 'CEO' }),
-    });
-    const data = (await res.json()) as { ok?: boolean; detail?: string; error?: string };
-    if (res.ok && data.ok) {
-      setStatusBanner(`Đã duyệt trang chuẩn wiki/${pageName} -> VERIFIED!`);
-      await onRefreshState();
-    } else {
-      setStatusBanner(data.detail ?? data.error ?? `Không thể duyệt wiki/${pageName}`);
+    try {
+      const result = await postV5Json<{ ok?: boolean; detail?: string; error?: string }>(
+        '/api/v4/wiki/approve',
+        { page_name: pageName, approver: 'CEO' },
+      );
+      if (result.networkError) {
+        setStatusBanner(
+          `Không kết nối được Python Core (:8080) khi duyệt wiki/${pageName}.`,
+        );
+        return;
+      }
+      if (result.ok && result.data.ok) {
+        setStatusBanner(`Đã duyệt trang chuẩn wiki/${pageName} -> VERIFIED!`);
+        await onRefreshState();
+      } else {
+        setStatusBanner(
+          result.data.detail ??
+            result.data.error ??
+            `Không thể duyệt wiki/${pageName} (HTTP ${result.status})`,
+        );
+      }
+    } catch {
+      setStatusBanner(
+        `Lỗi kết nối Python Core (:8080) khi duyệt trang wiki/${pageName}.`,
+      );
     }
   };
 
@@ -441,25 +519,39 @@ export function VnOfficeDrawer({
       );
       return;
     }
-    const res = await fetch('/api/v4/model-eval/apply', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        agent_slug: rec.agent_slug,
-        new_model: rec.recommended_model,
-        decision_id: decisionId,
-        skill_name: rec.skill_name,
-      }),
-    });
-    const data = (await res.json()) as { ok?: boolean; detail?: string; error?: string };
-    if (res.ok && data.ok) {
-      setStatusBanner(
-        `Đã đổi model vai [${rec.agent_slug}] -> ${formatModelTierLabel(rec.recommended_model)} theo ${decisionId}!`,
+    try {
+      const result = await postV5Json<{ ok?: boolean; detail?: string; error?: string }>(
+        '/api/v4/model-eval/apply',
+        {
+          agent_slug: rec.agent_slug,
+          new_model: rec.recommended_model,
+          decision_id: decisionId,
+          skill_name: rec.skill_name,
+        },
       );
-      await fetchModelEval();
-      await onRefreshState();
-    } else {
-      setStatusBanner(data.detail ?? data.error ?? 'Làn Đỏ chặn đổi model chưa có CEO duyệt');
+      if (result.networkError) {
+        setStatusBanner(
+          `Không kết nối được Python Core (:8080) khi áp dụng đổi model cho ${rec.agent_slug}.`,
+        );
+        return;
+      }
+      if (result.ok && result.data.ok) {
+        setStatusBanner(
+          `Đã đổi model vai [${rec.agent_slug}] -> ${formatModelTierLabel(rec.recommended_model)} theo ${decisionId}!`,
+        );
+        await fetchModelEval();
+        await onRefreshState();
+      } else {
+        setStatusBanner(
+          result.data.detail ??
+            result.data.error ??
+            `Làn Đỏ chặn đổi model chưa có CEO duyệt (HTTP ${result.status})`,
+        );
+      }
+    } catch {
+      setStatusBanner(
+        `Lỗi kết nối Python Core (:8080) khi áp dụng đổi model cho ${rec.agent_slug}.`,
+      );
     }
   };
 

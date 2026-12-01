@@ -5,20 +5,28 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import {
+  applyTrustRosterToCharacters,
   buildOpsHandoffPayload,
   canDisableRosterRole,
   formatModelTierLabel,
   nextOnboardingStatus,
   type OnboardingStepItem,
+  postV5Json,
   type RosterRoleItem,
   summarizeModelDistribution,
   summarizeOnboardingProgress,
+  type TrustRosterItem,
+  type TrustSyncCharacterLike,
   type V4StateSnapshot,
 } from '../src/vn/vnOfficeDrawerHelpers.js';
 
 const DRAWER_SOURCE_PATH = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '../src/vn/VnOfficeDrawer.tsx',
+);
+const APP_SOURCE_PATH = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../src/App.tsx',
 );
 
 function buildSampleV5State(): V4StateSnapshot {
@@ -263,5 +271,205 @@ describe('VnOfficeDrawer v5 API endpoints & E2E selector contract', () => {
     expect(drawerSource).toContain('/api/v4/model-eval');
     expect(drawerSource).toContain('/api/v4/model-eval/apply');
     expect(drawerSource).toContain('ops/DECISIONS.md');
+  });
+
+  it('guards all 5 v5 POST handlers with postV5Json + try/catch and never throws on network or 502 HTML errors', async () => {
+    const netFail = await postV5Json('/api/v4/onboarding/step', { step_number: 1 }, async () => {
+      throw new TypeError('Failed to fetch');
+    });
+    expect(netFail).toEqual({
+      ok: false,
+      status: 0,
+      data: {},
+      networkError: true,
+    });
+
+    const html502 = await postV5Json('/api/v4/wiki/approve', { page_name: 'san-pham.md' }, async () => {
+      return {
+        ok: false,
+        status: 502,
+        json: async () => {
+          throw new SyntaxError('Unexpected token < in JSON');
+        },
+      } as unknown as Response;
+    });
+    expect(html502).toEqual({
+      ok: false,
+      status: 502,
+      data: {},
+      networkError: false,
+    });
+
+    const json400 = await postV5Json<{ ok?: boolean; detail?: string }>(
+      '/api/v4/model-eval/apply',
+      { agent_slug: 'content' },
+      async () =>
+        ({
+          ok: false,
+          status: 400,
+          json: async () => ({ ok: false, detail: 'Làn Đỏ chặn đổi model' }),
+        }) as unknown as Response,
+    );
+    expect(json400).toEqual({
+      ok: false,
+      status: 400,
+      data: { ok: false, detail: 'Làn Đỏ chặn đổi model' },
+      networkError: false,
+    });
+
+    const handlerNames = [
+      'handleToggleOnboardingStep',
+      'handleToggleRosterRole',
+      'handleCompleteOpsHandoff',
+      'handleApproveWikiPage',
+      'handleApplyModelEval',
+    ] as const;
+    for (const name of handlerNames) {
+      const start = drawerSource.indexOf(`const ${name} =`);
+      expect(start).toBeGreaterThan(-1);
+      const nextConst = drawerSource.indexOf('\n  const ', start + 1);
+      const body = drawerSource.slice(start, nextConst === -1 ? undefined : nextConst);
+      expect(body).toContain('try {');
+      expect(body).toContain('postV5Json');
+      expect(body).toContain('catch {');
+      expect(body).toContain('setStatusBanner(');
+    }
+  });
+
+  it('wires rosterSyncSeq & roster_preset cache invalidation and active-tab refresh across App and VnOfficeDrawer', () => {
+    const appSource = fs.readFileSync(APP_SOURCE_PATH, 'utf8');
+    expect(appSource).toContain('rosterSyncSeq={rosterSyncSeq}');
+    expect(drawerSource).toContain('rosterSyncSeq?: number');
+    expect(drawerSource).toContain('rosterSyncSeq = 0');
+    expect(drawerSource).toContain("const rosterPreset = v4State?.roster_preset ?? ''");
+    expect(drawerSource).toContain('setAllRosterRoles(null)');
+    expect(drawerSource).toContain('setModelEvalRecs(null)');
+    expect(drawerSource).toContain('setModelEvalRoster(null)');
+    expect(drawerSource).toContain('syncEpochRef.current += 1');
+    expect(drawerSource).toContain('[tab, rosterSyncSeq, rosterPreset, fetchFullRoster, fetchModelEval]');
+  });
+});
+
+describe('applyTrustRosterToCharacters (disabled-role & legacy_alias safety)', () => {
+  it('never corrupts active characters via positional fallback when disabled roles remain in trust_ladder', () => {
+    const appSource = fs.readFileSync(APP_SOURCE_PATH, 'utf8');
+    expect(appSource).toContain(
+      'applyTrustRosterToCharacters(data.trust_roster, os.characters, data.roster)',
+    );
+
+    const characters = new Map<number, TrustSyncCharacterLike>([
+      [1, { roleSlug: 'ceo', trustLevel: 3 }],
+      [2, { roleSlug: 'leader', trustLevel: 4 }],
+      [3, { roleSlug: 'content', trustLevel: 5 }],
+    ]);
+
+    const trustRoster: TrustRosterItem[] = [
+      {
+        agent_slug: 'ceo',
+        display_name: '01. CEO',
+        block_name: 'Điều hành',
+        trust_level: 3,
+        trust_label: 'Lv.3',
+        consecutive_pass_streak: 0,
+        clean_days_streak: 0,
+        total_done_tasks: 1,
+        total_demotions: 0,
+        peer_reviewer: 'leader',
+      },
+      {
+        // Disabled role at idx=1 (idx+1 = 2, which holds active 'leader')
+        agent_slug: 'seeding',
+        display_name: '07. Seeding (Disabled)',
+        block_name: 'Marketing',
+        trust_level: 1,
+        trust_label: 'Lv.1',
+        consecutive_pass_streak: 0,
+        clean_days_streak: 0,
+        total_done_tasks: 0,
+        total_demotions: 0,
+        peer_reviewer: 'leader',
+      },
+      {
+        agent_slug: 'leader',
+        display_name: '02. Leader',
+        block_name: 'Chiến lược',
+        trust_level: 4,
+        trust_label: 'Lv.4',
+        consecutive_pass_streak: 2,
+        clean_days_streak: 2,
+        total_done_tasks: 5,
+        total_demotions: 0,
+        peer_reviewer: 'ceo',
+      },
+    ];
+
+    applyTrustRosterToCharacters(trustRoster, characters);
+
+    expect(characters.get(1)?.trustLevel).toBe(3);
+    expect(characters.get(2)?.trustLevel).toBe(4); // must NOT be overwritten to 1 by disabled 'seeding'
+    expect(characters.get(3)?.trustLevel).toBe(5);
+  });
+
+  it('matches legacy_alias rows and keeps positional idx+1 fallback for legacy characters without roleSlug', () => {
+    // 1) legacy_alias on trust_roster row & roster mapping
+    const modularChars = new Map<number, TrustSyncCharacterLike>([
+      [1, { roleSlug: 'ceo', trustLevel: 2 }],
+    ]);
+    applyTrustRosterToCharacters(
+      [
+        {
+          agent_slug: 'chief-of-staff',
+          legacy_alias: 'ceo',
+          display_name: '01. Trợ Lý',
+          block_name: 'Điều hành',
+          trust_level: 5,
+          trust_label: 'Lv.5',
+          consecutive_pass_streak: 10,
+          clean_days_streak: 10,
+          total_done_tasks: 20,
+          total_demotions: 0,
+          peer_reviewer: 'leader',
+        },
+      ],
+      modularChars,
+    );
+    expect(modularChars.get(1)?.trustLevel).toBe(5);
+
+    // 2) Legacy standalone mode where characters have no roleSlug (charsBySlug.size === 0)
+    const legacyChars = new Map<number, TrustSyncCharacterLike>([
+      [1, { trustLevel: 1 }],
+      [2, { trustLevel: 1 }],
+    ]);
+    applyTrustRosterToCharacters(
+      [
+        {
+          agent_slug: 'role-a',
+          display_name: 'Role A',
+          block_name: 'A',
+          trust_level: 4,
+          trust_label: 'Lv.4',
+          consecutive_pass_streak: 0,
+          clean_days_streak: 0,
+          total_done_tasks: 0,
+          total_demotions: 0,
+          peer_reviewer: 'role-b',
+        },
+        {
+          agent_slug: 'role-b',
+          display_name: 'Role B',
+          block_name: 'B',
+          trust_level: 3,
+          trust_label: 'Lv.3',
+          consecutive_pass_streak: 0,
+          clean_days_streak: 0,
+          total_done_tasks: 0,
+          total_demotions: 0,
+          peer_reviewer: 'role-a',
+        },
+      ],
+      legacyChars,
+    );
+    expect(legacyChars.get(1)?.trustLevel).toBe(4);
+    expect(legacyChars.get(2)?.trustLevel).toBe(3);
   });
 });

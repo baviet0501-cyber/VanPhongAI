@@ -68,14 +68,39 @@ interface PortraitRequest {
   style: DioramaCharacterStyle;
   roleSlug?: string;
   visualProfile?: AgentVisualProfile;
+  visualSig: string;
 }
 
 const portraitCache = new Map<string, string>();
+const portraitVisualSigCache = new Map<string, string>();
 const pendingKeys = new Map<string, PortraitRequest>();
 const listeners = new Set<() => void>();
 let portraitsVersion = 0;
+let cacheEpoch = 0;
 let batchScheduled = false;
 let assetSubscriptionInitialized = false;
+
+function computePortraitVisualSig(
+  roleSlug: string | undefined,
+  agentId: number,
+  isSubagent: boolean,
+  style: DioramaCharacterStyle,
+  visualProfile?: AgentVisualProfile,
+): string {
+  const cleanSlug = normalizeRoleSlug(roleSlug);
+  const effectiveSlug = cleanSlug.length > 0 ? cleanSlug : undefined;
+  const visual = select3DVisualForRole(effectiveSlug, agentId, isSubagent, visualProfile);
+  return [
+    style,
+    effectiveSlug ?? '',
+    isSubagent ? '1' : '0',
+    visual.glbFile,
+    visual.outfitTintHex ?? '',
+    visual.accessoryPreset,
+    visual.accentColor,
+    visualProfile?.avatar2dId ?? '',
+  ].join('|');
+}
 
 function notifyListeners(): void {
   portraitsVersion++;
@@ -99,12 +124,18 @@ export function get3DPortraitsVersion(): number {
   return portraitsVersion;
 }
 
+export function get3DPortraitCacheEpoch(): number {
+  return cacheEpoch;
+}
+
 /**
  * Clears baked 3D portrait URLs and queued requests (e.g. on company/roster hot-swap)
  * without creating or leaking WebGL contexts, then notifies subscribers to re-request.
  */
 export function invalidate3DPortraits(): void {
+  cacheEpoch++;
   portraitCache.clear();
+  portraitVisualSigCache.clear();
   pendingKeys.clear();
   notifyListeners();
 }
@@ -114,8 +145,28 @@ export function getCached3DPortraitUrl(
   isSubagent = false,
   style: DioramaCharacterStyle = 'chibi',
   roleSlug?: string,
+  visualProfile?: AgentVisualProfile,
 ): string | null {
-  return portraitCache.get(getPortraitCacheKey(agentId, isSubagent, style, roleSlug)) ?? null;
+  const cleanSlug = normalizeRoleSlug(roleSlug);
+  const effectiveSlug = cleanSlug.length > 0 ? cleanSlug : undefined;
+  const key = getPortraitCacheKey(agentId, isSubagent, style, effectiveSlug);
+  const cached = portraitCache.get(key);
+  if (!cached) return null;
+
+  const expectedSig = computePortraitVisualSig(
+    effectiveSlug,
+    agentId,
+    isSubagent,
+    style,
+    visualProfile,
+  );
+  const cachedSig = portraitVisualSigCache.get(key);
+  if (cachedSig !== undefined && cachedSig !== expectedSig) {
+    portraitCache.delete(key);
+    portraitVisualSigCache.delete(key);
+    return null;
+  }
+  return cached;
 }
 
 interface PortraitCanvasLike {
@@ -162,7 +213,20 @@ export function request3DPortrait(
   const cleanSlug = normalizeRoleSlug(roleSlug);
   const effectiveSlug = cleanSlug.length > 0 ? cleanSlug : undefined;
   const key = getPortraitCacheKey(agentId, isSubagent, style, effectiveSlug);
-  if (portraitCache.has(key)) return;
+  const visualSig = computePortraitVisualSig(
+    effectiveSlug,
+    agentId,
+    isSubagent,
+    style,
+    visualProfile,
+  );
+
+  if (portraitCache.has(key)) {
+    const cachedSig = portraitVisualSigCache.get(key);
+    if (cachedSig === visualSig) return;
+    portraitCache.delete(key);
+    portraitVisualSigCache.delete(key);
+  }
 
   const existing = pendingKeys.get(key);
   if (
@@ -171,7 +235,7 @@ export function request3DPortrait(
     existing.isSubagent === isSubagent &&
     existing.style === style &&
     existing.roleSlug === effectiveSlug &&
-    existing.visualProfile === visualProfile
+    existing.visualSig === visualSig
   ) {
     return;
   }
@@ -183,6 +247,7 @@ export function request3DPortrait(
     style,
     roleSlug: effectiveSlug,
     visualProfile,
+    visualSig,
   });
   if (style === 'chibi') {
     const visual = select3DVisualForRole(effectiveSlug, agentId, isSubagent, visualProfile);
@@ -197,10 +262,11 @@ export function request3DPortrait(
  */
 function bakeReadyPendingPortraits(): void {
   if (pendingKeys.size === 0) return;
+  const bakeEpoch = cacheEpoch;
 
   const readyItems: Array<{ key: string } & PortraitRequest> = [];
   for (const [key, item] of pendingKeys) {
-    if (portraitCache.has(key)) {
+    if (portraitCache.has(key) && portraitVisualSigCache.get(key) === item.visualSig) {
       pendingKeys.delete(key);
       continue;
     }
@@ -212,84 +278,94 @@ function bakeReadyPendingPortraits(): void {
     .document;
   if (!doc) return;
 
-  const voxelMat = createCozyVoxelMaterial();
+  let voxelMat: THREE.MeshStandardMaterial | null = null;
+  let clayKit: CozyClayMaterialKit | null = null;
   const readyModels: Array<{
     key: string;
+    visualSig: string;
     root: THREE.Group;
     dispose: () => void;
+    disposed?: boolean;
   }> = [];
-
-  const clayKit = new CozyClayMaterialKit();
-
-  for (const item of readyItems) {
-    if (item.style === 'voxel') {
-      const vActor = buildArticulatedVoxelActor(
-        item.agentId,
-        item.isSubagent,
-        voxelMat,
-        null,
-        item.roleSlug,
-        item.visualProfile,
-      );
-      readyModels.push({
-        key: item.key,
-        root: vActor.root,
-        dispose: () => vActor.dispose(),
-      });
-    } else {
-      const actor = instantiateRiggedGlbActor(
-        item.agentId,
-        item.isSubagent,
-        item.roleSlug,
-        item.visualProfile,
-      );
-      if (!actor) continue;
-
-      let sockets: ReturnType<typeof attachRoleAccessoriesByPreset> | null = null;
-      let faceOverlay: ReturnType<typeof createCharacterFaceOverlay> | null = null;
-      if (!item.isSubagent) {
-        const visual =
-          actor.visualSpec ??
-          select3DVisualForRole(item.roleSlug, item.agentId, false, item.visualProfile);
-        sockets = attachRoleAccessoriesByPreset(
-          visual.accessoryPreset,
-          actor.bones.head,
-          actor.bones.torso,
-          clayKit,
-          visual.accentColor,
-        );
-        faceOverlay = createCharacterFaceOverlay();
-        if (actor.bones.head) {
-          actor.bones.head.add(faceOverlay.mesh);
-        }
-      }
-      if (actor.actions.idle) {
-        actor.actions.idle.reset().play();
-        actor.mixer.update(0.01);
-      }
-
-      readyModels.push({
-        key: item.key,
-        root: actor.root,
-        dispose: () => {
-          faceOverlay?.dispose();
-          sockets?.dispose();
-          actor.dispose();
-        },
-      });
-    }
-  }
-
-  if (readyModels.length === 0) {
-    voxelMat.dispose();
-    clayKit.dispose();
-    return;
-  }
-
   let renderer: THREE.WebGLRenderer | null = null;
   let bakedAny = false;
 
   try {
+    voxelMat = createCozyVoxelMaterial();
+    clayKit = new CozyClayMaterialKit();
+
+    for (const item of readyItems) {
+      if (item.style === 'voxel') {
+        const vActor = buildArticulatedVoxelActor(
+          item.agentId,
+          item.isSubagent,
+          voxelMat,
+          null,
+          item.roleSlug,
+          item.visualProfile,
+        );
+        readyModels.push({
+          key: item.key,
+          visualSig: item.visualSig,
+          root: vActor.root,
+          dispose: () => vActor.dispose(),
+        });
+      } else {
+        const actor = instantiateRiggedGlbActor(
+          item.agentId,
+          item.isSubagent,
+          item.roleSlug,
+          item.visualProfile,
+        );
+        if (!actor) continue;
+
+        let sockets: ReturnType<typeof attachRoleAccessoriesByPreset> | null = null;
+        let faceOverlay: ReturnType<typeof createCharacterFaceOverlay> | null = null;
+        try {
+          if (!item.isSubagent) {
+            const visual =
+              actor.visualSpec ??
+              select3DVisualForRole(item.roleSlug, item.agentId, false, item.visualProfile);
+            sockets = attachRoleAccessoriesByPreset(
+              visual.accessoryPreset,
+              actor.bones.head,
+              actor.bones.torso,
+              clayKit,
+              visual.accentColor,
+            );
+            faceOverlay = createCharacterFaceOverlay();
+            if (actor.bones.head) {
+              actor.bones.head.add(faceOverlay.mesh);
+            }
+          }
+          if (actor.actions.idle) {
+            actor.actions.idle.reset().play();
+            actor.mixer.update(0.01);
+          }
+        } catch (err) {
+          faceOverlay?.dispose();
+          sockets?.dispose();
+          actor.dispose();
+          throw err;
+        }
+
+        readyModels.push({
+          key: item.key,
+          visualSig: item.visualSig,
+          root: actor.root,
+          dispose: () => {
+            faceOverlay?.dispose();
+            sockets?.dispose();
+            actor.dispose();
+          },
+        });
+      }
+    }
+
+    if (readyModels.length === 0 || bakeEpoch !== cacheEpoch) {
+      return;
+    }
+
     const canvas = doc.createElement('canvas');
     canvas.width = PORTRAIT_PX;
     canvas.height = PORTRAIT_PX;
@@ -330,6 +406,9 @@ function bakeReadyPendingPortraits(): void {
 
     for (const entry of readyModels) {
       try {
+        if (bakeEpoch !== cacheEpoch) {
+          break;
+        }
         entry.root.position.set(0, 0, 0);
         entry.root.rotation.set(0, framing.modelYawRad, 0);
         scene.add(entry.root);
@@ -337,30 +416,42 @@ function bakeReadyPendingPortraits(): void {
         renderer.clear();
         renderer.render(scene, camera);
         const dataUrl = canvas.toDataURL('image/png');
-        if (dataUrl && dataUrl.startsWith('data:image/png')) {
+        if (bakeEpoch === cacheEpoch && dataUrl && dataUrl.startsWith('data:image/png')) {
           portraitCache.set(entry.key, dataUrl);
+          portraitVisualSigCache.set(entry.key, entry.visualSig);
           pendingKeys.delete(entry.key);
           bakedAny = true;
         }
       } finally {
         scene.remove(entry.root);
-        entry.dispose();
+        if (!entry.disposed) {
+          entry.disposed = true;
+          entry.dispose();
+        }
       }
     }
   } catch {
-    for (const entry of readyModels) {
-      entry.dispose();
-    }
+    // Cleanup happens unconditionally in finally
   } finally {
-    voxelMat.dispose();
-    clayKit.dispose();
+    for (const entry of readyModels) {
+      if (!entry.disposed) {
+        entry.disposed = true;
+        try {
+          entry.dispose();
+        } catch {
+          // Ignore disposal errors
+        }
+      }
+    }
+    voxelMat?.dispose();
+    clayKit?.dispose();
     if (renderer) {
       renderer.forceContextLoss();
       renderer.dispose();
     }
   }
 
-  if (bakedAny) {
+  if (bakedAny && bakeEpoch === cacheEpoch) {
     notifyListeners();
   }
 }

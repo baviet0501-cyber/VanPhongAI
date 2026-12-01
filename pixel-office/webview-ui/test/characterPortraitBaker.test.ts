@@ -1,6 +1,72 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const bakerMocks = vi.hoisted(() => ({
+  renderHook: null as (() => void) | null,
+  voxelActorHook: null as ((callCount: number) => void) | null,
+  voxelMatDisposed: 0,
+  rendererForceContextLoss: 0,
+  rendererDisposed: 0,
+  actorDisposed: 0,
+}));
+
+vi.mock('three', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('three')>();
+  class MockWebGLRenderer {
+    outputColorSpace = '';
+    toneMapping = 0;
+    toneMappingExposure = 1;
+    setPixelRatio(): void {}
+    setSize(): void {}
+    setClearColor(): void {}
+    clear(): void {}
+    render(): void {
+      bakerMocks.renderHook?.();
+    }
+    forceContextLoss(): void {
+      bakerMocks.rendererForceContextLoss++;
+    }
+    dispose(): void {
+      bakerMocks.rendererDisposed++;
+    }
+  }
+  return {
+    ...actual,
+    WebGLRenderer: MockWebGLRenderer,
+  };
+});
+
+vi.mock('../src/office/diorama/voxelCharacterRig.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/office/diorama/voxelCharacterRig.js')>();
+  let callCount = 0;
+  return {
+    ...actual,
+    createCozyVoxelMaterial: (...args: Parameters<typeof actual.createCozyVoxelMaterial>) => {
+      const mat = actual.createCozyVoxelMaterial(...args);
+      const origDispose = mat.dispose.bind(mat);
+      mat.dispose = () => {
+        bakerMocks.voxelMatDisposed++;
+        origDispose();
+      };
+      return mat;
+    },
+    buildArticulatedVoxelActor: (
+      ...args: Parameters<typeof actual.buildArticulatedVoxelActor>
+    ) => {
+      callCount++;
+      bakerMocks.voxelActorHook?.(callCount);
+      const actor = actual.buildArticulatedVoxelActor(...args);
+      const origDispose = actor.dispose.bind(actor);
+      actor.dispose = () => {
+        bakerMocks.actorDisposed++;
+        origDispose();
+      };
+      return actor;
+    },
+  };
+});
 
 import {
+  get3DPortraitCacheEpoch,
   get3DPortraitsVersion,
   getCached3DPortraitUrl,
   getPortraitCacheKey,
@@ -118,5 +184,138 @@ describe('characterPortraitBaker', () => {
     } finally {
       unsubscribe();
     }
+  });
+
+  describe('visualProfile signature eviction, cacheEpoch guard, and throw-safe disposal', () => {
+    const origDoc = (globalThis as { document?: unknown }).document;
+    const origRaf = (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame;
+
+    afterEach(() => {
+      vi.useRealTimers();
+      bakerMocks.renderHook = null;
+      bakerMocks.voxelActorHook = null;
+      bakerMocks.voxelMatDisposed = 0;
+      bakerMocks.rendererForceContextLoss = 0;
+      bakerMocks.rendererDisposed = 0;
+      bakerMocks.actorDisposed = 0;
+      if (origDoc === undefined) {
+        delete (globalThis as { document?: unknown }).document;
+      } else {
+        (globalThis as { document?: unknown }).document = origDoc;
+      }
+      if (origRaf === undefined) {
+        delete (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame;
+      } else {
+        (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame = origRaf;
+      }
+      invalidate3DPortraits();
+    });
+
+    function installMockDom(dataUrl = 'data:image/png;base64,MOCK_PORTRAIT'): void {
+      (globalThis as { document?: unknown }).document = {
+        createElement: () => ({
+          width: 0,
+          height: 0,
+          toDataURL: () => dataUrl,
+        }),
+      };
+      (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame = (
+        cb: () => void,
+      ) => {
+        setTimeout(cb, 0);
+        return 1;
+      };
+    }
+
+    it('evicts and re-queues cached portraits when visualProfile signature changes', () => {
+      vi.useFakeTimers();
+      installMockDom('data:image/png;base64,SIG_A');
+      invalidate3DPortraits();
+
+      const visualA: AgentVisualProfile = {
+        avatar2dId: 14,
+        glbFile: 'character-male-e.glb',
+        outfitTintHex: 0x06b6d4,
+        accessoryPreset: 'web-seo',
+        accentColor: `${String.fromCharCode(35)}06b6d4`,
+        seatUid: 'seat-module-15',
+      };
+      const visualB: AgentVisualProfile = {
+        ...visualA,
+        outfitTintHex: 0xf97316,
+        accentColor: `${String.fromCharCode(35)}f97316`,
+      };
+
+      request3DPortrait(15, false, 'voxel', 'web-seo', visualA);
+      vi.runAllTimers();
+
+      expect(getCached3DPortraitUrl(15, false, 'voxel', 'web-seo', visualA)).toBe(
+        'data:image/png;base64,SIG_A',
+      );
+      // Querying with a changed visualProfile evicts the stale signature entry immediately
+      expect(getCached3DPortraitUrl(15, false, 'voxel', 'web-seo', visualB)).toBeNull();
+      expect(getCached3DPortraitUrl(15, false, 'voxel', 'web-seo', visualA)).toBeNull();
+
+      // Re-bake with visualA, then call request3DPortrait with visualB to confirm re-queue
+      request3DPortrait(15, false, 'voxel', 'web-seo', visualA);
+      vi.runAllTimers();
+      expect(getCached3DPortraitUrl(15, false, 'voxel', 'web-seo', visualA)).toBe(
+        'data:image/png;base64,SIG_A',
+      );
+
+      installMockDom('data:image/png;base64,SIG_B');
+      request3DPortrait(15, false, 'voxel', 'web-seo', visualB);
+      expect(getCached3DPortraitUrl(15, false, 'voxel', 'web-seo', visualA)).toBeNull();
+      vi.runAllTimers();
+      expect(getCached3DPortraitUrl(15, false, 'voxel', 'web-seo', visualB)).toBe(
+        'data:image/png;base64,SIG_B',
+      );
+    });
+
+    it('increments cacheEpoch on invalidate3DPortraits() and drops stale in-flight bake writes', () => {
+      vi.useFakeTimers();
+      installMockDom('data:image/png;base64,STALE');
+      const epochBefore = get3DPortraitCacheEpoch();
+      invalidate3DPortraits();
+      expect(get3DPortraitCacheEpoch()).toBe(epochBefore + 1);
+
+      // Simulate company hot-swap invalidation happening mid-render
+      bakerMocks.renderHook = () => {
+        invalidate3DPortraits();
+      };
+      request3DPortrait(3, false, 'voxel', 'content');
+      vi.runAllTimers();
+
+      expect(get3DPortraitCacheEpoch()).toBe(epochBefore + 2);
+      expect(getCached3DPortraitUrl(3, false, 'voxel', 'content')).toBeNull();
+      expect(bakerMocks.rendererForceContextLoss).toBe(1);
+      expect(bakerMocks.rendererDisposed).toBe(1);
+      expect(bakerMocks.voxelMatDisposed).toBe(1);
+      expect(bakerMocks.actorDisposed).toBe(1);
+    });
+
+    it('disposes all allocated actors and materials without leaking when a model constructor throws', () => {
+      vi.useFakeTimers();
+      installMockDom('data:image/png;base64,SHOULD_NOT_COMMIT');
+      invalidate3DPortraits();
+
+      let seen = 0;
+      bakerMocks.voxelActorHook = () => {
+        seen++;
+        if (seen === 2) {
+          throw new Error('simulated constructor failure');
+        }
+      };
+
+      request3DPortrait(1, false, 'voxel', 'ceo');
+      request3DPortrait(2, false, 'voxel', 'leader');
+      expect(() => vi.runAllTimers()).not.toThrow();
+
+      // First actor and shared voxelMat were both disposed via finally despite second throw
+      expect(bakerMocks.actorDisposed).toBe(1);
+      expect(bakerMocks.voxelMatDisposed).toBe(1);
+      expect(getCached3DPortraitUrl(1, false, 'voxel', 'ceo')).toBeNull();
+      expect(getCached3DPortraitUrl(2, false, 'voxel', 'leader')).toBeNull();
+    });
   });
 });
