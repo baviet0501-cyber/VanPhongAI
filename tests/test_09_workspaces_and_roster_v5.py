@@ -433,13 +433,22 @@ def test_legacy_9_elite_preset_preserves_exact_9_staff(tmp_path: Path) -> None:
         # Custom role added into legacy_9_elite must reserve seat-module-10..16 and take seat-overflow-17
         custom_in_legacy = ops_explicit.enable_role("livestream-host", department_name="Kinh doanh")
         assert custom_in_legacy["visual_profile"]["seat_uid"] == "seat-overflow-17"
+        assert custom_in_legacy["visual_profile"]["avatar_2d_id"] >= 16
+        leader_in_legacy = ops_explicit.enable_role("leader")
+        assert leader_in_legacy["visual_profile"]["seat_uid"] == "seat-module-10"
+        assert leader_in_legacy["visual_profile"]["avatar_2d_id"] == 9
         web_seo_in_legacy = ops_explicit.enable_role("web-seo")
         assert web_seo_in_legacy["visual_profile"]["seat_uid"] == "seat-module-15"
-        assert len({r["visual_profile"]["seat_uid"] for r in ops_explicit.get_roster(active_only=False)}) == 11
+        legacy_full = ops_explicit.get_roster(active_only=False)
+        assert len(legacy_full) == 12
+        assert len({r["visual_profile"]["seat_uid"] for r in legacy_full}) == 12
+        assert len({r["visual_profile"]["avatar_2d_id"] for r in legacy_full}) == 12
     finally:
         store_explicit.close()
 
     assert resolve_canonical_slug("chief-of-staff") == "ceo"
+    assert resolve_canonical_slug("Chief-Of-Staff") == "ceo"
+    assert resolve_canonical_slug("  ADS-GROWTH-OPTIMIZER  ") == "facebook-ads"
     assert resolve_canonical_slug("market-researcher") == "nghien-cuu"
     assert resolve_canonical_slug("content-studio-writer") == "content"
     assert resolve_canonical_slug("creative-media-producer") == "media"
@@ -527,11 +536,13 @@ def test_sixteen_canonical_roles_have_unique_visual_profiles_and_custom_17_alloc
 
     # Explicit accent_color without outfit_tint_hex in existing_profiles must still be excluded
     forced_collision_vps = list(all_canonical_vps) + [
-        {"accent_color": vp17_a["accent_color"], "outfit_tint_hex": None, "seat_uid": "seat-overflow-17"}
+        {"accent_color": vp17_a["accent_color"], "outfit_tint_hex": None, "seat_uid": "seat-overflow-17"},
+        {"avatar_2d_id": True, "outfit_tint_hex": True, "accent_color": None, "seat_uid": None},
     ]
     vp17_alt = allocate_custom_visual_profile("livestream-host", "Kinh doanh", forced_collision_vps)
     assert vp17_alt["accent_color"].lower() != vp17_a["accent_color"].lower()
     assert vp17_alt["seat_uid"] == "seat-overflow-18"
+    assert vp17_alt["avatar_2d_id"] == 16
 
     store = OfficeMemoryStore(office_root=tmp_path, enable_neural=False, sync_wiki=False)
     try:
@@ -726,5 +737,43 @@ def test_late_inserted_canonical_role_reallocates_when_preferred_seat_is_occupie
         avatars = [r["visual_profile"]["avatar_2d_id"] for r in roster]
         assert len(seats) == len(set(seats))
         assert len(avatars) == len(set(avatars))
+    finally:
+        store.close()
+
+
+def test_bom_company_json_and_trust_ladder_nfc_normalization(tmp_path: Path) -> None:
+    ws_dir = tmp_path / "ws-bom-v5"
+    ws_dir.mkdir(parents=True, exist_ok=True)
+    bom_payload = json.dumps(
+        {
+            "slug": "ws-bom-v5",
+            "roster_preset": "modular_v5",
+            "enabled_modules": ["web-seo"],
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+    (ws_dir / "company.json").write_text(bom_payload, encoding="utf-8-sig")
+
+    store = OfficeMemoryStore(office_root=ws_dir, enable_neural=False, sync_wiki=False)
+    try:
+        ops = OfficeOperationsEngine(store)
+        assert ops.roster_preset == "modular_v5"
+        active_slugs = [r["slug"] for r in ops.get_roster(active_only=True)]
+        assert "web-seo" in active_slugs
+        assert len(active_slugs) == 7
+
+        # Force an NFD Vietnamese string directly into trust_ladder to confirm _sync_trust_markdown normalizes to NFC
+        nfd_name = unicodedata.normalize("NFD", "17. Điều Phối Sự Kiện")
+        store.conn.execute(
+            "UPDATE trust_ladder SET display_name = ? WHERE agent_slug = 'web-seo'",
+            (nfd_name,),
+        )
+        store.conn.commit()
+        ops._sync_trust_markdown()
+
+        trust_md = (ws_dir / "ops" / "TRUST_LADDER.md").read_text(encoding="utf-8")
+        assert trust_md == unicodedata.normalize("NFC", trust_md)
+        assert unicodedata.normalize("NFC", nfd_name) in trust_md
     finally:
         store.close()
