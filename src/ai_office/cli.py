@@ -757,10 +757,30 @@ def main(argv: list[str] | None = None) -> int:
         elif os.environ.get("AI_OFFICE_ROOT", "").strip():
             ws_root = Path(os.environ["AI_OFFICE_ROOT"].strip()).expanduser().resolve()
         else:
-            reg = list_registered_companies()
+            try:
+                reg = list_registered_companies()
+            except (ValueError, OSError) as exc:
+                _emit_json({"ok": False, "error": str(exc)})
+                return 1
             active_slug = reg.get("active_company")
             active_entry = (reg.get("companies") or {}).get(active_slug) if active_slug else None
             raw_ws = active_entry.get("workspace_path") if isinstance(active_entry, dict) else None
+            if (
+                active_slug
+                and isinstance(active_entry, dict)
+                and active_entry.get("status") == "active"
+                and (not isinstance(raw_ws, str) or not raw_ws.strip())
+            ):
+                _emit_json(
+                    {
+                        "ok": False,
+                        "skipped": False,
+                        "error": "registered company missing workspace_path",
+                        "company_slug": active_slug,
+                        "task_code": args.task_code,
+                    }
+                )
+                return 1
             ws_root = Path(raw_ws).expanduser().resolve() if isinstance(raw_ws, str) and raw_ws.strip() else None
         if ws_root is None:
             _emit_json(
@@ -792,9 +812,12 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as exc:
             _emit_json({"ok": False, "error": str(exc)})
             return 1
-        company_slug = args.company
-        if not company_slug:
-            reg = list_registered_companies()
+        if args.company is None:
+            try:
+                reg = list_registered_companies()
+            except (ValueError, OSError) as exc:
+                _emit_json({"ok": False, "error": str(exc)})
+                return 1
             active_slug = reg.get("active_company")
             if not active_slug:
                 _emit_json(
@@ -807,6 +830,11 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 return 0
             company_slug = str(active_slug)
+        else:
+            company_slug = args.company
+            if not str(company_slug).strip():
+                _emit_json({"ok": False, "error": "Company slug must not be empty"})
+                return 1
         try:
             res = run_scheduled_agent(
                 company_slug,

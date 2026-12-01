@@ -1131,5 +1131,287 @@ def test_cli_run_task_and_run_scheduled_agent(tmp_path: Path, monkeypatch, capsy
     assert out_none["reason"] == "skipped: no active company"
 
 
+def test_headless_runner_workspace_mismatch_and_missing_workspace_path_fail_closed(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    import json
+
+    from ai_office import cli
+    from ai_office.headless_runner import run_headless_task, run_scheduled_agent
+    from ai_office.workspace_manager import init_company_workspace
+
+    home_dir = tmp_path / "home"
+    monkeypatch.setenv("AI_OFFICE_HOME", str(home_dir))
+    monkeypatch.delenv("AI_OFFICE_ROOT", raising=False)
+
+    real_ws = tmp_path / "real-ws"
+    spoof_ws = tmp_path / "spoof-ws"
+    init_company_workspace(
+        slug="sec-co",
+        display_name="Sec Co",
+        workspace_path=real_ws,
+        industry_template="an-uong",
+        engine_root=REPO_ROOT,
+    )
+    # Create a spoofed workspace claiming the same slug in company.json without registering it
+    spoof_ws.mkdir(parents=True)
+    (spoof_ws / "company.json").write_text(
+        json.dumps({"slug": "sec-co", "display_name": "Spoof Co"}),
+        encoding="utf-8",
+    )
+
+    # 1. Spoofed / mismatched workspace_path -> hard error (ok=False, skipped=False) and CLI exit 1
+    mismatch_res = run_headless_task(spoof_ws, "ANY-01", dry_run=True)
+    assert mismatch_res["ok"] is False
+    assert mismatch_res["skipped"] is False
+    assert "mismatch" in mismatch_res["error"]
+
+    rc_mismatch = cli.main(["--workspace", str(spoof_ws), "run-task", "ANY-01", "--dry-run"])
+    assert rc_mismatch == 1
+    out_mismatch = json.loads(capsys.readouterr().out)
+    assert out_mismatch["ok"] is False
+    assert out_mismatch["skipped"] is False
+
+    # 2. Registered active company missing workspace_path -> fails closed (ok=False)
+    reg_path = home_dir / "workspaces.json"
+    reg = json.loads(reg_path.read_text(encoding="utf-8"))
+    reg["companies"]["sec-co"].pop("workspace_path", None)
+    reg_path.write_text(json.dumps(reg), encoding="utf-8")
+
+    missing_ws_task = run_headless_task(real_ws, "ANY-01", dry_run=True)
+    assert missing_ws_task["ok"] is False
+    assert missing_ws_task["skipped"] is False
+    assert "workspace_path" in missing_ws_task["error"]
+
+    missing_ws_sched = run_scheduled_agent("sec-co", "quet-noi-dau-08h", dry_run=True)
+    assert missing_ws_sched["ok"] is False
+    assert missing_ws_sched["skipped"] is False
+    assert "workspace_path" in missing_ws_sched["error"]
+
+    rc_missing_cli = cli.main(["run-task", "ANY-01", "--dry-run"])
+    assert rc_missing_cli == 1
+    assert json.loads(capsys.readouterr().out)["ok"] is False
+
+
+def test_run_headless_task_blocks_disabled_role_before_lock_and_claude(tmp_path: Path, monkeypatch) -> None:
+    from ai_office.headless_runner import run_headless_task
+    from ai_office.memory_store import OfficeMemoryStore
+    from ai_office.office_ops import OfficeOperationsEngine
+    from ai_office.workspace_manager import init_company_workspace
+
+    home_dir = tmp_path / "home"
+    monkeypatch.setenv("AI_OFFICE_HOME", str(home_dir))
+    ws = tmp_path / "role-co"
+    init_company_workspace(
+        slug="role-co",
+        display_name="Role Co",
+        workspace_path=ws,
+        industry_template="an-uong",
+        engine_root=REPO_ROOT,
+    )
+
+    store = OfficeMemoryStore(
+        db_path=ws / ".memory" / "office_brain.db",
+        office_root=ws,
+        enable_neural=False,
+    )
+    try:
+        ops = OfficeOperationsEngine(store)
+        # Seed ticket directly assigned to disabled module role 'tech'
+        store.conn.execute(
+            """
+            INSERT INTO office_tasks (
+                task_code, goal_title, title, assignee_slug, reviewer_slug, delegated_by,
+                delegation_depth, depends_on_code, status, requires_ceo_approval, action_type,
+                deadline_str, budget_vnd, constraints_text, done_criteria,
+                ticket_type, parent_task_code, skill_name, requires_ops_handoff,
+                handoff_note, campaign_shared_brief_path, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 'in_progress', 0, 'standard_work',
+                      'today', 0, '', 'Done', 'le', NULL, NULL, 0, '', NULL, ?, ?)
+            """,
+            (
+                "DIS-01",
+                "Disabled role check",
+                "Check tech disabled",
+                "tech",
+                "ceo",
+                "ceo",
+                1,
+                "2026-01-01T00:00:00Z",
+                "2026-01-01T00:00:00Z",
+            ),
+        )
+        store.conn.commit()
+    finally:
+        store.close()
+
+    called: list[bool] = []
+    res = run_headless_task(
+        ws,
+        "DIS-01",
+        runner=lambda *a: (called.append(True), {"exit_code": 0, "stdout": "nope", "stderr": ""})[1],
+    )
+    assert res["ok"] is False
+    assert res["skipped"] is False
+    assert res["blocked"] is True
+    assert res["reason"] == "role_not_active"
+    assert res["agent"] == "tech"
+    assert called == []
+    assert not (ws / ".claude" / "state" / "worker.lock").exists()
+
+
+def test_legacy_9_elite_per_skill_lv5_isolation(tmp_path: Path, monkeypatch) -> None:
+    from ai_office.headless_runner import run_scheduled_agent
+    from ai_office.memory_store import OfficeMemoryStore
+    from ai_office.office_ops import OfficeOperationsEngine
+    from ai_office.workspace_manager import init_company_workspace
+
+    home_dir = tmp_path / "home"
+    monkeypatch.setenv("AI_OFFICE_HOME", str(home_dir))
+    ws = tmp_path / "legacy-co"
+    init_company_workspace(
+        slug="legacy-co",
+        display_name="Legacy Co",
+        workspace_path=ws,
+        industry_template="an-uong",
+        roster_preset="legacy_9_elite",
+        engine_root=REPO_ROOT,
+    )
+
+    store = OfficeMemoryStore(
+        db_path=ws / ".memory" / "office_brain.db",
+        office_root=ws,
+        enable_neural=False,
+    )
+    try:
+        ops = OfficeOperationsEngine(store)
+        assert ops.roster_preset == "legacy_9_elite"
+        # Promote sibling skill to Lv.5 (which also updates trust_ladder summary to 5)
+        ops.promote_trust_level("nghien-cuu", target_level=5, ceo_override=True, skill_name="phan-tich-doi-thu")
+    finally:
+        store.close()
+
+    # Different unpromoted skill for the same role MUST remain blocked at Lv.1
+    blocked = run_scheduled_agent("legacy-co", "quet-noi-dau-08h", dry_run=True)
+    assert blocked["ok"] is False
+    assert blocked["blocked"] is True
+    assert blocked["reason"] == "trust_level_below_lv5"
+    assert blocked["current_level"] == 1
+
+
+def test_run_headless_task_resolves_claude_cmd_via_shutil_which_and_minor_hardening(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    import json
+    import shutil
+    import subprocess
+
+    from ai_office import cli
+    from ai_office.headless_runner import _ensure_scheduled_task, run_headless_task
+    from ai_office.memory_store import OfficeMemoryStore
+    from ai_office.office_ops import OfficeOperationsEngine
+    from ai_office.workspace_manager import init_company_workspace
+
+    home_dir = tmp_path / "home"
+    monkeypatch.setenv("AI_OFFICE_HOME", str(home_dir))
+
+    ws = tmp_path / "win-co"
+    init_company_workspace(
+        slug="win-co",
+        display_name="Win Co",
+        workspace_path=ws,
+        industry_template="an-uong",
+        engine_root=REPO_ROOT,
+    )
+
+    # NFD non-ASCII secret value should still be redacted from NFC stdout/logs
+    nfd_secret = unicodedata.normalize("NFD", "bí-mật-tiếng-việt-999")
+    secrets_dir = home_dir / "secrets"
+    secrets_dir.mkdir(parents=True, exist_ok=True)
+    (secrets_dir / "_runtime.env").write_text(
+        f"CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-win-test\n"
+        f"VN_SECRET={nfd_secret}\n",
+        encoding="utf-8",
+    )
+
+    store = OfficeMemoryStore(
+        db_path=ws / ".memory" / "office_brain.db",
+        office_root=ws,
+        enable_neural=False,
+    )
+    try:
+        ops = OfficeOperationsEngine(store)
+        ops.create_delegated_task(
+            task_code="WIN-01",
+            title="Test Windows claude.cmd",
+            assignee_slug="nghien-cuu",
+            delegated_by="ceo",
+            goal_title="Windows VPS",
+        )
+        # Exact schedule matching does not collide on '_' wildcard
+        t1 = _ensure_scheduled_task(
+            ops,
+            schedule_name="nghien-cuu:a_b",
+            resolved_role="nghien-cuu",
+            skill_name="a_b",
+            task_title="Skill A_B",
+        )
+        t2 = _ensure_scheduled_task(
+            ops,
+            schedule_name="nghien-cuu:axb",
+            resolved_role="nghien-cuu",
+            skill_name="axb",
+            task_title="Skill AXB",
+        )
+        assert t1 != t2
+    finally:
+        store.close()
+
+    mock_claude_cmd = r"C:\Users\Administrator\AppData\Roaming\npm\claude.cmd"
+    which_calls: list[tuple[str, str | None]] = []
+    subproc_cmds: list[list[str]] = []
+
+    def _fake_which(name: str, mode: int = 0, path: str | None = None) -> str | None:
+        which_calls.append((name, path))
+        return mock_claude_cmd
+
+    class _FakeProc:
+        returncode = 0
+        stdout = "Done " + unicodedata.normalize("NFC", "bí-mật-tiếng-việt-999")
+        stderr = ""
+
+    def _fake_subproc_run(cmd, **kwargs):
+        subproc_cmds.append(list(cmd))
+        return _FakeProc()
+
+    monkeypatch.setattr(shutil, "which", _fake_which)
+    monkeypatch.setattr(subprocess, "run", _fake_subproc_run)
+
+    res = run_headless_task(ws, "WIN-01")
+    assert res["ok"] is True
+    assert res["exit_code"] == 0
+    assert len(which_calls) == 1
+    assert which_calls[0][0] == "claude"
+    assert len(subproc_cmds) == 1
+    assert subproc_cmds[0][0] == mock_claude_cmd
+    assert "[REDACTED]" in res["stdout_tail"]
+    assert unicodedata.normalize("NFC", "bí-mật-tiếng-việt-999") not in res["stdout_tail"]
+
+    # CLI: explicit empty --company "" returns exit 1; corrupted workspaces.json emits JSON + exit 1
+    rc_empty_co = cli.main(["run-scheduled-agent", "--schedule", "quet-noi-dau-08h", "--company", ""])
+    assert rc_empty_co == 1
+    assert json.loads(capsys.readouterr().out)["ok"] is False
+
+    (home_dir / "workspaces.json").write_text("{corrupt json", encoding="utf-8")
+    rc_corrupt_task = cli.main(["run-task", "WIN-01"])
+    assert rc_corrupt_task == 1
+    assert json.loads(capsys.readouterr().out)["ok"] is False
+
+    rc_corrupt_sched = cli.main(["run-scheduled-agent", "--schedule", "quet-noi-dau-08h"])
+    assert rc_corrupt_sched == 1
+    assert json.loads(capsys.readouterr().out)["ok"] is False
+
+
+
 
 

@@ -18,6 +18,7 @@ import datetime as dt
 import json
 import os
 import re
+import shutil
 import subprocess
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -174,12 +175,12 @@ def _collect_secret_values(
     env: dict[str, str],
 ) -> list[str]:
     values: set[str] = set()
-    oauth_token = str(env.get("CLAUDE_CODE_OAUTH_TOKEN", "")).strip()
+    oauth_token = nfc(str(env.get("CLAUDE_CODE_OAUTH_TOKEN", ""))).strip()
     if oauth_token:
         values.add(oauth_token)
     for layer in (runtime_secrets, company_secrets):
         for key, raw_val in layer.items():
-            val = raw_val.strip()
+            val = nfc(raw_val).strip()
             if not val:
                 continue
             if key.upper() == "CLAUDE_CODE_OAUTH_TOKEN":
@@ -252,21 +253,21 @@ def _read_company_slug(ws_root: Path) -> str:
     return _validate_slug(raw_slug)
 
 
-def _is_company_active(company_slug: str, ws_root: Path | None = None) -> tuple[bool, dict[str, Any] | None]:
+def _is_company_active(company_slug: str, ws_root: Path | None = None) -> tuple[str, dict[str, Any] | None]:
     registry = list_registered_companies()
     companies = registry.get("companies") or {}
     active_company = registry.get("active_company")
     entry = companies.get(company_slug)
     if not isinstance(entry, dict):
-        return False, None
+        return "paused", None
     if active_company != company_slug or entry.get("status") != "active":
-        return False, entry
-    if ws_root is not None:
-        raw_ws = entry.get("workspace_path")
-        if isinstance(raw_ws, str) and raw_ws.strip():
-            if Path(raw_ws).expanduser().resolve() != ws_root.resolve():
-                return False, entry
-    return True, entry
+        return "paused", entry
+    raw_ws = entry.get("workspace_path")
+    if not isinstance(raw_ws, str) or not raw_ws.strip():
+        return "missing_workspace_path", entry
+    if ws_root is not None and Path(raw_ws).expanduser().resolve() != ws_root.resolve():
+        return "mismatch", entry
+    return "active", entry
 
 
 def _build_task_prompt(company_slug: str, task: dict[str, Any]) -> str:
@@ -365,12 +366,28 @@ def run_headless_task(
             "task_code": clean_task_code,
         }
 
-    is_active, _ = _is_company_active(company_slug, ws_root=ws_root)
-    if not is_active:
+    company_state, _ = _is_company_active(company_slug, ws_root=ws_root)
+    if company_state == "paused":
         return {
             "ok": True,
             "skipped": True,
             "reason": "skipped: company paused",
+            "company_slug": company_slug,
+            "task_code": clean_task_code,
+        }
+    if company_state == "missing_workspace_path":
+        return {
+            "ok": False,
+            "skipped": False,
+            "error": "registered company missing workspace_path",
+            "company_slug": company_slug,
+            "task_code": clean_task_code,
+        }
+    if company_state == "mismatch":
+        return {
+            "ok": False,
+            "skipped": False,
+            "error": "workspace_path mismatch with registered active company",
             "company_slug": company_slug,
             "task_code": clean_task_code,
         }
@@ -381,7 +398,7 @@ def run_headless_task(
         enable_neural=False,
     )
     try:
-        OfficeOperationsEngine(store)
+        ops = OfficeOperationsEngine(store)
         row = store.conn.execute(
             """
             SELECT task_code, goal_title, title, assignee_slug, skill_name,
@@ -399,11 +416,24 @@ def run_headless_task(
                 "company_slug": company_slug,
                 "task_code": clean_task_code,
             }
+        raw_assignee = str(row["assignee_slug"] or "").strip()
+        role_row = ops._find_roster_row(raw_assignee) if raw_assignee else None
+        if role_row is None or int(role_row["active"]) == 0:
+            return {
+                "ok": False,
+                "skipped": False,
+                "blocked": True,
+                "reason": "role_not_active",
+                "company_slug": company_slug,
+                "task_code": clean_task_code,
+                "agent": raw_assignee,
+            }
+        assignee_slug = _validate_slug(str(role_row["slug"]))
         task_info: dict[str, Any] = {
             "task_code": str(row["task_code"]),
             "goal_title": str(row["goal_title"] or ""),
             "title": str(row["title"] or ""),
-            "assignee_slug": _validate_slug(str(row["assignee_slug"])),
+            "assignee_slug": assignee_slug,
             "skill_name": str(row["skill_name"] or "") or None,
             "constraints_text": str(row["constraints_text"] or ""),
             "done_criteria": str(row["done_criteria"] or ""),
@@ -439,6 +469,13 @@ def run_headless_task(
             "agent": assignee_slug,
         }
 
+    lock_payload = {
+        "pid": os.getpid(),
+        "company_slug": company_slug,
+        "task_code": clean_task_code,
+        "agent": assignee_slug,
+        "started_at": now_iso(),
+    }
     lock_acquired = False
     try:
         fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -456,13 +493,6 @@ def run_headless_task(
         }
 
     try:
-        lock_payload = {
-            "pid": os.getpid(),
-            "company_slug": company_slug,
-            "task_code": clean_task_code,
-            "agent": assignee_slug,
-            "started_at": now_iso(),
-        }
         try:
             lock_fh = os.fdopen(fd, "w", encoding="utf-8")
         except Exception:
@@ -509,26 +539,33 @@ def run_headless_task(
                 raw_res = runner(cmd, env, ws_root, timeout_sec)
                 exit_code, stdout, stderr = _parse_runner_result(raw_res)
             else:
-                try:
-                    proc = subprocess.run(
-                        cmd,
-                        env=env,
-                        cwd=str(ws_root),
-                        timeout=timeout_sec,
-                        capture_output=True,
-                        text=True,
-                        encoding="utf-8",
-                        errors="replace",
-                        check=False,
-                    )
-                    exit_code = int(proc.returncode)
-                    stdout = _coerce_text(proc.stdout)
-                    stderr = _coerce_text(proc.stderr)
-                except FileNotFoundError:
+                claude_bin = shutil.which("claude", path=env.get("PATH"))
+                if claude_bin is None:
                     exit_code = 127
                     stdout = ""
                     stderr = "claude executable not found on PATH"
                     error_msg = stderr
+                else:
+                    try:
+                        proc = subprocess.run(
+                            [claude_bin, *cmd[1:]],
+                            env=env,
+                            cwd=str(ws_root),
+                            timeout=timeout_sec,
+                            capture_output=True,
+                            text=True,
+                            encoding="utf-8",
+                            errors="replace",
+                            check=False,
+                        )
+                        exit_code = int(proc.returncode)
+                        stdout = _coerce_text(proc.stdout)
+                        stderr = _coerce_text(proc.stderr)
+                    except FileNotFoundError:
+                        exit_code = 127
+                        stdout = ""
+                        stderr = "claude executable not found on PATH"
+                        error_msg = stderr
         except subprocess.TimeoutExpired as exc:
             exit_code = 124
             stdout = _coerce_text(exc.stdout)
@@ -609,6 +646,12 @@ def _read_effective_trust_level(
             return int(s_row["trust_level"])
         if ops.roster_preset != "legacy_9_elite":
             return 1
+        has_any_skill_row = ops.conn.execute(
+            "SELECT 1 FROM skill_trust_levels WHERE agent_slug = ? LIMIT 1",
+            (resolved_role,),
+        ).fetchone()
+        if has_any_skill_row is not None:
+            return 1
 
     r_row = ops.conn.execute(
         "SELECT trust_level FROM trust_ladder WHERE agent_slug = ?",
@@ -628,18 +671,19 @@ def _ensure_scheduled_task(
     date_tag = dt.date.today().strftime("%y%m%d")
     safe_sched = _sanitize_code_for_filename(schedule_name)[:32]
     base_code = f"SCH-{date_tag}-{safe_sched}"
+    expected_goal_title = nfc(f"Lịch tự chạy 24/7: {schedule_name}")
 
     existing = ops.conn.execute(
         """
         SELECT task_code
         FROM office_tasks
-        WHERE (task_code = ? OR task_code LIKE ?)
+        WHERE goal_title = ?
           AND assignee_slug = ?
           AND status IN ('not_started', 'in_progress')
         ORDER BY id DESC
         LIMIT 1
         """,
-        (base_code, f"{base_code}-%", resolved_role),
+        (expected_goal_title, resolved_role),
     ).fetchone()
     if existing is not None:
         return str(existing["task_code"])
@@ -720,8 +764,8 @@ def run_scheduled_agent(
     clean_slug = _validate_slug(company_slug)
     clean_schedule = _validate_schedule_name(schedule_name)
 
-    is_active, entry = _is_company_active(clean_slug)
-    if not is_active or entry is None:
+    company_state, entry = _is_company_active(clean_slug)
+    if company_state == "paused" or entry is None:
         return {
             "ok": True,
             "skipped": True,
@@ -729,17 +773,25 @@ def run_scheduled_agent(
             "company_slug": clean_slug,
             "schedule_name": clean_schedule,
         }
-
-    raw_ws = entry.get("workspace_path")
-    if not isinstance(raw_ws, str) or not raw_ws.strip():
+    if company_state == "missing_workspace_path":
         return {
             "ok": False,
             "skipped": False,
-            "error": f"Registered company {clean_slug!r} has no workspace_path",
+            "error": "registered company missing workspace_path",
             "company_slug": clean_slug,
             "schedule_name": clean_schedule,
         }
-    ws_root = Path(raw_ws).expanduser().resolve()
+    if company_state != "active":
+        return {
+            "ok": False,
+            "skipped": False,
+            "error": "workspace_path mismatch with registered active company",
+            "company_slug": clean_slug,
+            "schedule_name": clean_schedule,
+        }
+
+    raw_ws = entry.get("workspace_path")
+    ws_root = Path(str(raw_ws)).expanduser().resolve()
     if not ws_root.is_dir():
         return {
             "ok": False,
