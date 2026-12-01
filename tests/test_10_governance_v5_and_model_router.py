@@ -703,3 +703,414 @@ def test_ceo_sua_then_round2_pass_preserves_decisions_history(tmp_path: Path) ->
         assert "DUYỆT" in rows[1]["ceo_decision"]
     finally:
         store.close()
+
+
+def test_per_skill_incident_only_demotes_failing_skill(tmp_path: Path) -> None:
+    store = OfficeMemoryStore(office_root=tmp_path, enable_neural=False, sync_wiki=False)
+    try:
+        ops = OfficeOperationsEngine(store, roster_preset="modular_v5")
+
+        # Initially content skills start at Lv.1 in skill_trust_levels
+        roster_before = {r["agent_slug"]: r for r in ops.get_trust_roster()}
+        assert roster_before["content"]["skills_in_training_count"] >= 2
+
+        # Premature Lv.4 skill promotion without ceo_override returns ok=False cleanly
+        premature = ops.promote_trust_level("content", target_level=4, skill_name="viet-bai-seo")
+        assert premature["ok"] is False
+
+        # Promote two distinct skills of `content` to Lv.4
+        p1 = ops.promote_trust_level(
+            "content", target_level=4, skill_name="bai-dang-mang-xa-hoi", ceo_override=True
+        )
+        p2 = ops.promote_trust_level(
+            "content", target_level=4, skill_name="kich-ban-video-ngan", ceo_override=True
+        )
+        assert p1["ok"] is True and p1["new_level"] == 4
+        assert p2["ok"] is True and p2["new_level"] == 4
+
+        # Peer-review round 2 failure on a skill demotes ONLY that skill (not sibling Lv.4 skill)
+        p3 = ops.promote_trust_level(
+            "content", target_level=4, skill_name="chuoi-email", ceo_override=True
+        )
+        assert p3["ok"] is True
+        t_r2 = ops.create_delegated_task(
+            title="Email trượt 2 vòng",
+            assignee_slug="content",
+            delegated_by="ceo",
+            ticket_type="le",
+            skill_name="chuoi-email",
+            requires_ceo_approval=False,
+        )
+        ops.submit_peer_review(
+            task_code=t_r2["task_code"], yeu_cau=1, du_kien=1, thuong_hieu=1, dung_duoc_ngay=2, trong_quyen_han=2
+        )
+        r2_fail = ops.submit_peer_review(
+            task_code=t_r2["task_code"], yeu_cau=1, du_kien=1, thuong_hieu=1, dung_duoc_ngay=2, trong_quyen_han=2
+        )
+        assert r2_fail["escalated_to_ceo"] is True
+        assert ops.evaluate_review_gate("content", skill_name="chuoi-email")["trust_level"] == 3
+        assert ops.evaluate_review_gate("content", skill_name="kich-ban-video-ngan")["trust_level"] == 4
+
+        # Red-Lane hard cap still blocks per-skill promotion above Lv.3
+        with pytest.raises(PermissionError, match="LUẬT THÉP LÀN ĐỎ"):
+            ops.promote_trust_level(
+                "content",
+                target_level=4,
+                action_type="publish_live_production",
+                skill_name="bai-dang-mang-xa-hoi",
+                ceo_override=True,
+            )
+
+        # Fire per-skill incident on ONLY `bai-dang-mang-xa-hoi`
+        inc = ops.trigger_trust_incident(
+            "content",
+            incident_summary="Sai chính sách bài đăng mạng xã hội",
+            root_cause_type="skill_gap",
+            proposed_fix="Bổ sung bước kiểm tra nguồn trước khi đăng",
+            skill_name="bai-dang-mang-xa-hoi",
+        )
+        assert inc["ok"] is True
+        assert inc["demoted"] is True
+        assert inc["old_level"] == 4 and inc["new_level"] == 3
+
+        # Failing skill drops to Lv.3 while sibling skill remains Lv.4
+        g_fail = ops.evaluate_review_gate("content", skill_name="bai-dang-mang-xa-hoi")
+        g_keep = ops.evaluate_review_gate("content", skill_name="kich-ban-video-ngan")
+        assert g_fail["trust_level"] == 3 and g_fail["effective_level"] == 3
+        assert g_fail["requires_ceo_approval"] is True
+        assert g_keep["trust_level"] == 4 and g_keep["effective_level"] == 4
+
+        # Role summary trust_ladder keeps max active skill level (Lv.4)
+        roster_mid = {r["agent_slug"]: r for r in ops.get_trust_roster()}
+        assert int(roster_mid["content"]["trust_level"]) == 4
+
+        skills_map = {s["skill_name"]: s for s in ops.get_skill_trust_levels("content")}
+        assert skills_map["bai-dang-mang-xa-hoi"]["trust_level"] == 3
+        assert skills_map["bai-dang-mang-xa-hoi"]["total_demotions"] == 1
+        assert skills_map["kich-ban-video-ngan"]["trust_level"] == 4
+        assert skills_map["kich-ban-video-ngan"]["total_demotions"] == 0
+
+        # Role-wide incident (skill_name=None) demotes all remaining Lv.4-5 skills to Lv.3
+        inc_all = ops.trigger_trust_incident(
+            "content",
+            incident_summary="Sự cố toàn vai cần hạ về Lv.3",
+        )
+        assert inc_all["demoted"] is True and inc_all["new_level"] == 3
+        assert ops.evaluate_review_gate("content", skill_name="kich-ban-video-ngan")["trust_level"] == 3
+
+        trust_md = (tmp_path / "ops" / "TRUST_LADDER.md").read_text(encoding="utf-8")
+        assert trust_md == unicodedata.normalize("NFC", trust_md)
+    finally:
+        store.close()
+
+
+def test_onboarding_10_steps_persist_and_sync_nfc_markdown(tmp_path: Path) -> None:
+    store = OfficeMemoryStore(office_root=tmp_path, enable_neural=False, sync_wiki=False)
+    try:
+        ops = OfficeOperationsEngine(store, roster_preset="modular_v5")
+        steps = ops.get_onboarding_progress()
+        assert len(steps) == 10
+        assert [s["step_number"] for s in steps] == list(range(1, 11))
+        assert all(s["status"] == "pending" for s in steps)
+        assert all(s["owner_role"] == "ceo" for s in steps)
+        assert steps[0]["title"] == "Khảo sát & Phỏng vấn chủ doanh nghiệp"
+        assert steps[9]["title"] == "Học từ lỗi qua vòng đời skill"
+
+        # Invalid status or step_number must fail fast with ValueError
+        with pytest.raises(ValueError):
+            ops.update_onboarding_step(1, "invalid_status")
+        with pytest.raises(ValueError):
+            ops.update_onboarding_step(11, "done")
+
+        u1 = ops.update_onboarding_step(1, "done", evidence="Đã hoàn tất phỏng vấn 6 lượt")
+        u2 = ops.update_onboarding_step(2, "done", evidence="Chốt 6 vai lõi + 2 vai module")
+        assert u1["status"] == "done" and u1["evidence"] == "Đã hoàn tất phỏng vấn 6 lượt"
+        assert u2["status"] == "done"
+
+        md_path = tmp_path / "ops" / "tien-do-trien-khai.md"
+        assert md_path.exists()
+        md_text = md_path.read_text(encoding="utf-8")
+        assert md_text == unicodedata.normalize("NFC", md_text)
+        assert "done" in md_text and "XONG" in md_text
+        assert "Đã hoàn tất phỏng vấn 6 lượt" in md_text
+
+        # Persistence check across fresh engine instance on same DB
+        ops_reloaded = OfficeOperationsEngine(store, roster_preset="modular_v5")
+        reloaded_steps = ops_reloaded.get_onboarding_progress()
+        assert len(reloaded_steps) == 10
+        assert reloaded_steps[0]["status"] == "done"
+        assert reloaded_steps[1]["status"] == "done"
+        assert reloaded_steps[2]["status"] == "pending"
+    finally:
+        store.close()
+
+
+def test_model_router_recommends_upgrade_after_2_of_5_failures_and_updates_agent_file(
+    tmp_path: Path,
+) -> None:
+    store = OfficeMemoryStore(office_root=tmp_path, enable_neural=False, sync_wiki=False)
+    try:
+        agent_file = tmp_path / ".claude" / "agents" / "content.md"
+        agent_file.parent.mkdir(parents=True, exist_ok=True)
+        agent_file.write_text(
+            "---\n"
+            "name: content\n"
+            "description: Nhân sự Content & Kịch Bản\n"
+            "model: sonnet\n"
+            "tools: Read, Write, Edit\n"
+            "---\n"
+            "# Content & Kịch Bản\n\n"
+            "Ví dụ trong thân bài không được sửa:\n"
+            "model: giu-nguyen-trong-than-bai\n",
+            encoding="utf-8",
+        )
+
+        ops = OfficeOperationsEngine(store, roster_preset="modular_v5")
+        score_tuples = [
+            (2, 2, 2, 2, 2),  # 10 (pass)
+            (1, 2, 1, 1, 2),  # 7 (fail)
+            (2, 2, 2, 2, 2),  # 10 (pass)
+            (1, 2, 1, 1, 2),  # 7 (fail)
+            (2, 2, 2, 2, 2),  # 10 (pass)
+        ]
+        created_codes: list[str] = []
+        for idx, sc in enumerate(score_tuples, start=1):
+            t = ops.create_delegated_task(
+                title=f"Kịch bản video ngắn #{idx}",
+                assignee_slug="content",
+                delegated_by="ceo",
+                ticket_type="le",
+                skill_name="kich-ban-video-ngan",
+                requires_ceo_approval=False,
+            )
+            created_codes.append(t["task_code"])
+            ops.submit_peer_review(
+                task_code=t["task_code"],
+                yeu_cau=sc[0],
+                du_kien=sc[1],
+                thuong_hieu=sc[2],
+                dung_duoc_ngay=sc[3],
+                trong_quyen_han=sc[4],
+            )
+            ops.record_model_eval(t["task_code"], model_used="sonnet")
+
+        recs = ops.compute_model_routing_recommendations()
+        upgrade_rec = next(
+            (
+                r
+                for r in recs
+                if r["agent_slug"] == "content"
+                and r["skill_name"] == "kich-ban-video-ngan"
+                and r["action"] == "upgrade"
+            ),
+            None,
+        )
+        assert upgrade_rec is not None
+        assert upgrade_rec["current_model"] == "sonnet"
+        assert upgrade_rec["recommended_model"] == "opus"
+        assert upgrade_rec["sample_size"] == 5
+        assert upgrade_rec["pass_round1_count"] == 3
+        assert set(upgrade_rec["task_codes"]) == set(created_codes)
+
+        # Validation guards on apply_approved_model_change
+        with pytest.raises(ValueError):
+            ops.apply_approved_model_change("content", "gpt-5", decision_id="RED-MODEL-01")
+        with pytest.raises(ValueError):
+            ops.apply_approved_model_change("content", "opus", decision_id="   ")
+
+        applied = ops.apply_approved_model_change(
+            "content", "opus", decision_id="RED-MODEL-01", skill_name="kich-ban-video-ngan"
+        )
+        assert applied["ok"] is True
+        assert applied["agent_slug"] == "content"
+        assert applied["old_model"] == "sonnet"
+        assert applied["new_model"] == "opus"
+        assert applied["decision_id"] == "RED-MODEL-01"
+        assert applied["agent_file_updated"] is True
+
+        # Only YAML frontmatter `model:` changed; body & other frontmatter lines intact + NFC
+        updated_agent_md = agent_file.read_text(encoding="utf-8")
+        assert updated_agent_md == unicodedata.normalize("NFC", updated_agent_md)
+        assert "model: opus" in updated_agent_md
+        assert "name: content" in updated_agent_md
+        assert "tools: Read, Write, Edit" in updated_agent_md
+        assert "model: giu-nguyen-trong-than-bai" in updated_agent_md
+
+        # office_roster updated
+        roster_row = store.conn.execute(
+            "SELECT model FROM office_roster WHERE slug = 'content'"
+        ).fetchone()
+        assert roster_row["model"] == "opus"
+
+        # ops/mo-hinh.md and ops/phien-ban.md created & NFC normalized
+        mo_hinh_md = (tmp_path / "ops" / "mo-hinh.md").read_text(encoding="utf-8")
+        assert mo_hinh_md == unicodedata.normalize("NFC", mo_hinh_md)
+        assert "content" in mo_hinh_md and "opus" in mo_hinh_md
+
+        phien_ban_md = (tmp_path / "ops" / "phien-ban.md").read_text(encoding="utf-8")
+        assert phien_ban_md == unicodedata.normalize("NFC", phien_ban_md)
+        assert "Thương hiệu đã tự sửa" in phien_ban_md
+        assert "RED-MODEL-01" in phien_ban_md
+        assert ".claude/agents/content.md" in phien_ban_md
+
+        # Re-applying another approved model change updates existing row in place (no duplicate rows)
+        ops.apply_approved_model_change("content", "sonnet", decision_id="RED-MODEL-02")
+        phien_ban_md_2 = (tmp_path / "ops" / "phien-ban.md").read_text(encoding="utf-8")
+        assert phien_ban_md_2.count("`.claude/agents/content.md`") == 1
+        assert "RED-MODEL-02" in phien_ban_md_2
+
+        # Single severe veto error (du_kien == 0 even at 8/10) across 5 tickets on haiku -> upgrade to sonnet
+        for idx in range(1, 6):
+            t_sev = ops.create_delegated_task(
+                title=f"Đăng bài kiểm tra phủ quyết #{idx}",
+                assignee_slug="social",
+                delegated_by="ceo",
+                ticket_type="le",
+                skill_name="dang-bai-da-kenh",
+                requires_ceo_approval=False,
+            )
+            ops.submit_peer_review(
+                task_code=t_sev["task_code"],
+                yeu_cau=2,
+                du_kien=0 if idx == 3 else 2,
+                thuong_hieu=2,
+                dung_duoc_ngay=2,
+                trong_quyen_han=2,
+            )
+            ops.record_model_eval(t_sev["task_code"], model_used="haiku")
+
+        recs_after = ops.compute_model_routing_recommendations()
+        social_up = next(
+            (
+                r
+                for r in recs_after
+                if r["agent_slug"] == "social"
+                and r["skill_name"] == "dang-bai-da-kenh"
+                and r["action"] == "upgrade"
+            ),
+            None,
+        )
+        assert social_up is not None
+        assert social_up["current_model"] == "haiku"
+        assert social_up["recommended_model"] == "sonnet"
+        assert social_up["severe_error_count"] == 1
+    finally:
+        store.close()
+
+
+def test_model_router_recommends_downgrade_trial_after_10_clean_9plus_and_blocks_red_lane(
+    tmp_path: Path,
+) -> None:
+    store = OfficeMemoryStore(office_root=tmp_path, enable_neural=False, sync_wiki=False)
+    try:
+        ops = OfficeOperationsEngine(store, roster_preset="modular_v5")
+
+        # 1. 10 consecutive non-Red-Lane >= 9 tickets on `opus` -> trial_downgrade to `sonnet` (3 trial tickets)
+        for idx in range(1, 11):
+            t = ops.create_delegated_task(
+                title=f"Quét nỗi đau sạch #{idx}",
+                assignee_slug="nghien-cuu",
+                delegated_by="ceo",
+                ticket_type="le",
+                skill_name="quet-noi-dau",
+                requires_ceo_approval=False,
+            )
+            ops.submit_peer_review(
+                task_code=t["task_code"],
+                yeu_cau=2,
+                du_kien=2,
+                thuong_hieu=2,
+                dung_duoc_ngay=2,
+                trong_quyen_han=1 if idx % 2 == 0 else 2,
+            )
+            ops.record_model_eval(t["task_code"], model_used="opus")
+
+        # 2. 10 consecutive Red-Lane (requires_ceo_approval=True) >= 9 tickets on `opus` -> MUST NOT downgrade!
+        for idx in range(1, 11):
+            t_red = ops.create_delegated_task(
+                title=f"Kế hoạch chiến lược Làn Đỏ #{idx}",
+                assignee_slug="leader",
+                delegated_by="ceo",
+                ticket_type="le",
+                skill_name="ke-hoach-tuan",
+                requires_ceo_approval=True,
+            )
+            ops.submit_peer_review(
+                task_code=t_red["task_code"],
+                yeu_cau=2,
+                du_kien=2,
+                thuong_hieu=2,
+                dung_duoc_ngay=2,
+                trong_quyen_han=2,
+            )
+            ops.record_model_eval(t_red["task_code"], model_used="opus")
+
+        recs = ops.compute_model_routing_recommendations()
+        downgrade_rec = next(
+            (
+                r
+                for r in recs
+                if r["agent_slug"] == "nghien-cuu"
+                and r["skill_name"] == "quet-noi-dau"
+                and r["action"] == "trial_downgrade"
+            ),
+            None,
+        )
+        assert downgrade_rec is not None
+        assert downgrade_rec["current_model"] == "opus"
+        assert downgrade_rec["recommended_model"] == "sonnet"
+        assert downgrade_rec["trial_tickets"] == 3
+        assert downgrade_rec["max_score_drop"] == 0.5
+
+        red_lane_downgrades = [
+            r
+            for r in recs
+            if r["agent_slug"] == "leader" and r["skill_name"] == "ke-hoach-tuan"
+        ]
+        assert red_lane_downgrades == []
+
+        mo_hinh_md = (tmp_path / "ops" / "mo-hinh.md").read_text(encoding="utf-8")
+        assert mo_hinh_md == unicodedata.normalize("NFC", mo_hinh_md)
+    finally:
+        store.close()
+
+
+def test_blind_review_hides_model_used_from_draft_payload(tmp_path: Path) -> None:
+    store = OfficeMemoryStore(office_root=tmp_path, enable_neural=False, sync_wiki=False)
+    try:
+        ops = OfficeOperationsEngine(store, roster_preset="modular_v5")
+        t = ops.create_delegated_task(
+            title="Bài đăng mạng xã hội chấm mù",
+            assignee_slug="content",
+            delegated_by="ceo",
+            ticket_type="le",
+            skill_name="bai-dang-mang-xa-hoi",
+            requires_ceo_approval=False,
+        )
+
+        draft_res = ops.submit_task_draft_and_self_check(
+            task_code=t["task_code"],
+            draft_text="3 giây đầu gọi đúng nỗi đau mất khách do phản hồi chậm và nêu 3 bước xử lý thực tế.",
+            model_used="opus",
+        )
+        assert draft_res["ok"] is True
+        assert draft_res["status"] == "review"
+        assert "model_used" not in draft_res
+        assert "opus" not in str(draft_res).lower()
+
+        ops.submit_peer_review(
+            task_code=t["task_code"],
+            yeu_cau=2,
+            du_kien=2,
+            thuong_hieu=2,
+            dung_duoc_ngay=2,
+            trong_quyen_han=1,
+        )
+        # record_model_eval picks up `model_used="opus"` from DB without explicit param
+        eval_row = ops.record_model_eval(t["task_code"])
+        assert eval_row["model_used"] == "opus"
+        assert eval_row["round1_score"] == 9
+        assert eval_row["agent_slug"] == "content"
+        assert eval_row["skill_name"] == "bai-dang-mang-xa-hoi"
+    finally:
+        store.close()

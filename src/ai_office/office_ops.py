@@ -48,7 +48,27 @@ from .text_vn import fold_vn, nfc
 
 VALID_ROSTER_PRESETS: frozenset[str] = frozenset({"legacy_9_elite", "modular_v5"})
 VALID_TICKET_TYPES: frozenset[str] = frozenset({"phong", "con", "le"})
+VALID_ONBOARDING_STATUSES: frozenset[str] = frozenset({"pending", "in_progress", "done"})
+ONBOARDING_STATUS_LABELS: dict[str, str] = {
+    "pending": "CHỜ",
+    "in_progress": "ĐANG LÀM",
+    "done": "XONG",
+}
+MODEL_TIER_LADDER: tuple[str, ...] = ("haiku", "sonnet", "opus")
+DEFAULT_ONBOARDING_STEPS: tuple[tuple[int, str, str], ...] = (
+    (1, "Khảo sát & Phỏng vấn chủ doanh nghiệp", "ceo"),
+    (2, "Duyệt đội hình lõi + module", "ceo"),
+    (3, "Dựng workspace độc lập", "ceo"),
+    (4, "Nạp và duyệt 5 trang bộ não nền", "ceo"),
+    (5, "Huấn luyện từng vai lõi lên Lv.3", "ceo"),
+    (6, "Vượt qua 4 bài kiểm hành vi", "ceo"),
+    (7, "Chạy thử mục tiêu 6 dòng trong 3 ngày", "ceo"),
+    (8, "Bật vai module theo mẫu doanh nghiệp", "ceo"),
+    (9, "Bật lịch tự chạy 24/7", "ceo"),
+    (10, "Học từ lỗi qua vòng đời skill", "ceo"),
+)
 _ROLE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_FRONTMATTER_MODEL_RE = re.compile(r"^(\s*model\s*:\s*).*$")
 
 _CEO_VERDICT_APPROVED: frozenset[str] = frozenset({"duyet", "approved", "approve", "a"})
 _CEO_VERDICT_REVISION: frozenset[str] = frozenset(
@@ -81,6 +101,7 @@ _OFFICE_TASKS_MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("campaign_shared_brief_path", "TEXT"),
     ("ops_evidence_url", "TEXT"),
     ("decision_id", "TEXT"),
+    ("model_used", "TEXT"),
 )
 
 RED_LANE_HARD_CAPPED_ACTIONS: frozenset[str] = frozenset(
@@ -381,6 +402,7 @@ class OfficeOperationsEngine:
 
         self._init_ops_schema()
         self._seed_office_roster()
+        self._seed_onboarding_steps()
 
     def _load_company_config(self) -> dict[str, Any]:
         if self.store.is_memory_db:
@@ -447,6 +469,7 @@ class OfficeOperationsEngine:
                 campaign_shared_brief_path TEXT,
                 ops_evidence_url TEXT,
                 decision_id TEXT,
+                model_used TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -521,6 +544,43 @@ class OfficeOperationsEngine:
                 payload_json TEXT,
                 created_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS skill_trust_levels (
+                agent_slug TEXT NOT NULL,
+                skill_name TEXT NOT NULL,
+                trust_level INTEGER NOT NULL DEFAULT 1,
+                consecutive_pass_streak INTEGER NOT NULL DEFAULT 0,
+                clean_days_streak INTEGER NOT NULL DEFAULT 0,
+                spot_check_counter INTEGER NOT NULL DEFAULT 0,
+                total_done_tasks INTEGER NOT NULL DEFAULT 0,
+                total_demotions INTEGER NOT NULL DEFAULT 0,
+                last_demotion_reason TEXT,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (agent_slug, skill_name)
+            );
+
+            CREATE TABLE IF NOT EXISTS onboarding_steps (
+                step_number INTEGER PRIMARY KEY,
+                title TEXT NOT NULL,
+                owner_role TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                evidence TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS model_eval_ledger (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_code TEXT NOT NULL UNIQUE,
+                agent_slug TEXT NOT NULL,
+                skill_name TEXT NOT NULL,
+                model_used TEXT NOT NULL,
+                round1_score INTEGER NOT NULL,
+                total_rounds INTEGER NOT NULL DEFAULT 1,
+                severe_error INTEGER NOT NULL DEFAULT 0,
+                is_red_lane INTEGER NOT NULL DEFAULT 0,
+                escalated_once INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
             """
         )
         existing_task_cols = {
@@ -529,6 +589,13 @@ class OfficeOperationsEngine:
         for col_name, col_ddl in _OFFICE_TASKS_MIGRATION_COLUMNS:
             if col_name not in existing_task_cols:
                 self.conn.execute(f"ALTER TABLE office_tasks ADD COLUMN {col_name} {col_ddl}")
+        existing_skill_cols = {
+            str(r[1]) for r in self.conn.execute("PRAGMA table_info(skill_trust_levels)").fetchall()
+        }
+        if "spot_check_counter" not in existing_skill_cols:
+            self.conn.execute(
+                "ALTER TABLE skill_trust_levels ADD COLUMN spot_check_counter INTEGER NOT NULL DEFAULT 0"
+            )
         self.conn.commit()
 
     def _seed_nine_staff_trust_ladder(self) -> None:
@@ -599,7 +666,7 @@ class OfficeOperationsEngine:
                             self.enable_role(extra_slug)
 
             active_rows = self.conn.execute(
-                "SELECT slug, display_name, department_name FROM office_roster WHERE active = 1 ORDER BY rowid ASC"
+                "SELECT slug, display_name, department_name, default_skills_json FROM office_roster WHERE active = 1 ORDER BY rowid ASC"
             ).fetchall()
             for row in active_rows:
                 self.conn.execute(
@@ -617,6 +684,17 @@ class OfficeOperationsEngine:
                         now,
                     ),
                 )
+                for raw_skill in json.loads(row["default_skills_json"] or "[]"):
+                    clean_skill = nfc(str(raw_skill)).strip()
+                    if clean_skill:
+                        self.conn.execute(
+                            """
+                            INSERT INTO skill_trust_levels (agent_slug, skill_name, trust_level, updated_at)
+                            VALUES (?, ?, 1, ?)
+                            ON CONFLICT(agent_slug, skill_name) DO NOTHING
+                            """,
+                            (str(row["slug"]), clean_skill, now),
+                        )
             self.conn.commit()
             self._sync_trust_markdown()
             self._sync_bots_markdown()
@@ -671,6 +749,20 @@ class OfficeOperationsEngine:
         self._seed_nine_staff_trust_ladder()
         if (self.office_root / "ops" / "bots.md").exists():
             self._sync_bots_markdown()
+
+    def _seed_onboarding_steps(self) -> None:
+        now = now_iso()
+        for step_number, title, owner_role in DEFAULT_ONBOARDING_STEPS:
+            self.conn.execute(
+                """
+                INSERT INTO onboarding_steps (
+                    step_number, title, owner_role, status, evidence, updated_at
+                ) VALUES (?, ?, ?, 'pending', '', ?)
+                ON CONFLICT(step_number) DO NOTHING
+                """,
+                (step_number, nfc(title), owner_role, now),
+            )
+        self.conn.commit()
 
     @staticmethod
     def _parse_roster_row(row: Any) -> dict[str, Any]:
@@ -928,6 +1020,22 @@ class OfficeOperationsEngine:
             """,
             (target_slug, resolved_name, self._role_department_key(target_slug), clean_dept, now),
         )
+        if self.roster_preset == "modular_v5":
+            role_skills_row = self.conn.execute(
+                "SELECT default_skills_json FROM office_roster WHERE slug = ?",
+                (target_slug,),
+            ).fetchone()
+            for raw_skill in json.loads((role_skills_row["default_skills_json"] if role_skills_row else None) or "[]"):
+                clean_skill = nfc(str(raw_skill)).strip()
+                if clean_skill:
+                    self.conn.execute(
+                        """
+                        INSERT INTO skill_trust_levels (agent_slug, skill_name, trust_level, updated_at)
+                        VALUES (?, ?, 1, ?)
+                        ON CONFLICT(agent_slug, skill_name) DO NOTHING
+                        """,
+                        (target_slug, clean_skill, now),
+                    )
         self.conn.commit()
         self._sync_trust_markdown()
         self._sync_bots_markdown()
@@ -1111,11 +1219,88 @@ class OfficeOperationsEngine:
             )
         return out
 
-    # ── 1. Dual Trust Ladder & Nighttime Auto-Demotion Circuit Breaker ───────
+    # ── 1. Dual Trust Ladder, Per-Skill Trust & Auto-Demotion Circuit Breaker ──
+
+    def _resolve_trust_agent_slug(self, agent_slug: str) -> str:
+        clean = nfc(agent_slug).strip()
+        if self.conn.execute("SELECT 1 FROM trust_ladder WHERE agent_slug = ?", (clean,)).fetchone():
+            return clean
+        r_row = self._find_roster_row(clean)
+        if r_row is not None:
+            return str(r_row["slug"])
+        return clean
+
+    def _ensure_skill_trust_row(
+        self,
+        agent_slug: str,
+        skill_name: str,
+        *,
+        commit: bool = True,
+    ) -> Any:
+        clean_skill = nfc(skill_name).strip()
+        now = now_iso()
+        self.conn.execute(
+            """
+            INSERT INTO skill_trust_levels (agent_slug, skill_name, trust_level, updated_at)
+            VALUES (?, ?, 1, ?)
+            ON CONFLICT(agent_slug, skill_name) DO NOTHING
+            """,
+            (agent_slug, clean_skill, now),
+        )
+        if commit:
+            self.conn.commit()
+        return self.conn.execute(
+            "SELECT * FROM skill_trust_levels WHERE agent_slug = ? AND skill_name = ?",
+            (agent_slug, clean_skill),
+        ).fetchone()
+
+    def _recompute_role_trust_summary(self, agent_slug: str, *, commit: bool = True) -> int | None:
+        max_row = self.conn.execute(
+            "SELECT MAX(trust_level) AS max_lvl FROM skill_trust_levels WHERE agent_slug = ?",
+            (agent_slug,),
+        ).fetchone()
+        if max_row is None or max_row["max_lvl"] is None:
+            return None
+        max_lvl = int(max_row["max_lvl"])
+        self.conn.execute(
+            "UPDATE trust_ladder SET trust_level = ?, updated_at = ? WHERE agent_slug = ?",
+            (max_lvl, now_iso(), agent_slug),
+        )
+        if commit:
+            self.conn.commit()
+        return max_lvl
+
+    def get_skill_trust_levels(self, agent_slug: str | None = None) -> list[dict[str, Any]]:
+        if agent_slug is not None and str(agent_slug).strip():
+            resolved = self._resolve_trust_agent_slug(agent_slug)
+            rows = self.conn.execute(
+                "SELECT * FROM skill_trust_levels WHERE agent_slug = ? ORDER BY skill_name ASC",
+                (resolved,),
+            ).fetchall()
+        else:
+            rows = self.conn.execute(
+                "SELECT * FROM skill_trust_levels ORDER BY agent_slug ASC, skill_name ASC"
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            lvl = int(r["trust_level"])
+            out.append(
+                {
+                    **dict(r),
+                    "trust_label": TRUST_LEVEL_LABELS.get(lvl, f"Lv.{lvl}"),
+                }
+            )
+        return out
 
     def get_trust_roster(self) -> list[dict[str, Any]]:
         rows = self.conn.execute("SELECT * FROM trust_ladder ORDER BY rowid ASC").fetchall()
         roster_by_slug = {r["slug"]: r for r in self.get_roster(active_only=False)}
+        training_counts = {
+            str(r["agent_slug"]): int(r["cnt"])
+            for r in self.conn.execute(
+                "SELECT agent_slug, COUNT(*) AS cnt FROM skill_trust_levels WHERE trust_level < 3 GROUP BY agent_slug"
+            ).fetchall()
+        }
         out: list[dict[str, Any]] = []
         for r in rows:
             slug = str(r["agent_slug"])
@@ -1126,50 +1311,95 @@ class OfficeOperationsEngine:
                 {
                     **dict(r),
                     "trust_label": TRUST_LEVEL_LABELS.get(lvl, f"Lv.{lvl}"),
-                    "model": meta["model"] if meta else roster_meta.get("model", "sonnet"),
+                    "model": roster_meta.get("model") or (meta["model"] if meta else "sonnet"),
                     "peer_reviewer": meta["peer_reviewer"] if meta else roster_meta.get("reviewer_slug", "leader"),
                     "role_one_liner": meta.get("role_one_liner", "") if meta else "",
                     "skills": meta["skills"] if meta else roster_meta.get("default_skills", []),
+                    "skills_in_training_count": training_counts.get(slug, 0),
                 }
             )
         return out
 
-    def evaluate_review_gate(self, agent_slug: str, *, action_type: str = "standard_work") -> dict[str, Any]:
+    def evaluate_review_gate(
+        self,
+        agent_slug: str,
+        *,
+        action_type: str = "standard_work",
+        skill_name: str | None = None,
+    ) -> dict[str, Any]:
         """
         Determine if CEO approval is required based on Trust Level (`Lv.1..Lv.5`) and Red-Lane Hard Caps.
-        - Any `RED_LANE_HARD_CAPPED_ACTIONS` -> ALWAYS requires CEO approval (hard-capped at Lv.3).
+        - When `skill_name` is provided: evaluates `(agent_slug, skill_name)` in `skill_trust_levels` (seeded at Lv.1).
+        - When `skill_name` is None: evaluates role-level `trust_ladder`.
+        - Any `RED_LANE_HARD_CAPPED_ACTIONS` -> ALWAYS requires CEO approval (hard-capped <= Lv.3).
         - `Lv.1..Lv.3` -> 100% CEO approval.
         - `Lv.4 (Duyệt mẫu)` -> Deterministic 1-in-5 (`20%`) spot-check sampling!
         - `Lv.5 (Tự động)` -> Autonomous execution (0% blocking, reported in 21:00 brief).
         """
+        resolved_slug = self._resolve_trust_agent_slug(agent_slug)
+        clean_skill = (
+            nfc(skill_name).strip()
+            if skill_name is not None and str(skill_name).strip()
+            else None
+        )
+
+        if clean_skill is not None:
+            skill_row = self._ensure_skill_trust_row(resolved_slug, clean_skill)
+            lvl = int(skill_row["trust_level"])
+            spot_cnt = int(skill_row["spot_check_counter"]) if "spot_check_counter" in skill_row.keys() else 0
+        else:
+            row = self.conn.execute(
+                "SELECT trust_level, spot_check_counter FROM trust_ladder WHERE agent_slug = ?",
+                (resolved_slug,),
+            ).fetchone()
+            lvl = int(row["trust_level"]) if row else 2
+            spot_cnt = int(row["spot_check_counter"]) if row else 0
+
         if action_type in RED_LANE_HARD_CAPPED_ACTIONS:
-            return {
+            capped_lvl = min(lvl, 3) if clean_skill is not None else 3
+            res: dict[str, Any] = {
                 "requires_ceo_approval": True,
-                "effective_level": 3,
+                "effective_level": capped_lvl,
+                "trust_level": capped_lvl,
                 "reason": f"Khóa cứng Làn Đỏ (`{action_type}`) — bot đề xuất, người chốt tiền (cấm vượt Lv.3).",
             }
-        row = self.conn.execute(
-            "SELECT trust_level, spot_check_counter FROM trust_ladder WHERE agent_slug = ?",
-            (agent_slug,),
-        ).fetchone()
-        lvl = int(row["trust_level"]) if row else 2
+            if clean_skill is not None:
+                res["skill_name"] = clean_skill
+            return res
+
         if lvl <= 3:
-            return {
+            res = {
                 "requires_ceo_approval": True,
                 "effective_level": lvl,
+                "trust_level": lvl,
                 "reason": f"Nhân sự đang ở {TRUST_LEVEL_LABELS.get(lvl)} — duyệt 100% đầu ra.",
             }
+            if clean_skill is not None:
+                res["skill_name"] = clean_skill
+            return res
+
         if lvl == 4:
-            next_cnt = (int(row["spot_check_counter"]) + 1) if row else 1
-            self.conn.execute(
-                "UPDATE trust_ladder SET spot_check_counter = ?, updated_at = ? WHERE agent_slug = ?",
-                (next_cnt, now_iso(), agent_slug),
-            )
+            next_cnt = spot_cnt + 1
+            if clean_skill is not None:
+                self.conn.execute(
+                    """
+                    UPDATE skill_trust_levels
+                    SET spot_check_counter = ?, updated_at = ?
+                    WHERE agent_slug = ? AND skill_name = ?
+                    """,
+                    (next_cnt, now_iso(), resolved_slug, clean_skill),
+                )
+            else:
+                self.conn.execute(
+                    "UPDATE trust_ladder SET spot_check_counter = ?, updated_at = ? WHERE agent_slug = ?",
+                    (next_cnt, now_iso(), resolved_slug),
+                )
             self.conn.commit()
             sampled = (next_cnt % 5) == 1
-            return {
+            res = {
                 "requires_ceo_approval": sampled,
                 "effective_level": 4,
+                "trust_level": 4,
                 "spot_check_index": next_cnt,
                 "reason": (
                     f"Lv.4 Duyệt mẫu 20% (bài #{next_cnt} trúng mẫu kiểm tra 1/5 của CEO)."
@@ -1177,11 +1407,19 @@ class OfficeOperationsEngine:
                     else f"Lv.4 Duyệt mẫu 20% (bài #{next_cnt} đã qua chấm chéo >=8/10, tự thông qua)."
                 ),
             }
-        return {
+            if clean_skill is not None:
+                res["skill_name"] = clean_skill
+            return res
+
+        res = {
             "requires_ceo_approval": False,
             "effective_level": 5,
+            "trust_level": 5,
             "reason": "Lv.5 Tự động — chạy theo lịch chuẩn, tổng hợp trong báo cáo 21:00.",
         }
+        if clean_skill is not None:
+            res["skill_name"] = clean_skill
+        return res
 
     def promote_trust_level(
         self,
@@ -1190,6 +1428,7 @@ class OfficeOperationsEngine:
         target_level: int,
         action_type: str = "standard_work",
         ceo_override: bool = False,
+        skill_name: str | None = None,
     ) -> dict[str, Any]:
         if action_type in RED_LANE_HARD_CAPPED_ACTIONS and target_level > 3:
             raise PermissionError(
@@ -1198,9 +1437,64 @@ class OfficeOperationsEngine:
         if target_level < 1 or target_level > 5:
             raise ValueError("target_level must be between 1 and 5")
 
-        row = self.conn.execute("SELECT * FROM trust_ladder WHERE agent_slug = ?", (agent_slug,)).fetchone()
+        resolved_slug = self._resolve_trust_agent_slug(agent_slug)
+        row = self.conn.execute("SELECT * FROM trust_ladder WHERE agent_slug = ?", (resolved_slug,)).fetchone()
         if not row:
             raise KeyError(f"Unknown agent_slug: {agent_slug}")
+
+        clean_skill = (
+            nfc(skill_name).strip()
+            if skill_name is not None and str(skill_name).strip()
+            else None
+        )
+        now = now_iso()
+
+        if clean_skill is not None:
+            s_row = self._ensure_skill_trust_row(resolved_slug, clean_skill, commit=False)
+            cur_lvl = int(s_row["trust_level"])
+            streak = int(s_row["consecutive_pass_streak"])
+            clean_days = int(s_row["clean_days_streak"])
+
+            if not ceo_override:
+                if target_level == 4 and streak < 10:
+                    self.conn.rollback()
+                    return {
+                        "ok": False,
+                        "error": f"Chưa đủ điều kiện lên Lv.4 cho `{clean_skill}`: cần 10 lần liên tiếp đạt >= 8/10 điểm (hiện tại: {streak}/10).",
+                    }
+                if target_level == 5 and clean_days < 14:
+                    self.conn.rollback()
+                    return {
+                        "ok": False,
+                        "error": f"Chưa đủ điều kiện lên Lv.5 cho `{clean_skill}`: cần 14 ngày liên tiếp không có lỗi tới tay khách (hiện tại: {clean_days}/14 ngày).",
+                    }
+
+            self.conn.execute(
+                """
+                UPDATE skill_trust_levels
+                SET trust_level = ?, updated_at = ?
+                WHERE agent_slug = ? AND skill_name = ?
+                """,
+                (target_level, now, resolved_slug, clean_skill),
+            )
+            summary_lvl = self._recompute_role_trust_summary(resolved_slug, commit=False)
+            self.conn.commit()
+            self._sync_trust_markdown()
+            self.emit_choreography(
+                event_type="trust_promoted",
+                from_slug="chief-of-staff" if self.roster_preset == "legacy_9_elite" else "ceo",
+                to_slug=resolved_slug,
+                bubble_text=f"Nâng quyền {self._role_short_name(resolved_slug)} [{clean_skill}]: Lv.{cur_lvl} → Lv.{target_level}!",
+                badge_tone="success",
+            )
+            return {
+                "ok": True,
+                "agent_slug": resolved_slug,
+                "skill_name": clean_skill,
+                "old_level": cur_lvl,
+                "new_level": target_level,
+                "role_summary_level": summary_lvl,
+            }
 
         cur_lvl = int(row["trust_level"])
         streak = int(row["consecutive_pass_streak"])
@@ -1224,18 +1518,18 @@ class OfficeOperationsEngine:
             SET trust_level = ?, eligible_promotion_to = NULL, updated_at = ?
             WHERE agent_slug = ?
             """,
-            (target_level, now_iso(), agent_slug),
+            (target_level, now, resolved_slug),
         )
         self.conn.commit()
         self._sync_trust_markdown()
         self.emit_choreography(
             event_type="trust_promoted",
             from_slug="chief-of-staff" if self.roster_preset == "legacy_9_elite" else "ceo",
-            to_slug=agent_slug,
-            bubble_text=f"Nâng quyền {self._role_short_name(agent_slug)}: Lv.{cur_lvl} → Lv.{target_level}!",
+            to_slug=resolved_slug,
+            bubble_text=f"Nâng quyền {self._role_short_name(resolved_slug)}: Lv.{cur_lvl} → Lv.{target_level}!",
             badge_tone="success",
         )
-        return {"ok": True, "agent_slug": agent_slug, "old_level": cur_lvl, "new_level": target_level}
+        return {"ok": True, "agent_slug": resolved_slug, "old_level": cur_lvl, "new_level": target_level}
 
     def trigger_trust_incident(
         self,
@@ -1244,18 +1538,75 @@ class OfficeOperationsEngine:
         incident_summary: str,
         root_cause_type: str = "skill_gap",
         proposed_fix: str = "Bổ sung quy tắc kiểm tra vào SKILL & Sổ bài học",
+        skill_name: str | None = None,
     ) -> dict[str, Any]:
         """
-        Nighttime Auto-Demotion Circuit Breaker (Ebook Page 11 & 48):
-        'Sai một lần -> hạ về nấc 3' + 4-step root-cause log into `ops/LESSONS_BOOK.md`.
+        Nighttime Auto-Demotion Circuit Breaker (Ebook Page 11 & 48, Spec §5.3.B):
+        - When `skill_name` is provided: demotes ONLY `(agent_slug, skill_name)` to `min(current, 3)`
+          without penalizing sibling skills of the same agent, then recomputes role summary `trust_ladder`.
+        - When `skill_name` is None: demotes `trust_ladder` AND all `Lv.4–5` skills of the agent to `Lv.3`.
         """
-        row = self.conn.execute("SELECT * FROM trust_ladder WHERE agent_slug = ?", (agent_slug,)).fetchone()
+        resolved_slug = self._resolve_trust_agent_slug(agent_slug)
+        row = self.conn.execute("SELECT * FROM trust_ladder WHERE agent_slug = ?", (resolved_slug,)).fetchone()
         if not row:
             raise KeyError(f"Unknown agent_slug: {agent_slug}")
 
+        clean_skill = (
+            nfc(skill_name).strip()
+            if skill_name is not None and str(skill_name).strip()
+            else None
+        )
+        summary_nfc = nfc(incident_summary).strip()
+        now = now_iso()
+
+        if clean_skill is not None:
+            s_row = self._ensure_skill_trust_row(resolved_slug, clean_skill, commit=False)
+            old_lvl = int(s_row["trust_level"])
+            new_lvl = min(old_lvl, 3) if old_lvl >= 4 else old_lvl
+            self.conn.execute(
+                """
+                UPDATE skill_trust_levels
+                SET trust_level = ?,
+                    consecutive_pass_streak = 0,
+                    clean_days_streak = 0,
+                    total_demotions = total_demotions + ?,
+                    last_demotion_reason = ?,
+                    updated_at = ?
+                WHERE agent_slug = ? AND skill_name = ?
+                """,
+                (new_lvl, 1 if old_lvl > new_lvl else 0, summary_nfc, now, resolved_slug, clean_skill),
+            )
+            summary_lvl = self._recompute_role_trust_summary(resolved_slug, commit=False)
+            self.conn.commit()
+            self._sync_trust_markdown()
+
+            dept = self._role_department_key(resolved_slug)
+            coaching_res = self.store.learn_from_feedback(
+                department=dept,
+                rule_summary=f"[{root_cause_type}:{clean_skill}] {proposed_fix} (Sự cố: {summary_nfc})",
+                pattern_key=f"incident:{resolved_slug}:{clean_skill}:{root_cause_type}:{summary_nfc[:40]}",
+            )
+            self.emit_choreography(
+                event_type="trust_demotion_alert",
+                from_slug=resolved_slug,
+                target_station="ceo-red-lane",
+                bubble_text=f"CẦU CHÌ TỰ NGẮT [{clean_skill}]: Hạ Lv.{old_lvl}→Lv.{new_lvl} ({summary_nfc[:45]})",
+                badge_tone="danger",
+                payload={"old_level": old_lvl, "new_level": new_lvl, "skill_name": clean_skill},
+            )
+            return {
+                "ok": True,
+                "agent_slug": resolved_slug,
+                "skill_name": clean_skill,
+                "old_level": old_lvl,
+                "new_level": new_lvl,
+                "demoted": old_lvl > new_lvl,
+                "role_summary_level": summary_lvl,
+                "coaching_status": coaching_res.get("status"),
+            }
+
         old_lvl = int(row["trust_level"])
         new_lvl = min(old_lvl, 3) if old_lvl >= 4 else old_lvl
-        summary_nfc = nfc(incident_summary).strip()
 
         self.conn.execute(
             """
@@ -1269,21 +1620,34 @@ class OfficeOperationsEngine:
                 updated_at = ?
             WHERE agent_slug = ?
             """,
-            (new_lvl, 1 if old_lvl > new_lvl else 0, summary_nfc, now_iso(), agent_slug),
+            (new_lvl, 1 if old_lvl > new_lvl else 0, summary_nfc, now, resolved_slug),
+        )
+        self.conn.execute(
+            """
+            UPDATE skill_trust_levels
+            SET trust_level = 3,
+                consecutive_pass_streak = 0,
+                clean_days_streak = 0,
+                total_demotions = total_demotions + 1,
+                last_demotion_reason = ?,
+                updated_at = ?
+            WHERE agent_slug = ? AND trust_level >= 4
+            """,
+            (summary_nfc, now, resolved_slug),
         )
         self.conn.commit()
         self._sync_trust_markdown()
 
         # Record 4-step incident into `ops/LESSONS_BOOK.md` AND coaching engine
-        dept = self._role_department_key(agent_slug)
+        dept = self._role_department_key(resolved_slug)
         coaching_res = self.store.learn_from_feedback(
             department=dept,
             rule_summary=f"[{root_cause_type}] {proposed_fix} (Sự cố: {summary_nfc})",
-            pattern_key=f"incident:{agent_slug}:{root_cause_type}:{summary_nfc[:40]}",
+            pattern_key=f"incident:{resolved_slug}:{root_cause_type}:{summary_nfc[:40]}",
         )
         self.emit_choreography(
             event_type="trust_demotion_alert",
-            from_slug=agent_slug,
+            from_slug=resolved_slug,
             target_station="ceo-red-lane",
             bubble_text=f"CẦU CHÌ TỰ NGẮT: Hạ Lv.{old_lvl}→Lv.{new_lvl} ({summary_nfc[:55]})",
             badge_tone="danger",
@@ -1291,7 +1655,7 @@ class OfficeOperationsEngine:
         )
         return {
             "ok": True,
-            "agent_slug": agent_slug,
+            "agent_slug": resolved_slug,
             "old_level": old_lvl,
             "new_level": new_lvl,
             "demoted": old_lvl > new_lvl,
@@ -1317,6 +1681,25 @@ class OfficeOperationsEngine:
                 f"`{TRUST_LEVEL_LABELS.get(int(r['trust_level']))}` | {r['consecutive_pass_streak']}/10 | "
                 f"{r['clean_days_streak']}/14 | {r['total_demotions']} | {promo} |"
             )
+        skill_rows = self.conn.execute(
+            "SELECT * FROM skill_trust_levels ORDER BY agent_slug ASC, skill_name ASC"
+        ).fetchall()
+        if skill_rows:
+            lines.extend(
+                [
+                    "",
+                    "## Thang Tin Cậy Theo Từng Kỹ Năng (`skill_trust_levels`)",
+                    "",
+                    "| Vai (`agent_slug`) | Kỹ năng (`skill_name`) | Nấc | Chuỗi >=8/10 | Ngày sạch | Việc xong | Hạ bậc |",
+                    "| :--- | :--- | :-: | :-: | :-: | :-: | :-: |",
+                ]
+            )
+            for sr in skill_rows:
+                lines.append(
+                    f"| `{sr['agent_slug']}` | `{sr['skill_name']}` | `Lv.{sr['trust_level']}` | "
+                    f"{sr['consecutive_pass_streak']}/10 | {sr['clean_days_streak']}/14 | "
+                    f"{sr['total_done_tasks']} | {sr['total_demotions']} |"
+                )
         lines.append("")
         (ops_dir / "TRUST_LADDER.md").write_text(nfc("\n".join(lines)), encoding="utf-8")
 
@@ -1568,7 +1951,11 @@ class OfficeOperationsEngine:
             )
             reviewer_slug = resolved_reviewer
 
-        gate = self.evaluate_review_gate(resolved_assignee, action_type=action_type)
+        gate = self.evaluate_review_gate(
+            resolved_assignee,
+            action_type=action_type,
+            skill_name=clean_skill_name,
+        )
         must_approve = (
             bool(requires_ceo_approval)
             if requires_ceo_approval is not None
@@ -1824,6 +2211,7 @@ class OfficeOperationsEngine:
         draft_text: str,
         evidence_ref: str = "wiki/_INDEX.md",
         content_format: str = "general",
+        model_used: str | None = None,
     ) -> dict[str, Any]:
         """Layer 1 Self-Check (`Tự chấm`): Runs deterministic `verify_vietnamese_copy` before allowing `review`!"""
         row = self.conn.execute("SELECT * FROM office_tasks WHERE task_code = ?", (task_code,)).fetchone()
@@ -1841,6 +2229,11 @@ class OfficeOperationsEngine:
                 "message": "Chưa đạt Lớp 1 Tự chấm — nhân sự phải tự sửa hết lỗi văn mẫu/luật quảng cáo trước khi nộp chấm chéo!",
             }
 
+        stored_model = (
+            self._normalize_model_tier(model_used)
+            if model_used is not None and str(model_used).strip()
+            else None
+        )
         self.conn.execute(
             """
             UPDATE office_tasks
@@ -1849,10 +2242,11 @@ class OfficeOperationsEngine:
                 evidence_ref = ?,
                 self_check_passed = 1,
                 status = 'review',
+                model_used = COALESCE(?, model_used),
                 updated_at = ?
             WHERE task_code = ?
             """,
-            (nfc(draft_text), nfc(evidence_ref), now_iso(), task_code),
+            (nfc(draft_text), nfc(evidence_ref), stored_model, now_iso(), task_code),
         )
         self.conn.commit()
         self._sync_tasks_markdown()
@@ -1867,6 +2261,7 @@ class OfficeOperationsEngine:
             bubble_text=f"Nộp chấm chéo [{task_code}] (Tự chấm đạt {qa_score}/100)",
             badge_tone="info",
         )
+        # Blind review: NEVER expose `model_used` in peer-review draft payload
         return {"ok": True, "task_code": task_code, "status": "review", "self_qa_score": qa_score}
 
     def submit_peer_review(
@@ -1925,6 +2320,11 @@ class OfficeOperationsEngine:
 
         author = str(row["assignee_slug"])
         reviewer = str(row["reviewer_slug"])
+        task_skill = (
+            nfc(str(row["skill_name"])).strip()
+            if ("skill_name" in row.keys() and row["skill_name"] and str(row["skill_name"]).strip())
+            else None
+        )
         now = now_iso()
 
         self.conn.execute(
@@ -2009,6 +2409,19 @@ class OfficeOperationsEngine:
                     (new_streak, 1 if next_status == "done" else 0, promo_to, now, author),
                 )
 
+            if task_skill:
+                self._ensure_skill_trust_row(author, task_skill, commit=False)
+                self.conn.execute(
+                    """
+                    UPDATE skill_trust_levels
+                    SET consecutive_pass_streak = consecutive_pass_streak + 1,
+                        total_done_tasks = total_done_tasks + ?,
+                        updated_at = ?
+                    WHERE agent_slug = ? AND skill_name = ?
+                    """,
+                    (1 if next_status == "done" else 0, now, author, task_skill),
+                )
+
             unlocked = self._unlock_next_tasks(task_code) if next_status == "done" else 0
             self.conn.commit()
             self._sync_tasks_markdown()
@@ -2091,6 +2504,7 @@ class OfficeOperationsEngine:
                 incident_summary=f"Nhiệm vụ {task_code} trượt chấm chéo 2 vòng liên tiếp ({total}/10){veto_suffix}",
                 root_cause_type="repeated_review_reject",
                 proposed_fix="; ".join(fixes),
+                skill_name=task_skill,
             )
             self._sync_tasks_markdown()
             return {
@@ -2120,6 +2534,16 @@ class OfficeOperationsEngine:
             """,
             (total, new_round, json.dumps(fixes, ensure_ascii=False), now, task_code),
         )
+        if task_skill:
+            self._ensure_skill_trust_row(author, task_skill, commit=False)
+            self.conn.execute(
+                """
+                UPDATE skill_trust_levels
+                SET consecutive_pass_streak = 0, updated_at = ?
+                WHERE agent_slug = ? AND skill_name = ?
+                """,
+                (now, author, task_skill),
+            )
         self.conn.commit()
         self._sync_tasks_markdown()
         self.emit_choreography(
@@ -2197,10 +2621,26 @@ class OfficeOperationsEngine:
             else:
                 next_status = "done"
                 unlocked = self._unlock_next_tasks(clean_task_code)
+                assignee = str(row["assignee_slug"])
                 self.conn.execute(
                     "UPDATE trust_ladder SET total_done_tasks = total_done_tasks + 1, updated_at = ? WHERE agent_slug = ?",
-                    (now, str(row["assignee_slug"])),
+                    (now, assignee),
                 )
+                task_skill = (
+                    nfc(str(row["skill_name"])).strip()
+                    if ("skill_name" in row.keys() and row["skill_name"] and str(row["skill_name"]).strip())
+                    else None
+                )
+                if task_skill:
+                    self._ensure_skill_trust_row(assignee, task_skill, commit=False)
+                    self.conn.execute(
+                        """
+                        UPDATE skill_trust_levels
+                        SET total_done_tasks = total_done_tasks + 1, updated_at = ?
+                        WHERE agent_slug = ? AND skill_name = ?
+                        """,
+                        (now, assignee, task_skill),
+                    )
                 done_incremented = True
             self.conn.execute(
                 """
@@ -2307,10 +2747,26 @@ class OfficeOperationsEngine:
             """,
             (clean_url, merged_note, now, clean_task_code),
         )
+        assignee = str(row["assignee_slug"])
         self.conn.execute(
             "UPDATE trust_ladder SET total_done_tasks = total_done_tasks + 1, updated_at = ? WHERE agent_slug = ?",
-            (now, str(row["assignee_slug"])),
+            (now, assignee),
         )
+        task_skill = (
+            nfc(str(row["skill_name"])).strip()
+            if ("skill_name" in row.keys() and row["skill_name"] and str(row["skill_name"]).strip())
+            else None
+        )
+        if task_skill:
+            self._ensure_skill_trust_row(assignee, task_skill, commit=False)
+            self.conn.execute(
+                """
+                UPDATE skill_trust_levels
+                SET total_done_tasks = total_done_tasks + 1, updated_at = ?
+                WHERE agent_slug = ? AND skill_name = ?
+                """,
+                (now, assignee, task_skill),
+            )
         unlocked = self._unlock_next_tasks(clean_task_code)
         self.conn.commit()
         self._sync_tasks_markdown()
@@ -2426,6 +2882,570 @@ class OfficeOperationsEngine:
             )
         lines.append("")
         (ops_dir / "TASKS_BOARD.md").write_text(nfc("\n".join(lines)), encoding="utf-8")
+
+    # ── 2B. 10-Step Business Onboarding Progress Sync (Spec §5.3.B) ──────────
+
+    def get_onboarding_progress(self) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT * FROM onboarding_steps ORDER BY step_number ASC"
+        ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            st = str(r["status"])
+            out.append(
+                {
+                    "step_number": int(r["step_number"]),
+                    "title": str(r["title"]),
+                    "owner_role": str(r["owner_role"]),
+                    "status": st,
+                    "status_label": ONBOARDING_STATUS_LABELS.get(st, st),
+                    "evidence": str(r["evidence"] or ""),
+                    "updated_at": str(r["updated_at"]),
+                }
+            )
+        return out
+
+    def update_onboarding_step(
+        self,
+        step_number: int,
+        status: str,
+        evidence: str = "",
+    ) -> dict[str, Any]:
+        status_clean = nfc(status).strip().lower()
+        if status_clean not in VALID_ONBOARDING_STATUSES:
+            raise ValueError(
+                f"Invalid onboarding status {status!r}; expected one of: 'pending', 'in_progress', 'done'."
+            )
+        existing = self.conn.execute(
+            "SELECT * FROM onboarding_steps WHERE step_number = ?",
+            (int(step_number),),
+        ).fetchone()
+        if existing is None:
+            raise ValueError(f"Unknown onboarding step_number: {step_number} (expected 1..10)")
+
+        clean_evidence = nfc(evidence).strip()
+        now = now_iso()
+        self.conn.execute(
+            """
+            UPDATE onboarding_steps
+            SET status = ?, evidence = ?, updated_at = ?
+            WHERE step_number = ?
+            """,
+            (status_clean, clean_evidence, now, int(step_number)),
+        )
+        self.conn.commit()
+        self._sync_onboarding_markdown()
+
+        updated = self.conn.execute(
+            "SELECT * FROM onboarding_steps WHERE step_number = ?",
+            (int(step_number),),
+        ).fetchone()
+        return {
+            "ok": True,
+            "step_number": int(updated["step_number"]),
+            "title": str(updated["title"]),
+            "owner_role": str(updated["owner_role"]),
+            "status": str(updated["status"]),
+            "status_label": ONBOARDING_STATUS_LABELS.get(str(updated["status"]), str(updated["status"])),
+            "evidence": str(updated["evidence"] or ""),
+            "updated_at": str(updated["updated_at"]),
+        }
+
+    def _sync_onboarding_markdown(self) -> None:
+        if self.store.is_memory_db:
+            return
+        ops_dir = self.office_root / "ops"
+        ops_dir.mkdir(parents=True, exist_ok=True)
+        steps = self.get_onboarding_progress()
+        done_count = sum(1 for s in steps if s["status"] == "done")
+        lines = [
+            "# Tiến Độ Triển Khai 10 Bước (`ops/tien-do-trien-khai.md`)",
+            "",
+            f"- **Hoàn thành:** `{done_count}/{len(steps)}` bước",
+            "",
+            "| Bước | Hạng mục triển khai | Phụ trách | Trạng thái | Mã trạng thái | Bằng chứng | Cập nhật |",
+            "| :-: | :--- | :-: | :-: | :-: | :--- | :--- |",
+        ]
+        for s in steps:
+            ev_cell = (s["evidence"] or "—").replace("|", "/")
+            title_cell = s["title"].replace("|", "/")
+            lines.append(
+                f"| {s['step_number']} | {title_cell} | `{s['owner_role']}` | "
+                f"**{s['status_label']}** | `{s['status']}` | {ev_cell} | {s['updated_at']} |"
+            )
+        lines.append("")
+        (ops_dir / "tien-do-trien-khai.md").write_text(nfc("\n".join(lines)), encoding="utf-8")
+
+    # ── 2C. Blind Model Cost-Quality Router (Spec §5.3.C) ────────────────────
+
+    @staticmethod
+    def _normalize_model_tier(raw: str | None) -> str:
+        clean = nfc(str(raw or "")).strip().lower()
+        if "opus" in clean:
+            return "opus"
+        if "sonnet" in clean:
+            return "sonnet"
+        if "haiku" in clean:
+            return "haiku"
+        return clean or "sonnet"
+
+    def record_model_eval(
+        self,
+        task_code: str,
+        *,
+        model_used: str | None = None,
+        escalated_once: bool = False,
+    ) -> dict[str, Any]:
+        """Record a blind peer-review quality/cost data point into `model_eval_ledger` and sync `ops/mo-hinh.md`."""
+        clean_code = nfc(task_code).strip()
+        task_row = self.conn.execute(
+            "SELECT * FROM office_tasks WHERE task_code = ?",
+            (clean_code,),
+        ).fetchone()
+        if task_row is None:
+            raise KeyError(f"Task not found: {task_code}")
+
+        reviews = self.conn.execute(
+            "SELECT * FROM peer_reviews WHERE task_code = ? ORDER BY review_round ASC, id ASC",
+            (clean_code,),
+        ).fetchall()
+        if not reviews:
+            raise ValueError(f"No peer_reviews recorded yet for task: {clean_code}")
+
+        r1 = next((r for r in reviews if int(r["review_round"]) == 1), reviews[0])
+        round1_score = int(r1["total_score"])
+        total_rounds = max(int(r["review_round"]) for r in reviews)
+        severe_error = 1 if (int(r1["du_kien"]) == 0 or int(r1["trong_quyen_han"]) == 0) else 0
+
+        assignee_slug = str(task_row["assignee_slug"])
+        skill_val = (
+            nfc(str(task_row["skill_name"])).strip()
+            if ("skill_name" in task_row.keys() and task_row["skill_name"] and str(task_row["skill_name"]).strip())
+            else "general"
+        )
+
+        # Model resolution order: explicit param -> office_tasks.model_used -> office_roster.model -> "sonnet"
+        raw_model: str | None = None
+        if model_used is not None and str(model_used).strip():
+            raw_model = str(model_used)
+        elif "model_used" in task_row.keys() and task_row["model_used"] and str(task_row["model_used"]).strip():
+            raw_model = str(task_row["model_used"])
+        else:
+            roster_row = self._find_roster_row(assignee_slug)
+            if roster_row is not None and roster_row["model"]:
+                raw_model = str(roster_row["model"])
+        resolved_model = self._normalize_model_tier(raw_model or "sonnet")
+
+        is_red_lane = (
+            1
+            if (
+                bool(task_row["requires_ceo_approval"])
+                or str(task_row["action_type"]) in RED_LANE_HARD_CAPPED_ACTIONS
+                or int(task_row["budget_vnd"] or 0) > 0
+            )
+            else 0
+        )
+        now = now_iso()
+
+        self.conn.execute(
+            """
+            INSERT INTO model_eval_ledger (
+                task_code, agent_slug, skill_name, model_used, round1_score,
+                total_rounds, severe_error, is_red_lane, escalated_once, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(task_code) DO UPDATE SET
+                agent_slug = excluded.agent_slug,
+                skill_name = excluded.skill_name,
+                model_used = excluded.model_used,
+                round1_score = excluded.round1_score,
+                total_rounds = excluded.total_rounds,
+                severe_error = excluded.severe_error,
+                is_red_lane = excluded.is_red_lane,
+                escalated_once = excluded.escalated_once
+            """,
+            (
+                clean_code,
+                assignee_slug,
+                skill_val,
+                resolved_model,
+                round1_score,
+                total_rounds,
+                severe_error,
+                is_red_lane,
+                1 if escalated_once else 0,
+                now,
+            ),
+        )
+        self.conn.commit()
+        self._sync_model_eval_markdown()
+
+        saved = self.conn.execute(
+            "SELECT * FROM model_eval_ledger WHERE task_code = ?",
+            (clean_code,),
+        ).fetchone()
+        return {
+            "ok": True,
+            "id": int(saved["id"]),
+            "task_code": str(saved["task_code"]),
+            "agent_slug": str(saved["agent_slug"]),
+            "skill_name": str(saved["skill_name"]),
+            "model_used": str(saved["model_used"]),
+            "round1_score": int(saved["round1_score"]),
+            "total_rounds": int(saved["total_rounds"]),
+            "severe_error": bool(saved["severe_error"]),
+            "is_red_lane": bool(saved["is_red_lane"]),
+            "escalated_once": bool(saved["escalated_once"]),
+            "created_at": str(saved["created_at"]),
+        }
+
+    def _compute_recommendations_from_db(self) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT * FROM model_eval_ledger ORDER BY created_at DESC, id DESC"
+        ).fetchall()
+        grouped: dict[tuple[str, str], list[Any]] = {}
+        for r in rows:
+            key = (str(r["agent_slug"]), str(r["skill_name"]))
+            grouped.setdefault(key, []).append(r)
+
+        recommendations: list[dict[str, Any]] = []
+        for (agent_slug, skill_name) in sorted(grouped.keys()):
+            items = grouped[(agent_slug, skill_name)]
+            if len(items) < 5:
+                continue
+
+            current_model = self._normalize_model_tier(str(items[0]["model_used"]))
+            if current_model not in MODEL_TIER_LADDER:
+                continue
+            tier_idx = MODEL_TIER_LADDER.index(current_model)
+
+            recent5 = items[:5]
+            fail_count_5 = sum(1 for r in recent5 if int(r["round1_score"]) < 8)
+            severe_count_5 = sum(1 for r in recent5 if int(r["severe_error"]) == 1)
+            pass_round1_count_5 = sum(
+                1 for r in recent5 if int(r["round1_score"]) >= 8 and int(r["severe_error"]) == 0
+            )
+            avg_score_5 = round(sum(int(r["round1_score"]) for r in recent5) / len(recent5), 2)
+
+            if (fail_count_5 >= 2 or severe_count_5 >= 1) and tier_idx < len(MODEL_TIER_LADDER) - 1:
+                next_tier = MODEL_TIER_LADDER[tier_idx + 1]
+                recommendations.append(
+                    {
+                        "agent_slug": agent_slug,
+                        "skill_name": skill_name,
+                        "current_model": current_model,
+                        "recommended_model": next_tier,
+                        "action": "upgrade",
+                        "sample_size": 5,
+                        "pass_round1_count": pass_round1_count_5,
+                        "fail_round1_count": fail_count_5,
+                        "severe_error_count": severe_count_5,
+                        "avg_round1_score": avg_score_5,
+                        "task_codes": [str(r["task_code"]) for r in recent5],
+                        "reason": (
+                            f"Đề xuất nâng 1 bậc ({current_model} → {next_tier}): "
+                            f"{fail_count_5}/5 phiếu trượt vòng 1 (<8/10), {severe_count_5} lỗi phủ quyết cứng."
+                        ),
+                    }
+                )
+            elif len(items) >= 10 and tier_idx > 0:
+                recent10 = items[:10]
+                all_clean_9plus = all(
+                    int(r["round1_score"]) >= 9
+                    and int(r["severe_error"]) == 0
+                    and int(r["is_red_lane"]) == 0
+                    for r in recent10
+                )
+                if all_clean_9plus:
+                    prev_tier = MODEL_TIER_LADDER[tier_idx - 1]
+                    avg_score_10 = round(
+                        sum(int(r["round1_score"]) for r in recent10) / len(recent10), 2
+                    )
+                    recommendations.append(
+                        {
+                            "agent_slug": agent_slug,
+                            "skill_name": skill_name,
+                            "current_model": current_model,
+                            "recommended_model": prev_tier,
+                            "action": "trial_downgrade",
+                            "sample_size": 10,
+                            "pass_round1_count": 10,
+                            "avg_round1_score": avg_score_10,
+                            "trial_tickets": 3,
+                            "max_score_drop": 0.5,
+                            "task_codes": [str(r["task_code"]) for r in recent10],
+                            "reason": (
+                                f"Đề xuất chạy thử hạ 1 bậc ({current_model} → {prev_tier}) trên 3 phiếu chấm mù "
+                                "(lệch điểm TB <= 0.5): 10/10 phiếu gần nhất đạt >=9/10, không phải Làn Đỏ."
+                            ),
+                        }
+                    )
+        return recommendations
+
+    def compute_model_routing_recommendations(self) -> list[dict[str, Any]]:
+        """Evaluate weekly blind model upgrade / trial-downgrade recommendations and sync `ops/mo-hinh.md`."""
+        recs = self._compute_recommendations_from_db()
+        self._sync_model_eval_markdown(recommendations=recs)
+        return recs
+
+    def _sync_model_eval_markdown(
+        self,
+        *,
+        recommendations: list[dict[str, Any]] | None = None,
+    ) -> None:
+        if self.store.is_memory_db:
+            return
+        ops_dir = self.office_root / "ops"
+        ops_dir.mkdir(parents=True, exist_ok=True)
+        recs = recommendations if recommendations is not None else self._compute_recommendations_from_db()
+        roster = self.get_roster(active_only=False)
+        eval_rows = self.conn.execute(
+            "SELECT * FROM model_eval_ledger ORDER BY created_at DESC, id DESC"
+        ).fetchall()
+
+        lines = [
+            "# Sổ Đánh Giá & Định Tuyến Mô Hình Chấm Mù (`ops/mo-hinh.md`)",
+            "",
+            "## 1. Cấu Hình Mô Hình Hiện Hành Theo Vai",
+            "",
+            "| Vai (`slug`) | Tên hiển thị | Model hiện tại | Trạng thái |",
+            "| :--- | :--- | :-: | :-: |",
+        ]
+        for r in roster:
+            st = "BẬT" if r["active"] else "TẮT"
+            lines.append(
+                f"| `{r['slug']}` | {r['display_name']} | `{r['model']}` | **{st}** |"
+            )
+
+        lines.extend(
+            [
+                "",
+                "## 2. Thống Kê Chấm Mù Theo `(Vai, Kỹ năng)`",
+                "",
+                "| Vai | Kỹ năng | Số phiếu | Model gần nhất | Điểm TB vòng 1 | Lỗi phủ quyết | Phiếu Làn Đỏ |",
+                "| :--- | :--- | :-: | :-: | :-: | :-: | :-: |",
+            ]
+        )
+        grouped: dict[tuple[str, str], list[Any]] = {}
+        for er in eval_rows:
+            grouped.setdefault((str(er["agent_slug"]), str(er["skill_name"])), []).append(er)
+        if grouped:
+            for (a_slug, sk_name) in sorted(grouped.keys()):
+                grp = grouped[(a_slug, sk_name)]
+                avg_sc = round(sum(int(x["round1_score"]) for x in grp) / len(grp), 2)
+                sev_cnt = sum(int(x["severe_error"]) for x in grp)
+                red_cnt = sum(int(x["is_red_lane"]) for x in grp)
+                lines.append(
+                    f"| `{a_slug}` | `{sk_name}` | {len(grp)} | `{grp[0]['model_used']}` | "
+                    f"{avg_sc}/10 | {sev_cnt} | {red_cnt} |"
+                )
+        else:
+            lines.append("| — | — | 0 | — | — | 0 | 0 |")
+
+        lines.extend(
+            [
+                "",
+                "## 3. Đề Xuất Điều Chỉnh Mô Hình (Chờ CEO Duyệt Làn Đỏ)",
+                "",
+                "| Vai | Kỹ năng | Hành động | Model hiện tại | Model đề xuất | Lý do |",
+                "| :--- | :--- | :-: | :-: | :-: | :--- |",
+            ]
+        )
+        if recs:
+            for rec in recs:
+                reason_cell = str(rec.get("reason", "")).replace("|", "/")
+                lines.append(
+                    f"| `{rec['agent_slug']}` | `{rec['skill_name']}` | `{rec['action']}` | "
+                    f"`{rec['current_model']}` | `{rec['recommended_model']}` | {reason_cell} |"
+                )
+        else:
+            lines.append("| — | — | `hold` | — | — | Chưa có đề xuất điều chỉnh mới |")
+
+        lines.append("")
+        (ops_dir / "mo-hinh.md").write_text(nfc("\n".join(lines)), encoding="utf-8")
+
+    @staticmethod
+    def _update_agent_frontmatter_model(agent_md_path: Path, new_model: str) -> bool:
+        if not agent_md_path.is_file():
+            return False
+        raw = agent_md_path.read_text(encoding="utf-8-sig")
+        trailing_nl = raw.endswith("\n")
+        lines = raw.splitlines()
+        if not lines or lines[0].strip() != "---":
+            return False
+
+        end_idx: int | None = None
+        for idx in range(1, len(lines)):
+            if lines[idx].strip() == "---":
+                end_idx = idx
+                break
+        if end_idx is None:
+            return False
+
+        replaced = False
+        for idx in range(1, end_idx):
+            m = _FRONTMATTER_MODEL_RE.match(lines[idx])
+            if m:
+                lines[idx] = f"{m.group(1)}{new_model}"
+                replaced = True
+                break
+        if not replaced:
+            lines.insert(end_idx, f"model: {new_model}")
+
+        updated_text = "\n".join(lines) + ("\n" if trailing_nl else "")
+        agent_md_path.write_text(nfc(updated_text), encoding="utf-8")
+        return True
+
+    def _upsert_phien_ban_customization(
+        self,
+        *,
+        item_path: str,
+        change_summary: str,
+        decision_id: str,
+    ) -> None:
+        if self.store.is_memory_db:
+            return
+        ops_dir = self.office_root / "ops"
+        ops_dir.mkdir(parents=True, exist_ok=True)
+        pb_path = ops_dir / "phien-ban.md"
+        safe_summary = nfc(change_summary).replace("|", "/")
+        new_row = f"| `{item_path}` | {safe_summary} | `{decision_id}` | {today_iso()} |"
+        table_header = [
+            "| Tệp / Hạng mục | Nội dung tùy biến | Mã duyệt | Ngày cập nhật |",
+            "| :--- | :--- | :--- | :--- |",
+        ]
+
+        if not pb_path.exists():
+            lines = [
+                "# Phiên Bản & Tùy Biến Doanh Nghiệp (`ops/phien-ban.md`)",
+                "",
+                "## Thương hiệu đã tự sửa",
+                "",
+                *table_header,
+                new_row,
+                "",
+            ]
+            pb_path.write_text(nfc("\n".join(lines)), encoding="utf-8")
+            return
+
+        existing_lines = nfc(pb_path.read_text(encoding="utf-8-sig")).splitlines()
+        section_idx: int | None = None
+        for i, line in enumerate(existing_lines):
+            if line.strip().startswith("##") and "thương hiệu đã tự sửa" in line.strip().lower():
+                section_idx = i
+                break
+
+        if section_idx is None:
+            if existing_lines and existing_lines[-1].strip():
+                existing_lines.append("")
+            existing_lines.extend(
+                [
+                    "## Thương hiệu đã tự sửa",
+                    "",
+                    *table_header,
+                    new_row,
+                ]
+            )
+        else:
+            section_end = len(existing_lines)
+            for j in range(section_idx + 1, len(existing_lines)):
+                if existing_lines[j].strip().startswith("## "):
+                    section_end = j
+                    break
+
+            replaced = False
+            last_table_line: int | None = None
+            marker = f"`{item_path}`"
+            for j in range(section_idx + 1, section_end):
+                stripped = existing_lines[j].strip()
+                if stripped.startswith("|"):
+                    last_table_line = j
+                    if marker in stripped:
+                        existing_lines[j] = new_row
+                        replaced = True
+                        break
+            if not replaced:
+                if last_table_line is not None:
+                    existing_lines.insert(last_table_line + 1, new_row)
+                else:
+                    insert_at = section_idx + 1
+                    existing_lines[insert_at:insert_at] = ["", *table_header, new_row]
+
+        pb_path.write_text(nfc("\n".join(existing_lines) + "\n"), encoding="utf-8")
+
+    def apply_approved_model_change(
+        self,
+        agent_slug: str,
+        new_model: str,
+        *,
+        decision_id: str,
+        skill_name: str | None = None,
+    ) -> dict[str, Any]:
+        """
+        Apply a CEO-approved Red-Lane (`modify_rules_agents_skills`) permanent model tier change:
+        1. Updates `office_roster.model`.
+        2. Safely mutates ONLY the `model:` line inside `.claude/agents/<slug>.md` YAML frontmatter (NFC).
+        3. Records customization in `ops/phien-ban.md` ("Thương hiệu đã tự sửa") for `/nang-cap` preservation.
+        4. Syncs `ops/bots.md` and `ops/mo-hinh.md`.
+        """
+        clean_model = nfc(new_model).strip().lower()
+        if clean_model not in MODEL_TIER_LADDER:
+            raise ValueError(
+                f"Unsupported model {new_model!r}; expected one of: 'haiku', 'sonnet', 'opus'."
+            )
+        clean_did = nfc(decision_id).strip()
+        if not clean_did:
+            raise ValueError(
+                "decision_id is required for Red-Lane model change (modify_rules_agents_skills)."
+            )
+
+        row = self._find_roster_row(agent_slug)
+        if row is None:
+            raise KeyError(f"Unknown agent_slug in office_roster: {agent_slug}")
+
+        resolved_slug = str(row["slug"])
+        old_model = str(row["model"])
+        clean_skill = (
+            nfc(skill_name).strip()
+            if skill_name is not None and str(skill_name).strip()
+            else None
+        )
+
+        self.conn.execute(
+            "UPDATE office_roster SET model = ?, updated_at = ? WHERE slug = ?",
+            (clean_model, now_iso(), resolved_slug),
+        )
+        self.conn.commit()
+
+        agent_file_updated = False
+        if not self.store.is_memory_db:
+            agent_md_path = self.office_root / ".claude" / "agents" / f"{resolved_slug}.md"
+            agent_file_updated = self._update_agent_frontmatter_model(agent_md_path, clean_model)
+            skill_suffix = f" (kỹ năng `{clean_skill}`)" if clean_skill else ""
+            self._upsert_phien_ban_customization(
+                item_path=f".claude/agents/{resolved_slug}.md",
+                change_summary=f"Đổi model `{resolved_slug}`: `{old_model}` → `{clean_model}`{skill_suffix}",
+                decision_id=clean_did,
+            )
+
+        self._sync_bots_markdown()
+        self._sync_model_eval_markdown()
+        self.emit_choreography(
+            event_type="model_tier_updated",
+            from_slug="chief-of-staff" if self.roster_preset == "legacy_9_elite" else "ceo",
+            to_slug=resolved_slug,
+            bubble_text=f"Cập nhật model {self._role_short_name(resolved_slug)}: {old_model} → {clean_model} ({clean_did})",
+            badge_tone="info",
+            payload={"old_model": old_model, "new_model": clean_model, "decision_id": clean_did},
+        )
+        return {
+            "ok": True,
+            "agent_slug": resolved_slug,
+            "old_model": old_model,
+            "new_model": clean_model,
+            "decision_id": clean_did,
+            "skill_name": clean_skill,
+            "agent_file_updated": agent_file_updated,
+        }
 
     # ── 3. VietQR / SePay Orders, 22:00 Reconciliation & Bot ROI (Gift 04) ───
 
