@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 
+import type { DioramaCharacterStyle } from '../../constants.js';
 import {
   ensureGlbLoaded,
   instantiateRiggedGlbActor,
@@ -10,22 +11,28 @@ import {
 import { createCharacterFaceOverlay } from './characterFaceOverlay.js';
 import { attachRoleAccessoriesToBones } from './characterModularSockets.js';
 import { CozyClayMaterialKit } from './cozyClayMaterials.js';
+import { buildArticulatedVoxelActor, createCozyVoxelMaterial } from './voxelCharacterRig.js';
 
 const PORTRAIT_PX = 96;
 
 /**
- * Pure cache key for a baked 3D Cozy Soft Clay character portrait.
- * All 9 canonical VN staff map cleanly to role-1..role-9; subagents share the robot portrait.
+ * Pure cache key for a baked 3D character portrait (Chibi 3D or 3D Pixel Voxel).
+ * All 9 canonical VN staff map cleanly to distinct role keys; subagents share the robot key.
  */
-export function getPortraitCacheKey(agentId: number, isSubagent = false): string {
-  if (isSubagent) return 'subagent';
+export function getPortraitCacheKey(
+  agentId: number,
+  isSubagent = false,
+  style: DioramaCharacterStyle = 'chibi',
+): string {
+  const prefix = style === 'voxel' ? 'voxel-' : '';
+  if (isSubagent) return `${prefix}subagent`;
   const roleIdx = ((Math.abs(agentId) - 1) % ROLE_TO_GLB_FILE.length) + 1;
-  return `role-${roleIdx}`;
+  return `${prefix}role-${roleIdx}`;
 }
 
 /**
- * Computes portrait camera framing parameters for a Kenney Mini Character at scale 1.62.
- * Frames head, hair/accessories (beret, headphones, glasses), and upper shoulders cleanly.
+ * Computes portrait camera framing parameters shared by Kenney Mini Characters (scale 1.62)
+ * and Articulated 3D Pixel Voxel characters (both stand ~1.24 tiles tall, head center y≈0.84).
  */
 export function getPortraitCameraFraming(): {
   fovDeg: number;
@@ -41,8 +48,14 @@ export function getPortraitCameraFraming(): {
   };
 }
 
+interface PortraitRequest {
+  agentId: number;
+  isSubagent: boolean;
+  style: DioramaCharacterStyle;
+}
+
 const portraitCache = new Map<string, string>();
-const pendingKeys = new Map<string, { agentId: number; isSubagent: boolean }>();
+const pendingKeys = new Map<string, PortraitRequest>();
 const listeners = new Set<() => void>();
 let portraitsVersion = 0;
 let batchScheduled = false;
@@ -70,8 +83,12 @@ export function get3DPortraitsVersion(): number {
   return portraitsVersion;
 }
 
-export function getCached3DPortraitUrl(agentId: number, isSubagent = false): string | null {
-  return portraitCache.get(getPortraitCacheKey(agentId, isSubagent)) ?? null;
+export function getCached3DPortraitUrl(
+  agentId: number,
+  isSubagent = false,
+  style: DioramaCharacterStyle = 'chibi',
+): string | null {
+  return portraitCache.get(getPortraitCacheKey(agentId, isSubagent, style)) ?? null;
 }
 
 interface PortraitCanvasLike {
@@ -87,8 +104,7 @@ function scheduleBakeBatch(): void {
 
   const raf = (globalThis as { requestAnimationFrame?: (cb: () => void) => number })
     .requestAnimationFrame;
-  const scheduleFn =
-    typeof raf === 'function' ? raf : (fn: () => void) => setTimeout(fn, 16);
+  const scheduleFn = typeof raf === 'function' ? raf : (fn: () => void) => setTimeout(fn, 16);
 
   scheduleFn(() => {
     batchScheduled = false;
@@ -107,28 +123,32 @@ function ensureAssetSubscription(): void {
 }
 
 /**
- * Requests a 3D Cozy Soft Clay headshot PNG for the given agent.
- * Triggers non-blocking GLB loading if needed and schedules an offscreen studio bake.
+ * Requests a 3D headshot PNG (Chibi 3D GLB or Articulated 3D Pixel Voxel) for the given agent.
  */
-export function request3DPortrait(agentId: number, isSubagent = false): void {
-  const key = getPortraitCacheKey(agentId, isSubagent);
+export function request3DPortrait(
+  agentId: number,
+  isSubagent = false,
+  style: DioramaCharacterStyle = 'chibi',
+): void {
+  const key = getPortraitCacheKey(agentId, isSubagent, style);
   if (portraitCache.has(key)) return;
 
   ensureAssetSubscription();
-  pendingKeys.set(key, { agentId, isSubagent });
-  ensureGlbLoaded(selectGlbFileForAgent(agentId, isSubagent));
+  pendingKeys.set(key, { agentId, isSubagent, style });
+  if (style === 'chibi') {
+    ensureGlbLoaded(selectGlbFileForAgent(agentId, isSubagent));
+  }
   scheduleBakeBatch();
 }
 
 /**
  * Renders every ready-to-bake queued character using ONE short-lived offscreen WebGLRenderer,
- * exports crisp 96x96 transparent PNG data URLs, and immediately releases the WebGL context
- * so zero extra GPU contexts remain alive.
+ * exports crisp 96x96 transparent PNG data URLs, and immediately releases the WebGL context.
  */
 function bakeReadyPendingPortraits(): void {
   if (pendingKeys.size === 0) return;
 
-  const readyItems: Array<{ key: string; agentId: number; isSubagent: boolean }> = [];
+  const readyItems: Array<{ key: string } & PortraitRequest> = [];
   for (const [key, item] of pendingKeys) {
     if (portraitCache.has(key)) {
       pendingKeys.delete(key);
@@ -138,29 +158,65 @@ function bakeReadyPendingPortraits(): void {
   }
   if (readyItems.length === 0) return;
 
-  const doc = (
-    globalThis as { document?: { createElement: (tag: string) => PortraitCanvasLike } }
-  ).document;
+  const doc = (globalThis as { document?: { createElement: (tag: string) => PortraitCanvasLike } })
+    .document;
   if (!doc) return;
 
-  // Probe whether at least one requested GLB is loaded before creating a WebGL context
-  const instantiated: Array<{
+  const voxelMat = createCozyVoxelMaterial();
+  const readyModels: Array<{
     key: string;
-    agentId: number;
-    isSubagent: boolean;
-    actor: NonNullable<ReturnType<typeof instantiateRiggedGlbActor>>;
+    root: THREE.Group;
+    dispose: () => void;
   }> = [];
 
+  const clayKit = new CozyClayMaterialKit();
+
   for (const item of readyItems) {
-    const actor = instantiateRiggedGlbActor(item.agentId, item.isSubagent);
-    if (actor) {
-      instantiated.push({ ...item, actor });
+    if (item.style === 'voxel') {
+      const vActor = buildArticulatedVoxelActor(item.agentId, item.isSubagent, voxelMat, null);
+      readyModels.push({
+        key: item.key,
+        root: vActor.root,
+        dispose: () => vActor.dispose(),
+      });
+    } else {
+      const actor = instantiateRiggedGlbActor(item.agentId, item.isSubagent);
+      if (!actor) continue;
+
+      let sockets: ReturnType<typeof attachRoleAccessoriesToBones> | null = null;
+      let faceOverlay: ReturnType<typeof createCharacterFaceOverlay> | null = null;
+      if (!item.isSubagent) {
+        const roleIdx = ((Math.abs(item.agentId) - 1) % ROLE_TO_GLB_FILE.length) + 1;
+        sockets = attachRoleAccessoriesToBones(roleIdx, actor.bones.head, actor.bones.torso, clayKit);
+        faceOverlay = createCharacterFaceOverlay();
+        if (actor.bones.head) {
+          actor.bones.head.add(faceOverlay.mesh);
+        }
+      }
+      if (actor.actions.idle) {
+        actor.actions.idle.reset().play();
+        actor.mixer.update(0.01);
+      }
+
+      readyModels.push({
+        key: item.key,
+        root: actor.root,
+        dispose: () => {
+          faceOverlay?.dispose();
+          sockets?.dispose();
+          actor.dispose();
+        },
+      });
     }
   }
-  if (instantiated.length === 0) return;
+
+  if (readyModels.length === 0) {
+    voxelMat.dispose();
+    clayKit.dispose();
+    return;
+  }
 
   let renderer: THREE.WebGLRenderer | null = null;
-  const clayKit = new CozyClayMaterialKit();
   let bakedAny = false;
 
   try {
@@ -193,7 +249,6 @@ function bakeReadyPendingPortraits(): void {
     camera.lookAt(framing.lookAt[0], framing.lookAt[1], framing.lookAt[2]);
     camera.updateMatrixWorld();
 
-    // Warm Cozy Soft Clay portrait studio 3-point lighting
     const hemi = new THREE.HemisphereLight(0xfffaf0, 0xa8927a, 1.48);
     const key = new THREE.DirectionalLight(0xfff1dc, 1.75);
     key.position.set(2.2, 3.0, 3.2);
@@ -203,51 +258,31 @@ function bakeReadyPendingPortraits(): void {
     rim.position.set(-1.1, 2.3, -2.4);
     scene.add(hemi, key, fill, rim);
 
-    for (const entry of instantiated) {
-      const { actor, key: cacheKey, agentId, isSubagent } = entry;
-      let sockets: ReturnType<typeof attachRoleAccessoriesToBones> | null = null;
-      let faceOverlay: ReturnType<typeof createCharacterFaceOverlay> | null = null;
-
+    for (const entry of readyModels) {
       try {
-        if (!isSubagent) {
-          const roleIdx = ((Math.abs(agentId) - 1) % ROLE_TO_GLB_FILE.length) + 1;
-          sockets = attachRoleAccessoriesToBones(roleIdx, actor.bones.head, actor.bones.torso, clayKit);
-          faceOverlay = createCharacterFaceOverlay();
-          if (actor.bones.head) {
-            actor.bones.head.add(faceOverlay.mesh);
-          }
-        }
-
-        if (actor.actions.idle) {
-          actor.actions.idle.reset().play();
-          actor.mixer.update(0.01);
-        }
-
-        actor.root.position.set(0, 0, 0);
-        actor.root.rotation.set(0, framing.modelYawRad, 0);
-        scene.add(actor.root);
+        entry.root.position.set(0, 0, 0);
+        entry.root.rotation.set(0, framing.modelYawRad, 0);
+        scene.add(entry.root);
 
         renderer.clear();
         renderer.render(scene, camera);
         const dataUrl = canvas.toDataURL('image/png');
         if (dataUrl && dataUrl.startsWith('data:image/png')) {
-          portraitCache.set(cacheKey, dataUrl);
-          pendingKeys.delete(cacheKey);
+          portraitCache.set(entry.key, dataUrl);
+          pendingKeys.delete(entry.key);
           bakedAny = true;
         }
       } finally {
-        scene.remove(actor.root);
-        faceOverlay?.dispose();
-        sockets?.dispose();
-        actor.dispose();
+        scene.remove(entry.root);
+        entry.dispose();
       }
     }
   } catch {
-    // Gracefully skip baking if WebGL is unavailable; cards keep 2D mugshot fallback
-    for (const entry of instantiated) {
-      entry.actor.dispose();
+    for (const entry of readyModels) {
+      entry.dispose();
     }
   } finally {
+    voxelMat.dispose();
     clayKit.dispose();
     if (renderer) {
       renderer.forceContextLoss();

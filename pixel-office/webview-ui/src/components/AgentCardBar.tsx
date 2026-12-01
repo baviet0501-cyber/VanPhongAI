@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 
+import type { DioramaCharacterStyle } from '../constants.js';
 import { TERMINAL_SIDEBAR_WIDTH_PX } from '../constants.js';
 import type { OfficeViewMode } from '../vn/VnTopControlBar.js';
 import type { AgentAppearance, TabStatus } from './AgentCard.js';
@@ -20,8 +21,9 @@ interface AgentCardBarProps {
   onClose: (agentId: number) => void;
   /** Persist a dragged order; absent in a read-only office. */
   onReorder?: (order: number[]) => void;
-  /** Switch card mugshots between 2D pixel sprites and 3D Cozy Clay renders. */
+  /** Switch card mugshots between 2D pixel sprites and 3D renders. */
   viewMode?: OfficeViewMode;
+  characterStyle?: DioramaCharacterStyle;
   /** Drawn right below the cards (the terminal's hide ribbon). */
   trailing?: ReactNode;
 }
@@ -51,6 +53,7 @@ export function AgentCardBar({
   onClose,
   onReorder,
   viewMode = 'flat',
+  characterStyle = 'chibi',
   trailing,
 }: AgentCardBarProps) {
   return (
@@ -63,6 +66,7 @@ export function AgentCardBar({
       activeAgentId={activeAgentId}
       focusedAgentId={focusedAgentId}
       viewMode={viewMode}
+      characterStyle={characterStyle}
       getAppearance={getAppearance}
       statusFor={statusFor}
       onSelect={onSelect}

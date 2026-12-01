@@ -18,6 +18,8 @@ describe('characterPortraitBaker', () => {
     expect(getPortraitCacheKey(9, false)).toBe('role-9');
     expect(getPortraitCacheKey(10, false)).toBe('role-1');
     expect(getPortraitCacheKey(-1, true)).toBe('subagent');
+    expect(getPortraitCacheKey(3, false, 'voxel')).toBe('voxel-role-3');
+    expect(getPortraitCacheKey(-1, true, 'voxel')).toBe('voxel-subagent');
   });
 
   it('frames head, accessories, and upper shoulders cleanly for Kenney Mini Characters', () => {

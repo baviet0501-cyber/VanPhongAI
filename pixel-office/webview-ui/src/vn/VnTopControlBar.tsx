@@ -89,10 +89,10 @@ export function VnTopControlBar({
               type="button"
               data-testid="btn-char-style-toggle"
               onClick={onToggleCharacterStyle}
-              title="Đổi phong cách nhân vật 3D: Chibi Clay 3D <-> GazPrash Voxel 3D"
+              title="Đổi phong cách nhân vật 3D: Chibi 3D <-> 3D Pixel (Voxel)"
               className="px-4 py-2 text-2xs border border-accent bg-surface text-text font-bold cursor-pointer"
             >
-              {characterStyle === 'chibi' ? 'NV: Chibi 3D' : 'NV: Voxel 3D'}
+              {characterStyle === 'chibi' ? 'NV: Chibi 3D' : 'NV: 3D Pixel'}
             </button>
           )}
           {!isMobile && (

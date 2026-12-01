@@ -297,7 +297,16 @@ export function computeSpriteEdt2d(sprite: SpriteData): Float32Array {
 
 // ── 3D Volumetric Voxel Grid Mesher with 0fps.net 4-Neighbor Vertex AO ──────
 
-const AO_CURVE = [0.46, 0.68, 0.85, 1.0] as const;
+const AO_CURVE = [0.64, 0.78, 0.9, 1.0] as const;
+
+export interface VoxelGridMeshOptions {
+  /** Treat y < 0 as solid floor for contact AO (true for grounded meshes, false for articulated limbs/heads). */
+  groundAo?: boolean;
+  /** Optional local Y offset applied to all emitted vertices (e.g. negative height so arm/leg hangs from top pivot). */
+  offsetY?: number;
+  /** Optional local Z offset applied to all emitted vertices. */
+  offsetZ?: number;
+}
 
 function vertexAoState(s1: number, s2: number, corner: number): number {
   if (s1 && s2) return 0;
@@ -307,7 +316,7 @@ function vertexAoState(s1: number, s2: number, corner: number): number {
 /**
  * Meshes a 3D color voxel grid (gx * gy * gz) with:
  * - Hidden interior face culling
- * - 0fps.net 4-neighbor Per-Vertex Ambient Occlusion (+ ground plane y < 0 contact AO!)
+ * - 0fps.net 4-neighbor Per-Vertex Ambient Occlusion (+ optional ground plane y < 0 contact AO)
  * - Anisotropy-free diagonal flipping
  */
 export function meshVoxelGridWithVertexAo(
@@ -316,21 +325,26 @@ export function meshVoxelGridWithVertexAo(
   gz: number,
   voxels: string[],
   voxelSize = VOXEL,
+  options?: VoxelGridMeshOptions,
 ): THREE.BufferGeometry | null {
   const positions: number[] = [];
   const normals: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
 
+  const groundAo = options?.groundAo ?? true;
+  const offY = options?.offsetY ?? 0;
+  const extraZ = options?.offsetZ ?? 0;
+
   const idxOf = (x: number, y: number, z: number) => (y * gz + z) * gx + x;
   const isSolid = (x: number, y: number, z: number): number => {
-    if (y < 0) return 1; // Floor contact shadow!
+    if (y < 0) return groundAo ? 1 : 0;
     if (x < 0 || x >= gx || y >= gy || z < 0 || z >= gz) return 0;
     return (voxels[idxOf(x, y, z)] ?? '') !== '' ? 1 : 0;
   };
 
   const offX = -(gx * voxelSize) * 0.5;
-  const offZ = -(gz * voxelSize) * 0.5;
+  const offZ = -(gz * voxelSize) * 0.5 + extraZ;
 
   const emitFace = (
     pts: [[number, number, number], [number, number, number], [number, number, number], [number, number, number]],
@@ -364,7 +378,7 @@ export function meshVoxelGridWithVertexAo(
 
         const x0 = offX + x * voxelSize;
         const x1 = x0 + voxelSize;
-        const y0 = y * voxelSize;
+        const y0 = offY + y * voxelSize;
         const y1 = y0 + voxelSize;
         const z0 = offZ + z * voxelSize;
         const z1 = z0 + voxelSize;
@@ -409,8 +423,8 @@ export function meshVoxelGridWithVertexAo(
           const a3 = vertexAoState(isSolid(x - 1, y + 1, z), isSolid(x, y + 1, z - 1), isSolid(x - 1, y + 1, z - 1));
           emitFace([[x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0]], 0, 1, 0, rgb, [a0, a1, a2, a3]);
         }
-        // -Y Bottom (skip when resting on floor y === 0)
-        if (y > 0 && !isSolid(x, y - 1, z)) {
+        // -Y Bottom (skip when resting on floor y === 0 with groundAo enabled)
+        if ((!groundAo || y > 0) && !isSolid(x, y - 1, z)) {
           const a0 = vertexAoState(isSolid(x - 1, y - 1, z), isSolid(x, y - 1, z - 1), isSolid(x - 1, y - 1, z - 1));
           const a1 = vertexAoState(isSolid(x + 1, y - 1, z), isSolid(x, y - 1, z - 1), isSolid(x + 1, y - 1, z - 1));
           const a2 = vertexAoState(isSolid(x + 1, y - 1, z), isSolid(x, y - 1, z + 1), isSolid(x + 1, y - 1, z + 1));

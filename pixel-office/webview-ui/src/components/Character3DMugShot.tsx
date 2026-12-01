@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore } from 'react';
 
+import type { DioramaCharacterStyle } from '../constants.js';
 import { MUGSHOT_CROP_SIDE_PX, MUGSHOT_RENDER_ZOOM } from '../constants.js';
 import {
   get3DPortraitsVersion,
@@ -13,30 +14,31 @@ interface Character3DMugShotProps {
   agentId: number;
   palette: number;
   repeat: number;
+  characterStyle?: DioramaCharacterStyle;
   zoom?: number;
   cropTop?: number;
 }
 
 /**
- * Renders the offscreen-baked 3D Cozy Soft Clay headshot of an agent's Kenney Mini Character
- * (with role glasses/beret/headphones & warm rosy face overlay) inside the exact 40x40px
- * mugshot footprint used by AgentCardBar & MobileAgentBar. Falls back seamlessly to the
- * 2D pixel CharacterMugShot while the GLB streams in.
+ * Renders the offscreen-baked 3D headshot of an agent's active 3D model
+ * (Cozy Soft Clay Chibi GLB or MagicaVoxel-style 3D Pixel Voxel rig) inside the exact
+ * 40x40px mugshot footprint used by AgentCardBar & MobileAgentBar.
  */
 export function Character3DMugShot({
   agentId,
   palette,
   repeat,
+  characterStyle = 'chibi',
   zoom = MUGSHOT_RENDER_ZOOM,
   cropTop,
 }: Character3DMugShotProps) {
   useSyncExternalStore(subscribe3DPortraits, get3DPortraitsVersion);
 
   useEffect(() => {
-    request3DPortrait(agentId, false);
-  }, [agentId]);
+    request3DPortrait(agentId, false, characterStyle);
+  }, [agentId, characterStyle]);
 
-  const portraitUrl = getCached3DPortraitUrl(agentId, false);
+  const portraitUrl = getCached3DPortraitUrl(agentId, false, characterStyle);
   const side = MUGSHOT_CROP_SIDE_PX * zoom;
 
   if (!portraitUrl) {
@@ -47,11 +49,12 @@ export function Character3DMugShot({
     <div
       data-testid="agent-3d-mugshot"
       data-agent-id={agentId}
+      data-char-style={characterStyle}
       className="relative flex items-center justify-center overflow-hidden shrink-0"
       style={{
         width: side,
         height: side,
-        borderRadius: '6px',
+        borderRadius: characterStyle === 'voxel' ? '4px' : '6px',
         background:
           'radial-gradient(circle at 50% 38%, rgba(255, 246, 232, 0.24) 0%, rgba(44, 42, 66, 0.42) 100%)',
       }}

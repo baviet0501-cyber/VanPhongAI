@@ -3,7 +3,6 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 
 import type { DioramaCharacterStyle } from '../../constants.js';
 import { DIORAMA_PALETTE, DIORAMA_SILHOUETTE_HEX } from '../../constants.js';
-import { getCharacterSprite } from '../engine/characters.js';
 import { getPetSpriteData } from '../engine/petEntity.js';
 import type { PetSpriteFrames } from '../sprites/petSpriteData.js';
 import { getCharacterSprites, getCharacterTemplatesVersion } from '../sprites/spriteData.js';
@@ -26,6 +25,16 @@ import {
 } from './characterModularSockets.js';
 import { CozyClayMaterialKit } from './cozyClayMaterials.js';
 import { getContactShadowTexture } from './dioramaTextures.js';
+import {
+  type ArticulatedVoxelActor,
+  type ArticulatedVoxelPet,
+  buildArticulatedVoxelActor,
+  buildArticulatedVoxelPet,
+  computeVoxelSeatedArmAngles,
+  createCozyVoxelMaterial,
+  VOXEL_CHAR_UNIT,
+  VOXEL_ERGONOMICS,
+} from './voxelCharacterRig.js';
 import type { VoxelGeometryCache } from './voxelMesher.js';
 import {
   computeSeatedTypingArmAngles,
@@ -145,8 +154,7 @@ interface CharacterActorEntry {
   faceOverlay: FaceOverlayHandle | null;
   roleSockets: RoleSocketAttachmentHandle | null;
   fallbackRig: FallbackClayRig | null;
-  voxelLit: THREE.Mesh;
-  voxelSil: THREE.Mesh;
+  voxelRig: ArticulatedVoxelActor | null;
   shadowDisc: THREE.Mesh;
   pickMesh: THREE.Mesh;
   doneFlashUntilMs: number;
@@ -158,8 +166,7 @@ interface PetActorEntry {
   chibiGroup: THREE.Group | null;
   chibiTail: THREE.Group | null;
   chibiLegs: THREE.Group[];
-  voxelLit: THREE.Mesh;
-  voxelSil: THREE.Mesh;
+  voxelPet: ArticulatedVoxelPet | null;
   shadowDisc: THREE.Mesh;
   pickMesh: THREE.Mesh;
   tintHex: number;
@@ -189,8 +196,6 @@ export class DioramaCharacterManager {
   private fbEyeGeo: THREE.SphereGeometry;
   private catchlightGeo: THREE.SphereGeometry;
 
-  private tempChar = {} as Character;
-
   constructor() {
     preloadAllOfficeCharacterGlbs();
 
@@ -209,18 +214,7 @@ export class DioramaCharacterManager {
     this.petPickGeo = this.trackGeo(new THREE.BoxGeometry(0.82, 0.85, 0.82));
     this.pickMat = this.trackMat(new THREE.MeshBasicMaterial({ visible: false }));
 
-    this.voxelLitMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        vertexColors: true,
-        roughness: 0.78,
-        metalness: 0.0,
-        envMapIntensity: 0.25,
-        stencilWrite: true,
-        stencilRef: 2,
-        stencilFunc: THREE.AlwaysStencilFunc,
-        stencilZPass: THREE.ReplaceStencilOp,
-      }),
-    );
+    this.voxelLitMat = this.trackMat(createCozyVoxelMaterial());
 
     this.voxelSilMat = this.trackMat(
       new THREE.MeshBasicMaterial({
@@ -499,7 +493,7 @@ export class DioramaCharacterManager {
     charactersGroup: THREE.Group,
     pickableGroup: THREE.Group,
     layerPickable: number,
-    voxelCache: VoxelGeometryCache,
+    _voxelCache: VoxelGeometryCache,
     selectedAgentId: number | null,
     selectionRing: THREE.Mesh,
     seats?: Map<string, Seat>,
@@ -520,16 +514,6 @@ export class DioramaCharacterManager {
         shadowDisc.position.y = 0.014;
         container.add(shadowDisc);
 
-        const dummyGeo = new THREE.BufferGeometry();
-        const voxelLit = new THREE.Mesh(dummyGeo, this.voxelLitMat);
-        voxelLit.castShadow = true;
-        voxelLit.receiveShadow = true;
-        voxelLit.renderOrder = 10;
-
-        const voxelSil = new THREE.Mesh(dummyGeo, this.voxelSilMat);
-        voxelSil.renderOrder = 20;
-        container.add(voxelLit, voxelSil);
-
         const pickMesh = new THREE.Mesh(this.charPickGeo, this.pickMat);
         pickMesh.layers.set(layerPickable);
         pickMesh.userData = { pickKind: 'character', agentId: ch.id };
@@ -543,8 +527,7 @@ export class DioramaCharacterManager {
           faceOverlay: null,
           roleSockets: null,
           fallbackRig: null,
-          voxelLit,
-          voxelSil,
+          voxelRig: null,
           shadowDisc,
           pickMesh,
           doneFlashUntilMs: 0,
@@ -585,8 +568,7 @@ export class DioramaCharacterManager {
       entry.shadowDisc.visible = !isSeated;
 
       if (style === 'chibi') {
-        entry.voxelLit.visible = false;
-        entry.voxelSil.visible = false;
+        if (entry.voxelRig) entry.voxelRig.root.visible = false;
 
         // Upgrade seamlessly to Rigged CC0 Kenney Mini Character GLB as soon as cached!
         if (!entry.glbActor) {
@@ -717,34 +699,95 @@ export class DioramaCharacterManager {
           }
         }
       } else {
-        // Voxel 3D Mode: GazPrash 4-View Visual Hull Space Carving + 0fps Vertex AO!
+        // 3D Pixel (MagicaVoxel-grade Articulated Voxel Rig + Keyboard Hand Coupling + 5-State Pixel Face)
         if (entry.glbActor) entry.glbActor.root.visible = false;
         if (entry.fallbackRig) entry.fallbackRig.root.visible = false;
-        entry.voxelLit.visible = true;
-        entry.voxelSil.visible = true;
 
-        const sprites = getCharacterSprites(ch.palette, ch.repeat, ch.blinkShut > 0);
-        Object.assign(this.tempChar, ch, { dir: Direction.DOWN });
-        const frontSp = getCharacterSprite(this.tempChar, sprites);
-        this.tempChar.dir = Direction.UP;
-        const backSp = getCharacterSprite(this.tempChar, sprites);
-        this.tempChar.dir = Direction.RIGHT;
-        const rightSp = getCharacterSprite(this.tempChar, sprites);
-        this.tempChar.dir = Direction.LEFT;
-        const leftSp = getCharacterSprite(this.tempChar, sprites);
-
-        const quadGeo = voxelCache.getQuadCharacter(frontSp, backSp, rightSp, leftSp);
-        if (entry.voxelLit.geometry !== quadGeo) {
-          entry.voxelLit.geometry = quadGeo;
-          entry.voxelSil.geometry = quadGeo;
+        if (!entry.voxelRig) {
+          entry.voxelRig = buildArticulatedVoxelActor(
+            ch.id,
+            ch.isSubagent,
+            this.voxelLitMat,
+            this.voxelSilMat,
+          );
+          entry.container.add(entry.voxelRig.root);
         }
-        const liftY = isSeated
-          ? 0.2
-          : ch.state === CharacterState.WALK
-            ? Math.abs(Math.sin(nowMs * 0.013 + ch.id)) * 0.04
-            : 0;
-        entry.voxelLit.position.y = liftY;
-        entry.voxelSil.position.y = liftY;
+
+        const rig = entry.voxelRig;
+        rig.root.visible = true;
+        rig.armLeftPivot.rotation.order = 'YXZ';
+        rig.armRightPivot.rotation.order = 'YXZ';
+
+        if (ch.state === CharacterState.WALK) {
+          const phase = nowMs * 0.013 + ch.id * 1.7;
+          const swing = Math.sin(phase) * 0.62;
+          rig.bodyPivot.position.set(0, Math.abs(Math.sin(phase)) * 0.045, 0);
+          rig.torsoGroup.rotation.set(0.06, 0, 0);
+          rig.legLeftPivot.rotation.set(swing, 0, 0);
+          rig.legRightPivot.rotation.set(-swing, 0, 0);
+          rig.armLeftPivot.rotation.set(-swing * 0.72, 0, 0);
+          rig.armRightPivot.rotation.set(swing * 0.72, 0, 0);
+          rig.headPivot.rotation.set(0, Math.sin(phase * 0.5) * 0.06, Math.sin(phase) * 0.03);
+        } else if (isSeated) {
+          // Sit flush ON TOP of ergonomic swivel chair cushion (y=0.42), thighs tucked neatly under desk (y=0.60)
+          rig.bodyPivot.position.set(0, VOXEL_ERGONOMICS.seatedBodyLiftY, 0);
+          rig.torsoGroup.rotation.set(0.04, 0, 0);
+          rig.legLeftPivot.rotation.set(-Math.PI / 2, 0, 0);
+          rig.legRightPivot.rotation.set(-Math.PI / 2, 0, 0);
+
+          if (seatErgo?.keyboardWorldPos) {
+            const angles = computeVoxelSeatedArmAngles(wx, wz, yaw, seatErgo.keyboardWorldPos);
+            if (ch.isActive) {
+              const phase = nowMs * 0.02 + ch.id * 1.9;
+              const tapL = Math.sin(phase) * 0.06;
+              const tapR = Math.sin(phase + Math.PI) * 0.06;
+              rig.armLeftPivot.rotation.set(angles.leftRotX + tapL, angles.leftRotY, 0);
+              rig.armRightPivot.rotation.set(angles.rightRotX + tapR, angles.rightRotY, 0);
+              rig.headPivot.rotation.set(
+                0.05 + Math.sin(nowMs * 0.004 + ch.id) * 0.025,
+                Math.sin(nowMs * 0.0018 + ch.id) * 0.09,
+                0,
+              );
+            } else {
+              const breath = Math.sin(nowMs * 0.0024 + ch.id * 1.3);
+              rig.armLeftPivot.rotation.set(
+                angles.leftRotX + 0.04 + breath * 0.014,
+                angles.leftRotY + 0.06,
+                0,
+              );
+              rig.armRightPivot.rotation.set(
+                angles.rightRotX + 0.04 - breath * 0.014,
+                angles.rightRotY - 0.09,
+                0,
+              );
+              rig.headPivot.rotation.set(
+                0.02 + breath * 0.02,
+                Math.sin(nowMs * 0.001 + ch.id * 2.1) * 0.12,
+                0,
+              );
+            }
+          } else {
+            rig.armLeftPivot.rotation.set(-0.95, 0, 0);
+            rig.armRightPivot.rotation.set(-0.95, 0, 0);
+            rig.headPivot.rotation.set(0, 0, 0);
+          }
+        } else {
+          const breath = Math.sin(nowMs * 0.003 + ch.id);
+          rig.bodyPivot.position.set(0, breath * 0.012, 0);
+          rig.torsoGroup.rotation.set(0, 0, 0);
+          rig.legLeftPivot.rotation.set(0, 0, 0);
+          rig.legRightPivot.rotation.set(0, 0, 0);
+          rig.armLeftPivot.rotation.set(breath * 0.04, 0, 0);
+          rig.armRightPivot.rotation.set(-breath * 0.04, 0, 0);
+          rig.headPivot.rotation.set(breath * 0.02, Math.sin(nowMs * 0.0012 + ch.id) * 0.1, 0);
+        }
+
+        if (rig.antennaTip) {
+          rig.antennaTip.position.y = 12 * VOXEL_CHAR_UNIT + Math.sin(nowMs * 0.008 + ch.id) * 0.016;
+        }
+
+        const expr = this.resolveFaceExpression(ch, entry, isSeated, nowMs);
+        rig.updateFace(expr, ch.blinkShut > 0);
       }
 
       if (selectedAgentId === ch.id) {
@@ -762,6 +805,7 @@ export class DioramaCharacterManager {
         entry.roleSockets?.dispose();
         entry.faceOverlay?.dispose();
         entry.glbActor?.dispose();
+        entry.voxelRig?.dispose();
         charactersGroup.remove(entry.container);
         pickableGroup.remove(entry.pickMesh);
         this.actors.delete(id);
@@ -777,7 +821,7 @@ export class DioramaCharacterManager {
     charactersGroup: THREE.Group,
     pickableGroup: THREE.Group,
     layerPickable: number,
-    voxelCache: VoxelGeometryCache,
+    _voxelCache: VoxelGeometryCache,
   ): void {
     const liveIds = new Set<string>();
 
@@ -804,14 +848,6 @@ export class DioramaCharacterManager {
         shadowDisc.position.y = 0.014;
         container.add(shadowDisc);
 
-        const dummyGeo = new THREE.BufferGeometry();
-        const voxelLit = new THREE.Mesh(dummyGeo, this.voxelLitMat);
-        voxelLit.castShadow = true;
-        voxelLit.renderOrder = 10;
-        const voxelSil = new THREE.Mesh(dummyGeo, this.voxelSilMat);
-        voxelSil.renderOrder = 20;
-        container.add(voxelLit, voxelSil);
-
         const pickMesh = new THREE.Mesh(this.petPickGeo, this.pickMat);
         pickMesh.layers.set(layerPickable);
         pickMesh.userData = { pickKind: 'pet', petId: pet.id };
@@ -824,8 +860,7 @@ export class DioramaCharacterManager {
           chibiGroup: null,
           chibiTail: null,
           chibiLegs: [],
-          voxelLit,
-          voxelSil,
+          voxelPet: null,
           shadowDisc,
           pickMesh,
           tintHex,
@@ -841,9 +876,11 @@ export class DioramaCharacterManager {
       pm.container.rotation.y = yaw;
       pm.pickMesh.position.set(px, 0.42, pz);
 
+      const walking = pet.path.length > 0;
+      const trotPhase = nowMs * 0.018;
+
       if (style === 'chibi') {
-        pm.voxelLit.visible = false;
-        pm.voxelSil.visible = false;
+        if (pm.voxelPet) pm.voxelPet.root.visible = false;
         if (!pm.chibiGroup) {
           const built = this.buildCozyClayPet(pm.tintHex, pm.petType);
           pm.chibiGroup = built.group;
@@ -852,8 +889,6 @@ export class DioramaCharacterManager {
           pm.container.add(pm.chibiGroup);
         }
         pm.chibiGroup.visible = true;
-        const walking = pet.path.length > 0;
-        const trotPhase = nowMs * 0.018;
         pm.chibiGroup.position.y = walking ? Math.abs(Math.sin(trotPhase)) * 0.042 : 0;
         if (pm.chibiLegs.length === 4) {
           const legSwing = walking ? Math.sin(trotPhase) * 0.5 : 0;
@@ -867,18 +902,26 @@ export class DioramaCharacterManager {
         }
       } else {
         if (pm.chibiGroup) pm.chibiGroup.visible = false;
-        pm.voxelLit.visible = true;
-        pm.voxelSil.visible = true;
-        const edtGeo = voxelCache.getEdt(pSprite, 3);
-        if (pm.voxelLit.geometry !== edtGeo) {
-          pm.voxelLit.geometry = edtGeo;
-          pm.voxelSil.geometry = edtGeo;
+        if (!pm.voxelPet) {
+          pm.voxelPet = buildArticulatedVoxelPet(pm.petType, this.voxelLitMat, this.voxelSilMat);
+          pm.container.add(pm.voxelPet.root);
         }
+        pm.voxelPet.root.visible = true;
+        pm.voxelPet.bodyGroup.position.y = walking ? Math.abs(Math.sin(trotPhase)) * 0.04 : 0;
+        if (pm.voxelPet.legs.length === 4) {
+          const legSwing = walking ? Math.sin(trotPhase) * 0.52 : 0;
+          pm.voxelPet.legs[0]!.rotation.x = legSwing;
+          pm.voxelPet.legs[1]!.rotation.x = -legSwing;
+          pm.voxelPet.legs[2]!.rotation.x = -legSwing;
+          pm.voxelPet.legs[3]!.rotation.x = legSwing;
+        }
+        pm.voxelPet.tailPivot.rotation.z = Math.sin(nowMs * (walking ? 0.015 : 0.008)) * 0.36;
       }
     }
 
     for (const [id, pm] of this.pets) {
       if (!liveIds.has(id)) {
+        pm.voxelPet?.dispose();
         charactersGroup.remove(pm.container);
         pickableGroup.remove(pm.pickMesh);
         this.pets.delete(id);
@@ -891,6 +934,10 @@ export class DioramaCharacterManager {
       entry.roleSockets?.dispose();
       entry.faceOverlay?.dispose();
       entry.glbActor?.dispose();
+      entry.voxelRig?.dispose();
+    }
+    for (const pm of this.pets.values()) {
+      pm.voxelPet?.dispose();
     }
     for (const g of this.sharedGeos) g.dispose();
     for (const m of this.sharedMats) m.dispose();

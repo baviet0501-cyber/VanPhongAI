@@ -1,3 +1,4 @@
+import type { DioramaCharacterStyle } from '../constants.js';
 import { CARD_CONTEXT_BAR_HEIGHT_PX, CARD_MUGSHOT_CROP_TOP_ROW } from '../constants.js';
 import { ContextBar } from '../office/ContextBar.js';
 import { contextLeft, useAgentContextUsed } from '../office/contextGauge.js';
@@ -47,6 +48,7 @@ interface AgentCardProps {
    *  close an agent. */
   close?: CloseMode;
   viewMode?: OfficeViewMode;
+  characterStyle?: DioramaCharacterStyle;
   onSelect: (agentId: number) => void;
   onClose: (agentId: number) => void;
 }
@@ -61,6 +63,7 @@ export function AgentCard({
   status,
   close = 'shown',
   viewMode = 'flat',
+  characterStyle = 'chibi',
   onSelect,
   onClose,
 }: AgentCardProps) {
@@ -79,6 +82,7 @@ export function AgentCard({
           agentId={agentId}
           palette={appearance.palette}
           repeat={appearance.repeat}
+          characterStyle={characterStyle}
           cropTop={CARD_MUGSHOT_CROP_TOP_ROW}
         />
       ) : (

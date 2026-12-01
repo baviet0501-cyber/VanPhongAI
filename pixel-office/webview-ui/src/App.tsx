@@ -1022,6 +1022,7 @@ function App() {
           keyboardOpen={keyboard.keyboardOpen}
           menuSwipe={officeReadOnly ? undefined : menu.swipe}
           viewMode={viewMode}
+          characterStyle={dioramaCharStyle}
         />
       ) : (
         <>
@@ -1055,6 +1056,7 @@ function App() {
               onClose={handleCloseAgent}
               onReorder={officeReadOnly ? undefined : saveCardOrder}
               viewMode={viewMode}
+              characterStyle={dioramaCharStyle}
               trailing={
                 terminalAvailable && terminalAgentIds.length > 0 ? (
                   <TerminalHideRibbon shown={terminalDrawer.isOpen} onHide={terminalDrawer.close} />
