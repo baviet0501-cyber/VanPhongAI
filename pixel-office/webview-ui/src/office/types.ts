@@ -192,7 +192,7 @@ export interface Character extends Blinker {
   moveProgress: number;
   /** Current tool name for typing vs reading animation, or null */
   currentTool: string | null;
-  /** Palette index (0-5) */
+  /** Palette index (0-5 for default cast, or 0-15+ when modular cast is loaded) */
   palette: number;
   /** Which copy of its character this is (0 = the first, n = its nth repeat,
    *  drawn in the nth repeat clothes colour; characters/repeatClothes.ts) */
@@ -269,9 +269,23 @@ export interface Character extends Blinker {
    *  reading (a cleared session, a full gauge), not "no turn yet". */
   contextReported?: boolean;
 
-  // -- VN AI Office v4.0 Choreography & Trust Ladder --
+  // -- VN AI Office v4.0 Choreography, Trust Ladder & v5 Modular Visual Profile --
   trustLevel?: number;
   choreography?: CharacterChoreography | null;
+  /** Canonical or custom role slug (e.g. 'ceo', 'leader', 'web-seo', 'livestream-host'). */
+  roleSlug?: string;
+  /** Normalized 2D/3D visual profile synced from Python Core or canonical seeds. */
+  visualProfile?: AgentVisualProfile;
+}
+
+/** Normalized visual appearance & seat assignment for a VN AI Office modular role. */
+export interface AgentVisualProfile {
+  avatar2dId: number;
+  glbFile: string;
+  outfitTintHex?: number | null;
+  accessoryPreset: string;
+  accentColor: string;
+  seatUid: string;
 }
 
 export interface CharacterChoreography {

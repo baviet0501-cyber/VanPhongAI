@@ -25,7 +25,7 @@ import {
   isSubagentToolName,
   setProviderCapabilities,
 } from '../office/toolUtils.js';
-import type { OfficeLayout, ToolActivity } from '../office/types.js';
+import type { AgentVisualProfile, OfficeLayout, ToolActivity } from '../office/types.js';
 import { setWallSprites } from '../office/wallTiles.js';
 import { isBrowserRuntime, isE2E } from '../runtime.js';
 import { transport } from '../transport/index.js';
@@ -92,6 +92,26 @@ export interface DirectorySaved {
   seq: number;
 }
 
+/** Per-agent modular VN AI Office role identity and 2D/3D visual profile. */
+export interface AgentRoleMeta {
+  roleSlug?: string;
+  visualProfile?: AgentVisualProfile;
+}
+
+function isAgentVisualProfile(value: unknown): value is AgentVisualProfile {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  return (
+    typeof v.avatar2dId === 'number' &&
+    Number.isInteger(v.avatar2dId) &&
+    v.avatar2dId >= 0 &&
+    typeof v.glbFile === 'string' &&
+    typeof v.accessoryPreset === 'string' &&
+    typeof v.accentColor === 'string' &&
+    typeof v.seatUid === 'string'
+  );
+}
+
 interface ExtensionMessageState {
   agents: number[];
   selectedAgent: number | null;
@@ -99,6 +119,10 @@ interface ExtensionMessageState {
   agentStatuses: Record<number, string>;
   /** Latch: true once an agent has had any activity (first tool or status). */
   agentSeenActivity: Record<number, boolean>;
+  /** Per-agent modular VN AI Office role slug and visual profile metadata. */
+  agentRoleMeta: Record<number, AgentRoleMeta>;
+  /** Monotonic counter bumped on every `vnRosterSynced` event (company swap / role toggle). */
+  rosterSyncSeq: number;
   subagentTools: Record<number, Record<string, ToolActivity[]>>;
   subagentCharacters: SubagentCharacter[];
   layoutReady: boolean;
@@ -191,6 +215,8 @@ export function useExtensionMessages(
   const [agentTools, setAgentTools] = useState<Record<number, ToolActivity[]>>({});
   const [agentStatuses, setAgentStatuses] = useState<Record<number, string>>({});
   const [agentSeenActivity, setAgentSeenActivity] = useState<Record<number, boolean>>({});
+  const [agentRoleMeta, setAgentRoleMeta] = useState<Record<number, AgentRoleMeta>>({});
+  const [rosterSyncSeq, setRosterSyncSeq] = useState(0);
   const markSeenActivity = (id: number) =>
     setAgentSeenActivity((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
   const [subagentTools, setSubagentTools] = useState<
@@ -273,6 +299,26 @@ export function useExtensionMessages(
   useEffect(() => {
     // Buffer agents from existingAgents until layout is loaded
     let pendingAgents: PendingAgent[] = [];
+    const pendingRoleMeta = new Map<number, AgentRoleMeta>();
+
+    const applyRoleMetaState = (id: number, roleSlug?: string, visualProfile?: AgentVisualProfile) => {
+      if (roleSlug === undefined && visualProfile === undefined) return;
+      setAgentRoleMeta((prev) => {
+        const current = prev[id];
+        const nextRoleSlug = roleSlug ?? current?.roleSlug;
+        const nextVisualProfile = visualProfile ?? current?.visualProfile;
+        if (current && current.roleSlug === nextRoleSlug && current.visualProfile === nextVisualProfile) {
+          return prev;
+        }
+        return {
+          ...prev,
+          [id]: {
+            ...(nextRoleSlug !== undefined ? { roleSlug: nextRoleSlug } : {}),
+            ...(nextVisualProfile !== undefined ? { visualProfile: nextVisualProfile } : {}),
+          },
+        };
+      });
+    };
 
     // Accumulate distinct directoryNames seen across agents (never removed during the
     // session): the source for the Areas Directory-mapping dropdown, so a Directory stays
@@ -293,6 +339,8 @@ export function useExtensionMessages(
       setAgentTools((prev) => omitKey(prev, id));
       setAgentStatuses((prev) => omitKey(prev, id));
       setAgentSeenActivity((prev) => omitKey(prev, id));
+      setAgentRoleMeta((prev) => omitKey(prev, id));
+      pendingRoleMeta.delete(id);
       setSubagentTools((prev) => omitKey(prev, id));
       // Remove all sub-agent characters belonging to this agent
       delete backgroundParentToolIdsRef.current[id];
@@ -402,8 +450,15 @@ export function useExtensionMessages(
           onLayoutLoaded?.(os.getLayout());
         }
         // Add buffered agents now that layout (and seats) are correct
-        for (const p of pendingAgents) restoreAgent(os, p);
+        for (const p of pendingAgents) {
+          restoreAgent(os, p);
+          const roleMeta = pendingRoleMeta.get(p.id);
+          if (roleMeta) {
+            os.updateAgentMetadata(p.id, roleMeta);
+          }
+        }
         pendingAgents = [];
+        pendingRoleMeta.clear();
         layoutReadyRef.current = true;
         setLayoutReady(true);
         if (msg.wasReset) {
@@ -419,6 +474,12 @@ export function useExtensionMessages(
         const teammateName = msg.teammateName as string | undefined;
         const teammateParentId = msg.parentAgentId as number | undefined;
         const teamName = msg.teamName as string | undefined;
+        const agentName = typeof msg.agentName === 'string' ? msg.agentName : undefined;
+        const isTeamLead = typeof msg.isTeamLead === 'boolean' ? msg.isTeamLead : undefined;
+        const roleSlug = typeof msg.roleSlug === 'string' ? msg.roleSlug : undefined;
+        const visualProfile = isAgentVisualProfile(msg.visualProfile)
+          ? msg.visualProfile
+          : undefined;
         setAgents((prev) => (prev.includes(id) ? prev : [...prev, id]));
         // Don't auto-select teammates (keep focus on lead)
         if (!isTeammate) {
@@ -443,6 +504,8 @@ export function useExtensionMessages(
             undefined,
             parentCh?.directoryName,
             teammateParentId,
+            roleSlug,
+            visualProfile,
           );
           noteDirectoryName(parentCh?.directoryName);
           // Set team metadata on the character
@@ -452,17 +515,39 @@ export function useExtensionMessages(
             ch.teamName = teamName ?? parentCh?.teamName;
             ch.agentName = teammateName;
           }
+          if (roleSlug !== undefined || visualProfile !== undefined) {
+            os.updateAgentMetadata(id, { roleSlug, visualProfile });
+          }
         } else {
           const palette = msg.palette as number | undefined;
           const repeat = msg.repeat as number | undefined;
           // A resumed conversation asks for the seat its agent sat in.
           const seatId = msg.seatId as string | undefined;
-          os.addAgent(id, palette, repeat, seatId, undefined, directoryName);
+          os.addAgent(
+            id,
+            palette,
+            repeat,
+            seatId,
+            undefined,
+            directoryName,
+            undefined,
+            roleSlug,
+            visualProfile,
+          );
+          if (
+            roleSlug !== undefined ||
+            visualProfile !== undefined ||
+            agentName !== undefined ||
+            isTeamLead !== undefined
+          ) {
+            os.updateAgentMetadata(id, { roleSlug, visualProfile, agentName, isTeamLead });
+          }
           noteDirectoryName(directoryName);
           if (isHeadlessAgent(msg.isExternal as boolean | undefined)) {
             os.setHeadless(id, true);
           }
         }
+        applyRoleMetaState(id, roleSlug, visualProfile);
         saveAgentSeats(os);
       } else if (msg.type === 'agentClosed') {
         closeAgent(os, msg.id as number);
@@ -472,29 +557,56 @@ export function useExtensionMessages(
           resyncPending = false;
           resyncFromSnapshot(os, incoming);
         }
-        const meta = (msg.agentMeta || {}) as Record<number, ExistingAgentMeta>;
+        const meta = (msg.agentMeta || {}) as Record<
+          number,
+          ExistingAgentMeta & { roleSlug?: unknown; visualProfile?: unknown }
+        >;
         const directoryNames = (msg.directoryNames || {}) as Record<number, string>;
         const externalAgents = (msg.externalAgents || {}) as Record<number, boolean>;
         const headlessAgents: Record<number, boolean> = {};
+        const incomingRoleMeta = new Map<number, AgentRoleMeta>();
         for (const id of incoming) {
           noteDirectoryName(directoryNames[id]);
           if (isHeadlessAgent(externalAgents[id])) headlessAgents[id] = true;
+          const entry = meta[id];
+          if (entry) {
+            const roleSlug = typeof entry.roleSlug === 'string' ? entry.roleSlug : undefined;
+            const visualProfile = isAgentVisualProfile(entry.visualProfile)
+              ? entry.visualProfile
+              : undefined;
+            if (roleSlug !== undefined || visualProfile !== undefined) {
+              const roleEntry: AgentRoleMeta = {
+                ...(roleSlug !== undefined ? { roleSlug } : {}),
+                ...(visualProfile !== undefined ? { visualProfile } : {}),
+              };
+              incomingRoleMeta.set(id, roleEntry);
+              applyRoleMetaState(id, roleSlug, visualProfile);
+            }
+          }
         }
         // Order-independent restore: add agents now if the layout (and its seats)
         // is already built, otherwise buffer them for the next layoutLoaded.
         // Depending on layoutLoaded always arriving last stranded restored agents
         // on surfaces that send layout first (issue #334).
-        if (
-          reconcileExistingAgents(
-            os,
-            incoming,
-            meta,
-            directoryNames,
-            layoutReadyRef.current,
-            pendingAgents,
-            headlessAgents,
-          )
-        ) {
+        const addedDirectly = reconcileExistingAgents(
+          os,
+          incoming,
+          meta,
+          directoryNames,
+          layoutReadyRef.current,
+          pendingAgents,
+          headlessAgents,
+        );
+        if (layoutReadyRef.current) {
+          for (const [id, roleEntry] of incomingRoleMeta) {
+            os.updateAgentMetadata(id, roleEntry);
+          }
+        } else {
+          for (const [id, roleEntry] of incomingRoleMeta) {
+            pendingRoleMeta.set(id, roleEntry);
+          }
+        }
+        if (addedDirectly) {
           saveAgentSeats(os);
         }
         setAgents((prev) => {
@@ -922,6 +1034,44 @@ export function useExtensionMessages(
             badgeTone: ev.badge_tone ?? 'info',
           });
         }
+      } else if (msg.type === 'vnRosterSynced') {
+        const syncedRoster = Array.isArray(msg.roster)
+          ? (msg.roster as Array<Record<string, unknown>>)
+          : [];
+        for (const item of syncedRoster) {
+          if (!item || typeof item !== 'object') continue;
+          const id = item.id;
+          if (typeof id !== 'number' || !Number.isInteger(id)) continue;
+          const roleSlug = typeof item.roleSlug === 'string' ? item.roleSlug : undefined;
+          const visualProfile = isAgentVisualProfile(item.visualProfile)
+            ? item.visualProfile
+            : undefined;
+          const agentName = typeof item.agentName === 'string' ? item.agentName : undefined;
+          const directoryName =
+            typeof item.directoryName === 'string' ? item.directoryName : undefined;
+          const isTeamLead = typeof item.isTeamLead === 'boolean' ? item.isTeamLead : undefined;
+          const seatId = typeof item.seatId === 'string' ? item.seatId : undefined;
+          noteDirectoryName(directoryName);
+          if (os.characters.has(id)) {
+            os.updateAgentMetadata(id, {
+              roleSlug,
+              visualProfile,
+              agentName,
+              directoryName,
+              isTeamLead,
+            });
+            if (seatId !== undefined) {
+              os.syncAgent(id, undefined, undefined, seatId);
+            }
+          } else if (roleSlug !== undefined || visualProfile !== undefined) {
+            pendingRoleMeta.set(id, {
+              ...(roleSlug !== undefined ? { roleSlug } : {}),
+              ...(visualProfile !== undefined ? { visualProfile } : {}),
+            });
+          }
+          applyRoleMetaState(id, roleSlug, visualProfile);
+        }
+        setRosterSyncSeq((seq) => seq + 1);
       }
     };
     const unsubscribe = transport.onMessage(handler);
@@ -962,6 +1112,8 @@ export function useExtensionMessages(
     agentTools,
     agentStatuses,
     agentSeenActivity,
+    agentRoleMeta,
+    rosterSyncSeq,
     subagentTools,
     subagentCharacters,
     layoutReady,

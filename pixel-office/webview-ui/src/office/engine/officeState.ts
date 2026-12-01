@@ -28,6 +28,7 @@ import { pairWorkstations } from '../layout/workstations.js';
 import { getPetCount, getPetName } from '../sprites/petSpriteData.js';
 import { getLoadedCharacterCount } from '../sprites/spriteData.js';
 import type {
+  AgentVisualProfile,
   Character,
   FurnitureInstance,
   OfficeLayout,
@@ -43,6 +44,21 @@ import { createCharacter, restInChair, updateCharacter, updateHelper } from './c
 import { advanceMatrixEffect, startMatrixEffect } from './matrixEffectState.js';
 import { createPet, updatePet } from './petEntity.js';
 import { anchorTile, closestFreeSeat } from './seatPlacement.js';
+
+/** Map a modular role's `avatar2dId` to a valid `(palette, repeat)` for the currently loaded cast.
+ *  When a 16-sheet modular cast is loaded, indices 0..15 map directly with `repeat = 0`; when a
+ *  legacy 6-sheet cast is loaded (or for #17+ overflow), safely falls back via modulo + repeat. */
+function resolvePaletteForVisualProfile(
+  avatar2dId: number,
+  loadedCount: number,
+): { palette: number; repeat: number } {
+  const safeCount = Math.max(1, loadedCount);
+  const safeId = Number.isInteger(avatar2dId) && avatar2dId >= 0 ? avatar2dId : 0;
+  if (safeId < safeCount) {
+    return { palette: safeId, repeat: 0 };
+  }
+  return { palette: safeId % safeCount, repeat: Math.floor(safeId / safeCount) };
+}
 
 /** Whether a character sits in a chair: helpers stand by their lead, and a
  *  departing character is leaving. */
@@ -497,12 +513,23 @@ export class OfficeState {
     skipSpawnEffect?: boolean,
     directoryName?: string,
     nearAgentId?: number,
+    roleSlug?: string,
+    visualProfile?: AgentVisualProfile,
   ): void {
     if (this.characters.has(id)) return;
 
     let palette: number;
     let repeat: number;
-    if (preferredPalette !== undefined) {
+    if (
+      visualProfile !== undefined &&
+      Number.isInteger(visualProfile.avatar2dId) &&
+      visualProfile.avatar2dId >= 0
+    ) {
+      ({ palette, repeat } = resolvePaletteForVisualProfile(
+        visualProfile.avatar2dId,
+        getLoadedCharacterCount(),
+      ));
+    } else if (preferredPalette !== undefined) {
       palette = preferredPalette;
       repeat = preferredRepeat ?? 0;
     } else {
@@ -518,11 +545,12 @@ export class OfficeState {
     // the lead is still walking to its seat still clusters around the final seat.
     const anchor = nearAgentId !== undefined ? this.characters.get(nearAgentId) : undefined;
     const anchorAt = anchorTile(anchor, this.seats);
+    const requestedSeatId = preferredSeatId ?? visualProfile?.seatUid;
     let seatId: string | null = null;
-    if (preferredSeatId && this.seats.has(preferredSeatId)) {
-      const seat = this.seats.get(preferredSeatId)!;
+    if (requestedSeatId && this.seats.has(requestedSeatId)) {
+      const seat = this.seats.get(requestedSeatId)!;
       if (!seat.assigned) {
-        seatId = preferredSeatId;
+        seatId = requestedSeatId;
       }
     }
     if (!seatId && anchorAt) {
@@ -556,10 +584,56 @@ export class OfficeState {
     if (directoryName) {
       ch.directoryName = directoryName;
     }
+    if (roleSlug !== undefined) {
+      ch.roleSlug = roleSlug;
+    }
+    if (visualProfile !== undefined) {
+      ch.visualProfile = visualProfile;
+    }
     if (!skipSpawnEffect) {
       startMatrixEffect(ch, 'spawn');
     }
     this.characters.set(id, ch);
+  }
+
+  /** Update a character's modular VN AI Office role identity and visual profile in place.
+   *  Also reconciles `palette` / `repeat` from `visualProfile.avatar2dId` against the
+   *  currently loaded cast size (direct index for 16-sheet casts, modulo fallback otherwise). */
+  updateAgentMetadata(
+    id: number,
+    meta: {
+      roleSlug?: string;
+      visualProfile?: AgentVisualProfile;
+      agentName?: string;
+      directoryName?: string;
+      isTeamLead?: boolean;
+    },
+  ): void {
+    const ch = this.characters.get(id);
+    if (!ch) return;
+    if (meta.roleSlug !== undefined) {
+      ch.roleSlug = meta.roleSlug;
+    }
+    if (meta.visualProfile !== undefined) {
+      ch.visualProfile = meta.visualProfile;
+      if (Number.isInteger(meta.visualProfile.avatar2dId) && meta.visualProfile.avatar2dId >= 0) {
+        const resolved = resolvePaletteForVisualProfile(
+          meta.visualProfile.avatar2dId,
+          getLoadedCharacterCount(),
+        );
+        ch.palette = resolved.palette;
+        ch.repeat = resolved.repeat;
+      }
+    }
+    if (meta.agentName !== undefined) {
+      ch.agentName = meta.agentName;
+    }
+    if (meta.directoryName !== undefined) {
+      ch.directoryName = meta.directoryName;
+    }
+    if (meta.isTeamLead !== undefined) {
+      ch.isTeamLead = meta.isTeamLead;
+    }
   }
 
   // ── Greeter ───────────────────────────────────────────────────
