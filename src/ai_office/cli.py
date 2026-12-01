@@ -22,6 +22,7 @@ Subcommands:
   - `coach`         : Run `N >= 2` Diff-Coaching trainer from AI draft vs CEO final
   - `repurpose`     : Scaffold synchronized `1 -> 10` omnichannel campaign + Provenance DAG
   - `render-assets` : Render locked `Be Vietnam Pro` 1080x1350 brand PNGs via Playwright
+  - `video`         : Autovideo bridge (`check-env`, `lint-prompt`, `qa-delivery`, `init-remotion`, `run`)
   - `benchmark`     : Run 30-doc, 20-query Vietnamese Retrieval, Copy QA & Security Benchmark
   - `serve`         : Launch the live FastAPI + Vanilla CSS/JS Web Command Center
 """
@@ -44,6 +45,13 @@ from .office_ops import OfficeOperationsEngine, run_three_team_acceptance_tests
 from .paperclip_validator import validate_paperclip_package
 from .safety_audit import run_workspace_safety_audit
 from .text_vn import nfc
+from .video_pipeline import (
+    init_remotion_project,
+    run_autovideo_script,
+    video_check_env,
+    video_lint_prompt,
+    video_qa_delivery,
+)
 from .wiki_sync import approve_canonical_wiki_page, list_canonical_wiki_status
 from .workspace_manager import (
     init_company_workspace,
@@ -338,6 +346,47 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("render-assets", help="Render ấn phẩm thương hiệu 1080x1350 bằng Playwright + Be Vietnam Pro")
 
+    p_vid = sub.add_parser(
+        "video",
+        help="Cầu nối dây chuyền Autovideo (check-env, lint-prompt, qa-delivery, init-remotion, run)",
+    )
+    p_vid.add_argument("--workspace", dest="video_group_workspace", type=Path, default=None)
+    vid_sub = p_vid.add_subparsers(dest="video_cmd", required=True)
+
+    p_vid_env = vid_sub.add_parser(
+        "check-env",
+        help="Kiểm tra môi trường Autovideo (Python, Node, FFmpeg, OpenCV, Whisper, edge-tts)",
+    )
+    p_vid_env.add_argument("--strict", action="store_true", help="Trả mã lỗi nếu thiếu công cụ bắt buộc")
+    p_vid_env.add_argument("--workspace", dest="video_workspace", type=Path, default=None)
+
+    p_vid_lint = vid_sub.add_parser("lint-prompt", help="Rà prompt ảnh Autovideo qua kiem_prompt_anh.py")
+    p_vid_lint.add_argument("prompt_file", type=Path)
+    p_vid_lint.add_argument("--max-chars", type=int, default=3700)
+    p_vid_lint.add_argument("--strict", action="store_true")
+    p_vid_lint.add_argument("--workspace", dest="video_workspace", type=Path, default=None)
+
+    p_vid_qa = vid_sub.add_parser("qa-delivery", help="Nghiệm thu kỹ thuật bản cuối MP4 qua kiem_ban_giao.py")
+    p_vid_qa.add_argument("mp4_path", type=Path)
+    p_vid_qa.add_argument("--resolution", default="1080x1920")
+    p_vid_qa.add_argument("--fps", type=int, default=24)
+    p_vid_qa.add_argument("--check-correlation", action="store_true")
+    p_vid_qa.add_argument("--strict", action="store_true")
+    p_vid_qa.add_argument("--workspace", dest="video_workspace", type=Path, default=None)
+
+    p_vid_init = vid_sub.add_parser(
+        "init-remotion",
+        help="Sao chép khuôn remotion-kit/kit/ vào campaigns/<slug>/remotion/ (không sửa khuôn gốc)",
+    )
+    p_vid_init.add_argument("slug_pos", nargs="?", default=None)
+    p_vid_init.add_argument("--slug", dest="slug_opt", default=None)
+    p_vid_init.add_argument("--overwrite", action="store_true")
+    p_vid_init.add_argument("--workspace", dest="video_workspace", type=Path, default=None)
+
+    p_vid_run = vid_sub.add_parser("run", help="Chạy script công khai trong templates/skills/autovideo/scripts/")
+    p_vid_run.add_argument("script_name")
+    p_vid_run.add_argument("extra_args", nargs=argparse.REMAINDER)
+
     p_bench = sub.add_parser("benchmark", help="Chạy bộ kiểm chứng khoa học 20 truy vấn tiếng Việt + Bảo mật")
     p_bench.add_argument("--out", type=Path, default=None)
 
@@ -609,6 +658,62 @@ def main(argv: list[str] | None = None) -> int:
         script = root / "scripts" / "generate_brand_assets.py"
         proc = subprocess.run([sys.executable, str(script)], cwd=str(root), check=False)
         return proc.returncode
+
+    if args.cmd == "video":
+        ws_root = _resolve_root(
+            getattr(args, "video_workspace", None)
+            or getattr(args, "video_group_workspace", None)
+            or args.workspace
+        )
+        eng_root = _resolve_engine_root(ws_root)
+        try:
+            if args.video_cmd == "check-env":
+                res = video_check_env(engine_root=eng_root, strict=bool(args.strict))
+            elif args.video_cmd == "lint-prompt":
+                res = video_lint_prompt(
+                    args.prompt_file,
+                    max_chars=args.max_chars,
+                    strict=bool(args.strict),
+                    engine_root=eng_root,
+                )
+            elif args.video_cmd == "qa-delivery":
+                res = video_qa_delivery(
+                    args.mp4_path,
+                    resolution=args.resolution,
+                    fps=args.fps,
+                    check_correlation=bool(args.check_correlation),
+                    strict=bool(args.strict),
+                    engine_root=eng_root,
+                )
+            elif args.video_cmd == "init-remotion":
+                slug = args.slug_opt or args.slug_pos
+                if not slug:
+                    _emit_json({"ok": False, "error": "Missing required --slug argument"})
+                    return 1
+                res = init_remotion_project(
+                    ws_root,
+                    slug,
+                    engine_root=eng_root,
+                    overwrite=bool(args.overwrite),
+                )
+            elif args.video_cmd == "run":
+                extra = list(args.extra_args or [])
+                if extra and extra[0] == "--":
+                    extra = extra[1:]
+                res = run_autovideo_script(
+                    args.script_name,
+                    extra,
+                    cwd=ws_root,
+                    engine_root=eng_root,
+                )
+            else:
+                _emit_json({"ok": False, "error": f"Unknown video subcommand: {args.video_cmd}"})
+                return 1
+        except (FileNotFoundError, FileExistsError, ValueError, OSError) as exc:
+            _emit_json({"ok": False, "error": str(exc)})
+            return 1
+        _emit_json(res)
+        return 0 if res.get("ok") else 1
 
     if args.cmd == "benchmark":
         out_path = args.out or (root / "verification" / "benchmark_results.json")

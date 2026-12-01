@@ -26,6 +26,12 @@ from .copy_qa import verify_vietnamese_copy
 from .memory_store import OfficeMemoryStore
 from .sales_enablement import score_vn_champ_bant
 from .security import sanitize_untrusted_web_content
+from .video_pipeline import (
+    resolve_engine_root,
+    video_check_env,
+    video_lint_prompt,
+    video_qa_delivery,
+)
 from .wiki_sync import approve_canonical_wiki_page
 
 MCP_TOOLS_V3: list[dict[str, Any]] = [
@@ -170,7 +176,61 @@ MCP_TOOLS_V3: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "video_check_env",
+        "description": (
+            "Kiểm tra môi trường sản xuất video Autovideo (Python, Node.js/Remotion, FFmpeg/ffprobe, "
+            "numpy, OpenCV Haar, faster-whisper, edge-tts, dung lượng ổ đĩa)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "strict": {"type": "boolean", "default": False},
+            },
+        },
+    },
+    {
+        "name": "video_lint_prompt",
+        "description": (
+            "Rà prompt ảnh Autovideo (từ cấm kiểu quảng cáo, tỉ lệ khung, khối nước ảnh, giữ mặt, "
+            "giới hạn ký tự) qua `kiem_prompt_anh.py`."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["prompt_file"],
+            "properties": {
+                "prompt_file": {"type": "string"},
+                "max_chars": {"type": "integer", "default": 3700},
+                "strict": {"type": "boolean", "default": False},
+            },
+        },
+    },
+    {
+        "name": "video_qa_delivery",
+        "description": (
+            "Nghiệm thu kỹ thuật video bản giao MP4 (độ phân giải, fps, độ lớn LUFS, khung đen, "
+            "đứng hình, tiếng lặng, lệch tiếng-hình, faststart) qua `kiem_ban_giao.py`."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["mp4_path"],
+            "properties": {
+                "mp4_path": {"type": "string"},
+                "resolution": {"type": "string", "default": "1080x1920"},
+                "fps": {"type": "integer", "default": 24},
+                "check_correlation": {"type": "boolean", "default": False},
+                "strict": {"type": "boolean", "default": False},
+            },
+        },
+    },
 ]
+
+
+def _resolve_mcp_path(store: OfficeMemoryStore, raw_path: str) -> Path:
+    p = Path(str(raw_path)).expanduser()
+    if not p.is_absolute():
+        p = Path(store.office_root).expanduser().resolve() / p
+    return p.resolve()
 
 
 def dispatch_tool(store: OfficeMemoryStore, name: str, args: dict[str, Any]) -> Any:
@@ -241,6 +301,47 @@ def dispatch_tool(store: OfficeMemoryStore, name: str, args: dict[str, Any]) -> 
             approver=str(args.get("approver") or "CEO"),
             note=str(args.get("note") or ""),
         )
+    if name == "video_check_env":
+        try:
+            return video_check_env(
+                engine_root=resolve_engine_root(store.office_root),
+                strict=bool(args.get("strict", False)),
+            )
+        except (FileNotFoundError, ValueError, OSError) as exc:
+            return {"ok": False, "error": str(exc)}
+    if name == "video_lint_prompt":
+        raw_prompt = str(args.get("prompt_file") or "").strip()
+        if not raw_prompt:
+            return {"ok": False, "error": "Missing required argument: prompt_file"}
+        try:
+            prompt_path = _resolve_mcp_path(store, raw_prompt)
+            raw_max = args.get("max_chars")
+            return video_lint_prompt(
+                prompt_path,
+                max_chars=int(raw_max) if raw_max is not None else 3700,
+                strict=bool(args.get("strict", False)),
+                engine_root=resolve_engine_root(store.office_root),
+            )
+        except (FileNotFoundError, ValueError, TypeError, OSError) as exc:
+            return {"ok": False, "prompt_file": raw_prompt, "error": str(exc)}
+    if name == "video_qa_delivery":
+        raw_mp4 = str(args.get("mp4_path") or "").strip()
+        if not raw_mp4:
+            return {"ok": False, "error": "Missing required argument: mp4_path"}
+        try:
+            mp4_path = _resolve_mcp_path(store, raw_mp4)
+            raw_res = args.get("resolution")
+            raw_fps = args.get("fps")
+            return video_qa_delivery(
+                mp4_path,
+                resolution=str(raw_res) if raw_res is not None else "1080x1920",
+                fps=float(raw_fps) if isinstance(raw_fps, float) else (int(raw_fps) if raw_fps is not None else 24),
+                check_correlation=bool(args.get("check_correlation", False)),
+                strict=bool(args.get("strict", False)),
+                engine_root=resolve_engine_root(store.office_root),
+            )
+        except (FileNotFoundError, ValueError, TypeError, OSError) as exc:
+            return {"ok": False, "mp4_path": raw_mp4, "error": str(exc)}
     raise ValueError(f"Unknown MCP tool: {name}")
 
 

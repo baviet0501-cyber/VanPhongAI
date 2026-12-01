@@ -1,0 +1,379 @@
+"""
+Autovideo Pipeline Python Bridge (`ai_office.video_pipeline`)
+=============================================================
+Safe cross-platform wrapper around the vendored `templates/skills/autovideo/`
+scripts and `remotion-kit/kit/` template:
+
+- Isolated Python resolution (`AI_OFFICE_VIDEO_PYTHON` -> `ALL1_PYTHON` -> `.venv` -> `sys.executable`)
+- Strict script allowlist & containment checks (blocks traversal, `_*.py` private helpers, `mo_chrome.py`)
+- Forced UTF-8 subprocess environment (`PYTHONUTF8=1`, `PYTHONIOENCODING=utf-8`) for Windows Unicode paths
+- Immutable Remotion project scaffolding (`kit/` copied into `<workspace>/campaigns/<slug>/remotion/`)
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from .text_vn import nfc
+
+ENGINE_ROOT = Path(__file__).resolve().parents[2]
+
+_SCRIPT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_]*\.py$")
+_CAMPAIGN_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_RESOLUTION_RE = re.compile(r"^\d+[xX]\d+$")
+_DISALLOWED_SCRIPTS: frozenset[str] = frozenset({"mo_chrome.py"})
+
+
+def resolve_engine_root(
+    workspace_root: Path | str | None = None,
+    explicit_engine_root: Path | str | None = None,
+) -> Path:
+    """Resolve the VanPhongAI engine root containing `templates/skills/autovideo/`."""
+    if explicit_engine_root is not None:
+        return Path(explicit_engine_root).expanduser().resolve()
+    if workspace_root is not None:
+        cfg_path = Path(workspace_root).expanduser().resolve() / "company.json"
+        if cfg_path.is_file():
+            try:
+                cfg = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+                if isinstance(cfg, dict):
+                    raw_eng = cfg.get("engine_root")
+                    if isinstance(raw_eng, str) and raw_eng.strip():
+                        cand = Path(raw_eng).expanduser().resolve()
+                        if (cand / "templates" / "skills" / "autovideo").is_dir():
+                            return cand
+            except (OSError, ValueError):
+                pass
+    return ENGINE_ROOT
+
+
+def _resolve_existing_executable(raw: str) -> str | None:
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    cand = Path(cleaned).expanduser()
+    if cand.is_file():
+        return str(cand.resolve())
+    found = shutil.which(cleaned)
+    if found and Path(found).is_file():
+        return str(Path(found).resolve())
+    return None
+
+
+def resolve_video_python(engine_root: Path | str | None = None) -> str:
+    """
+    Resolve the Python interpreter for autovideo scripts in strict priority order:
+    1. `AI_OFFICE_VIDEO_PYTHON` (if set and executable/file exists)
+    2. `ALL1_PYTHON` (if set and executable/file exists)
+    3. `<engine_root>/.venv/Scripts/python.exe` (Windows) or `<engine_root>/.venv/bin/python` (POSIX)
+    4. `sys.executable`
+    """
+    for env_var in ("AI_OFFICE_VIDEO_PYTHON", "ALL1_PYTHON"):
+        resolved = _resolve_existing_executable(os.environ.get(env_var, ""))
+        if resolved is not None:
+            return resolved
+
+    eng = Path(engine_root).expanduser().resolve() if engine_root is not None else ENGINE_ROOT
+    venv_py = eng / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    if venv_py.is_file():
+        return str(venv_py.resolve())
+
+    return sys.executable
+
+
+def _autovideo_root(engine_root: Path | str | None = None) -> Path:
+    eng = Path(engine_root).expanduser().resolve() if engine_root is not None else ENGINE_ROOT
+    return (eng / "templates" / "skills" / "autovideo").resolve()
+
+
+def _validate_script_path(script_name: str, engine_root: Path) -> Path:
+    if not isinstance(script_name, str) or not script_name:
+        raise ValueError("Invalid autovideo script name: must be a non-empty .py filename")
+    if "/" in script_name or "\\" in script_name or ".." in script_name:
+        raise ValueError(f"Path traversal or separator forbidden in script name: {script_name!r}")
+    if not _SCRIPT_NAME_RE.fullmatch(script_name):
+        raise ValueError(
+            f"Disallowed autovideo script name {script_name!r}; "
+            "expected lowercase public .py filename without leading underscore."
+        )
+    if script_name in _DISALLOWED_SCRIPTS:
+        raise ValueError(f"Disallowed autovideo script: {script_name!r}")
+
+    scripts_dir = (_autovideo_root(engine_root) / "scripts").resolve()
+    candidate = scripts_dir / script_name
+    resolved = candidate.resolve()
+    if not resolved.is_relative_to(scripts_dir) or resolved.parent != scripts_dir:
+        raise ValueError(f"Autovideo script escapes scripts directory: {script_name!r}")
+    if not resolved.is_file():
+        raise FileNotFoundError(f"Autovideo script not found: {resolved}")
+    return resolved
+
+
+def _coerce_text(data: str | bytes | None) -> str:
+    if data is None:
+        return ""
+    if isinstance(data, bytes):
+        return nfc(data.decode("utf-8", errors="replace"))
+    return nfc(data)
+
+
+def run_autovideo_script(
+    script_name: str,
+    extra_args: list[str] | None = None,
+    *,
+    cwd: Path | str | None = None,
+    engine_root: Path | str | None = None,
+    timeout_sec: int = 120,
+) -> dict[str, Any]:
+    """Run an allowlisted public script directly inside `templates/skills/autovideo/scripts/`."""
+    eng = Path(engine_root).expanduser().resolve() if engine_root is not None else ENGINE_ROOT
+    script_path = _validate_script_path(script_name, eng)
+    py = resolve_video_python(eng)
+
+    env = dict(os.environ)
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUNBUFFERED"] = "1"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+
+    cmd = [py, "-B", str(script_path), *(str(a) for a in (extra_args or []))]
+    run_cwd = str(Path(cwd).expanduser().resolve()) if cwd is not None else None
+
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            cwd=run_cwd,
+            env=env,
+            timeout=timeout_sec,
+            check=False,
+        )
+        stdout = nfc(proc.stdout or "")
+        stderr = nfc(proc.stderr or "")
+        exit_code = int(proc.returncode)
+    except subprocess.TimeoutExpired as exc:
+        stdout = _coerce_text(exc.stdout)
+        timeout_msg = f"Autovideo script {script_name!r} timed out after {timeout_sec}s."
+        raw_err = _coerce_text(exc.stderr).strip()
+        stderr = f"{raw_err}\n{timeout_msg}".strip() if raw_err else timeout_msg
+        exit_code = 124
+
+    output = (stdout or stderr).strip()
+    return {
+        "ok": exit_code == 0,
+        "exit_code": exit_code,
+        "script": script_name,
+        "python": nfc(py),
+        "stdout": stdout,
+        "stderr": stderr,
+        "output": output,
+    }
+
+
+def _read_optional_json(path: Path) -> Any:
+    if not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def video_check_env(
+    engine_root: Path | str | None = None,
+    *,
+    strict: bool = False,
+) -> dict[str, Any]:
+    """Run `kiem_moi_truong.py` to inspect Python, Node/Remotion, FFmpeg, OpenCV, Whisper & edge-tts."""
+    eng = Path(engine_root).expanduser().resolve() if engine_root is not None else ENGINE_ROOT
+    with tempfile.TemporaryDirectory(prefix="ai_office_venv_") as tmp_dir:
+        json_out = Path(tmp_dir) / "env.json"
+        extra_args = ["--json", str(json_out)]
+        if strict:
+            extra_args.append("--nghiem")
+        res = run_autovideo_script("kiem_moi_truong.py", extra_args, engine_root=eng)
+        report = _read_optional_json(json_out)
+    return {
+        **res,
+        "strict": bool(strict),
+        "report": report,
+    }
+
+
+def video_lint_prompt(
+    prompt_file: Path | str,
+    *,
+    max_chars: int = 3700,
+    strict: bool = False,
+    engine_root: Path | str | None = None,
+) -> dict[str, Any]:
+    """Run `kiem_prompt_anh.py` on an image prompt file (safe with spaces & Vietnamese paths)."""
+    p = Path(prompt_file).expanduser().resolve()
+    if not p.is_file():
+        raise FileNotFoundError(f"Prompt file not found: {p}")
+
+    eng = Path(engine_root).expanduser().resolve() if engine_root is not None else ENGINE_ROOT
+    with tempfile.TemporaryDirectory(prefix="ai_office_vlint_") as tmp_dir:
+        json_out = Path(tmp_dir) / "lint.json"
+        extra_args = [str(p)]
+        if max_chars is not None and int(max_chars) > 0:
+            extra_args.extend(["--toi-da", str(int(max_chars))])
+        if strict:
+            extra_args.append("--nghiem")
+        extra_args.extend(["-o", str(json_out)])
+
+        res = run_autovideo_script(
+            "kiem_prompt_anh.py",
+            extra_args,
+            cwd=p.parent,
+            engine_root=eng,
+        )
+        raw_report = _read_optional_json(json_out)
+
+    report: Any = None
+    if isinstance(raw_report, dict):
+        if str(p) in raw_report:
+            report = raw_report[str(p)]
+        elif len(raw_report) == 1:
+            report = next(iter(raw_report.values()))
+        else:
+            report = raw_report
+
+    return {
+        "ok": res["ok"],
+        "exit_code": res["exit_code"],
+        "script": res["script"],
+        "python": res["python"],
+        "prompt_file": nfc(str(p)),
+        "max_chars": int(max_chars) if max_chars is not None else 0,
+        "strict": bool(strict),
+        "output": res["output"],
+        "stdout": res["stdout"],
+        "stderr": res["stderr"],
+        "report": report,
+    }
+
+
+def video_qa_delivery(
+    mp4_path: Path | str,
+    *,
+    resolution: str = "1080x1920",
+    fps: int | float = 24,
+    check_correlation: bool = False,
+    strict: bool = False,
+    engine_root: Path | str | None = None,
+) -> dict[str, Any]:
+    """Run `kiem_ban_giao.py` technical QA on a deliverable MP4 file."""
+    p = Path(mp4_path).expanduser().resolve()
+    if not p.is_file():
+        raise FileNotFoundError(f"Video file not found: {p}")
+
+    clean_resolution = str(resolution).strip() if resolution else ""
+    if clean_resolution and not _RESOLUTION_RE.fullmatch(clean_resolution):
+        raise ValueError(f"Invalid resolution {resolution!r}; expected WIDTHxHEIGHT (e.g. '1080x1920').")
+
+    eng = Path(engine_root).expanduser().resolve() if engine_root is not None else ENGINE_ROOT
+    with tempfile.TemporaryDirectory(prefix="ai_office_vqa_") as tmp_dir:
+        json_out = Path(tmp_dir) / "qa.json"
+        extra_args = [str(p)]
+        if clean_resolution:
+            extra_args.extend(["--kich-thuoc", clean_resolution])
+        if fps is not None and float(fps) > 0:
+            extra_args.extend(["--fps", str(fps)])
+        if check_correlation:
+            extra_args.append("--tuong-quan")
+        if strict:
+            extra_args.append("--nghiem")
+        extra_args.extend(["-o", str(json_out)])
+
+        res = run_autovideo_script(
+            "kiem_ban_giao.py",
+            extra_args,
+            cwd=p.parent,
+            engine_root=eng,
+            timeout_sec=300,
+        )
+        report = _read_optional_json(json_out)
+
+    return {
+        "ok": res["ok"],
+        "exit_code": res["exit_code"],
+        "script": res["script"],
+        "python": res["python"],
+        "mp4_path": nfc(str(p)),
+        "resolution": clean_resolution,
+        "fps": fps,
+        "check_correlation": bool(check_correlation),
+        "strict": bool(strict),
+        "output": res["output"],
+        "stdout": res["stdout"],
+        "stderr": res["stderr"],
+        "report": report,
+    }
+
+
+def init_remotion_project(
+    workspace_root: Path | str,
+    campaign_slug: str,
+    *,
+    engine_root: Path | str | None = None,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """
+    Copy `templates/skills/autovideo/remotion-kit/kit/` cleanly into
+    `<workspace_root>/campaigns/<campaign_slug>/remotion/` without mutating `kit/`.
+    """
+    if not isinstance(campaign_slug, str):
+        raise ValueError(f"Invalid campaign slug {campaign_slug!r}; expected lowercase ASCII kebab/snake identifier.")
+    clean_slug = nfc(campaign_slug).strip()
+    if not _CAMPAIGN_SLUG_RE.fullmatch(clean_slug):
+        raise ValueError(
+            f"Invalid campaign slug {campaign_slug!r}; "
+            "expected lowercase ASCII kebab/snake identifier (^[a-z0-9][a-z0-9_-]{0,63}$)."
+        )
+
+    ws = Path(workspace_root).expanduser().resolve()
+    eng = Path(engine_root).expanduser().resolve() if engine_root is not None else ENGINE_ROOT
+    src_kit = (_autovideo_root(eng) / "remotion-kit" / "kit").resolve()
+    if not src_kit.is_dir():
+        raise FileNotFoundError(f"Remotion template kit not found: {src_kit}")
+
+    campaigns_root = (ws / "campaigns").resolve()
+    dest = (campaigns_root / clean_slug / "remotion").resolve()
+    if not dest.is_relative_to(campaigns_root) or not dest.is_relative_to(ws):
+        raise ValueError(f"Destination escapes workspace campaigns directory: {dest}")
+    if dest == src_kit or dest.is_relative_to(src_kit) or src_kit.is_relative_to(dest):
+        raise ValueError("Destination Remotion directory must not overlap template kit directory")
+
+    if dest.exists():
+        if not overwrite:
+            raise FileExistsError(
+                f"Remotion project already exists at {dest}; pass overwrite=True to replace."
+            )
+        shutil.rmtree(dest)
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(
+        src_kit,
+        dest,
+        ignore=shutil.ignore_patterns("__pycache__", "node_modules", "*.pyc"),
+    )
+    files_copied = sum(1 for item in dest.rglob("*") if item.is_file())
+    return {
+        "ok": True,
+        "campaign_slug": clean_slug,
+        "remotion_dir": nfc(str(dest)),
+        "source_kit": nfc(str(src_kit)),
+        "files_copied": files_copied,
+    }

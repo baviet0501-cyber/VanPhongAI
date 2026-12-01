@@ -144,3 +144,307 @@ def test_autovideo_and_san_xuat_assets_vendored_cleanly() -> None:
     assert report["nfd_files"] == []
     assert report["crlf_files"] == []
     assert report["invalid_skill_descriptions"] == []
+
+
+# ---------------------------------------------------------------------------
+# Task 2: Video Pipeline Python Wrapper, CLI (`ai-office video`) & MCP Tools
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_video_python_priority_order(tmp_path: Path, monkeypatch) -> None:
+    import os
+    import sys
+
+    from ai_office.video_pipeline import resolve_video_python
+
+    fake_eng = tmp_path / "engine"
+    venv_py = fake_eng / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    venv_py.parent.mkdir(parents=True, exist_ok=True)
+    venv_py.write_text("", encoding="utf-8")
+
+    env_video_py = tmp_path / "custom_video_py.exe"
+    env_video_py.write_text("", encoding="utf-8")
+    env_all1_py = tmp_path / "custom_all1_py.exe"
+    env_all1_py.write_text("", encoding="utf-8")
+
+    # 1. AI_OFFICE_VIDEO_PYTHON wins over ALL1_PYTHON and .venv
+    monkeypatch.setenv("AI_OFFICE_VIDEO_PYTHON", str(env_video_py))
+    monkeypatch.setenv("ALL1_PYTHON", str(env_all1_py))
+    assert Path(resolve_video_python(fake_eng)).resolve() == env_video_py.resolve()
+
+    # 2. Missing AI_OFFICE_VIDEO_PYTHON falls through to ALL1_PYTHON
+    monkeypatch.setenv("AI_OFFICE_VIDEO_PYTHON", str(tmp_path / "does_not_exist.exe"))
+    assert Path(resolve_video_python(fake_eng)).resolve() == env_all1_py.resolve()
+
+    # 3. Unset both env vars -> engine_root/.venv
+    monkeypatch.delenv("AI_OFFICE_VIDEO_PYTHON", raising=False)
+    monkeypatch.delenv("ALL1_PYTHON", raising=False)
+    assert Path(resolve_video_python(fake_eng)).resolve() == venv_py.resolve()
+
+    # 4. No .venv -> sys.executable fallback
+    empty_eng = tmp_path / "empty_engine"
+    empty_eng.mkdir()
+    assert resolve_video_python(empty_eng) == sys.executable
+
+
+def test_video_lint_prompt_handles_vietnamese_path_and_returns_json(tmp_path: Path) -> None:
+    import pytest
+
+    from ai_office.video_pipeline import video_lint_prompt
+
+    p = tmp_path / "Dự Án Thử" / "C01.txt"
+    p.parent.mkdir(parents=True)
+    p.write_text(
+        "Cinematic glossy commercial shot with studio lighting, 9:16 vertical.",
+        encoding="utf-8",
+    )
+
+    res = video_lint_prompt(p, engine_root=REPO_ROOT)
+    assert res["ok"] is True
+    assert isinstance(res["exit_code"], int) and res["exit_code"] == 0
+    assert bool(res["output"])
+    assert "C01.txt" in res["prompt_file"]
+    assert isinstance(res.get("report"), dict)
+    assert res["report"].get("canh_bao") or res["report"].get("loi")
+
+    # Strict mode passes --nghiem -> exit code 3 on warnings/errors
+    res_strict = video_lint_prompt(p, max_chars=3700, strict=True, engine_root=REPO_ROOT)
+    assert res_strict["ok"] is False
+    assert res_strict["exit_code"] == 3
+
+    with pytest.raises(FileNotFoundError):
+        video_lint_prompt(tmp_path / "Dự Án Thử" / "khong_ton_tai.txt", engine_root=REPO_ROOT)
+
+    # Running vendored scripts must never pollute templates/ with __pycache__
+    assert not (REPO_ROOT / "templates" / "skills" / "autovideo" / "scripts" / "__pycache__").exists()
+
+
+def test_init_remotion_copies_kit_without_mutating_template(tmp_path: Path) -> None:
+    import pytest
+
+    from ai_office.video_pipeline import init_remotion_project
+
+    src_kit = (REPO_ROOT / "templates" / "skills" / "autovideo" / "remotion-kit" / "kit").resolve()
+    orig_pkg = (src_kit / "package.json").read_bytes()
+
+    ws = tmp_path / "Công Ty Thử"
+    res = init_remotion_project(ws, "chien-dich-01", engine_root=REPO_ROOT)
+    assert res["ok"] is True
+    assert res["campaign_slug"] == "chien-dich-01"
+    assert res["files_copied"] > 0
+
+    dest = Path(res["remotion_dir"]).resolve()
+    assert (dest / "package.json").is_file()
+    assert dest != src_kit
+    assert dest == (ws / "campaigns" / "chien-dich-01" / "remotion").resolve()
+
+    # Mutating copied file MUST NEVER mutate the template kit
+    (dest / "package.json").write_text('{"name": "mutated-copy"}\n', encoding="utf-8")
+    assert (src_kit / "package.json").read_bytes() == orig_pkg
+
+    # Refuses overwrite by default; succeeds when overwrite=True
+    with pytest.raises(FileExistsError):
+        init_remotion_project(ws, "chien-dich-01", engine_root=REPO_ROOT)
+
+    res_ow = init_remotion_project(ws, "chien-dich-01", engine_root=REPO_ROOT, overwrite=True)
+    assert res_ow["ok"] is True
+    assert (dest / "package.json").read_bytes() == orig_pkg
+
+    # Rejects traversal and invalid slugs
+    for bad_slug in ("../escape", "..\\escape", "a/b", "_leading", "UPPER", "", "a" * 65):
+        with pytest.raises(ValueError):
+            init_remotion_project(ws, bad_slug, engine_root=REPO_ROOT)
+
+
+def test_run_autovideo_script_blocks_path_traversal_and_private_helpers() -> None:
+    import pytest
+
+    from ai_office.video_pipeline import run_autovideo_script, video_check_env
+
+    for bad_script in (
+        "../cli.py",
+        "..\\x.py",
+        "_chung.py",
+        "_tong_hop.py",
+        "mo_chrome.py",
+        "sub/kiem_moi_truong.py",
+        "README.md",
+        "",
+    ):
+        with pytest.raises(ValueError):
+            run_autovideo_script(bad_script, engine_root=REPO_ROOT)
+
+    with pytest.raises(FileNotFoundError):
+        run_autovideo_script("khong_ton_tai.py", engine_root=REPO_ROOT)
+
+    env_res = video_check_env(engine_root=REPO_ROOT)
+    assert env_res["ok"] is True
+    assert env_res["exit_code"] == 0
+    assert "KIỂM TRA MÔI TRƯỜNG AUTOVIDEO" in env_res["output"]
+
+
+def test_video_cli_and_mcp_tools_dispatch(tmp_path: Path, monkeypatch, capsys) -> None:
+    import json
+
+    from ai_office import cli
+    from ai_office.mcp_server import MCP_TOOLS_V3, dispatch_tool
+    from ai_office.memory_store import OfficeMemoryStore
+
+    tool_names = [t["name"] for t in MCP_TOOLS_V3]
+    for expected in ("video_check_env", "video_lint_prompt", "video_qa_delivery", "approve_wiki_page"):
+        assert expected in tool_names
+
+    ws = tmp_path / "Văn Phòng Video"
+    prompt_file = ws / "prompts" / "C01.txt"
+    prompt_file.parent.mkdir(parents=True, exist_ok=True)
+    prompt_file.write_text(
+        "Cinematic glossy commercial shot with studio lighting, 9:16 vertical.",
+        encoding="utf-8",
+    )
+
+    store = OfficeMemoryStore(
+        db_path=ws / ".memory" / "office_brain.db",
+        office_root=ws,
+        enable_neural=False,
+    )
+    try:
+        mcp_env = dispatch_tool(store, "video_check_env", {})
+        assert mcp_env["ok"] is True
+        assert "KIỂM TRA MÔI TRƯỜNG AUTOVIDEO" in mcp_env["output"]
+
+        mcp_lint = dispatch_tool(
+            store,
+            "video_lint_prompt",
+            {"prompt_file": str(prompt_file), "max_chars": 3700, "strict": False},
+        )
+        assert mcp_lint["ok"] is True
+        assert mcp_lint["exit_code"] == 0
+        assert bool(mcp_lint["output"])
+
+        # Relative prompt_file resolves against store.office_root
+        mcp_lint_rel = dispatch_tool(store, "video_lint_prompt", {"prompt_file": "prompts/C01.txt"})
+        assert mcp_lint_rel["ok"] is True
+
+        # Missing files return structured dicts cleanly without crashing MCP dispatch
+        mcp_lint_missing = dispatch_tool(
+            store,
+            "video_lint_prompt",
+            {"prompt_file": str(ws / "prompts" / "missing.txt")},
+        )
+        assert mcp_lint_missing["ok"] is False
+        assert mcp_lint_missing.get("error")
+
+        mcp_qa_missing = dispatch_tool(
+            store,
+            "video_qa_delivery",
+            {"mp4_path": str(ws / "giao" / "missing.mp4")},
+        )
+        assert mcp_qa_missing["ok"] is False
+        assert mcp_qa_missing.get("error")
+    finally:
+        store.close()
+
+    # CLI: global --workspace + --slug flag
+    rc_init = cli.main(["--workspace", str(ws), "video", "init-remotion", "--slug", "chien-dich-cli"])
+    assert rc_init == 0
+    out_init = json.loads(capsys.readouterr().out)
+    assert out_init["ok"] is True
+    assert (Path(out_init["remotion_dir"]) / "package.json").is_file()
+
+    # CLI: positional slug + subcommand --workspace
+    rc_init_pos = cli.main(["video", "init-remotion", "chien-dich-pos", "--workspace", str(ws)])
+    assert rc_init_pos == 0
+    out_init_pos = json.loads(capsys.readouterr().out)
+    assert out_init_pos["ok"] is True
+    assert out_init_pos["campaign_slug"] == "chien-dich-pos"
+
+    # CLI: lint-prompt
+    rc_lint = cli.main(["video", "lint-prompt", str(prompt_file), "--max-chars", "3700"])
+    assert rc_lint == 0
+    out_lint = json.loads(capsys.readouterr().out)
+    assert out_lint["ok"] is True
+    assert out_lint["exit_code"] == 0
+
+    # CLI: check-env
+    rc_env = cli.main(["video", "check-env"])
+    assert rc_env == 0
+    out_env = json.loads(capsys.readouterr().out)
+    assert out_env["ok"] is True
+
+    # CLI: run with -- separator and traversal blocking
+    rc_run = cli.main(["video", "run", "kiem_prompt_anh.py", "--", str(prompt_file), "--toi-da", "3700"])
+    assert rc_run == 0
+    out_run = json.loads(capsys.readouterr().out)
+    assert out_run["ok"] is True
+
+    rc_bad = cli.main(["video", "run", "../cli.py"])
+    assert rc_bad == 1
+    out_bad = json.loads(capsys.readouterr().out)
+    assert out_bad["ok"] is False
+
+    # CLI: qa-delivery on missing mp4 returns exit 1 with structured JSON
+    rc_qa = cli.main(["video", "qa-delivery", str(ws / "giao" / "missing.mp4")])
+    assert rc_qa == 1
+    out_qa = json.loads(capsys.readouterr().out)
+    assert out_qa["ok"] is False
+
+
+def test_video_qa_delivery_flags_validation_and_corrupt_mp4_handling(tmp_path: Path, monkeypatch) -> None:
+    import pytest
+
+    from ai_office import video_pipeline
+    from ai_office.video_pipeline import video_qa_delivery
+
+    dummy_mp4 = tmp_path / "Dự Án Video" / "ban-cuoi.mp4"
+    dummy_mp4.parent.mkdir(parents=True, exist_ok=True)
+    dummy_mp4.write_bytes(b"not-a-real-mp4-header")
+
+    # Rejects missing file and malformed resolution
+    with pytest.raises(FileNotFoundError):
+        video_qa_delivery(tmp_path / "missing.mp4", engine_root=REPO_ROOT)
+    with pytest.raises(ValueError):
+        video_qa_delivery(dummy_mp4, resolution="--bad-flag", engine_root=REPO_ROOT)
+
+    # Verify exact kiem_ban_giao.py CLI flags passed through run_autovideo_script
+    captured: dict[str, object] = {}
+
+    def _fake_run(script_name: str, extra_args=None, *, cwd=None, engine_root=None, timeout_sec=120):
+        captured["script_name"] = script_name
+        captured["extra_args"] = list(extra_args or [])
+        return {
+            "ok": True,
+            "exit_code": 0,
+            "script": script_name,
+            "python": "python",
+            "stdout": "OK",
+            "stderr": "",
+            "output": "OK",
+        }
+
+    monkeypatch.setattr(video_pipeline, "run_autovideo_script", _fake_run)
+    res_mock = video_qa_delivery(
+        dummy_mp4,
+        resolution="1080x1920",
+        fps=30,
+        check_correlation=True,
+        strict=True,
+        engine_root=REPO_ROOT,
+    )
+    assert res_mock["ok"] is True
+    assert captured["script_name"] == "kiem_ban_giao.py"
+    args = captured["extra_args"]
+    assert str(dummy_mp4.resolve()) == args[0]
+    assert "--kich-thuoc" in args and "1080x1920" in args
+    assert "--fps" in args and "30" in args
+    assert "--tuong-quan" in args
+    assert "--nghiem" in args
+    assert "-o" in args
+
+    # Restore real runner and confirm real kiem_ban_giao.py fails cleanly on corrupt MP4 without encoding crash
+    monkeypatch.undo()
+    res_real = video_qa_delivery(dummy_mp4, resolution="1080x1920", fps=24, engine_root=REPO_ROOT)
+    assert res_real["ok"] is False
+    assert isinstance(res_real["exit_code"], int) and res_real["exit_code"] != 0
+    assert bool(res_real["output"])
+
+
