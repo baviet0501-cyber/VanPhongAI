@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from ai_office.bridges.decision_writer import list_decisions
 from ai_office.memory_store import OfficeMemoryStore
 from ai_office.office_ops import RED_LANE_HARD_CAPPED_ACTIONS, OfficeOperationsEngine
 
@@ -537,5 +538,168 @@ def test_v41_db_migrates_idempotently_to_v5(tmp_path: Path) -> None:
         ops2 = OfficeOperationsEngine(store, roster_preset="legacy_9_elite")
         assert len(ops2.list_tasks()) == 1
         assert ops1.list_tasks()[0]["task_code"] == "LEGACY-001"
+    finally:
+        store.close()
+
+
+def test_single_person_department_allows_phong_delegation(tmp_path: Path) -> None:
+    store = OfficeMemoryStore(office_root=tmp_path, enable_neural=False, sync_wiki=False)
+    try:
+        ops = OfficeOperationsEngine(store, roster_preset="modular_v5")
+
+        # Enable single non-head module role `facebook-ads` WITHOUT `so-lieu`
+        ops.enable_role("facebook-ads")
+        fb_row = next(r for r in ops.get_roster(active_only=True) if r["slug"] == "facebook-ads")
+        assert fb_row["is_department_head"] is False
+
+        # Single-person department -> CEO can delegate ticket_type="phong" directly to `facebook-ads`
+        fb_phong = ops.create_delegated_task(
+            title="Kế hoạch chạy ads tháng 12",
+            assignee_slug="facebook-ads",
+            delegated_by="ceo",
+            ticket_type="phong",
+        )
+        assert fb_phong["ok"] is True
+        assert fb_phong["ticket_type"] == "phong"
+        assert fb_phong["assignee_slug"] == "facebook-ads"
+
+        # Non-head in a multi-person department (`content` in Nội dung) is still rejected for `phong`
+        with pytest.raises(PermissionError, match="trưởng phòng"):
+            ops.create_delegated_task(
+                title="Giao sai phiếu phòng cho nhân viên nội dung",
+                assignee_slug="content",
+                delegated_by="ceo",
+                ticket_type="phong",
+            )
+
+        # Once `so-lieu` is also enabled in the same department, `facebook-ads` is no longer single-person
+        ops.enable_role("so-lieu")
+        with pytest.raises(PermissionError, match="trưởng phòng"):
+            ops.create_delegated_task(
+                title="Phòng có trưởng phòng rồi không giao phong cho facebook-ads",
+                assignee_slug="facebook-ads",
+                delegated_by="ceo",
+                ticket_type="phong",
+            )
+    finally:
+        store.close()
+
+
+def test_duplicate_ceo_approve_after_ops_handoff_is_idempotent(tmp_path: Path) -> None:
+    store = OfficeMemoryStore(office_root=tmp_path, enable_neural=False, sync_wiki=False)
+    try:
+        ops = OfficeOperationsEngine(store, roster_preset="modular_v5")
+        t = ops.create_delegated_task(
+            title="Xuất bản bài viết trang chủ",
+            assignee_slug="social",
+            delegated_by="ceo",
+            ticket_type="le",
+            requires_ceo_approval=True,
+            requires_ops_handoff=True,
+        )
+        ops.submit_peer_review(
+            task_code=t["task_code"],
+            yeu_cau=2,
+            du_kien=2,
+            thuong_hieu=2,
+            dung_duoc_ngay=2,
+            trong_quyen_han=2,
+        )
+        first = ops.apply_ceo_approval_to_task(t["task_code"], verdict="DUYỆT", note="Duyệt đăng")
+        assert first["status"] == "awaiting_ops"
+
+        completed = ops.complete_ops_handoff(
+            t["task_code"],
+            evidence_url="https://tiktok.com/@brand/video/999",
+        )
+        assert completed["status"] == "done"
+
+        done_before = int(
+            store.conn.execute(
+                "SELECT total_done_tasks FROM trust_ladder WHERE agent_slug = 'social'"
+            ).fetchone()["total_done_tasks"]
+        )
+
+        # Duplicate CEO DUYỆT must remain 'done' (NOT regress to awaiting_ops) and NOT increment total_done_tasks
+        dup = ops.apply_ceo_approval_to_task(t["task_code"], verdict="DUYỆT", note="Duyệt lại lần 2")
+        assert dup["ok"] is True
+        assert dup["status"] == "done"
+        assert dup["unlocked_next_tasks"] == 0
+
+        db_status = store.conn.execute(
+            "SELECT status FROM office_tasks WHERE task_code = ?", (t["task_code"],)
+        ).fetchone()["status"]
+        assert db_status == "done"
+
+        done_after = int(
+            store.conn.execute(
+                "SELECT total_done_tasks FROM trust_ladder WHERE agent_slug = 'social'"
+            ).fetchone()["total_done_tasks"]
+        )
+        assert done_after == done_before
+    finally:
+        store.close()
+
+
+def test_ceo_sua_then_round2_pass_preserves_decisions_history(tmp_path: Path) -> None:
+    store = OfficeMemoryStore(office_root=tmp_path, enable_neural=False, sync_wiki=False)
+    try:
+        ops = OfficeOperationsEngine(store, roster_preset="modular_v5")
+        t = ops.create_delegated_task(
+            title="Kịch bản video chuyển đổi",
+            assignee_slug="content",
+            delegated_by="ceo",
+            ticket_type="le",
+            requires_ceo_approval=True,
+            requires_ops_handoff=False,
+        )
+        task_code = t["task_code"]
+
+        # Round 1 passes peer review -> awaiting_ceo
+        r1 = ops.submit_peer_review(
+            task_code=task_code,
+            yeu_cau=2,
+            du_kien=2,
+            thuong_hieu=2,
+            dung_duoc_ngay=1,
+            trong_quyen_han=1,
+        )
+        assert r1["status"] == "awaiting_ceo"
+        assert r1["decision_id"] == f"DEC-{task_code}"
+
+        # CEO requests revision (SỬA)
+        rev = ops.apply_ceo_approval_to_task(task_code, verdict="SỬA", note="Đổi hook 3 giây đầu")
+        assert rev["status"] == "needs_revision"
+
+        # Round 2 passes peer review -> new round-scoped decision_id
+        r2 = ops.submit_peer_review(
+            task_code=task_code,
+            yeu_cau=2,
+            du_kien=2,
+            thuong_hieu=2,
+            dung_duoc_ngay=2,
+            trong_quyen_han=2,
+        )
+        assert r2["status"] == "awaiting_ceo"
+        assert r2["review_round"] == 2
+        assert r2["decision_id"] == f"DEC-{task_code}-R2"
+
+        # CEO approves Round 2
+        approved = ops.apply_ceo_approval_to_task(task_code, verdict="DUYỆT", note="Hook mới đạt chuẩn")
+        assert approved["status"] == "done"
+
+        decisions_path = tmp_path / "ops" / "DECISIONS.md"
+        decisions_text = decisions_path.read_text(encoding="utf-8")
+        assert decisions_text == unicodedata.normalize("NFC", decisions_text)
+
+        rows = list_decisions(decisions_path)
+        assert len(rows) == 2
+        assert rows[0]["decision_id"] == f"DEC-{task_code}"
+        assert rows[0]["state"] == "changes_requested"
+        assert "YÊU CẦU SỬA" in rows[0]["ceo_decision"]
+
+        assert rows[1]["decision_id"] == f"DEC-{task_code}-R2"
+        assert rows[1]["state"] == "approved"
+        assert "DUYỆT" in rows[1]["ceo_decision"]
     finally:
         store.close()

@@ -1487,10 +1487,17 @@ class OfficeOperationsEngine:
                         "không tạo trực tiếp phiếu 'con'!"
                     )
                 if ticket_type_clean == "phong" and int(assignee_row["is_department_head"]) != 1:
-                    raise PermissionError(
-                        f"VI PHẠM LUẬT 3 TẦNG / PHẠM VI PHÒNG BAN: Phiếu 'phong' phải giao cho trưởng phòng, "
-                        f"`{resolved_assignee}` không phải trưởng phòng!"
+                    dept_active_count = int(
+                        self.conn.execute(
+                            "SELECT COUNT(*) FROM office_roster WHERE active = 1 AND department_name = ?",
+                            (str(assignee_row["department_name"]),),
+                        ).fetchone()[0]
                     )
+                    if dept_active_count != 1:
+                        raise PermissionError(
+                            f"VI PHẠM LUẬT 3 TẦNG / PHẠM VI PHÒNG BAN: Phiếu 'phong' phải giao cho trưởng phòng, "
+                            f"`{resolved_assignee}` không phải trưởng phòng!"
+                        )
                 if resolved_assignee == "ceo" and action_type == "specialist_production":
                     raise PermissionError(
                         "VI PHẠM NGUYÊN TẮC 5: CEO / Trợ lý điều hành chỉ chia việc và giám sát, cấm tự làm chuyên môn!"
@@ -1958,11 +1965,14 @@ class OfficeOperationsEngine:
             existing_did = row["decision_id"] if "decision_id" in row.keys() else None
             decision_id = str(existing_did).strip() if existing_did else None
             if needs_ceo:
-                if not decision_id:
-                    is_red = (str(row["action_type"]) in RED_LANE_HARD_CAPPED_ACTIONS) or (
-                        int(row["budget_vnd"] or 0) > 0
-                    )
-                    decision_id = f"{'RED' if is_red else 'DEC'}-{task_code}"
+                is_red = (str(row["action_type"]) in RED_LANE_HARD_CAPPED_ACTIONS) or (
+                    int(row["budget_vnd"] or 0) > 0
+                )
+                prefix = "RED" if is_red else "DEC"
+                if decision_id or new_round > 1:
+                    decision_id = f"{prefix}-{task_code}-R{new_round}"
+                else:
+                    decision_id = f"{prefix}-{task_code}"
                 if not self.store.is_memory_db:
                     enqueue_decision_request(
                         self.office_root / "ops" / "DECISIONS.md",
@@ -2038,7 +2048,11 @@ class OfficeOperationsEngine:
         # Failed (< 8/10 or Hard Veto)
         if new_round >= 2:
             existing_did = row["decision_id"] if "decision_id" in row.keys() else None
-            esc_did = str(existing_did).strip() if existing_did else f"RED-ESC-{task_code}"
+            esc_did = (
+                f"RED-ESC-{task_code}-R{new_round}"
+                if (existing_did or new_round > 1)
+                else f"RED-ESC-{task_code}"
+            )
             veto_suffix = f" [PHỦ QUYẾT: {', '.join(veto_reasons)}]" if veto_reasons else ""
             self.conn.execute(
                 """
@@ -2165,19 +2179,29 @@ class OfficeOperationsEngine:
         now = now_iso()
         unlocked = 0
         done_incremented = False
+        clean_actor = nfc(actor_name).strip() or "CEO"
 
         if outcome == "approved":
+            if str(row["status"]) == "done":
+                return {
+                    "ok": True,
+                    "task_code": clean_task_code,
+                    "status": "done",
+                    "unlocked_next_tasks": 0,
+                    "requires_ops_handoff": requires_ops,
+                    "actor_name": clean_actor,
+                    "note": clean_note,
+                }
             if requires_ops:
                 next_status = "awaiting_ops"
             else:
                 next_status = "done"
                 unlocked = self._unlock_next_tasks(clean_task_code)
-                if str(row["status"]) != "done":
-                    self.conn.execute(
-                        "UPDATE trust_ladder SET total_done_tasks = total_done_tasks + 1, updated_at = ? WHERE agent_slug = ?",
-                        (now, str(row["assignee_slug"])),
-                    )
-                    done_incremented = True
+                self.conn.execute(
+                    "UPDATE trust_ladder SET total_done_tasks = total_done_tasks + 1, updated_at = ? WHERE agent_slug = ?",
+                    (now, str(row["assignee_slug"])),
+                )
+                done_incremented = True
             self.conn.execute(
                 """
                 UPDATE office_tasks
@@ -2231,7 +2255,6 @@ class OfficeOperationsEngine:
             bubble_text=f"CEO phán quyết [{clean_task_code}] → {next_status}",
             badge_tone="success" if outcome == "approved" else "warning",
         )
-        clean_actor = nfc(actor_name).strip() or "CEO"
         return {
             "ok": True,
             "task_code": clean_task_code,
