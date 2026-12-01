@@ -717,4 +717,419 @@ def test_video_cli_uses_video_pipeline_resolve_engine_root_and_explicit_cwd(tmp_
     assert seen_engine_calls[-1] == ws.resolve()
 
 
+# ---------------------------------------------------------------------------
+# Task 3: Hybrid 24/7 Headless Worker (`headless_runner.py` & CLI)
+# ---------------------------------------------------------------------------
+
+
+def test_headless_runner_strips_anthropic_api_key_and_enforces_lock(tmp_path: Path, monkeypatch) -> None:
+    import subprocess
+
+    import pytest
+
+    from ai_office.headless_runner import build_headless_claude_env, run_headless_task
+    from ai_office.memory_store import OfficeMemoryStore
+    from ai_office.office_ops import OfficeOperationsEngine
+    from ai_office.workspace_manager import init_company_workspace
+
+    home_dir = tmp_path / "home"
+    monkeypatch.setenv("AI_OFFICE_HOME", str(home_dir))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-should-never-leak-os")
+    monkeypatch.setenv("AI_OFFICE_DB", str(tmp_path / "wrong.db"))
+
+    ws = tmp_path / "run-co"
+    init_company_workspace(
+        slug="run-co",
+        display_name="Run Co",
+        workspace_path=ws,
+        industry_template="an-uong",
+        engine_root=REPO_ROOT,
+    )
+
+    secrets_dir = home_dir / "secrets"
+    secrets_dir.mkdir(parents=True, exist_ok=True)
+    (secrets_dir / "_runtime.env").write_text(
+        "\ufeff# Runtime secrets\n"
+        "anthropic_api_key=sk-ant-api03-never-from-runtime\n"
+        "claude_code_oauth_token=sk-ant-oat01-test-oauth-secret\n"
+        "ai_office_db=should_be_removed.db\n",
+        encoding="utf-8",
+    )
+    (secrets_dir / "run-co.env").write_text(
+        "ANTHROPIC_API_KEY=sk-ant-api03-never-from-company\n"
+        "SEPAY_WEBHOOK_API_KEY=sepay-secret-xyz987\n",
+        encoding="utf-8",
+    )
+
+    env = build_headless_claude_env("run-co", ws)
+    assert all(k.upper() != "ANTHROPIC_API_KEY" for k in env)
+    assert all(k.upper() != "AI_OFFICE_DB" for k in env)
+    assert env["CLAUDE_CODE_OAUTH_TOKEN"] == "sk-ant-oat01-test-oauth-secret"
+    assert env["SEPAY_WEBHOOK_API_KEY"] == "sepay-secret-xyz987"
+    assert env["AI_OFFICE_ROOT"] == str(ws.resolve())
+    assert env["PYTHONUTF8"] == "1"
+    assert env["PYTHONIOENCODING"] == "utf-8"
+
+    # Reject path traversal in company_slug
+    for bad_slug in ("../escape", "..\\escape", "a/b", ""):
+        with pytest.raises(ValueError):
+            build_headless_claude_env(bad_slug, ws)
+
+    # Seed a task in run-co's workspace DB
+    store = OfficeMemoryStore(
+        db_path=ws / ".memory" / "office_brain.db",
+        office_root=ws,
+        enable_neural=False,
+    )
+    try:
+        ops = OfficeOperationsEngine(store)
+        ops.create_delegated_task(
+            task_code="RUN-01",
+            title="Quét 3 nỗi đau buổi sáng",
+            assignee_slug="nghien-cuu",
+            delegated_by="ceo",
+            goal_title="Tăng trưởng hữu cơ",
+            skill_name="quet-noi-dau",
+        )
+    finally:
+        store.close()
+
+    # Invalid timeout_sec rejected
+    for bad_timeout in (0, -10, True, False):
+        with pytest.raises(ValueError):
+            run_headless_task(ws, "RUN-01", timeout_sec=bad_timeout, dry_run=True)
+
+    # Atomic lock contention: pre-existing worker.lock blocks run and is NOT deleted by contender
+    lock_path = ws / ".claude" / "state" / "worker.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path.write_text('{"pid": 999999, "task_code": "OTHER"}\n', encoding="utf-8")
+    locked_res = run_headless_task(ws, "RUN-01", runner=lambda *a: {"exit_code": 0, "stdout": "nope", "stderr": ""})
+    assert locked_res["ok"] is False
+    assert locked_res["locked"] is True
+    assert lock_path.is_file()
+    lock_path.unlink()
+
+    # Exception inside runner still releases worker.lock cleanly in finally:
+    def _exploding_runner(cmd, child_env, cwd, timeout_sec):
+        assert lock_path.is_file()
+        raise RuntimeError("simulated worker crash")
+
+    with pytest.raises(RuntimeError, match="simulated worker crash"):
+        run_headless_task(ws, "RUN-01", runner=_exploding_runner)
+    assert not lock_path.exists()
+
+    # Timeout inside runner returns exit_code=124 cleanly and releases lockfile
+    def _timeout_runner(cmd, child_env, cwd, timeout_sec):
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=timeout_sec, output="partial", stderr="hung")
+
+    to_res = run_headless_task(ws, "RUN-01", timeout_sec=15, runner=_timeout_runner)
+    assert to_res["ok"] is False
+    assert to_res["exit_code"] == 124
+    assert not lock_path.exists()
+    assert Path(to_res["log_path"]).is_file()
+
+    # Missing claude binary on host (FileNotFoundError from subprocess.run) handled cleanly
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: (_ for _ in ()).throw(FileNotFoundError("claude")))
+    missing_bin = run_headless_task(ws, "RUN-01")
+    assert missing_bin["ok"] is False
+    assert missing_bin["exit_code"] == 127
+    assert not lock_path.exists()
+    monkeypatch.undo()
+
+    # Re-apply AI_OFFICE_HOME after monkeypatch.undo() and test missing OAuth token
+    monkeypatch.setenv("AI_OFFICE_HOME", str(home_dir))
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+    (secrets_dir / "_runtime.env").write_text("# empty runtime\n", encoding="utf-8")
+    no_tok = run_headless_task(ws, "RUN-01", runner=lambda *a: {"exit_code": 0, "stdout": "ok", "stderr": ""})
+    assert no_tok["ok"] is False
+    assert "CLAUDE_CODE_OAUTH_TOKEN" in no_tok["error"]
+    assert not lock_path.exists()
+
+
+def test_scheduled_runner_skips_paused_company(tmp_path: Path, monkeypatch) -> None:
+    from ai_office.headless_runner import run_headless_task, run_scheduled_agent
+    from ai_office.workspace_manager import (
+        init_company_workspace,
+        pause_active_company,
+        switch_active_company,
+    )
+
+    monkeypatch.setenv("AI_OFFICE_HOME", str(tmp_path / "home"))
+    init_company_workspace(
+        slug="co-a",
+        display_name="Co A",
+        workspace_path=tmp_path / "co-a",
+        industry_template="an-uong",
+        engine_root=REPO_ROOT,
+    )
+    init_company_workspace(
+        slug="co-b",
+        display_name="Co B",
+        workspace_path=tmp_path / "co-b",
+        industry_template="an-uong",
+        engine_root=REPO_ROOT,
+    )
+    switch_active_company("co-b")
+
+    called: list[bool] = []
+
+    def _never_called(*args):
+        called.append(True)
+        return {"exit_code": 0, "stdout": "should not run", "stderr": ""}
+
+    res = run_scheduled_agent("co-a", "quet-noi-dau-08h", runner=_never_called)
+    assert res["ok"] is True
+    assert res["skipped"] is True
+    assert "paused" in res["reason"]
+    assert called == []
+    assert not (tmp_path / "co-a" / ".claude" / "state" / "worker.lock").exists()
+
+    # Direct run_headless_task on paused company also skips cleanly
+    res_task = run_headless_task(tmp_path / "co-a", "ANY-01", runner=_never_called)
+    assert res_task["ok"] is True
+    assert res_task["skipped"] is True
+    assert "paused" in res_task["reason"]
+    assert called == []
+
+    # Pausing co-b causes co-b scheduled run to skip cleanly as well
+    pause_active_company()
+    res_b = run_scheduled_agent("co-b", "quet-noi-dau-08h", runner=_never_called)
+    assert res_b["ok"] is True
+    assert res_b["skipped"] is True
+    assert "paused" in res_b["reason"]
+    assert called == []
+
+
+def test_scheduled_runner_blocks_below_lv5_and_executes_at_lv5(tmp_path: Path, monkeypatch) -> None:
+    from ai_office.headless_runner import run_scheduled_agent
+    from ai_office.memory_store import OfficeMemoryStore
+    from ai_office.office_ops import OfficeOperationsEngine
+    from ai_office.workspace_manager import init_company_workspace
+
+    home_dir = tmp_path / "home"
+    monkeypatch.setenv("AI_OFFICE_HOME", str(home_dir))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-host-leaked-key-999")
+
+    ws = tmp_path / "lv5-co"
+    init_company_workspace(
+        slug="lv5-co",
+        display_name="Lv5 Co",
+        workspace_path=ws,
+        industry_template="an-uong",
+        engine_root=REPO_ROOT,
+    )
+    oauth_secret = "sk-ant-oat01-super-secret-token-42"
+    sepay_secret = "sepay-live-secret-999888"
+    secrets_dir = home_dir / "secrets"
+    secrets_dir.mkdir(parents=True, exist_ok=True)
+    (secrets_dir / "_runtime.env").write_text(f"CLAUDE_CODE_OAUTH_TOKEN={oauth_secret}\n", encoding="utf-8")
+    (secrets_dir / "lv5-co.env").write_text(f"SEPAY_WEBHOOK_API_KEY={sepay_secret}\n", encoding="utf-8")
+
+    invocations: list[dict[str, object]] = []
+
+    def _mock_runner(cmd, child_env, cwd, timeout_sec):
+        invocations.append({"cmd": list(cmd), "env": dict(child_env), "cwd": cwd, "timeout_sec": timeout_sec})
+        return {
+            "exit_code": 0,
+            "stdout": (
+                f"Đã quét 3 nỗi đau thật. debug_oauth={oauth_secret} "
+                f"debug_sepay={sepay_secret} leaked=sk-ant-api03-echoedsecret12345"
+            ),
+            "stderr": "",
+        }
+
+    # 1. Default Lv.1 -> blocked cleanly without calling runner
+    blocked = run_scheduled_agent("lv5-co", "quet-noi-dau-08h", runner=_mock_runner)
+    assert blocked["ok"] is False
+    assert blocked["skipped"] is False
+    assert blocked["blocked"] is True
+    assert blocked["reason"] == "trust_level_below_lv5"
+    assert blocked["current_level"] == 1
+    assert blocked["required_level"] == 5
+    assert invocations == []
+
+    # 2. Promoting a sibling skill to Lv.5 must NOT unlock quet-noi-dau
+    store = OfficeMemoryStore(
+        db_path=ws / ".memory" / "office_brain.db",
+        office_root=ws,
+        enable_neural=False,
+    )
+    try:
+        ops = OfficeOperationsEngine(store)
+        ops.promote_trust_level("nghien-cuu", target_level=5, ceo_override=True, skill_name="phan-tich-doi-thu")
+    finally:
+        store.close()
+
+    still_blocked = run_scheduled_agent("lv5-co", "quet-noi-dau-08h", runner=_mock_runner)
+    assert still_blocked["ok"] is False
+    assert still_blocked["blocked"] is True
+    assert still_blocked["reason"] == "trust_level_below_lv5"
+    assert invocations == []
+
+    # 3. Promote exact skill (nghien-cuu, quet-noi-dau) to Lv.5 -> executes cleanly
+    store = OfficeMemoryStore(
+        db_path=ws / ".memory" / "office_brain.db",
+        office_root=ws,
+        enable_neural=False,
+    )
+    try:
+        ops = OfficeOperationsEngine(store)
+        ops.promote_trust_level("nghien-cuu", target_level=5, ceo_override=True, skill_name="quet-noi-dau")
+        ops.promote_trust_level("ceo", target_level=5, ceo_override=True, skill_name="tong-ket-ngay")
+    finally:
+        store.close()
+
+    ok_res = run_scheduled_agent("lv5-co", "quet-noi-dau-08h", runner=_mock_runner)
+    assert ok_res["ok"] is True
+    assert ok_res["skipped"] is False
+    assert ok_res["exit_code"] == 0
+    assert ok_res["agent"] == "nghien-cuu"
+    assert len(invocations) == 1
+    assert invocations[0]["cmd"][0:2] == ["claude", "-p"]
+    assert invocations[0]["cmd"][-2:] == ["--agent", "nghien-cuu"]
+    assert all(k.upper() != "ANTHROPIC_API_KEY" for k in invocations[0]["env"])
+    assert invocations[0]["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == oauth_secret
+
+    # Verify log written under nhat-ky/worker/ and ALL secrets redacted from log AND stdout_tail
+    log_path = Path(ok_res["log_path"])
+    assert log_path.is_file()
+    assert log_path.parent.resolve() == (ws / "nhat-ky" / "worker").resolve()
+    log_text = log_path.read_text(encoding="utf-8")
+    for secret_str in (oauth_secret, sepay_secret, "sk-ant-api03-echoedsecret12345"):
+        assert secret_str not in log_text
+        assert secret_str not in ok_res["stdout_tail"]
+    assert "[REDACTED]" in log_text
+    assert "[REDACTED]" in ok_res["stdout_tail"]
+    assert not (ws / ".claude" / "state" / "worker.lock").exists()
+
+    # 4. CEO self-scheduled summary (tong-ket-21h) works without delegation-loop errors
+    ceo_res = run_scheduled_agent("lv5-co", "tong-ket-21h", runner=_mock_runner)
+    assert ceo_res["ok"] is True
+    assert ceo_res["agent"] == "ceo"
+
+    # 5. Disabled module role (tech) is blocked cleanly; explicit role:skill and bad schedule validated
+    import pytest
+
+    disabled_res = run_scheduled_agent("lv5-co", "kham-thanh-toan-07h30", allow_below_lv5=True, runner=_mock_runner)
+    assert disabled_res["ok"] is False
+    assert disabled_res["blocked"] is True
+    assert disabled_res["reason"] == "role_not_active"
+
+    role_skill_res = run_scheduled_agent(
+        "lv5-co",
+        "content:bai-dang-mang-xa-hoi",
+        allow_below_lv5=True,
+        runner=_mock_runner,
+    )
+    assert role_skill_res["ok"] is True
+    assert role_skill_res["agent"] == "content"
+    assert role_skill_res["skill_name"] == "bai-dang-mang-xa-hoi"
+
+    for bad_sched in ("../evil", "a/b", "", "bad schedule"):
+        with pytest.raises(ValueError):
+            run_scheduled_agent("lv5-co", bad_sched, runner=_mock_runner)
+
+
+def test_cli_run_task_and_run_scheduled_agent(tmp_path: Path, monkeypatch, capsys) -> None:
+    import json
+
+    from ai_office import cli
+    from ai_office.memory_store import OfficeMemoryStore
+    from ai_office.office_ops import OfficeOperationsEngine
+    from ai_office.workspace_manager import init_company_workspace, pause_active_company
+
+    monkeypatch.setenv("AI_OFFICE_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("AI_OFFICE_ROOT", raising=False)
+
+    ws_a = tmp_path / "cli-a"
+    ws_b = tmp_path / "cli-b"
+    init_company_workspace(
+        slug="cli-a",
+        display_name="CLI A",
+        workspace_path=ws_a,
+        industry_template="an-uong",
+        engine_root=REPO_ROOT,
+    )
+    init_company_workspace(
+        slug="cli-b",
+        display_name="CLI B",
+        workspace_path=ws_b,
+        industry_template="an-uong",
+        engine_root=REPO_ROOT,
+    )
+
+    store = OfficeMemoryStore(
+        db_path=ws_a / ".memory" / "office_brain.db",
+        office_root=ws_a,
+        enable_neural=False,
+    )
+    try:
+        ops = OfficeOperationsEngine(store)
+        ops.create_delegated_task(
+            task_code="CLI-01",
+            title="Kiểm tra nội dung sáng",
+            assignee_slug="nghien-cuu",
+            delegated_by="ceo",
+            goal_title="Vận hành 24/7",
+            skill_name="quet-noi-dau",
+        )
+    finally:
+        store.close()
+
+    # 1. ai-office run-task with explicit --workspace & --dry-run
+    rc_task = cli.main(["--workspace", str(ws_a), "run-task", "CLI-01", "--dry-run"])
+    assert rc_task == 0
+    out_task = json.loads(capsys.readouterr().out)
+    assert out_task["ok"] is True
+    assert out_task["dry_run"] is True
+    assert out_task["agent"] == "nghien-cuu"
+    assert Path(out_task["log_path"]).is_file()
+
+    # 2. ai-office run-task resolving active_company workspace automatically
+    rc_auto = cli.main(["run-task", "CLI-01", "--dry-run"])
+    assert rc_auto == 0
+    out_auto = json.loads(capsys.readouterr().out)
+    assert out_auto["ok"] is True
+    assert out_auto["company_slug"] == "cli-a"
+
+    # 3. Invalid --timeout rejected cleanly
+    rc_bad_to = cli.main(["--workspace", str(ws_a), "run-task", "CLI-01", "--timeout", "0", "--dry-run"])
+    assert rc_bad_to == 1
+    out_bad_to = json.loads(capsys.readouterr().out)
+    assert out_bad_to["ok"] is False
+
+    # 4. ai-office run-scheduled-agent blocks below Lv.5 by default
+    rc_blk = cli.main(["run-scheduled-agent", "--schedule", "quet-noi-dau-08h", "--dry-run"])
+    assert rc_blk == 1
+    out_blk = json.loads(capsys.readouterr().out)
+    assert out_blk["ok"] is False
+    assert out_blk["blocked"] is True
+    assert out_blk["reason"] == "trust_level_below_lv5"
+
+    # 5. --allow-below-lv5 + --dry-run succeeds
+    rc_allow = cli.main(["run-scheduled-agent", "--schedule", "quet-noi-dau-08h", "--allow-below-lv5", "--dry-run"])
+    assert rc_allow == 0
+    out_allow = json.loads(capsys.readouterr().out)
+    assert out_allow["ok"] is True
+    assert out_allow["dry_run"] is True
+
+    # 6. Paused company cli-b skips cleanly with exit 0
+    rc_paused = cli.main(["run-scheduled-agent", "--schedule", "quet-noi-dau-08h", "--company", "cli-b", "--dry-run"])
+    assert rc_paused == 0
+    out_paused = json.loads(capsys.readouterr().out)
+    assert out_paused["ok"] is True
+    assert out_paused["skipped"] is True
+    assert "paused" in out_paused["reason"]
+
+    # 7. When active_company is None and --company omitted -> skip with exit 0
+    pause_active_company()
+    rc_none = cli.main(["run-scheduled-agent", "--schedule", "quet-noi-dau-08h"])
+    assert rc_none == 0
+    out_none = json.loads(capsys.readouterr().out)
+    assert out_none["ok"] is True
+    assert out_none["skipped"] is True
+    assert out_none["reason"] == "skipped: no active company"
+
+
+
 

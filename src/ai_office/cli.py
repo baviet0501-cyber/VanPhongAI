@@ -23,6 +23,8 @@ Subcommands:
   - `repurpose`     : Scaffold synchronized `1 -> 10` omnichannel campaign + Provenance DAG
   - `render-assets` : Render locked `Be Vietnam Pro` 1080x1350 brand PNGs via Playwright
   - `video`         : Autovideo bridge (`check-env`, `lint-prompt`, `qa-delivery`, `init-remotion`, `run`)
+  - `run-task`      : Execute an active-company `office_tasks` ticket via headless `claude -p`
+  - `run-scheduled-agent`: Execute a scheduled `Lv.5` headless agent strictly bound to `active_company`
   - `benchmark`     : Run 30-doc, 20-query Vietnamese Retrieval, Copy QA & Security Benchmark
   - `serve`         : Launch the live FastAPI + Vanilla CSS/JS Web Command Center
 """
@@ -40,6 +42,12 @@ from typing import Any
 from .copy_qa import verify_vietnamese_copy
 from .eval_harness import run_full_scientific_benchmark
 from .geo_publisher import OmnichannelRepurposer
+from .headless_runner import (
+    _validate_schedule_name,
+    _validate_timeout_sec,
+    run_headless_task,
+    run_scheduled_agent,
+)
 from .memory_store import OfficeMemoryStore
 from .office_ops import OfficeOperationsEngine, run_three_team_acceptance_tests
 from .paperclip_validator import validate_paperclip_package
@@ -56,6 +64,7 @@ from .video_pipeline import (
 from .wiki_sync import approve_canonical_wiki_page, list_canonical_wiki_status
 from .workspace_manager import (
     init_company_workspace,
+    list_registered_companies,
     pause_active_company,
     switch_active_company,
 )
@@ -388,6 +397,25 @@ def main(argv: list[str] | None = None) -> int:
     p_vid_run.add_argument("script_name")
     p_vid_run.add_argument("extra_args", nargs=argparse.REMAINDER)
 
+    p_rtask = sub.add_parser(
+        "run-task",
+        help="Chạy 1 phiếu việc office_tasks bằng claude -p headless (chỉ công ty đang active)",
+    )
+    p_rtask.add_argument("task_code")
+    p_rtask.add_argument("--workspace", dest="task_workspace", type=Path, default=None)
+    p_rtask.add_argument("--timeout", type=int, default=600)
+    p_rtask.add_argument("--dry-run", action="store_true")
+
+    p_rsched = sub.add_parser(
+        "run-scheduled-agent",
+        help="Chạy lịch tự động Lv.5 cho công ty đang active (bỏ qua sạch nếu công ty paused)",
+    )
+    p_rsched.add_argument("--schedule", required=True)
+    p_rsched.add_argument("--company", default=None)
+    p_rsched.add_argument("--allow-below-lv5", action="store_true")
+    p_rsched.add_argument("--timeout", type=int, default=600)
+    p_rsched.add_argument("--dry-run", action="store_true")
+
     p_bench = sub.add_parser("benchmark", help="Chạy bộ kiểm chứng khoa học 20 truy vấn tiếng Việt + Bảo mật")
     p_bench.add_argument("--out", type=Path, default=None)
 
@@ -712,6 +740,82 @@ def main(argv: list[str] | None = None) -> int:
                 _emit_json({"ok": False, "error": f"Unknown video subcommand: {args.video_cmd}"})
                 return 1
         except (FileNotFoundError, FileExistsError, ValueError, OSError) as exc:
+            _emit_json({"ok": False, "error": str(exc)})
+            return 1
+        _emit_json(res)
+        return 0 if res.get("ok") else 1
+
+    if args.cmd == "run-task":
+        try:
+            timeout_sec = _validate_timeout_sec(args.timeout)
+        except ValueError as exc:
+            _emit_json({"ok": False, "error": str(exc)})
+            return 1
+        explicit_ws = getattr(args, "task_workspace", None) or args.workspace
+        if explicit_ws is not None:
+            ws_root: Path | None = Path(explicit_ws).expanduser().resolve()
+        elif os.environ.get("AI_OFFICE_ROOT", "").strip():
+            ws_root = Path(os.environ["AI_OFFICE_ROOT"].strip()).expanduser().resolve()
+        else:
+            reg = list_registered_companies()
+            active_slug = reg.get("active_company")
+            active_entry = (reg.get("companies") or {}).get(active_slug) if active_slug else None
+            raw_ws = active_entry.get("workspace_path") if isinstance(active_entry, dict) else None
+            ws_root = Path(raw_ws).expanduser().resolve() if isinstance(raw_ws, str) and raw_ws.strip() else None
+        if ws_root is None:
+            _emit_json(
+                {
+                    "ok": True,
+                    "skipped": True,
+                    "reason": "skipped: no active company",
+                    "task_code": args.task_code,
+                }
+            )
+            return 0
+        try:
+            res = run_headless_task(
+                ws_root,
+                args.task_code,
+                timeout_sec=timeout_sec,
+                dry_run=bool(args.dry_run),
+            )
+        except (ValueError, PermissionError, OSError) as exc:
+            _emit_json({"ok": False, "error": str(exc)})
+            return 1
+        _emit_json(res)
+        return 0 if res.get("ok") else 1
+
+    if args.cmd == "run-scheduled-agent":
+        try:
+            timeout_sec = _validate_timeout_sec(args.timeout)
+            clean_schedule = _validate_schedule_name(args.schedule)
+        except ValueError as exc:
+            _emit_json({"ok": False, "error": str(exc)})
+            return 1
+        company_slug = args.company
+        if not company_slug:
+            reg = list_registered_companies()
+            active_slug = reg.get("active_company")
+            if not active_slug:
+                _emit_json(
+                    {
+                        "ok": True,
+                        "skipped": True,
+                        "reason": "skipped: no active company",
+                        "schedule_name": clean_schedule,
+                    }
+                )
+                return 0
+            company_slug = str(active_slug)
+        try:
+            res = run_scheduled_agent(
+                company_slug,
+                clean_schedule,
+                allow_below_lv5=bool(args.allow_below_lv5),
+                dry_run=bool(args.dry_run),
+                timeout_sec=timeout_sec,
+            )
+        except (ValueError, PermissionError, OSError) as exc:
             _emit_json({"ok": False, "error": str(exc)})
             return 1
         _emit_json(res)
