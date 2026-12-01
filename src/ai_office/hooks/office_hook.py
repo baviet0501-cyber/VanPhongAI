@@ -560,7 +560,7 @@ def handle_post_tool_use(
         and is_canonical_wiki_page(p, root)
     ):
         saved_role = _get_session_role(state_dir, safe_sid)
-        editor_role = saved_role["role_slug"] if saved_role else "ceo"
+        editor_role = (saved_role or {}).get("role_slug") or "ceo"
         store: OfficeMemoryStore | None = None
         try:
             store = OfficeMemoryStore(
@@ -589,7 +589,7 @@ def handle_post_tool_use(
                 "ts": now_iso(),
                 "event": "wiki_edit_reset",
                 "session_id": safe_sid,
-                "role": editor_role or str(ing.get("owner_role") or ""),
+                "role": editor_role,
                 "page_name": ing.get("page_name"),
                 "approval_status": ing.get("approval_status"),
                 "confidence_tier": ing.get("confidence_tier"),

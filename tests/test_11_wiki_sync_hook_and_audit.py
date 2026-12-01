@@ -779,7 +779,7 @@ def test_unified_hook_post_tool_use_resets_canonical_wiki_and_normalizes_nfc(tmp
     nfc_text = "# Sản phẩm\n- Trạng thái: ĐÃ DUYỆT\n- Giá gói VIP Đà Nẵng: 4.500.000đ\n"
     p.write_bytes(b"\xef\xbb\xbf" + unicodedata.normalize("NFD", nfc_text).encode("utf-8"))
 
-    process_hook_event(
+    out = process_hook_event(
         {
             "hook_event_name": "PostToolUse",
             "session_id": "s_wiki",
@@ -789,6 +789,7 @@ def test_unified_hook_post_tool_use_resets_canonical_wiki_and_normalizes_nfc(tmp
         tmp_path,
         pixel_url="",
     )
+    assert out is None
 
     raw_bytes = p.read_bytes()
     assert not raw_bytes.startswith(b"\xef\xbb\xbf")
@@ -809,7 +810,10 @@ def test_unified_hook_post_tool_use_resets_canonical_wiki_and_normalizes_nfc(tmp
 
     log_lines = (tmp_path / "ops" / "phien-tu-dong.jsonl").read_text(encoding="utf-8").splitlines()
     recs = [json.loads(line) for line in log_lines if line.strip()]
-    assert any(r.get("event") == "wiki_edit_reset" and r.get("page_name") == "san-pham.md" for r in recs)
+    wiki_recs = [r for r in recs if r.get("event") == "wiki_edit_reset" and r.get("page_name") == "san-pham.md"]
+    assert len(wiki_recs) == 1
+    assert wiki_recs[0]["role"] == "ceo"
+    assert wiki_recs[0]["owner_warning"] is None
 
 
 def test_unified_hook_never_blocks_when_pixel_office_offline(
@@ -987,6 +991,11 @@ def test_unified_hook_multi_company_db_isolation_against_ai_office_db(
     # Pollute env with Company A's DB path
     monkeypatch.setenv("AI_OFFICE_DB", str(company_a / ".memory" / "office_brain.db"))
     monkeypatch.setenv("AI_OFFICE_ROOT", str(company_a))
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+
+    from ai_office.hooks.office_hook import resolve_project_root
+
+    assert resolve_project_root("") == company_a.resolve()
 
     brief_b = get_db_brief(company_b)
     assert "COMPANY_B_BRIEF_8822" in brief_b
@@ -1047,9 +1056,13 @@ def test_unified_hook_segmented_vietnamese_nhan_vai_labels(tmp_path: Path) -> No
         ("Kế toán", "so-lieu"),
         ("Thiết kế", "media"),
         ("Sản phẩm", "san-pham-dao-tao"),
+        ("Đào tạo", "san-pham-dao-tao"),
         ("Chốt sale", "sale-cskh"),
         ("Sale", "sale-cskh"),
         ("CSKH", "sale-cskh"),
+        ("Kịch bản", "content"),
+        ("ROI", "so-lieu"),
+        ("Cộng đồng", "seeding"),
         ("Điều hành", "ceo"),
         ("Web", "web-seo"),
         ("SEO", "web-seo"),
