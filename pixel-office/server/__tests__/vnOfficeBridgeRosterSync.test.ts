@@ -405,6 +405,38 @@ describe('vnOfficeBridge: dynamic active roster sync & visualProfile plumbing', 
       expect(valid4And8Accent.accentColor).toBe('#abcd');
       /* eslint-enable pixel-agents/no-inline-colors */
     });
+
+    it('remaps legacy unbundled GLB filenames and limits DEFAULT_GLB_POOL to verified on-disk bundled GLBs', () => {
+      const modelsDir = path.resolve(__dirname, '../../webview-ui/public/assets/models/characters');
+
+      expect(normalizePythonVisualProfile({ glb_file: 'character-female-a.glb' }, 0).glbFile).toBe(
+        'character-female-d.glb',
+      );
+      expect(normalizePythonVisualProfile({ glb_file: 'character-male-b.glb' }, 0).glbFile).toBe(
+        'character-male-f.glb',
+      );
+      expect(normalizePythonVisualProfile({ glb_file: 'character-male-c.glb' }, 0).glbFile).toBe(
+        'character-male-e.glb',
+      );
+
+      // Unknown or unbundled GLB filenames fall back into DEFAULT_GLB_POOL (existing on disk)
+      const unknownGlb = normalizePythonVisualProfile({ glb_file: 'character-unknown-z.glb' }, 3);
+      expect(fs.existsSync(path.join(modelsDir, unknownGlb.glbFile))).toBe(true);
+
+      // Subagent robot GLB is preserved
+      expect(normalizePythonVisualProfile({ glb_file: 'character-robot.glb' }, 0).glbFile).toBe(
+        'character-robot.glb',
+      );
+
+      // All fallback pool entries for indices 0..25 resolve to verified on-disk .glb files
+      for (let i = 0; i < 26; i++) {
+        const normalized = normalizePythonVisualProfile({}, i);
+        expect(
+          fs.existsSync(path.join(modelsDir, normalized.glbFile)),
+          `Missing on-disk bundled GLB for fallback index ${i}: ${normalized.glbFile}`,
+        ).toBe(true);
+      }
+    });
   });
 
   describe('POST /api/internal/roster-sync', () => {
@@ -946,7 +978,7 @@ describe('vnOfficeBridge: dynamic active roster sync & visualProfile plumbing', 
         expect(leader).toBeDefined();
         expect(leader?.seatId).toBe('seat-module-10');
         expect(leader?.visualProfile?.avatar2dId).toBe(9);
-        expect(leader?.visualProfile?.glbFile).toBe('character-female-a.glb');
+        expect(leader?.visualProfile?.glbFile).toBe('character-female-d.glb');
         expect(leader?.isTeamLead).toBe(true);
       } finally {
         await new Promise<void>((resolve) => server.close(() => resolve()));

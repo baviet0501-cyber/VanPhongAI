@@ -86,7 +86,9 @@ const LEGACY_ROLE_IDX_TO_PRESET: readonly CanonicalAccessoryPreset[] = [
 export function normalizeAccessoryPreset(preset: string | undefined): string {
   const clean = typeof preset === 'string' ? preset.trim().toLowerCase() : '';
   if (!clean) return 'custom-role';
-  return ACCESSORY_PRESET_ALIASES[clean] ?? clean;
+  return Object.prototype.hasOwnProperty.call(ACCESSORY_PRESET_ALIASES, clean)
+    ? ACCESSORY_PRESET_ALIASES[clean]!
+    : clean;
 }
 
 /**

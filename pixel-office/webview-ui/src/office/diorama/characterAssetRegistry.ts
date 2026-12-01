@@ -224,7 +224,9 @@ export function resolveBundledGlbFile(requested: string | undefined, fallbackIdx
   if (trimmed === SUBAGENT_GLB_FILE || BUNDLED_CHARACTER_GLB_SET.has(trimmed)) {
     return trimmed;
   }
-  const remapped = LEGACY_UNBUNDLED_GLB_FALLBACKS[trimmed];
+  const remapped = Object.prototype.hasOwnProperty.call(LEGACY_UNBUNDLED_GLB_FALLBACKS, trimmed)
+    ? LEGACY_UNBUNDLED_GLB_FALLBACKS[trimmed]
+    : undefined;
   if (remapped) {
     return remapped;
   }
@@ -253,7 +255,10 @@ export function select3DVisualForRole(
   }
 
   const normalizedSlug = typeof roleSlug === 'string' ? roleSlug.trim().toLowerCase() : '';
-  const canonical = normalizedSlug ? ROLE_SLUG_TO_VISUAL_3D[normalizedSlug] : undefined;
+  const canonical =
+    normalizedSlug && Object.prototype.hasOwnProperty.call(ROLE_SLUG_TO_VISUAL_3D, normalizedSlug)
+      ? ROLE_SLUG_TO_VISUAL_3D[normalizedSlug]
+      : undefined;
   const fallbackIndex = agentId === 0 ? 0 : Math.abs(Math.trunc(agentId)) - 1;
 
   if (canonical) {

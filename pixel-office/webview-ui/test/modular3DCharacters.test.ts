@@ -491,3 +491,45 @@ describe('DioramaCharacterManager roleSlug & visualProfile hot-swap plumbing', (
     (ring.material as THREE.Material).dispose();
   });
 });
+
+describe('prototype-property lookup safety on arbitrary strings', () => {
+  const PROTO_KEYS = ['constructor', 'toString', '__proto__', 'valueOf'] as const;
+
+  it('safely handles prototype-key strings across resolveBundledGlbFile, select3DVisualForRole, accessory presets, and voxel profiles without throwing', () => {
+    const kit = new CozyClayMaterialKit();
+    const voxelMat = createCozyVoxelMaterial();
+
+    try {
+      for (const [idx, key] of PROTO_KEYS.entries()) {
+        const glb = resolveBundledGlbFile(key, idx);
+        expect(BUNDLED_CHARACTER_GLBS).toContain(glb);
+
+        const visual = select3DVisualForRole(key, idx + 1, false);
+        expect(BUNDLED_CHARACTER_GLBS).toContain(visual.glbFile);
+        expect(typeof visual.outfitTintHex).toBe('number');
+        expect(typeof visual.accessoryPreset).toBe('string');
+
+        const normalizedPreset = normalizeAccessoryPreset(key);
+        expect(typeof normalizedPreset).toBe('string');
+
+        const head = new THREE.Group();
+        const torso = new THREE.Group();
+        const socketHandle = attachRoleAccessoriesByPreset(key, head, torso, kit, visual.accentColor);
+        expect(head.children.length + torso.children.length).toBeGreaterThan(0);
+        socketHandle.dispose();
+        expect(head.children.length + torso.children.length).toBe(0);
+
+        const voxelProfile = resolveVoxelRoleProfile(key, idx + 17);
+        expect(voxelProfile.roleIdx).toBeGreaterThanOrEqual(17);
+        expect(voxelProfile.accessory).toBe('customPin');
+
+        const voxelActor = buildArticulatedVoxelActor(idx + 17, false, voxelMat, null, key);
+        expect(voxelActor.root.children.length).toBeGreaterThan(0);
+        voxelActor.dispose();
+      }
+    } finally {
+      kit.dispose();
+      voxelMat.dispose();
+    }
+  });
+});

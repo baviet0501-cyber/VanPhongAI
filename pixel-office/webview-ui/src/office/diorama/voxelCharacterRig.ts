@@ -472,7 +472,12 @@ export function resolveVoxelRoleProfile(
 ): VoxelRoleProfile {
   const normalizedSlug = typeof roleSlug === 'string' ? roleSlug.trim().toLowerCase() : '';
   if (normalizedSlug.length > 0) {
-    const canonicalIdx = ROLE_SLUG_TO_VOXEL_INDEX[normalizedSlug];
+    const canonicalIdx = Object.prototype.hasOwnProperty.call(
+      ROLE_SLUG_TO_VOXEL_INDEX,
+      normalizedSlug,
+    )
+      ? ROLE_SLUG_TO_VOXEL_INDEX[normalizedSlug]
+      : undefined;
     if (canonicalIdx !== undefined) {
       return VOXEL_ROLE_PROFILES[canonicalIdx]!;
     }

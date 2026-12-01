@@ -54,10 +54,15 @@ const DEFAULT_GLB_POOL: readonly string[] = [
   'character-female-f.glb',
   'character-male-a.glb',
   'character-female-e.glb',
-  'character-female-a.glb',
-  'character-male-b.glb',
-  'character-male-c.glb',
 ] as const;
+
+const BUNDLED_GLB_SET = new Set<string>([...DEFAULT_GLB_POOL, 'character-robot.glb']);
+
+const LEGACY_UNBUNDLED_GLB_FALLBACKS: Readonly<Record<string, string>> = {
+  'character-female-a.glb': 'character-female-d.glb',
+  'character-male-b.glb': 'character-male-f.glb',
+  'character-male-c.glb': 'character-male-e.glb',
+};
 
 const DEFAULT_ACCESSORY_PRESETS: readonly string[] = [
   'ceo-lead',
@@ -436,7 +441,13 @@ function sanitizeGlbFile(rawGlb: unknown, fallbackIndex: number): string {
   ) {
     return fallback;
   }
-  return trimmed;
+  if (BUNDLED_GLB_SET.has(trimmed)) {
+    return trimmed;
+  }
+  if (Object.prototype.hasOwnProperty.call(LEGACY_UNBUNDLED_GLB_FALLBACKS, trimmed)) {
+    return LEGACY_UNBUNDLED_GLB_FALLBACKS[trimmed];
+  }
+  return fallback;
 }
 
 /**
