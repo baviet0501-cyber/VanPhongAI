@@ -1093,6 +1093,46 @@ def test_upgrade_requires_company_json_and_never_pollutes_uninitialized_dir(
     assert not (bare_dir / "ops").exists()
 
 
+# ── Task 4: All 19 Department SKILL-*.md Production SOPs ─────────────────────
+
+
+def test_all_18_department_skills_are_complete_sops() -> None:
+    files = sorted((REPO_ROOT / "departments").rglob("SKILL-*.md"))
+    assert len(files) >= 18
+    assert len(files) == 19, f"Expected 19 department SKILL-*.md files, found {len(files)}"
+
+    required_headings = (
+        "Mục tiêu & Phạm vi",
+        "Đầu vào bắt buộc",
+        "Quy trình thực thi từng bước",
+        "Định dạng đầu ra chuẩn",
+        "Danh sách kiểm",
+        "Ví dụ đạt & chưa đạt",
+        "Bảng ngụy biện & thực tế",
+        "Luật cứng",
+        "Bàn giao & phối hợp chéo",
+        "Ghi nhớ & cập nhật sau ca",
+    )
+
+    for file_path in files:
+        raw_bytes = file_path.read_bytes()
+        assert not raw_bytes.startswith(b"\xef\xbb\xbf"), f"UTF-8 BOM found in {file_path}"
+        text = raw_bytes.decode("utf-8")
+        assert "\r" not in text, f"CRLF line ending found in {file_path}"
+        assert unicodedata.is_normalized("NFC", text), f"NFD Unicode found in {file_path}"
+        assert STALE_BRAIN_RE.search(text) is None, f"Stale brain/ reference in {file_path}"
+        assert STALE_ALL1_CMD_RE.search(text) is None, f"Stale /all1-company: prefix in {file_path}"
+
+        lines = text.splitlines()
+        assert len(lines) >= 40, f"{file_path} has only {len(lines)} lines (< 40)"
+        for heading in required_headings:
+            assert heading in text, f"{file_path} missing required SOP section {heading!r}"
+        assert "Đầu vào bắt buộc" in text
+        assert "Danh sách kiểm" in text
+        assert "Luật cứng" in text
+        assert "Ví dụ" in text
+
+
 def test_identical_agent_with_custom_model_backfills_missing_baseline_for_future_upgrade(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
