@@ -599,3 +599,463 @@ def test_validate_template_tree_yaml_ast_and_negative_cases(tmp_path: Path) -> N
     assert "wiki/ho-so-doanh-nghiep.md" in rep_misc["stale_brain_refs"]
     assert "agents/ceo.md" in rep_misc["oversized_agents"]
     assert "forms/phieu-viec.md" in rep_misc["nfd_files"]
+
+
+# ── Task 3: 6 Lifecycle Commands & 3-Way Diff Safe Upgrade Engine ────────────
+
+
+EXPECTED_LIFECYCLE_FILES = (
+    "khoi-tao/SKILL.md",
+    "them-nhan-su/SKILL.md",
+    "kiem-tra/SKILL.md",
+    "nang-cap/SKILL.md",
+    "dang-da-kenh-tu-dong/SKILL.md",
+    "dang-da-kenh-tu-dong/references/caption.md",
+    "dang-da-kenh-tu-dong/references/cau-hinh-mau.md",
+    "dang-da-kenh-tu-dong/references/thao-tac-dang.md",
+    "dang-da-kenh-tu-dong/scripts/nen-ban-dang.sh",
+    "xuat-tai-lieu/SKILL.md",
+)
+
+
+def test_lifecycle_skills_exist_and_validate_cleanly() -> None:
+    lifecycle_root = TEMPLATES_ROOT / "lifecycle-skills"
+    assert lifecycle_root.is_dir(), "templates/lifecycle-skills/ directory must exist"
+
+    for rel in EXPECTED_LIFECYCLE_FILES:
+        file_path = lifecycle_root / rel
+        assert file_path.is_file(), f"Missing lifecycle asset: templates/lifecycle-skills/{rel}"
+        raw_bytes = file_path.read_bytes()
+        assert not raw_bytes.startswith(b"\xef\xbb\xbf"), f"UTF-8 BOM found in {file_path}"
+        text = raw_bytes.decode("utf-8")
+        assert "\r" not in text, f"CRLF line ending found in {file_path}"
+        assert unicodedata.is_normalized("NFC", text), f"NFD Unicode found in {file_path}"
+        assert STALE_BRAIN_RE.search(text) is None, f"Stale brain/ reference in {file_path}"
+        assert STALE_ALL1_CMD_RE.search(text) is None, f"Stale /all1-company: prefix in {file_path}"
+
+    # Verify VanPhongAI v5 adaptations in each lifecycle SKILL.md
+    assert "ai-office init-company" in (lifecycle_root / "khoi-tao" / "SKILL.md").read_text(encoding="utf-8")
+    assert "ops/tien-do-trien-khai.md" in (lifecycle_root / "khoi-tao" / "SKILL.md").read_text(encoding="utf-8")
+    assert "ai-office enable-role" in (lifecycle_root / "them-nhan-su" / "SKILL.md").read_text(encoding="utf-8")
+    assert "/api/v4/roster/enable" in (lifecycle_root / "them-nhan-su" / "SKILL.md").read_text(encoding="utf-8")
+    assert "ai-office doctor --audit-safety" in (lifecycle_root / "kiem-tra" / "SKILL.md").read_text(encoding="utf-8")
+    assert "ai-office upgrade-company" in (lifecycle_root / "nang-cap" / "SKILL.md").read_text(encoding="utf-8")
+    dang_text = (lifecycle_root / "dang-da-kenh-tu-dong" / "SKILL.md").read_text(encoding="utf-8")
+    assert "Claude in Chrome" in dang_text
+    assert "Windows VPS" in dang_text
+    assert "Làn Đỏ" in dang_text
+    xuat_text = (lifecycle_root / "xuat-tai-lieu" / "SKILL.md").read_text(encoding="utf-8")
+    assert "wiki/bo-nhan-dien.md" in xuat_text
+    assert "thanh-pham/" in xuat_text
+
+    # Global validator must pass 100% cleanly with lifecycle-skills included
+    validate_template_tree = _load_validate_template_tree()
+    report = validate_template_tree(TEMPLATES_ROOT)
+    assert report["ok"] is True, f"validate_template_tree failed: {report}"
+    assert report["stale_brain_refs"] == []
+    assert report["stale_all1_cmds"] == []
+    assert report["nfd_files"] == []
+    assert report["crlf_files"] == []
+    assert report["invalid_skill_descriptions"] == []
+
+
+def test_upgrade_preserves_custom_model_and_edited_skills(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_office.workspace_upgrade import apply_company_upgrade, plan_company_upgrade
+
+    monkeypatch.setenv("AI_OFFICE_HOME", str(tmp_path / "home"))
+
+    # Copy engine templates to a mutable temp engine_root so we can simulate newer engine templates
+    tmp_engine = tmp_path / "engine"
+    shutil.copytree(TEMPLATES_ROOT, tmp_engine / "templates")
+
+    ws = init_company_workspace(
+        slug="up-co",
+        display_name="Up Co",
+        workspace_path=tmp_path / "up-co",
+        industry_template="b2b-dich-vu",
+        engine_root=tmp_engine,
+    )
+    wroot = Path(ws["workspace_path"])
+
+    # Seed protected data: SQLite memory, wiki, CURRENT_RULES.md, ops/so-phien.md, ops/DECISIONS.md, ops/phien-ban.md
+    store = OfficeMemoryStore(office_root=wroot, enable_neural=False, sync_wiki=False)
+    try:
+        store.remember(
+            title="Giá gói dịch vụ",
+            content="Gói tiêu chuẩn giá 9.900.000 VNĐ/tháng.",
+            department="sales",
+            subject_key="pricing:standard",
+            confidence_tier="VERIFIED",
+        )
+    finally:
+        store.close()
+
+    wiki_profile = wroot / "wiki" / "ho-so-doanh-nghiep.md"
+    wiki_profile.write_text(
+        wiki_profile.read_text(encoding="utf-8") + "\n<!-- brand-wiki-fact -->\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    current_rules = wroot / "CURRENT_RULES.md"
+    current_rules.write_text(
+        current_rules.read_text(encoding="utf-8") + "\n<!-- custom-current-rule -->\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    decisions_md = wroot / "ops" / "DECISIONS.md"
+    decisions_md.write_text("# Decisions\n- DEC-001: Keep pricing.\n", encoding="utf-8", newline="\n")
+    phien_ban_md = wroot / "ops" / "phien-ban.md"
+    phien_ban_md.write_text(
+        "# Phiên Bản & Tùy Biến Doanh Nghiệp (`ops/phien-ban.md`)\n\n"
+        "## Thương hiệu đã tự sửa\n\n"
+        "| Tệp / Hạng mục | Nội dung tùy biến | Mã duyệt | Ngày cập nhật |\n"
+        "| :--- | :--- | :--- | :--- |\n"
+        "| `.claude/agents/content.md` | Đổi model `content`: `sonnet` → `opus` | `DEC-MODEL-01` | 2026-12-01 |\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    so_phien_before = (wroot / "ops" / "so-phien.md").read_text(encoding="utf-8")
+    company_json_before = (wroot / "company.json").read_text(encoding="utf-8")
+
+    # Customize 1 skill in workspace & customize model: sonnet -> opus on content agent
+    custom_skill = wroot / ".claude" / "skills" / "bai-dang-mang-xa-hoi" / "SKILL.md"
+    custom_skill.write_text(
+        custom_skill.read_text(encoding="utf-8") + "\n<!-- custom brand rule -->\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    agent_file = wroot / ".claude" / "agents" / "content.md"
+    agent_file.write_text(
+        agent_file.read_text(encoding="utf-8").replace("model: sonnet", "model: opus", 1),
+        encoding="utf-8",
+        newline="\n",
+    )
+    # Write CRLF endings on CLAUDE.md to verify CRLF normalization prevents false custom_modified
+    claude_md = wroot / "CLAUDE.md"
+    claude_md.write_bytes(claude_md.read_text(encoding="utf-8").replace("\n", "\r\n").encode("utf-8"))
+
+    # Simulate an engine upgrade in tmp_engine/templates:
+    # 1) Updated content.md template (still model: sonnet in template, new instruction line)
+    tpl_content = tmp_engine / "templates" / "agents" / "content.md"
+    tpl_content.write_text(
+        tpl_content.read_text(encoding="utf-8") + "\n<!-- engine v5.1 content update -->\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    # 2) Updated unedited core skill quet-noi-dau
+    tpl_qnd = tmp_engine / "templates" / "skills" / "quet-noi-dau" / "SKILL.md"
+    tpl_qnd.write_text(
+        tpl_qnd.read_text(encoding="utf-8") + "\n<!-- engine v5.1 skill update -->\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    # 3) Brand-new core skill added in engine
+    new_skill_dir = tmp_engine / "templates" / "skills" / "skill-moi-v51"
+    new_skill_dir.mkdir(parents=True, exist_ok=True)
+    (new_skill_dir / "SKILL.md").write_text(
+        "---\nname: skill-moi-v51\ndescription: \"Skill mới cho kiểm thử nâng cấp.\"\n---\n\n# Skill mới\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    # Guard: engine repo can NEVER upgrade itself
+    with pytest.raises(ValueError, match="engine_root"):
+        plan_company_upgrade(tmp_engine, tmp_engine)
+    with pytest.raises(ValueError, match="engine_root"):
+        apply_company_upgrade(tmp_engine, tmp_engine)
+
+    # Dry-run plan
+    plan = plan_company_upgrade(wroot, tmp_engine)
+    assert plan["ok"] is True
+    assert plan["baseline_present"] is True
+    by_rel = {item["rel_path"]: item for item in plan["items"]}
+
+    assert by_rel["CLAUDE.md"]["category"] == "identical"
+    assert by_rel[".claude/skills/bai-dang-mang-xa-hoi/SKILL.md"]["category"] == "custom_modified"
+    assert by_rel[".claude/agents/content.md"]["category"] == "replaceable"
+    assert by_rel[".claude/agents/content.md"]["is_agent"] is True
+    assert by_rel[".claude/agents/content.md"]["preserved_model"] == "opus"
+    assert by_rel[".claude/skills/quet-noi-dau/SKILL.md"]["category"] == "replaceable"
+    assert by_rel[".claude/skills/skill-moi-v51/SKILL.md"]["category"] == "new"
+    # xuat-tai-lieu must deduplicate cleanly with templates/skills/xuat-tai-lieu owning the target
+    xuat_items = [it for it in plan["items"] if it["rel_path"] == ".claude/skills/xuat-tai-lieu/SKILL.md"]
+    assert len(xuat_items) == 1
+    assert xuat_items[0]["template_rel_path"] == "skills/xuat-tai-lieu/SKILL.md"
+
+    # Protected files must never appear as upgrade targets
+    for rel in by_rel:
+        assert not rel.startswith("wiki/")
+        assert not rel.startswith(".memory/")
+        assert rel not in {"CURRENT_RULES.md", "company.json", "ops/so-phien.md", "ops/DECISIONS.md"}
+
+    # Apply upgrade
+    res = apply_company_upgrade(wroot, tmp_engine)
+    assert res["ok"] is True
+    backup_dir = Path(res["backup_dir"])
+    assert backup_dir.is_dir()
+    assert (backup_dir / "CLAUDE.md").is_file()
+    assert (backup_dir / ".claude" / "agents" / "content.md").is_file()
+    assert (backup_dir / "ops" / "so-phien.md").is_file()
+    assert not (backup_dir / ".memory").exists()
+    assert not (backup_dir / "luu-tru").exists()
+
+    # Edited skill preserved; replaceable agent updated while keeping model: opus; new & replaceable skills applied
+    assert "<!-- custom brand rule -->" in custom_skill.read_text(encoding="utf-8")
+    assert ".claude/skills/bai-dang-mang-xa-hoi/SKILL.md" in res["skipped"]
+
+    upgraded_agent = agent_file.read_text(encoding="utf-8")
+    assert "<!-- engine v5.1 content update -->" in upgraded_agent
+    assert "model: opus" in upgraded_agent
+    assert "model: sonnet" not in upgraded_agent.split("---\n", 2)[1]
+    assert res["preserved_models"].get("content") == "opus"
+    assert ".claude/agents/content.md" in res["applied"]
+
+    assert "<!-- engine v5.1 skill update -->" in (wroot / ".claude" / "skills" / "quet-noi-dau" / "SKILL.md").read_text(encoding="utf-8")
+    assert (wroot / ".claude" / "skills" / "skill-moi-v51" / "SKILL.md").is_file()
+    assert (wroot / "luu-tru" / "khuon-goc" / ".claude" / "skills" / "skill-moi-v51" / "SKILL.md").is_file()
+    assert (wroot / ".claude" / "skills" / "nang-cap" / "SKILL.md").is_file()
+    assert (wroot / "luu-tru" / "khuon-goc" / ".claude" / "skills" / "nang-cap" / "SKILL.md").is_file()
+
+    # Protected files and SQLite memory completely untouched
+    assert "<!-- brand-wiki-fact -->" in wiki_profile.read_text(encoding="utf-8")
+    assert "<!-- custom-current-rule -->" in current_rules.read_text(encoding="utf-8")
+    assert (wroot / "ops" / "so-phien.md").read_text(encoding="utf-8") == so_phien_before
+    assert (wroot / "company.json").read_text(encoding="utf-8") == company_json_before
+    assert decisions_md.read_text(encoding="utf-8") == "# Decisions\n- DEC-001: Keep pricing.\n"
+
+    store_check = OfficeMemoryStore(office_root=wroot, enable_neural=False, sync_wiki=False)
+    try:
+        recalled = store_check.recall(query="Gói tiêu chuẩn", verified_only=True)
+        assert any("9.900.000" in item["content"] for item in recalled["results"])
+    finally:
+        store_check.close()
+
+    # ops/phien-ban.md updated while preserving existing "Thương hiệu đã tự sửa" row
+    pb_after = phien_ban_md.read_text(encoding="utf-8")
+    assert "DEC-MODEL-01" in pb_after
+    assert "Thương hiệu đã tự sửa" in pb_after
+    assert "Lịch sử nâng cấp" in pb_after
+    assert "5.0.0" in pb_after
+
+    # Second upgrade on the same day creates a non-clobbering backup and sees content.md as identical
+    plan2 = plan_company_upgrade(wroot, tmp_engine)
+    by_rel2 = {item["rel_path"]: item for item in plan2["items"]}
+    assert by_rel2[".claude/agents/content.md"]["category"] == "identical"
+    assert by_rel2[".claude/skills/quet-noi-dau/SKILL.md"]["category"] == "identical"
+    assert by_rel2[".claude/skills/skill-moi-v51/SKILL.md"]["category"] == "identical"
+    assert by_rel2[".claude/skills/bai-dang-mang-xa-hoi/SKILL.md"]["category"] == "custom_modified"
+
+    res2 = apply_company_upgrade(wroot, tmp_engine)
+    assert Path(res2["backup_dir"]).is_dir()
+    assert Path(res2["backup_dir"]) != backup_dir
+
+
+def test_upgrade_classifies_missing_baseline_as_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_office.workspace_upgrade import apply_company_upgrade, plan_company_upgrade
+
+    monkeypatch.setenv("AI_OFFICE_HOME", str(tmp_path / "home"))
+    ws = init_company_workspace(
+        slug="nobase",
+        display_name="No Base",
+        workspace_path=tmp_path / "nobase",
+        industry_template="an-uong",
+        engine_root=REPO_ROOT,
+    )
+    wroot = Path(ws["workspace_path"])
+    baseline_root = wroot / "luu-tru" / "khuon-goc"
+    shutil.rmtree(baseline_root)
+
+    claude_md = wroot / "CLAUDE.md"
+    claude_md.write_text(
+        claude_md.read_text(encoding="utf-8") + "\n<!-- unbaselined-claude-edit -->\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    qnd_skill = wroot / ".claude" / "skills" / "quet-noi-dau" / "SKILL.md"
+    qnd_skill.write_text(
+        qnd_skill.read_text(encoding="utf-8") + "\n<!-- unbaselined-skill-edit -->\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    plan = plan_company_upgrade(wroot, REPO_ROOT)
+    assert plan["ok"] is True
+    assert plan["baseline_present"] is False
+    by_rel = {item["rel_path"]: item for item in plan["items"]}
+    assert by_rel["CLAUDE.md"]["category"] == "unknown"
+    assert by_rel[".claude/skills/quet-noi-dau/SKILL.md"]["category"] == "unknown"
+    assert by_rel[".claude/agents/ceo.md"]["category"] == "identical"
+
+    # Without approval, unknown files are NOT overwritten and do NOT receive fabricated baselines
+    res = apply_company_upgrade(wroot, REPO_ROOT)
+    assert res["ok"] is True
+    assert "CLAUDE.md" in res["skipped"]
+    assert ".claude/skills/quet-noi-dau/SKILL.md" in res["skipped"]
+    assert "<!-- unbaselined-claude-edit -->" in claude_md.read_text(encoding="utf-8")
+    assert "<!-- unbaselined-skill-edit -->" in qnd_skill.read_text(encoding="utf-8")
+    assert not (baseline_root / "CLAUDE.md").exists()
+    assert not (baseline_root / ".claude" / "skills" / "quet-noi-dau" / "SKILL.md").exists()
+
+    # Path traversal in approved_paths must be rejected
+    with pytest.raises(ValueError):
+        apply_company_upgrade(wroot, REPO_ROOT, approved_paths=["../outside.md"])
+    with pytest.raises(ValueError):
+        apply_company_upgrade(wroot, REPO_ROOT, approved_paths=["wiki/ho-so-doanh-nghiep.md"])
+
+    # Explicit approval overwrites ONLY the approved unknown file and snapshots its baseline
+    res_approved = apply_company_upgrade(
+        wroot,
+        REPO_ROOT,
+        approved_paths=[".claude/skills/quet-noi-dau/SKILL.md"],
+    )
+    assert ".claude/skills/quet-noi-dau/SKILL.md" in res_approved["applied"]
+    assert "<!-- unbaselined-skill-edit -->" not in qnd_skill.read_text(encoding="utf-8")
+    assert (baseline_root / ".claude" / "skills" / "quet-noi-dau" / "SKILL.md").is_file()
+    # Unapproved CLAUDE.md stays untouched and unbaselined
+    assert "<!-- unbaselined-claude-edit -->" in claude_md.read_text(encoding="utf-8")
+    assert not (baseline_root / "CLAUDE.md").exists()
+
+
+def test_cli_upgrade_company_dry_run_and_apply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from ai_office import cli
+
+    monkeypatch.setenv("AI_OFFICE_HOME", str(tmp_path / "home"))
+    tmp_engine = tmp_path / "engine"
+    shutil.copytree(TEMPLATES_ROOT, tmp_engine / "templates")
+
+    ws = init_company_workspace(
+        slug="cli-up",
+        display_name="CLI Up",
+        workspace_path=tmp_path / "cli-up",
+        industry_template="an-uong",
+        engine_root=tmp_engine,
+    )
+    wroot = Path(ws["workspace_path"])
+
+    # Update one template in tmp_engine and edit one workspace skill
+    tpl_qnd = tmp_engine / "templates" / "skills" / "quet-noi-dau" / "SKILL.md"
+    tpl_qnd.write_text(
+        tpl_qnd.read_text(encoding="utf-8") + "\n<!-- cli-engine-update -->\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    custom_skill = wroot / ".claude" / "skills" / "bai-dang-mang-xa-hoi" / "SKILL.md"
+    custom_skill.write_text(
+        custom_skill.read_text(encoding="utf-8") + "\n<!-- cli-custom-edit -->\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    # 1. Dry-run (default without --apply)
+    rc_dry = cli.main(
+        ["--workspace", str(wroot), "upgrade-company", "--engine-root", str(tmp_engine)]
+    )
+    assert rc_dry == 0
+    dry_out = json.loads(capsys.readouterr().out)
+    assert dry_out["ok"] is True
+    assert dry_out["counts"]["replaceable"] >= 1
+    assert dry_out["counts"]["custom_modified"] >= 1
+    assert "<!-- cli-engine-update -->" not in (
+        wroot / ".claude" / "skills" / "quet-noi-dau" / "SKILL.md"
+    ).read_text(encoding="utf-8")
+    assert not list((wroot / "luu-tru").glob("truoc-nang-cap-*"))
+
+    # 2. Apply without --approve
+    rc_apply = cli.main(
+        ["--workspace", str(wroot), "upgrade-company", "--apply", "--engine-root", str(tmp_engine)]
+    )
+    assert rc_apply == 0
+    apply_out = json.loads(capsys.readouterr().out)
+    assert apply_out["ok"] is True
+    assert Path(apply_out["backup_dir"]).is_dir()
+    assert ".claude/skills/quet-noi-dau/SKILL.md" in apply_out["applied"]
+    assert ".claude/skills/bai-dang-mang-xa-hoi/SKILL.md" in apply_out["skipped"]
+    assert "<!-- cli-engine-update -->" in (
+        wroot / ".claude" / "skills" / "quet-noi-dau" / "SKILL.md"
+    ).read_text(encoding="utf-8")
+    assert "<!-- cli-custom-edit -->" in custom_skill.read_text(encoding="utf-8")
+
+    # 3. Apply with --approve overwrites explicitly approved customized file
+    rc_appr = cli.main(
+        [
+            "--workspace",
+            str(wroot),
+            "upgrade-company",
+            "--apply",
+            "--approve",
+            ".claude/skills/bai-dang-mang-xa-hoi/SKILL.md",
+            "--engine-root",
+            str(tmp_engine),
+        ]
+    )
+    assert rc_appr == 0
+    appr_out = json.loads(capsys.readouterr().out)
+    assert appr_out["ok"] is True
+    assert ".claude/skills/bai-dang-mang-xa-hoi/SKILL.md" in appr_out["applied"]
+    assert "<!-- cli-custom-edit -->" not in custom_skill.read_text(encoding="utf-8")
+
+    # 4. CLI self-pollution guard returns exit code 1 with ok=False when workspace == engine_root
+    rc_self = cli.main(
+        ["--workspace", str(tmp_engine), "upgrade-company", "--engine-root", str(tmp_engine)]
+    )
+    assert rc_self == 1
+    self_out = json.loads(capsys.readouterr().out)
+    assert self_out["ok"] is False
+
+
+def test_upgrade_active_module_skills_and_catalog_and_ignores_nfd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_office.workspace_upgrade import apply_company_upgrade, plan_company_upgrade
+
+    monkeypatch.setenv("AI_OFFICE_HOME", str(tmp_path / "home"))
+    tmp_engine = tmp_path / "engine"
+    shutil.copytree(TEMPLATES_ROOT, tmp_engine / "templates")
+
+    ws = init_company_workspace(
+        slug="mod-up",
+        display_name="Mod Up",
+        workspace_path=tmp_path / "mod-up",
+        industry_template="ban-hang-online",
+        engine_root=tmp_engine,
+        enabled_modules=["facebook-ads"],
+    )
+    wroot = Path(ws["workspace_path"])
+
+    # Rewrite a skill file in workspace using NFD + CRLF (same semantic text) -> must stay identical
+    fb_skill_ws = wroot / ".claude" / "skills" / "ke-hoach-quang-cao-facebook" / "SKILL.md"
+    fb_skill_ws.write_bytes(
+        unicodedata.normalize("NFD", fb_skill_ws.read_text(encoding="utf-8"))
+        .replace("\n", "\r\n")
+        .encode("utf-8")
+    )
+
+    # Update facebook-ads DANH-MUC-SKILL.md in tmp_engine -> must be replaceable; web-seo must remain absent
+    fb_cat_tpl = tmp_engine / "templates" / "modules" / "facebook-ads" / "DANH-MUC-SKILL.md"
+    fb_cat_tpl.write_text(
+        fb_cat_tpl.read_text(encoding="utf-8") + "\n<!-- module catalog v5.1 -->\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    plan = plan_company_upgrade(wroot, tmp_engine)
+    by_rel = {item["rel_path"]: item for item in plan["items"]}
+    assert by_rel[".claude/skills/ke-hoach-quang-cao-facebook/SKILL.md"]["category"] == "identical"
+    assert by_rel["ops/danh-muc/facebook-ads.md"]["category"] == "replaceable"
+    assert ".claude/agents/web-seo.md" not in by_rel
+    assert "ops/danh-muc/web-seo.md" not in by_rel
+
+    res = apply_company_upgrade(wroot, tmp_engine)
+    assert res["ok"] is True
+    assert "ops/danh-muc/facebook-ads.md" in res["applied"]
+    assert "<!-- module catalog v5.1 -->" in (wroot / "ops" / "danh-muc" / "facebook-ads.md").read_text(
+        encoding="utf-8"
+    )
+    assert not (wroot / ".claude" / "agents" / "web-seo.md").exists()
+

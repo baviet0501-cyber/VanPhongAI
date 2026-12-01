@@ -9,6 +9,7 @@ Subcommands:
   - `disable-role`  : Disable a module role (core roles are protected)
   - `switch`        : Hot-swap active company workspace (WAL-checkpoints previous DB)
   - `pause`         : WAL-checkpoint and pause the currently active company workspace
+  - `upgrade-company`: Safely diff & upgrade managed rules/agents/skills via 3-way hash
   - `approve-wiki`  : Promote a canonical `wiki/*.md` page to `ĐÃ DUYỆT` + `VERIFIED`
   - `complete-ops`  : Complete an `awaiting_ops` task with verified evidence URL
   - `verify-team`   : Run 3 automated team acceptance tests
@@ -49,6 +50,7 @@ from .workspace_manager import (
     pause_active_company,
     switch_active_company,
 )
+from .workspace_upgrade import apply_company_upgrade, plan_company_upgrade
 
 ENGINE_ROOT = Path(__file__).resolve().parents[2]
 
@@ -59,6 +61,22 @@ def _resolve_root(explicit_root: Path | None = None) -> Path:
     env_root = os.environ.get("AI_OFFICE_ROOT", "").strip()
     if env_root:
         return Path(env_root).expanduser().resolve()
+    return ENGINE_ROOT
+
+
+def _resolve_engine_root(ws_root: Path, explicit_engine_root: Path | None = None) -> Path:
+    if explicit_engine_root is not None:
+        return Path(explicit_engine_root).expanduser().resolve()
+    cfg_path = ws_root / "company.json"
+    if cfg_path.is_file():
+        try:
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+            if isinstance(cfg, dict):
+                raw_eng = cfg.get("engine_root")
+                if isinstance(raw_eng, str) and raw_eng.strip():
+                    return Path(raw_eng).expanduser().resolve()
+        except (OSError, ValueError):
+            pass
     return ENGINE_ROOT
 
 
@@ -235,6 +253,28 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("pause", help="Tạm dừng công ty đang hoạt động và checkpoint SQLite WAL")
 
+    p_upg = sub.add_parser(
+        "upgrade-company",
+        help="So sánh 3 chiều (dry-run mặc định) và nâng cấp an toàn luật, hồ sơ, skill theo bản Engine mới",
+    )
+    p_upg.add_argument(
+        "--apply",
+        action="store_true",
+        help="Áp dụng nâng cấp (sao lưu vào luu-tru/truoc-nang-cap-<YYMMDD>/; mặc định chỉ dry-run)",
+    )
+    p_upg.add_argument(
+        "--approve",
+        action="append",
+        default=[],
+        help="Đường dẫn tương đối được phép ghi đè dù thuộc nhóm custom_modified hoặc unknown",
+    )
+    p_upg.add_argument(
+        "--engine-root",
+        type=Path,
+        default=None,
+        help="Đường dẫn thư mục gốc Engine VanPhongAI (mặc định lấy từ company.json hoặc ENGINE_ROOT)",
+    )
+
     p_aw = sub.add_parser("approve-wiki", help="CEO duyệt 1 trong 13 trang wiki chuẩn (wiki/*.md)")
     p_aw.add_argument("page_pos", nargs="?", default=None)
     p_aw.add_argument("--page", dest="page_opt", default=None)
@@ -410,6 +450,23 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         _emit_json(res)
         return 0
+
+    if args.cmd == "upgrade-company":
+        eng_root = _resolve_engine_root(root, args.engine_root)
+        try:
+            if args.apply:
+                res = apply_company_upgrade(
+                    root,
+                    eng_root,
+                    approved_paths=list(args.approve or []),
+                )
+            else:
+                res = plan_company_upgrade(root, eng_root)
+        except (ValueError, RuntimeError, OSError) as exc:
+            _emit_json({"ok": False, "error": str(exc)})
+            return 1
+        _emit_json(res)
+        return 0 if res.get("ok") else 1
 
     if args.cmd == "approve-wiki":
         page = args.page_opt or args.page_pos
