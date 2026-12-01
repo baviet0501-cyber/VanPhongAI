@@ -41,14 +41,31 @@ _UPGRADE_TEXT_SUFFIXES: frozenset[str] = _TEXT_TEMPLATE_SUFFIXES | frozenset(
 )
 _TOP_LEVEL_MODEL_LINE_RE = re.compile(r"^model[ \t]*:[ \t]*(.*)$")
 
-_PROTECTED_REL_PREFIXES: tuple[str, ...] = ("wiki/", ".memory/", "luu-tru/", "secrets/")
+_PROTECTED_REL_PREFIXES: tuple[str, ...] = (
+    "wiki/",
+    ".memory/",
+    "luu-tru/",
+    "secrets/",
+    "campaigns/",
+    "ops/mau/",
+)
 _PROTECTED_REL_EXACT: frozenset[str] = frozenset(
     {
         "CURRENT_RULES.md",
+        "HUONG-DAN-NGUOI-VAN-HANH.md",
         "company.json",
+        "ops/bots.md",
+        "ops/lich-chay.md",
+        "ops/so-ky-nang.md",
+        "ops/mo-hinh.md",
         "ops/so-phien.md",
+        "ops/tien-do-trien-khai.md",
         "ops/DECISIONS.md",
         "ops/phien-ban.md",
+        "ops/TRUST_LADDER.md",
+        "ops/STATE.md",
+        "ops/FACT_LEDGER.md",
+        "ops/phien-tu-dong.jsonl",
         ".env",
         ".env.local",
         ".env.production",

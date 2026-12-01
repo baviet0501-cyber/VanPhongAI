@@ -610,6 +610,8 @@ def test_validate_template_tree_yaml_ast_and_negative_cases(tmp_path: Path) -> N
 
 
 EXPECTED_LIFECYCLE_FILES = (
+    "cai-dat/SKILL.md",
+    "van-phong/SKILL.md",
     "khoi-tao/SKILL.md",
     "them-nhan-su/SKILL.md",
     "kiem-tra/SKILL.md",
@@ -1301,6 +1303,283 @@ def test_i3_selective_autovideo_i7_legal_notices_and_m8_upgrade_hardening(
     _write_text_nfc(atomic_target, "Xin chào\r\nThế giới\r\n")
     assert atomic_target.read_bytes() == "Xin chào\nThế giới\n".encode("utf-8")
     assert not list(tmp_path.glob("atomic_test.md.*.tmp"))
+
+
+# ── Final 100% all1-company Parity (93/93 Skills, Ledgers, Settings, Day-0 Wiki) ──
+
+
+def test_all1_93_skills_and_lifecycle_parity_and_init_provisioning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_office.workspace_upgrade import apply_company_upgrade, plan_company_upgrade
+
+    # 1. Exact 93/93 unique skill parity: 41 core + 45 module + 7 unique lifecycle (8 total, xuat-tai-lieu overlaps)
+    core_skills = {
+        p.parent.name for p in (TEMPLATES_ROOT / "skills").glob("*/SKILL.md")
+    }
+    module_skills = {
+        p.parent.name for p in (TEMPLATES_ROOT / "modules").glob("*/skills/*/SKILL.md")
+    }
+    lifecycle_skills = {
+        p.parent.name for p in (TEMPLATES_ROOT / "lifecycle-skills").glob("*/SKILL.md")
+    }
+    expected_lifecycle = {
+        "cai-dat",
+        "dang-da-kenh-tu-dong",
+        "khoi-tao",
+        "kiem-tra",
+        "nang-cap",
+        "them-nhan-su",
+        "van-phong",
+        "xuat-tai-lieu",
+    }
+    assert lifecycle_skills == expected_lifecycle
+    assert len(core_skills) == 41
+    assert len(module_skills) == 45
+    assert len(lifecycle_skills - core_skills) == 7
+    assert len(core_skills | module_skills | lifecycle_skills) == 93
+
+    # Verify VanPhongAI v5 adaptations inside cai-dat and van-phong lifecycle skills
+    cai_dat_text = (TEMPLATES_ROOT / "lifecycle-skills" / "cai-dat" / "SKILL.md").read_text(encoding="utf-8")
+    for tok in (
+        "deploy/windows-vps/cai-dat.ps1",
+        "deploy/windows-vps/cai-dat.sh",
+        "ai-office video check-env",
+        "video_check_env",
+        "SHA256",
+        "-Phan zerotts",
+    ):
+        assert tok in cai_dat_text, f"cai-dat/SKILL.md missing {tok!r}"
+
+    van_phong_text = (TEMPLATES_ROOT / "lifecycle-skills" / "van-phong" / "SKILL.md").read_text(encoding="utf-8")
+    for tok in (
+        "pixel-office/",
+        "start-office.ps1",
+        "stop-office.ps1",
+        "switch-company.ps1",
+        "http://127.0.0.1:3100",
+        "http://127.0.0.1:8080/api/overview",
+        "2D Flat",
+        "3D Chibi",
+        "3D Pixel Voxel",
+        "VnOfficeDrawer",
+        "10 bước triển khai",
+        "Đội ngũ mô-đun",
+        "Mô hình AI",
+        "Chờ duyệt",
+    ):
+        assert tok in van_phong_text, f"van-phong/SKILL.md missing {tok!r}"
+
+    # 2. Fresh init_company_workspace installs 40 core + 7 lifecycle = 47 skills (excluding autovideo)
+    #    with matching baselines so plan_company_upgrade reports ZERO pending diffs!
+    monkeypatch.setenv("AI_OFFICE_HOME", str(tmp_path / "home"))
+    tmp_engine = tmp_path / "engine"
+    shutil.copytree(TEMPLATES_ROOT, tmp_engine / "templates")
+
+    ws = init_company_workspace(
+        slug="parity-co",
+        display_name="Parity Co",
+        workspace_path=tmp_path / "parity-co",
+        industry_template="b2b-dich-vu",
+        engine_root=tmp_engine,
+    )
+    wroot = Path(ws["workspace_path"])
+    installed_skills = {
+        p.parent.name for p in (wroot / ".claude" / "skills").glob("*/SKILL.md")
+    }
+    baseline_skills = {
+        p.parent.name
+        for p in (wroot / "luu-tru" / "khuon-goc" / ".claude" / "skills").glob("*/SKILL.md")
+    }
+    expected_initial_skills = (core_skills - {"autovideo"}) | (lifecycle_skills - core_skills)
+    assert len(expected_initial_skills) == 47
+    assert installed_skills == expected_initial_skills
+    assert baseline_skills == expected_initial_skills
+    assert "autovideo" not in installed_skills
+    assert (wroot / ".claude" / "skills" / "dang-da-kenh-tu-dong" / "scripts" / "nen-ban-dang.sh").is_file()
+    assert (
+        wroot / "luu-tru" / "khuon-goc" / ".claude" / "skills" / "dang-da-kenh-tu-dong" / "scripts" / "nen-ban-dang.sh"
+    ).is_file()
+
+    # Dry-run upgrade on a freshly initialized workspace MUST report 0 pending diffs
+    fresh_plan = plan_company_upgrade(wroot, tmp_engine)
+    assert fresh_plan["ok"] is True
+    assert fresh_plan["counts"]["new"] == 0
+    assert fresh_plan["counts"]["replaceable"] == 0
+    assert fresh_plan["counts"]["custom_modified"] == 0
+    assert fresh_plan["counts"]["unknown"] == 0
+    assert fresh_plan["counts"]["identical"] == len(fresh_plan["items"])
+
+    # Verify workspace_upgrade seamlessly upgrades updated cai-dat and van-phong templates
+    for lc_slug in ("cai-dat", "van-phong"):
+        tpl_file = tmp_engine / "templates" / "lifecycle-skills" / lc_slug / "SKILL.md"
+        tpl_file.write_text(
+            tpl_file.read_text(encoding="utf-8") + f"\n<!-- engine v5.1 {lc_slug} -->\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+
+    up_plan = plan_company_upgrade(wroot, tmp_engine)
+    by_rel = {it["rel_path"]: it for it in up_plan["items"]}
+    assert by_rel[".claude/skills/cai-dat/SKILL.md"]["category"] == "replaceable"
+    assert by_rel[".claude/skills/van-phong/SKILL.md"]["category"] == "replaceable"
+
+    up_res = apply_company_upgrade(wroot, tmp_engine)
+    assert up_res["ok"] is True
+    assert ".claude/skills/cai-dat/SKILL.md" in up_res["applied"]
+    assert ".claude/skills/van-phong/SKILL.md" in up_res["applied"]
+    assert "<!-- engine v5.1 cai-dat -->" in (wroot / ".claude" / "skills" / "cai-dat" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    assert "<!-- engine v5.1 van-phong -->" in (wroot / ".claude" / "skills" / "van-phong" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+
+
+def test_all1_memory_ledgers_provisioned_protected_and_cli_wiki_synced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from ai_office import cli
+    from ai_office.workspace_manager import sync_role_files_to_workspace
+    from ai_office.workspace_upgrade import _assert_not_protected, apply_company_upgrade
+
+    monkeypatch.setenv("AI_OFFICE_HOME", str(tmp_path / "home"))
+    ws = init_company_workspace(
+        slug="ledger-co",
+        display_name="Ledger Co",
+        workspace_path=tmp_path / "ledger-co",
+        industry_template="an-uong",
+        engine_root=REPO_ROOT,
+    )
+    wroot = Path(ws["workspace_path"])
+
+    # 1. All 14 operational, campaign, and operator guide files are provisioned on init
+    expected_ledgers = (
+        "ops/bots.md",
+        "ops/lich-chay.md",
+        "ops/so-ky-nang.md",
+        "ops/tien-do-trien-khai.md",
+        "ops/phien-ban.md",
+        "ops/mo-hinh.md",
+        "ops/so-phien.md",
+        "ops/kho-skill-ngoai.md",
+        "ops/mau/README.md",
+        "campaigns/muc-tieu-okr.md",
+        "campaigns/lich-noi-dung.md",
+        "campaigns/y-tuong-inbox.md",
+        "campaigns/chien-dich/README.md",
+        "HUONG-DAN-NGUOI-VAN-HANH.md",
+    )
+    for rel in expected_ledgers:
+        p = wroot / rel
+        assert p.is_file(), f"Missing provisioned memory ledger: {rel}"
+        txt = p.read_text(encoding="utf-8")
+        assert unicodedata.is_normalized("NFC", txt), f"Non-NFC content in {rel}"
+        assert STALE_BRAIN_RE.search(txt) is None, f"Stale brain/ ref in {rel}"
+        assert STALE_ALL1_CMD_RE.search(txt) is None, f"Stale /all1-company: ref in {rel}"
+
+    # 2. Mutate ops/bots.md & campaigns/muc-tieu-okr.md -> sync + upgrade MUST preserve user edits 100%
+    bots_md = wroot / "ops" / "bots.md"
+    okr_md = wroot / "campaigns" / "muc-tieu-okr.md"
+    bots_md.write_text(bots_md.read_text(encoding="utf-8") + "\n<!-- custom-bots-ledger -->\n", encoding="utf-8")
+    okr_md.write_text(okr_md.read_text(encoding="utf-8") + "\n<!-- custom-okr-ledger -->\n", encoding="utf-8")
+
+    sync_role_files_to_workspace(
+        wroot,
+        REPO_ROOT,
+        ["ceo", "leader", "nghien-cuu", "content", "media", "social"],
+    )
+    up_res = apply_company_upgrade(wroot, REPO_ROOT)
+    assert up_res["ok"] is True
+    assert "<!-- custom-bots-ledger -->" in bots_md.read_text(encoding="utf-8")
+    assert "<!-- custom-okr-ledger -->" in okr_md.read_text(encoding="utf-8")
+
+    # Protected ledger & campaign paths MUST reject accidental upgrade overwrite
+    for protected_rel in (
+        "campaigns/muc-tieu-okr.md",
+        "campaigns/chien-dich/README.md",
+        "ops/bots.md",
+        "ops/lich-chay.md",
+        "ops/so-ky-nang.md",
+        "ops/mo-hinh.md",
+        "ops/so-phien.md",
+        "ops/tien-do-trien-khai.md",
+        "ops/mau/README.md",
+        "HUONG-DAN-NGUOI-VAN-HANH.md",
+    ):
+        with pytest.raises(ValueError, match="Protected workspace path"):
+            _assert_not_protected(protected_rel)
+    # ops/danh-muc/*.md remains upgrade-managed (not protected)
+    _assert_not_protected("ops/danh-muc/facebook-ads.md")
+
+    # 3. .claude/settings.json full parity checks
+    settings = json.loads((wroot / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    assert settings["agent"] == "ceo"
+    ask_rules = set(settings["permissions"]["ask"])
+    for expected_rule in (
+        "Edit(CLAUDE.md)",
+        "Write(CLAUDE.md)",
+        "Edit(.claude/agents/**)",
+        "Write(.claude/agents/**)",
+        "Edit(.claude/skills/**)",
+        "Write(.claude/skills/**)",
+        "Edit(.claude/hooks/**)",
+        "Write(.claude/hooks/**)",
+        "Edit(.claude/settings.json)",
+        "Write(.claude/settings.json)",
+    ):
+        assert expected_rule in ask_rules, f"Missing permissions.ask rule: {expected_rule}"
+    pre_tool_matchers = [entry.get("matcher") for entry in settings["hooks"]["PreToolUse"]]
+    assert "Agent|Task" in pre_tool_matchers
+
+    # 4. CLI `init-company` creates .memory/office_brain.db & syncs all 13 canonical wiki pages on Day 0
+    cli_ws = tmp_path / "cli-day0-co"
+    rc_init = cli.main(
+        [
+            "init-company",
+            "--slug",
+            "cli-day0-co",
+            "--name",
+            "CLI Day0 Co",
+            "--path",
+            str(cli_ws),
+            "--industry",
+            "dich-vu-chuyen-mon",
+            "--preset",
+            "modular_v5",
+        ]
+    )
+    assert rc_init == 0
+    init_out = json.loads(capsys.readouterr().out)
+    assert init_out["ok"] is True
+    assert init_out["wiki_synced_count"] == 13
+
+    db_path = cli_ws / ".memory" / "office_brain.db"
+    assert db_path.is_file()
+    store = OfficeMemoryStore(db_path=db_path, office_root=cli_ws, enable_neural=False, sync_wiki=False)
+    try:
+        rows = store.conn.execute(
+            """
+            SELECT subject_key, source_ref, confidence_tier
+            FROM memories
+            WHERE category = 'canonical_wiki' AND status = 'active'
+            """
+        ).fetchall()
+        expected_subjects = {f"wiki:{Path(name).stem}" for name in CANONICAL_WIKI_PAGES}
+        actual_subjects = {str(r["subject_key"]) for r in rows}
+        assert len(rows) == 13
+        assert actual_subjects == expected_subjects
+        assert all(str(r["confidence_tier"]) == "HYPOTHESIS" for r in rows)
+    finally:
+        store.close()
+
+    # Day-0 CLI workspace must also pass `doctor --audit-safety --no-neural` cleanly
+    rc_doc = cli.main(["--workspace", str(cli_ws), "doctor", "--audit-safety", "--no-neural"])
+    assert rc_doc == 0
+    doc_out = json.loads(capsys.readouterr().out)
+    assert doc_out["healthy"] is True
+    assert doc_out["safety_audit"]["ok"] is True
+
 
 
 

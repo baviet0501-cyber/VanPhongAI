@@ -228,8 +228,12 @@ def sync_role_files_to_workspace(
     copy_wiki_if_missing: bool = True,
     copy_forms_if_missing: bool = True,
     copy_external_registry_if_missing: bool = False,
+    copy_ops_ledgers_if_missing: bool = True,
+    copy_campaigns_if_missing: bool = True,
+    copy_operator_guide_if_missing: bool = True,
 ) -> dict[str, Any]:
-    """Selectively install constitution, wiki/forms, active role agents, active skills, and `khuon-goc` baselines.
+    """Selectively install constitution, wiki/forms, ops/campaigns ledgers, active role agents,
+    core/module/lifecycle skills, and `khuon-goc` baselines.
 
     Never overwrites existing customized files in the workspace. When `(engine_root / "templates")`
     does not exist or `workspace_path` points to `engine_root`, returns a clean skipped result.
@@ -274,11 +278,15 @@ def sync_role_files_to_workspace(
     baseline_root = ws_root / "luu-tru" / "khuon-goc"
     copied_agents: list[str] = []
     copied_skills: list[str] = []
+    copied_lifecycle_skills: list[str] = []
     copied_danh_muc: list[str] = []
     copied_wiki: list[str] = []
     copied_forms: list[str] = []
+    copied_ops: list[str] = []
+    copied_campaigns: list[str] = []
     constitution_copied = False
     kho_skill_copied = False
+    operator_guide_copied = False
     baseline_files = 0
 
     # 1. Constitution: templates/LUAT-CHUNG.md -> <ws>/CLAUDE.md + baseline snapshot
@@ -335,6 +343,43 @@ def sync_role_files_to_workspace(
         if b_written:
             baseline_files += 1
 
+    # 4b. Operational memory ledgers: templates/ops/** -> <ws>/ops/** (strictly if missing)
+    ops_src_dir = templates_resolved / "ops"
+    if copy_ops_ledgers_if_missing and ops_src_dir.is_dir():
+        for ops_src in sorted(p for p in ops_src_dir.rglob("*") if p.is_file()):
+            rel_ops = ops_src.relative_to(ops_src_dir)
+            if _copy_template_file_if_missing(
+                ops_src,
+                ws_root / "ops" / rel_ops,
+                templates_root=templates_resolved,
+                ws_root=ws_root,
+            ):
+                copied_ops.append(rel_ops.as_posix())
+
+    # 4c. Campaign & project memory ledgers: templates/campaigns/** -> <ws>/campaigns/** (strictly if missing)
+    campaigns_src_dir = templates_resolved / "campaigns"
+    if copy_campaigns_if_missing and campaigns_src_dir.is_dir():
+        for camp_src in sorted(p for p in campaigns_src_dir.rglob("*") if p.is_file()):
+            rel_camp = camp_src.relative_to(campaigns_src_dir)
+            if _copy_template_file_if_missing(
+                camp_src,
+                ws_root / "campaigns" / rel_camp,
+                templates_root=templates_resolved,
+                ws_root=ws_root,
+            ):
+                copied_campaigns.append(rel_camp.as_posix())
+
+    # 4d. Operator handbook: templates/HUONG-DAN-NGUOI-VAN-HANH.md -> <ws>/HUONG-DAN-NGUOI-VAN-HANH.md (missing only)
+    guide_src = templates_resolved / "HUONG-DAN-NGUOI-VAN-HANH.md"
+    if copy_operator_guide_if_missing and guide_src.is_file():
+        if _copy_template_file_if_missing(
+            guide_src,
+            ws_root / "HUONG-DAN-NGUOI-VAN-HANH.md",
+            templates_root=templates_resolved,
+            ws_root=ws_root,
+        ):
+            operator_guide_copied = True
+
     # 5. Active role agent profiles (.claude/agents/<slug>.md)
     agents_src_dir = templates_resolved / "agents"
     for slug in normalized_slugs:
@@ -357,12 +402,15 @@ def sync_role_files_to_workspace(
     # 6. Core skills (discover directly from templates/skills/* whenever any core role is active;
     #    `autovideo` is provisioned selectively ONLY when `san-xuat` is enabled)
     core_slug_set = set(CORE_ROLE_SLUGS)
+    has_core_role = any(s in core_slug_set for s in normalized_slugs)
     core_skills_src = templates_resolved / "skills"
+    reserved_skill_names: set[str] = set()
     autovideo_copied = False
-    if core_skills_src.is_dir() and any(s in core_slug_set for s in normalized_slugs):
+    if core_skills_src.is_dir() and has_core_role:
         for skill_dir in sorted(p for p in core_skills_src.iterdir() if p.is_dir() and (p / "SKILL.md").is_file()):
             if skill_dir.name == "autovideo" and "san-xuat" not in seen:
                 continue
+            reserved_skill_names.add(skill_dir.name)
             copied, b_count = _copy_skill_dir_if_missing(
                 skill_dir,
                 ws_root / ".claude" / "skills" / skill_dir.name,
@@ -384,6 +432,7 @@ def sync_role_files_to_workspace(
         and autovideo_src.is_dir()
         and (autovideo_src / "SKILL.md").is_file()
     ):
+        reserved_skill_names.add("autovideo")
         copied, b_count = _copy_skill_dir_if_missing(
             autovideo_src,
             ws_root / ".claude" / "skills" / "autovideo",
@@ -426,6 +475,7 @@ def sync_role_files_to_workspace(
                 for skill_dir in sorted(
                     p for p in mod_skills_dir.iterdir() if p.is_dir() and (p / "SKILL.md").is_file()
                 ):
+                    reserved_skill_names.add(skill_dir.name)
                     copied, b_count = _copy_skill_dir_if_missing(
                         skill_dir,
                         ws_root / ".claude" / "skills" / skill_dir.name,
@@ -450,15 +500,42 @@ def sync_role_files_to_workspace(
                 if b_written:
                     baseline_files += 1
 
+    # 8. Non-colliding lifecycle skills: templates/lifecycle-skills/<name>/* -> .claude/skills/<name>/*
+    #    Deduplicates strictly against already-registered core/module skills (e.g. `xuat-tai-lieu`
+    #    owned by `templates/skills/xuat-tai-lieu`), matching `workspace_upgrade.py` so a fresh
+    #    workspace immediately reports 0 pending upgrade diffs.
+    lifecycle_src_dir = templates_resolved / "lifecycle-skills"
+    if lifecycle_src_dir.is_dir() and has_core_role:
+        for lc_dir in sorted(
+            p for p in lifecycle_src_dir.iterdir() if p.is_dir() and (p / "SKILL.md").is_file()
+        ):
+            if lc_dir.name in reserved_skill_names:
+                continue
+            copied, b_count = _copy_skill_dir_if_missing(
+                lc_dir,
+                ws_root / ".claude" / "skills" / lc_dir.name,
+                baseline_root / ".claude" / "skills" / lc_dir.name,
+                templates_root=templates_resolved,
+                ws_root=ws_root,
+            )
+            if copied:
+                copied_skills.append(lc_dir.name)
+                copied_lifecycle_skills.append(lc_dir.name)
+            baseline_files += b_count
+
     return {
         "ok": True,
         "skipped": False,
         "constitution_copied": constitution_copied,
         "kho_skill_copied": kho_skill_copied,
+        "operator_guide_copied": operator_guide_copied,
         "copied_wiki": copied_wiki,
         "copied_forms": copied_forms,
+        "copied_ops": copied_ops,
+        "copied_campaigns": copied_campaigns,
         "copied_agents": copied_agents,
         "copied_skills": copied_skills,
+        "copied_lifecycle_skills": copied_lifecycle_skills,
         "copied_danh_muc": copied_danh_muc,
         "baseline_files": baseline_files,
     }
@@ -512,6 +589,7 @@ def _build_claude_settings(engine_root: Path, workspace_root: Path) -> dict[str,
     hook_script = engine_root / "src" / "ai_office" / "hooks" / "office_hook.py"
     hook_cmd = f'"{launcher}" "{hook_script}"'
     return {
+        "agent": "ceo",
         "idleCompaction": False,
         "subagentPromptCacheTtl": "1h",
         "env": {
@@ -524,6 +602,10 @@ def _build_claude_settings(engine_root: Path, workspace_root: Path) -> dict[str,
             "ask": [
                 "Edit(CLAUDE.md)",
                 "Write(CLAUDE.md)",
+                "Edit(.claude/agents/**)",
+                "Write(.claude/agents/**)",
+                "Edit(.claude/skills/**)",
+                "Write(.claude/skills/**)",
                 "Edit(.claude/hooks/**)",
                 "Write(.claude/hooks/**)",
                 "Edit(.claude/settings.json)",
@@ -550,7 +632,7 @@ def _build_claude_settings(engine_root: Path, workspace_root: Path) -> dict[str,
             ],
             "PreToolUse": [
                 {
-                    "matcher": "Agent",
+                    "matcher": "Agent|Task",
                     "hooks": [{"type": "command", "command": hook_cmd, "timeout": 10}],
                 }
             ],
@@ -734,6 +816,9 @@ def init_company_workspace(
         copy_wiki_if_missing=(roster_preset == "modular_v5"),
         copy_forms_if_missing=(roster_preset == "modular_v5"),
         copy_external_registry_if_missing=(roster_preset == "modular_v5"),
+        copy_ops_ledgers_if_missing=(roster_preset == "modular_v5"),
+        copy_campaigns_if_missing=(roster_preset == "modular_v5"),
+        copy_operator_guide_if_missing=(roster_preset == "modular_v5"),
     )
 
     registry = _load_registry()

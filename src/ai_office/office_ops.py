@@ -1145,6 +1145,9 @@ class OfficeOperationsEngine:
                         copy_wiki_if_missing=False,
                         copy_forms_if_missing=False,
                         copy_external_registry_if_missing=False,
+                        copy_ops_ledgers_if_missing=False,
+                        copy_campaigns_if_missing=False,
+                        copy_operator_guide_if_missing=False,
                     )
                 except Exception as exc:
                     logger.warning(

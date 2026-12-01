@@ -39,6 +39,7 @@ MAX_AGENT_BYTES = 24_000
 MAX_SKILL_DESCRIPTION_CHARS = 1_024
 MIN_CORE_SKILLS = 40
 MIN_MODULE_SKILLS = 45
+MIN_LIFECYCLE_SKILLS = 8
 
 
 def _validate_skill_frontmatter(path: Path, rel_path: str) -> dict[str, str] | None:
@@ -112,6 +113,7 @@ def validate_template_tree(templates_root: Path) -> dict[str, Any]:
 
     core_skill_files = sorted(root.glob("skills/*/SKILL.md"))
     module_skill_files = sorted(root.glob("modules/*/skills/*/SKILL.md"))
+    lifecycle_skill_files = sorted(root.glob("lifecycle-skills/*/SKILL.md"))
 
     agents_dir = root / "agents"
     agent_files = sorted(agents_dir.glob("*.md")) if agents_dir.is_dir() else []
@@ -177,6 +179,7 @@ def validate_template_tree(templates_root: Path) -> dict[str, Any]:
         and not forbidden_claude_md_exists
         and len(core_skill_files) >= MIN_CORE_SKILLS
         and len(module_skill_files) >= MIN_MODULE_SKILLS
+        and len(lifecycle_skill_files) >= MIN_LIFECYCLE_SKILLS
         and len(agent_files) == len(expected_agent_slugs)
         and not missing_agents
         and not extra_agents
@@ -198,6 +201,7 @@ def validate_template_tree(templates_root: Path) -> dict[str, Any]:
         "forbidden_claude_md_exists": forbidden_claude_md_exists,
         "core_skills_count": len(core_skill_files),
         "module_skills_count": len(module_skill_files),
+        "lifecycle_skills_count": len(lifecycle_skill_files),
         "agents_count": len(agent_files),
         "wiki_count": len(wiki_files),
         "missing_agents": missing_agents,

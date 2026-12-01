@@ -509,3 +509,34 @@ def list_canonical_wiki_status(office_root: Path | str) -> list[dict[str, Any]]:
             }
         )
     return statuses
+
+
+def sync_all_wiki_pages(
+    store: OfficeMemoryStore,
+    office_root: Path | str | None = None,
+) -> dict[str, Any]:
+    """Ingest all existing canonical `wiki/*.md` pages into `office_brain.db` without resetting approvals.
+
+    Used on Day 0 (`ai-office init-company`) and repair passes so every canonical wiki page is
+    immediately indexed in `.memory/office_brain.db` (`category='canonical_wiki'`,
+    `subject_key='wiki:<stem>'`), preserving `ĐÃ DUYỆT` -> `VERIFIED` and `CHƯA DUYỆT` -> `HYPOTHESIS`.
+    """
+    root = Path(office_root).expanduser().resolve() if office_root is not None else store.office_root.resolve()
+    wiki_dir = root / "wiki"
+    synced_pages: list[dict[str, Any]] = []
+    missing_pages: list[str] = []
+
+    for page_name in CANONICAL_WIKI_PAGES:
+        page_path = wiki_dir / page_name
+        if not is_canonical_wiki_page(page_path, store.office_root) or not page_path.is_file():
+            missing_pages.append(page_name)
+            continue
+        res = ingest_canonical_wiki_page(store, page_path, reset_unapproved=False)
+        synced_pages.append(res)
+
+    return {
+        "ok": True,
+        "synced_count": len(synced_pages),
+        "pages": synced_pages,
+        "missing": missing_pages,
+    }

@@ -62,7 +62,7 @@ from .video_pipeline import (
     video_lint_prompt,
     video_qa_delivery,
 )
-from .wiki_sync import approve_canonical_wiki_page, list_canonical_wiki_status
+from .wiki_sync import approve_canonical_wiki_page, list_canonical_wiki_status, sync_all_wiki_pages
 from .workspace_manager import (
     init_company_workspace,
     list_registered_companies,
@@ -466,6 +466,7 @@ def main(argv: list[str] | None = None) -> int:
             store = _open_store(ws_path, enable_neural=False)
             try:
                 ops = OfficeOperationsEngine(store, roster_preset=args.preset)
+                wiki_sync_res = sync_all_wiki_pages(store, ws_path)
                 active_roles = ops.get_roster(active_only=True)
                 onboarding_steps = ops.get_onboarding_progress()
             finally:
@@ -478,6 +479,7 @@ def main(argv: list[str] | None = None) -> int:
                 **ws_res,
                 "active_roles_count": len(active_roles),
                 "onboarding_steps_count": len(onboarding_steps),
+                "wiki_synced_count": int(wiki_sync_res["synced_count"]),
             }
         )
         return 0
