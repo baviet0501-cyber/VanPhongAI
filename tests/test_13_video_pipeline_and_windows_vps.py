@@ -956,7 +956,7 @@ def test_scheduled_runner_blocks_below_lv5_and_executes_at_lv5(tmp_path: Path, m
     )
     try:
         ops = OfficeOperationsEngine(store)
-        ops.promote_trust_level("nghien-cuu", target_level=5, ceo_override=True, skill_name="phan-tich-doi-thu")
+        ops.promote_trust_level("nghien-cuu", target_level=5, ceo_override=True, skill_name="ho-so-doi-thu")
     finally:
         store.close()
 
@@ -975,7 +975,7 @@ def test_scheduled_runner_blocks_below_lv5_and_executes_at_lv5(tmp_path: Path, m
     try:
         ops = OfficeOperationsEngine(store)
         ops.promote_trust_level("nghien-cuu", target_level=5, ceo_override=True, skill_name="quet-noi-dau")
-        ops.promote_trust_level("ceo", target_level=5, ceo_override=True, skill_name="tong-ket-ngay")
+        ops.promote_trust_level("ceo", target_level=5, ceo_override=True, skill_name="bao-cao-dieu-hanh")
     finally:
         store.close()
 
@@ -1287,7 +1287,7 @@ def test_legacy_9_elite_per_skill_lv5_isolation(tmp_path: Path, monkeypatch) -> 
         ops = OfficeOperationsEngine(store)
         assert ops.roster_preset == "legacy_9_elite"
         # Promote sibling skill to Lv.5 (which also updates trust_ladder summary to 5)
-        ops.promote_trust_level("nghien-cuu", target_level=5, ceo_override=True, skill_name="phan-tich-doi-thu")
+        ops.promote_trust_level("nghien-cuu", target_level=5, ceo_override=True, skill_name="ho-so-doi-thu")
     finally:
         store.close()
 
@@ -1723,5 +1723,170 @@ def test_windows_vps_secret_key_validation_and_ops_error_propagation(tmp_path: P
     assert raw_secret not in alert_text
     assert raw_secret not in proc_ops.stdout
     assert raw_secret not in proc_ops.stderr
+
+
+def test_i4_bin_launcher_run_task_discovers_active_company_without_ai_office_root(
+    tmp_path: Path,
+) -> None:
+    import json
+    import os
+    import subprocess
+
+    from ai_office.memory_store import OfficeMemoryStore
+    from ai_office.office_ops import OfficeOperationsEngine
+    from ai_office.workspace_manager import init_company_workspace
+
+    home_dir = tmp_path / "home"
+    ws = tmp_path / "launcher-co"
+    prev_home = os.environ.get("AI_OFFICE_HOME")
+    os.environ["AI_OFFICE_HOME"] = str(home_dir)
+    try:
+        init_company_workspace(
+            slug="launcher-co",
+            display_name="Launcher Co",
+            workspace_path=ws,
+            industry_template="an-uong",
+            engine_root=REPO_ROOT,
+        )
+        store = OfficeMemoryStore(
+            db_path=ws / ".memory" / "office_brain.db",
+            office_root=ws,
+            enable_neural=False,
+        )
+        try:
+            ops = OfficeOperationsEngine(store)
+            created = ops.create_delegated_task(
+                task_code="LNCH-001",
+                goal_title="Kiểm thử tự nhận công ty từ launcher",
+                title="Quét nỗi đau khách hàng",
+                assignee_slug="nghien-cuu",
+                delegated_by="ceo",
+                ticket_type="le",
+                skill_name="quet-noi-dau",
+            )
+            assert created["task_code"] == "LNCH-001"
+        finally:
+            store.close()
+    finally:
+        if prev_home is None:
+            os.environ.pop("AI_OFFICE_HOME", None)
+        else:
+            os.environ["AI_OFFICE_HOME"] = prev_home
+
+    cli_bin = REPO_ROOT / "bin" / ("ai-office.cmd" if os.name == "nt" else "ai-office")
+    env = os.environ.copy()
+    env["AI_OFFICE_HOME"] = str(home_dir)
+    env.pop("AI_OFFICE_ROOT", None)
+    env.pop("AI_OFFICE_ENGINE_ROOT", None)
+
+    proc = subprocess.run(
+        [str(cli_bin), "run-task", "LNCH-001", "--dry-run"],
+        cwd=str(REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Launcher run-task failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    payload = json.loads(proc.stdout)
+    assert payload["ok"] is True
+    assert payload["dry_run"] is True
+    assert payload["company_slug"] == "launcher-co"
+    assert payload["task_code"] == "LNCH-001"
+    assert payload["agent"] == "nghien-cuu"
+
+
+def test_i6_stop_office_waits_for_worker_lock_and_checkpoints_wal(tmp_path: Path) -> None:
+    import os
+    import sqlite3
+    import unicodedata
+
+    import pytest
+
+    from ai_office.workspace_manager import init_company_workspace
+
+    stop_ps1 = REPO_ROOT / "deploy" / "windows-vps" / "stop-office.ps1"
+    raw = stop_ps1.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf"), "stop-office.ps1 must keep UTF-8 BOM"
+    assert b"\r" not in raw, "stop-office.ps1 must keep LF line endings"
+    text = raw[3:].decode("utf-8")
+    assert unicodedata.is_normalized("NFC", text), "stop-office.ps1 must be Unicode NFC"
+    assert "$LockWaitSec = 15" in text
+    assert "worker.lock" in text
+    assert "PRAGMA wal_checkpoint(TRUNCATE);" in text
+
+    if os.name != "nt":
+        pytest.skip("PowerShell execution test runs on Windows")
+
+    home_dir = tmp_path / "home"
+    ws = tmp_path / "stop-co"
+    prev_home = os.environ.get("AI_OFFICE_HOME")
+    os.environ["AI_OFFICE_HOME"] = str(home_dir)
+    try:
+        init_company_workspace(
+            slug="stop-co",
+            display_name="Stop Co",
+            workspace_path=ws,
+            industry_template="an-uong",
+            engine_root=REPO_ROOT,
+        )
+    finally:
+        if prev_home is None:
+            os.environ.pop("AI_OFFICE_HOME", None)
+        else:
+            os.environ["AI_OFFICE_HOME"] = prev_home
+
+    # Create WAL-mode SQLite DB with active WAL data and a worker.lock that clears/times out cleanly
+    db_path = ws / ".memory" / "office_brain.db"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("CREATE TABLE IF NOT EXISTS probe (id INTEGER PRIMARY KEY, val TEXT);")
+        conn.execute("INSERT INTO probe (val) VALUES ('wal-checkpoint-test');")
+        conn.commit()
+    finally:
+        conn.close()
+
+    lock_path = ws / ".claude" / "state" / "worker.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path.write_text('{"pid": 1}\n', encoding="utf-8")
+
+    proc = _run_ps1(
+        stop_ps1,
+        ["-LockWaitSec", "1"],
+        env={"AI_OFFICE_HOME": str(home_dir)},
+    )
+    assert proc.returncode == 0, f"stop-office.ps1 failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert "worker.lock" in proc.stdout
+    assert "PRAGMA" in text and "checkpoint SQLite WAL (TRUNCATE)" in proc.stdout
+
+    # Verify WAL file is truncated (0 bytes or removed)
+    wal_file = db_path.with_name("office_brain.db-wal")
+    assert (not wal_file.exists()) or wal_file.stat().st_size == 0
+
+
+def test_m13_mcp_video_lint_prompt_guards_non_finite_max_chars(tmp_path: Path) -> None:
+    from ai_office.mcp_server import dispatch_tool
+    from ai_office.memory_store import OfficeMemoryStore
+
+    prompt_file = tmp_path / "prompt.txt"
+    prompt_file.write_text("Cảnh 1: Chủ tiệm cà phê đang pha máy sáng sớm.\n", encoding="utf-8")
+    store = OfficeMemoryStore(office_root=tmp_path, enable_neural=False, sync_wiki=False)
+    try:
+        for bad_max in (float("inf"), float("-inf"), float("nan"), -10, 0, 12.5, True):
+            res = dispatch_tool(
+                store,
+                "video_lint_prompt",
+                {"prompt_file": "prompt.txt", "max_chars": bad_max},
+            )
+            assert res["ok"] is False
+            assert "max_chars" in res["error"]
+    finally:
+        store.close()
+
 
 

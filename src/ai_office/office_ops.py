@@ -71,7 +71,7 @@ DEFAULT_ONBOARDING_STEPS: tuple[tuple[int, str, str], ...] = (
     (10, "Học từ lỗi qua vòng đời skill", "ceo"),
 )
 _ROLE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
-_FRONTMATTER_MODEL_RE = re.compile(r"^(\s*model\s*:\s*).*$")
+_FRONTMATTER_MODEL_RE = re.compile(r"^(model\s*:\s*).*$", re.MULTILINE)
 
 _CEO_VERDICT_APPROVED: frozenset[str] = frozenset({"duyet", "approved", "approve", "a"})
 _CEO_VERDICT_REVISION: frozenset[str] = frozenset(
@@ -932,6 +932,12 @@ class OfficeOperationsEngine:
                 if custom_skills is not None
                 else str(row["default_skills_json"])
             )
+            dept_changed = clean_dept != str(row["department_name"])
+            head_changed = head_flag != int(row["is_department_head"])
+            if (dept_changed or head_changed) and target_slug not in ("ceo", "chief-of-staff"):
+                resolved_reviewer = self._resolve_custom_reviewer(clean_dept, bool(head_flag), target_slug)
+            else:
+                resolved_reviewer = str(row["reviewer_slug"])
             self.conn.execute(
                 """
                 UPDATE office_roster
@@ -939,12 +945,22 @@ class OfficeOperationsEngine:
                     department_name = ?,
                     is_department_head = ?,
                     model = ?,
+                    reviewer_slug = ?,
                     display_name = ?,
                     default_skills_json = ?,
                     updated_at = ?
                 WHERE slug = ?
                 """,
-                (clean_dept, head_flag, resolved_model, resolved_name, skills_json, now, target_slug),
+                (
+                    clean_dept,
+                    head_flag,
+                    resolved_model,
+                    resolved_reviewer,
+                    resolved_name,
+                    skills_json,
+                    now,
+                    target_slug,
+                ),
             )
         elif (spec := get_canonical_role(clean_slug)) is not None:
             target_slug = str(spec["slug"])
@@ -1242,6 +1258,29 @@ class OfficeOperationsEngine:
 
     # ── Live 0-Token Choreography Emitter ────────────────────────────────────
 
+    def _resolve_choreography_agent_id(self, slug: str | None) -> int | None:
+        if slug is None:
+            return None
+        clean = nfc(str(slug)).strip().lower()
+        if not clean:
+            return None
+        if self.roster_preset == "legacy_9_elite" and clean in STAFF_BY_SLUG:
+            return int(STAFF_BY_SLUG[clean]["id"])
+        canon = get_canonical_role(clean)
+        if canon is not None:
+            return int(canon["id"])
+        if clean in STAFF_BY_SLUG:
+            return int(STAFF_BY_SLUG[clean]["id"])
+        r_row = self._find_roster_row(clean)
+        if r_row is not None:
+            try:
+                vp = json.loads(r_row["visual_profile_json"] or "{}")
+                if isinstance(vp, dict) and isinstance(vp.get("avatar_2d_id"), int):
+                    return int(vp["avatar_2d_id"]) + 1
+            except (TypeError, ValueError):
+                pass
+        return None
+
     def emit_choreography(
         self,
         *,
@@ -1273,13 +1312,15 @@ class OfficeOperationsEngine:
             ),
         )
         self.conn.commit()
+        resolved_from_id = self._resolve_choreography_agent_id(from_slug)
+        resolved_to_id = self._resolve_choreography_agent_id(to_slug)
         evt = {
             "id": int(cur.lastrowid),
             "event_type": event_type,
             "from_slug": from_slug,
-            "from_agent_id": STAFF_BY_SLUG.get(from_slug, {}).get("id", 1),
+            "from_agent_id": resolved_from_id if resolved_from_id is not None else 1,
             "to_slug": to_slug,
-            "to_agent_id": STAFF_BY_SLUG.get(to_slug or "", {}).get("id") if to_slug else None,
+            "to_agent_id": resolved_to_id,
             "target_station": target_station,
             "bubble_text": nfc(bubble_text)[:140],
             "badge_tone": badge_tone,
@@ -1308,14 +1349,16 @@ class OfficeOperationsEngine:
         ).fetchall()
         out: list[dict[str, Any]] = []
         for r in rows:
+            from_id = self._resolve_choreography_agent_id(r["from_slug"])
+            to_id = self._resolve_choreography_agent_id(r["to_slug"])
             out.append(
                 {
                     "id": int(r["id"]),
                     "event_type": r["event_type"],
                     "from_slug": r["from_slug"],
-                    "from_agent_id": STAFF_BY_SLUG.get(r["from_slug"], {}).get("id", 1),
+                    "from_agent_id": from_id if from_id is not None else 1,
                     "to_slug": r["to_slug"],
-                    "to_agent_id": STAFF_BY_SLUG.get(r["to_slug"] or "", {}).get("id") if r["to_slug"] else None,
+                    "to_agent_id": to_id,
                     "target_station": r["target_station"],
                     "bubble_text": r["bubble_text"],
                     "badge_tone": r["badge_tone"],
@@ -1407,6 +1450,14 @@ class OfficeOperationsEngine:
                 "SELECT agent_slug, COUNT(*) AS cnt FROM skill_trust_levels WHERE trust_level < 3 GROUP BY agent_slug"
             ).fetchall()
         }
+        skill_levels_by_agent: dict[str, dict[str, int]] = {}
+        for s_row in self.conn.execute(
+            "SELECT agent_slug, skill_name, trust_level FROM skill_trust_levels ORDER BY agent_slug ASC, skill_name ASC"
+        ).fetchall():
+            agent_key = str(s_row["agent_slug"])
+            skill_levels_by_agent.setdefault(agent_key, {})[str(s_row["skill_name"])] = int(
+                s_row["trust_level"]
+            )
         out: list[dict[str, Any]] = []
         for r in rows:
             slug = str(r["agent_slug"])
@@ -1421,6 +1472,7 @@ class OfficeOperationsEngine:
                     "peer_reviewer": meta["peer_reviewer"] if meta else roster_meta.get("reviewer_slug", "leader"),
                     "role_one_liner": meta.get("role_one_liner", "") if meta else "",
                     "skills": meta["skills"] if meta else roster_meta.get("default_skills", []),
+                    "skill_levels": skill_levels_by_agent.get(slug, {}),
                     "skills_in_training_count": training_counts.get(slug, 0),
                 }
             )
@@ -1450,9 +1502,21 @@ class OfficeOperationsEngine:
         )
 
         if clean_skill is not None:
-            skill_row = self._ensure_skill_trust_row(resolved_slug, clean_skill)
-            lvl = int(skill_row["trust_level"])
-            spot_cnt = int(skill_row["spot_check_counter"]) if "spot_check_counter" in skill_row.keys() else 0
+            known_agent = (
+                self.conn.execute("SELECT 1 FROM office_roster WHERE slug = ?", (resolved_slug,)).fetchone()
+                is not None
+                or self.conn.execute(
+                    "SELECT 1 FROM trust_ladder WHERE agent_slug = ?", (resolved_slug,)
+                ).fetchone()
+                is not None
+            )
+            if known_agent:
+                skill_row = self._ensure_skill_trust_row(resolved_slug, clean_skill)
+                lvl = int(skill_row["trust_level"])
+                spot_cnt = int(skill_row["spot_check_counter"]) if "spot_check_counter" in skill_row.keys() else 0
+            else:
+                lvl = 1
+                spot_cnt = 0
         else:
             row = self.conn.execute(
                 "SELECT trust_level, spot_check_counter FROM trust_ladder WHERE agent_slug = ?",
@@ -2596,6 +2660,7 @@ class OfficeOperationsEngine:
                     task_code,
                 ),
             )
+            self.conn.commit()
             if not self.store.is_memory_db:
                 enqueue_decision_request(
                     self.office_root / "ops" / "DECISIONS.md",
@@ -2941,12 +3006,14 @@ class OfficeOperationsEngine:
             "blocked_tasks": blocked,
         }
 
-    def list_tasks(self) -> list[dict[str, Any]]:
+    def list_tasks(self, *, include_model: bool = False) -> list[dict[str, Any]]:
         rows = self.conn.execute("SELECT * FROM office_tasks ORDER BY rowid DESC LIMIT 60").fetchall()
         roster_names = {r["slug"]: r["display_name"] for r in self.get_roster(active_only=False)}
         out: list[dict[str, Any]] = []
         for r in rows:
             d = dict(r)
+            if not include_model:
+                d.pop("model_used", None)
             d["review_fixes"] = json.loads(d.get("review_fixes_json") or "[]")
             d["assignee_name"] = roster_names.get(
                 d["assignee_slug"],
@@ -3706,8 +3773,36 @@ class OfficeOperationsEngine:
         ads_spend_vnd = sum(int(c["amount_vnd"]) for c in costs if c["cost_group"].lower() in ("ads", "quảng cáo"))
         total_cost_vnd = sum(int(c["amount_vnd"]) for c in costs)
 
-        active_bot_count = len(NINE_ELITE_STAFF)
-        shared_per_bot = round(shared_fixed_vnd / active_bot_count) if shared_fixed_vnd > 0 else 0
+        if self.roster_preset == "modular_v5":
+            active_roles = self.get_roster(active_only=True)
+            bot_specs: list[dict[str, Any]] = [
+                {
+                    "slug": str(role["slug"]),
+                    "display_name": str(role["display_name"]),
+                    "minutes_saved_per_task": int(
+                        STAFF_BY_SLUG.get(
+                            str(role.get("legacy_alias") or role["slug"]), {}
+                        ).get("minutes_saved_per_task", 30)
+                    ),
+                }
+                for role in active_roles
+            ]
+        else:
+            bot_specs = [
+                {
+                    "slug": str(staff["slug"]),
+                    "display_name": str(staff["display_name"]),
+                    "minutes_saved_per_task": int(staff["minutes_saved_per_task"]),
+                }
+                for staff in NINE_ELITE_STAFF
+            ]
+
+        active_bot_count = len(bot_specs)
+        shared_per_bot = (
+            round(shared_fixed_vnd / active_bot_count)
+            if (shared_fixed_vnd > 0 and active_bot_count > 0)
+            else 0
+        )
 
         trust_rows = {
             r["agent_slug"]: int(r["total_done_tasks"])
@@ -3715,7 +3810,7 @@ class OfficeOperationsEngine:
         }
 
         per_bot: list[dict[str, Any]] = []
-        for staff in NINE_ELITE_STAFF:
+        for staff in bot_specs:
             slug = staff["slug"]
             direct_cost = sum(int(c["amount_vnd"]) for c in costs if c["agent_slug"] == slug)
             allocated_cost = shared_per_bot + direct_cost

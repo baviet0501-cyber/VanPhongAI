@@ -1116,5 +1116,112 @@ describe('vnOfficeBridge: dynamic active roster sync & visualProfile plumbing', 
         await app.close();
       }
     });
+
+    it('resolves from_slug and to_slug on POST /api/internal/choreography to live dynamic agent IDs (module enable + company swap)', async () => {
+      const app = Fastify();
+      registerVnOfficeBridgeRoutes(app, store, 'test-token', { workspaceRoot: tmpDir });
+      const broadcasts: Array<Record<string, unknown>> = [];
+      store.on('broadcast', (m) => broadcasts.push(m));
+
+      try {
+        // 1. Sync 6 core roles + enable web-seo module role
+        const sync1 = await app.inject({
+          method: 'POST',
+          url: '/api/internal/roster-sync',
+          payload: {
+            roster_preset: 'modular_v5',
+            roster: [...SIX_CORE_PY_PAYLOAD, WEB_SEO_PY_PAYLOAD],
+          },
+        });
+        expect(sync1.statusCode).toBe(200);
+
+        const leaderAgent = [...store.values()].find((a) => a.roleSlug === 'leader');
+        const webSeoAgent = [...store.values()].find((a) => a.roleSlug === 'web-seo');
+        const nghienCuuAgent = [...store.values()].find((a) => a.roleSlug === 'nghien-cuu');
+        expect(leaderAgent).toBeDefined();
+        expect(webSeoAgent).toBeDefined();
+        expect(nghienCuuAgent).toBeDefined();
+
+        // Choreography using canonical slugs resolves live IDs even when incoming IDs are stale
+        const ch1 = await app.inject({
+          method: 'POST',
+          url: '/api/internal/choreography',
+          payload: {
+            event_type: 'handoff_walk',
+            from_slug: 'leader',
+            to_slug: 'web-seo',
+            from_agent_id: 999,
+            to_agent_id: 888,
+            bubble_text: 'Giao landing page cho Web & SEO!',
+          },
+        });
+        expect(ch1.statusCode).toBe(200);
+        const lastChoreo1 = [...broadcasts].reverse().find((m) => m.type === 'vnChoreography');
+        expect(lastChoreo1?.event).toMatchObject({
+          from_slug: 'leader',
+          to_slug: 'web-seo',
+          from_agent_id: leaderAgent!.id,
+          to_agent_id: webSeoAgent!.id,
+        });
+
+        // Legacy alias slug ('market-researcher') resolves to live 'nghien-cuu' agent ID
+        const chAlias = await app.inject({
+          method: 'POST',
+          url: '/api/internal/choreography',
+          payload: {
+            event_type: 'memory_cabinet_walk',
+            from_slug: 'market-researcher',
+            target_station: 'memory-cabinet',
+            bubble_text: 'Tra cứu tủ hồ sơ!',
+          },
+        });
+        expect(chAlias.statusCode).toBe(200);
+        const lastChoreoAlias = [...broadcasts].reverse().find((m) => m.type === 'vnChoreography');
+        expect(lastChoreoAlias?.event).toMatchObject({
+          from_slug: 'market-researcher',
+          from_agent_id: nghienCuuAgent!.id,
+        });
+
+        // 2. Hot-swap company -> all virtual agent IDs advance monotonically
+        const syncSwap = await app.inject({
+          method: 'POST',
+          url: '/api/internal/roster-sync',
+          payload: {
+            roster_preset: 'modular_v5',
+            action: 'company_switch',
+            roster: SIX_CORE_PY_PAYLOAD,
+          },
+        });
+        expect(syncSwap.statusCode).toBe(200);
+        const newCeo = [...store.values()].find((a) => a.roleSlug === 'ceo');
+        const newSocial = [...store.values()].find((a) => a.roleSlug === 'social');
+        expect(newCeo).toBeDefined();
+        expect(newSocial).toBeDefined();
+        expect(newCeo!.id).toBeGreaterThan(7);
+
+        const chSwap = await app.inject({
+          method: 'POST',
+          url: '/api/internal/choreography',
+          payload: {
+            event_type: 'handoff_walk',
+            from_slug: 'ceo',
+            to_slug: 'social',
+            from_agent_id: 1,
+            to_agent_id: 6,
+            bubble_text: 'Giao lịch đăng tuần Công Ty B!',
+          },
+        });
+        expect(chSwap.statusCode).toBe(200);
+        const lastChoreoSwap = [...broadcasts].reverse().find((m) => m.type === 'vnChoreography');
+        expect(lastChoreoSwap?.event).toMatchObject({
+          from_slug: 'ceo',
+          to_slug: 'social',
+          from_agent_id: newCeo!.id,
+          to_agent_id: newSocial!.id,
+        });
+      } finally {
+        await app.close();
+      }
+    });
   });
 });

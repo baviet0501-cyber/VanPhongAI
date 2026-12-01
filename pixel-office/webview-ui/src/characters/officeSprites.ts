@@ -10,6 +10,12 @@ import { sheetToDirectionSprites } from '../../../core/src/assets/characterSheet
 import { SHEET_FRAMES } from '../../../core/src/assets/seatedFrame.js';
 import type { CharacterDirectionSprites } from '../../../core/src/assets/types.js';
 import type { CharacterProfile } from '../../../core/src/characterProfiles.js';
+import {
+  DEFAULT_CHARACTER_PROFILES,
+  MODULAR_16_CHARACTER_PROFILES,
+  resolve2DProfileForRole,
+  ROLE_SLUG_TO_AVATAR_2D_ID,
+} from '../../../core/src/defaultCharacterProfiles.js';
 import { CAST_OFFICE_SYNC_MS } from '../constants.js';
 import { adjustSprite } from '../office/colorize.js';
 import { setCharacterTemplates } from '../office/sprites/spriteData.js';
@@ -89,18 +95,65 @@ function sync(): void {
   if (!source) return;
   const { renderer, profiles } = source.getState();
   if (!renderer || !profiles.length) return;
-  const sprites = profiles.map((p) => officeSpritesOf(renderer.sheet(p)));
+
+  // Preserve indices 0..5 verbatim from the cast (DEFAULT_CHARACTER_PROFILES or user-edited cast)
+  // while appending authored modular profiles 6..15 so all 16 canonical roles render distinct 2D looks.
+  const effectiveProfiles: readonly CharacterProfile[] =
+    profiles.length >= DEFAULT_CHARACTER_PROFILES.length &&
+    profiles.length < MODULAR_16_CHARACTER_PROFILES.length
+      ? [...profiles, ...MODULAR_16_CHARACTER_PROFILES.slice(profiles.length)]
+      : profiles;
+
+  const sprites = effectiveProfiles.map((p) => officeSpritesOf(renderer.sheet(p)));
+  const customProfileCache = new Map<string, CharacterProfile>();
+
   // The repeats are drawn from this same cast, so they never fall out of step.
-  setCharacterTemplates([...sprites, ...external], (palette, repeat, blink) => {
-    const profile = profiles[palette];
-    if (profile) {
-      const worn = repeat ? withRepeatClothes(profile, repeat) : profile;
-      return blink ? blinkSprites(renderer, profile, worn) : officeSpritesOf(renderer.sheet(worn));
-    }
-    // External char_N.png sprites have no eyes to shut.
-    const sprite = blink ? null : external[palette - profiles.length];
-    return sprite ? hueTurned(sprite, repeat) : null;
-  });
+  setCharacterTemplates(
+    [...sprites, ...external],
+    (palette, repeat, blink) => {
+      const profile = effectiveProfiles[palette];
+      if (profile) {
+        const worn = repeat ? withRepeatClothes(profile, repeat) : profile;
+        return blink
+          ? blinkSprites(renderer, profile, worn)
+          : officeSpritesOf(renderer.sheet(worn));
+      }
+      // External char_N.png sprites have no eyes to shut.
+      const sprite = blink ? null : external[palette - effectiveProfiles.length];
+      return sprite ? hueTurned(sprite, repeat) : null;
+    },
+    (roleSlug, avatar2dId, blink) => {
+      const normalizedSlug = typeof roleSlug === 'string' ? roleSlug.trim().toLowerCase() : '';
+      const canonicalIdx =
+        normalizedSlug.length > 0 ? ROLE_SLUG_TO_AVATAR_2D_ID[normalizedSlug] : undefined;
+      const directIdx =
+        canonicalIdx !== undefined
+          ? canonicalIdx
+          : normalizedSlug.length === 0 &&
+              Number.isInteger(avatar2dId) &&
+              avatar2dId >= 0 &&
+              avatar2dId < effectiveProfiles.length
+            ? avatar2dId
+            : undefined;
+
+      let profile: CharacterProfile;
+      if (directIdx !== undefined && effectiveProfiles[directIdx]) {
+        profile = effectiveProfiles[directIdx];
+      } else {
+        const cacheKey = `${normalizedSlug}:${avatar2dId}`;
+        let resolved = customProfileCache.get(cacheKey);
+        if (!resolved) {
+          resolved = resolve2DProfileForRole(roleSlug, avatar2dId);
+          customProfileCache.set(cacheKey, resolved);
+        }
+        profile = resolved;
+      }
+
+      return blink
+        ? blinkSprites(renderer, profile, profile)
+        : officeSpritesOf(renderer.sheet(profile));
+    },
+  );
   synced = true;
 }
 

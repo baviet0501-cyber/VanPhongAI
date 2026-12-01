@@ -715,7 +715,7 @@ def test_per_skill_incident_only_demotes_failing_skill(tmp_path: Path) -> None:
         assert roster_before["content"]["skills_in_training_count"] >= 2
 
         # Premature Lv.4 skill promotion without ceo_override returns ok=False cleanly
-        premature = ops.promote_trust_level("content", target_level=4, skill_name="viet-bai-seo")
+        premature = ops.promote_trust_level("content", target_level=4, skill_name="tai-che-noi-dung")
         assert premature["ok"] is False
 
         # Promote two distinct skills of `content` to Lv.4
@@ -730,15 +730,15 @@ def test_per_skill_incident_only_demotes_failing_skill(tmp_path: Path) -> None:
 
         # Peer-review round 2 failure on a skill demotes ONLY that skill (not sibling Lv.4 skill)
         p3 = ops.promote_trust_level(
-            "content", target_level=4, skill_name="chuoi-email", ceo_override=True
+            "content", target_level=4, skill_name="ngan-hang-hook", ceo_override=True
         )
         assert p3["ok"] is True
         t_r2 = ops.create_delegated_task(
-            title="Email trượt 2 vòng",
+            title="Hook trượt 2 vòng",
             assignee_slug="content",
             delegated_by="ceo",
             ticket_type="le",
-            skill_name="chuoi-email",
+            skill_name="ngan-hang-hook",
             requires_ceo_approval=False,
         )
         ops.submit_peer_review(
@@ -748,7 +748,7 @@ def test_per_skill_incident_only_demotes_failing_skill(tmp_path: Path) -> None:
             task_code=t_r2["task_code"], yeu_cau=1, du_kien=1, thuong_hieu=1, dung_duoc_ngay=2, trong_quyen_han=2
         )
         assert r2_fail["escalated_to_ceo"] is True
-        assert ops.evaluate_review_gate("content", skill_name="chuoi-email")["trust_level"] == 3
+        assert ops.evaluate_review_gate("content", skill_name="ngan-hang-hook")["trust_level"] == 3
         assert ops.evaluate_review_gate("content", skill_name="kich-ban-video-ngan")["trust_level"] == 4
 
         # Red-Lane hard cap still blocks per-skill promotion above Lv.3
@@ -977,7 +977,7 @@ def test_model_router_recommends_upgrade_after_2_of_5_failures_and_updates_agent
                 assignee_slug="social",
                 delegated_by="ceo",
                 ticket_type="le",
-                skill_name="dang-bai-da-kenh",
+                skill_name="goi-dang-da-kenh",
                 requires_ceo_approval=False,
             )
             ops.submit_peer_review(
@@ -996,7 +996,7 @@ def test_model_router_recommends_upgrade_after_2_of_5_failures_and_updates_agent
                 r
                 for r in recs_after
                 if r["agent_slug"] == "social"
-                and r["skill_name"] == "dang-bai-da-kenh"
+                and r["skill_name"] == "goi-dang-da-kenh"
                 and r["action"] == "upgrade"
             ),
             None,
@@ -1043,7 +1043,7 @@ def test_model_router_recommends_downgrade_trial_after_10_clean_9plus_and_blocks
                 assignee_slug="leader",
                 delegated_by="ceo",
                 ticket_type="le",
-                skill_name="ke-hoach-tuan",
+                skill_name="ke-hoach-chien-dich",
                 requires_ceo_approval=True,
             )
             ops.submit_peer_review(
@@ -1076,7 +1076,7 @@ def test_model_router_recommends_downgrade_trial_after_10_clean_9plus_and_blocks
         red_lane_downgrades = [
             r
             for r in recs
-            if r["agent_slug"] == "leader" and r["skill_name"] == "ke-hoach-tuan"
+            if r["agent_slug"] == "leader" and r["skill_name"] == "ke-hoach-chien-dich"
         ]
         assert red_lane_downgrades == []
 
@@ -1149,7 +1149,7 @@ def test_model_router_ignores_escalated_once_and_mixed_tier_rows(tmp_path: Path)
                 assignee_slug="content",
                 delegated_by="ceo",
                 ticket_type="le",
-                skill_name="viet-bai-seo",
+                skill_name="tai-che-noi-dung",
                 requires_ceo_approval=False,
             )
             sonnet_codes.append(t["task_code"])
@@ -1169,7 +1169,7 @@ def test_model_router_ignores_escalated_once_and_mixed_tier_rows(tmp_path: Path)
             assignee_slug="content",
             delegated_by="ceo",
             ticket_type="le",
-            skill_name="viet-bai-seo",
+            skill_name="tai-che-noi-dung",
             requires_ceo_approval=False,
         )
         ops.submit_peer_review(
@@ -1192,7 +1192,7 @@ def test_model_router_ignores_escalated_once_and_mixed_tier_rows(tmp_path: Path)
                 r
                 for r in recs
                 if r["agent_slug"] == "content"
-                and r["skill_name"] == "viet-bai-seo"
+                and r["skill_name"] == "tai-che-noi-dung"
                 and r["action"] == "upgrade"
             ),
             None,
@@ -1212,7 +1212,7 @@ def test_model_router_ignores_escalated_once_and_mixed_tier_rows(tmp_path: Path)
             assignee_slug="media",
             delegated_by="ceo",
             ticket_type="le",
-            skill_name="anh-carousel",
+            skill_name="anh-bai-dang-banner",
             requires_ceo_approval=False,
         )
         ops.submit_peer_review(
@@ -1231,7 +1231,7 @@ def test_model_router_ignores_escalated_once_and_mixed_tier_rows(tmp_path: Path)
                 assignee_slug="media",
                 delegated_by="ceo",
                 ticket_type="le",
-                skill_name="anh-carousel",
+                skill_name="anh-bai-dang-banner",
                 requires_ceo_approval=False,
             )
             ops.submit_peer_review(
@@ -1249,7 +1249,7 @@ def test_model_router_ignores_escalated_once_and_mixed_tier_rows(tmp_path: Path)
             assignee_slug="media",
             delegated_by="ceo",
             ticket_type="le",
-            skill_name="anh-carousel",
+            skill_name="anh-bai-dang-banner",
             requires_ceo_approval=False,
         )
         ops.submit_peer_review(
@@ -1264,8 +1264,92 @@ def test_model_router_ignores_escalated_once_and_mixed_tier_rows(tmp_path: Path)
 
         recs_after = ops.compute_model_routing_recommendations()
         assert not any(
-            r["agent_slug"] == "media" and r["skill_name"] == "anh-carousel"
+            r["agent_slug"] == "media" and r["skill_name"] == "anh-bai-dang-banner"
             for r in recs_after
         )
     finally:
         store.close()
+
+
+def test_i2_modular_finance_roi_and_m3_m4_m5_m6_m7_m9_hardening(tmp_path: Path) -> None:
+    from ai_office.office_ops import _FRONTMATTER_MODEL_RE
+
+    store = OfficeMemoryStore(office_root=tmp_path, enable_neural=False, sync_wiki=False)
+    try:
+        ops = OfficeOperationsEngine(store, roster_preset="modular_v5")
+
+        # I2: Modular ROI computes over active modular_v5 roles & reflects completed tasks
+        ops.record_cost_entry(
+            title="Claude Ultra 20x",
+            cost_group="Bộ não AI",
+            amount_vnd=6_000_000,
+            agent_slug="shared",
+        )
+        t_done = ops.create_delegated_task(
+            task_code="ROI-MOD-1",
+            title="Viết bài mạng xã hội hoàn chỉnh",
+            assignee_slug="content",
+            delegated_by="ceo",
+            ticket_type="le",
+            skill_name="bai-dang-mang-xa-hoi",
+            requires_ceo_approval=False,
+        )
+        ops.submit_task_draft_and_self_check(
+            task_code=t_done["task_code"],
+            draft_text="3 giây đầu gọi thẳng nỗi đau quên việc của chủ quán và nêu 3 bước xử lý ngay.",
+            model_used="sonnet",
+        )
+
+        # M6: list_tasks() excludes model_used by default (blind review), includes when include_model=True
+        tasks_blind = ops.list_tasks()
+        assert all("model_used" not in row for row in tasks_blind)
+        tasks_full = ops.list_tasks(include_model=True)
+        matched_full = next(row for row in tasks_full if row["task_code"] == "ROI-MOD-1")
+        assert matched_full["model_used"] == "sonnet"
+
+        ops.submit_peer_review(
+            task_code="ROI-MOD-1",
+            yeu_cau=2,
+            du_kien=2,
+            thuong_hieu=2,
+            dung_duoc_ngay=2,
+            trong_quyen_han=2,
+        )
+        roi = ops.compute_finance_and_bot_roi()
+        per_bot = {b["agent_slug"]: b for b in roi["per_bot_roi"]}
+        assert set(per_bot.keys()) == {"ceo", "leader", "nghien-cuu", "content", "media", "social"}
+        assert per_bot["content"]["done_tasks"] == 1
+        assert per_bot["content"]["allocated_cost_vnd"] == 1_000_000  # 6,000,000 / 6 active modular roles
+
+        # M3: enable_role update branch recomputes reviewer_slug when department_name or is_department_head changes
+        ops.enable_role("web-seo")
+        ops.enable_role("tech")
+        ops.enable_role("san-pham-dao-tao")
+        moved_sales = ops.enable_role("web-seo", department_name="Kinh doanh", is_department_head=False)
+        assert moved_sales["reviewer_slug"] == "san-pham-dao-tao"
+        moved_tech = ops.enable_role("web-seo", department_name="Kỹ thuật", is_department_head=False)
+        assert moved_tech["reviewer_slug"] == "tech"
+        promoted_web_seo = ops.enable_role("web-seo", is_department_head=True)
+        assert promoted_web_seo["reviewer_slug"] == "leader"
+
+        # M5: _FRONTMATTER_MODEL_RE matches ONLY top-level `model:` (never indented YAML keys)
+        assert _FRONTMATTER_MODEL_RE.match("model: sonnet") is not None
+        assert _FRONTMATTER_MODEL_RE.match("  model: sonnet") is None
+        assert _FRONTMATTER_MODEL_RE.match("\tmodel: opus") is None
+
+        # M7: evaluate_review_gate with unknown agent_slug does NOT insert orphan skill_trust_levels rows
+        before_cnt = int(store.conn.execute("SELECT COUNT(*) FROM skill_trust_levels").fetchone()[0])
+        unknown_gate = ops.evaluate_review_gate("ghost-unknown-role", skill_name="fake-skill")
+        after_cnt = int(store.conn.execute("SELECT COUNT(*) FROM skill_trust_levels").fetchone()[0])
+        assert unknown_gate["trust_level"] == 1
+        assert unknown_gate["requires_ceo_approval"] is True
+        assert after_cnt == before_cnt
+
+        # M9: get_trust_roster exposes accurate per-skill `skill_levels` map
+        ops.promote_trust_level("content", target_level=4, ceo_override=True, skill_name="bai-dang-mang-xa-hoi")
+        tr_by_slug = {r["agent_slug"]: r for r in ops.get_trust_roster()}
+        assert tr_by_slug["content"]["skill_levels"]["bai-dang-mang-xa-hoi"] == 4
+        assert tr_by_slug["content"]["skill_levels"]["kich-ban-video-ngan"] == 1
+    finally:
+        store.close()
+

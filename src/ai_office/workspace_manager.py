@@ -354,11 +354,15 @@ def sync_role_files_to_workspace(
         if b_written:
             baseline_files += 1
 
-    # 6. Core skills (discover directly from templates/skills/* whenever any core role is active)
+    # 6. Core skills (discover directly from templates/skills/* whenever any core role is active;
+    #    `autovideo` is provisioned selectively ONLY when `san-xuat` is enabled)
     core_slug_set = set(CORE_ROLE_SLUGS)
     core_skills_src = templates_resolved / "skills"
+    autovideo_copied = False
     if core_skills_src.is_dir() and any(s in core_slug_set for s in normalized_slugs):
         for skill_dir in sorted(p for p in core_skills_src.iterdir() if p.is_dir() and (p / "SKILL.md").is_file()):
+            if skill_dir.name == "autovideo" and "san-xuat" not in seen:
+                continue
             copied, b_count = _copy_skill_dir_if_missing(
                 skill_dir,
                 ws_root / ".claude" / "skills" / skill_dir.name,
@@ -368,7 +372,46 @@ def sync_role_files_to_workspace(
             )
             if copied:
                 copied_skills.append(skill_dir.name)
+                if skill_dir.name == "autovideo":
+                    autovideo_copied = True
             baseline_files += b_count
+
+    # 6b. Selective `autovideo` provisioning when `san-xuat` is enabled (even without core slugs in active_slugs)
+    autovideo_src = core_skills_src / "autovideo"
+    if (
+        "san-xuat" in seen
+        and not autovideo_copied
+        and autovideo_src.is_dir()
+        and (autovideo_src / "SKILL.md").is_file()
+    ):
+        copied, b_count = _copy_skill_dir_if_missing(
+            autovideo_src,
+            ws_root / ".claude" / "skills" / "autovideo",
+            baseline_root / ".claude" / "skills" / "autovideo",
+            templates_root=templates_resolved,
+            ws_root=ws_root,
+        )
+        if copied:
+            copied_skills.append("autovideo")
+        baseline_files += b_count
+
+    # 6c. Apache-2.0 legal notice propagation (`THIRD-PARTY-NOTICES.md` + `LICENSES/Apache-2.0.txt`)
+    notices_src = templates_resolved / "THIRD-PARTY-NOTICES.md"
+    if notices_src.is_file():
+        _copy_template_file_if_missing(
+            notices_src,
+            ws_root / "THIRD-PARTY-NOTICES.md",
+            templates_root=templates_resolved,
+            ws_root=ws_root,
+        )
+    apache_license_src = templates_resolved / "LICENSES" / "Apache-2.0.txt"
+    if apache_license_src.is_file():
+        _copy_template_file_if_missing(
+            apache_license_src,
+            ws_root / "LICENSES" / "Apache-2.0.txt",
+            templates_root=templates_resolved,
+            ws_root=ws_root,
+        )
 
     # 7. Selective module skills & module catalogs (ONLY for active module slugs)
     modules_src_dir = templates_resolved / "modules"
@@ -619,6 +662,15 @@ def init_company_workspace(
     clean_name = nfc(display_name).strip() or clean_slug
     ws_root = Path(workspace_path).expanduser().resolve()
     eng_root = Path(engine_root).expanduser().resolve()
+    secrets_root = (resolve_registry_dir() / "secrets").resolve()
+    if (
+        ws_root == secrets_root
+        or ws_root.is_relative_to(secrets_root)
+        or secrets_root.is_relative_to(ws_root)
+    ):
+        raise ValueError(
+            f"Workspace path must not reside inside or overlap external secrets directory: {ws_root} vs {secrets_root}"
+        )
     modules: list[str] = []
     seen_modules: set[str] = set()
     for raw_mod in enabled_modules or []:

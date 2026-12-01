@@ -15,9 +15,6 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 import json
 import os
-import urllib.error
-import urllib.parse
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +41,11 @@ from ..office_ops import (
     OfficeOperationsEngine,
     run_three_team_acceptance_tests,
 )
+from ..pixel_sync import (
+    DEFAULT_PIXEL_ROSTER_SYNC_URL,
+    DEFAULT_ROSTER_SYNC_TIMEOUT,
+    push_roster_sync as _push_roster_sync,
+)
 from ..safety_audit import run_workspace_safety_audit
 from ..sales_enablement import score_vn_champ_bant
 from ..security import (
@@ -54,104 +56,12 @@ from ..security import (
 from ..text_vn import nfc
 from ..wiki_sync import approve_canonical_wiki_page, list_canonical_wiki_status
 
-_LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
-DEFAULT_PIXEL_ROSTER_SYNC_URL = "http://127.0.0.1:3100"
-DEFAULT_ROSTER_SYNC_TIMEOUT = 0.4
-
-
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Refuse all HTTP 3xx redirects so SSRF cannot pivot off loopback responses."""
-
-    def redirect_request(
-        self,
-        req: urllib.request.Request,
-        fp: Any,
-        code: int,
-        msg: str,
-        headers: Any,
-        newurl: str,
-    ) -> urllib.request.Request | None:
-        if fp is not None:
-            try:
-                fp.close()
-            except Exception:  # noqa: BLE001
-                pass
-        raise urllib.error.URLError(f"Redirects disabled (HTTP {code})")
-
-
-_NO_PROXY_OPENER = urllib.request.build_opener(
-    urllib.request.ProxyHandler({}),
-    _NoRedirectHandler(),
-)
-
-
-def _push_roster_sync(
-    roster_preset: str,
-    roster: list[dict[str, Any]],
-    *,
-    action: str = "sync",
-    slug: str | None = None,
-    pixel_url: str | None = None,
-    timeout: float = DEFAULT_ROSTER_SYNC_TIMEOUT,
-) -> bool:
-    """
-    Best-effort, non-blocking loopback HTTP POST to `<pixel_url>/api/internal/roster-sync`.
-    Mirrors the SSRF-safe, proxy-bypass, no-redirect pattern of `office_hook._push_choreography`.
-    """
-    if os.environ.get("AI_OFFICE_DISABLE_HTTP_PUSH") == "1":
-        return False
-
-    if pixel_url is not None:
-        raw_url = pixel_url.strip()
-    elif "AI_OFFICE_PIXEL_URL" in os.environ:
-        raw_url = os.environ.get("AI_OFFICE_PIXEL_URL", "").strip()
-    else:
-        raw_url = os.environ.get("PIXEL_OFFICE_INTERNAL_URL", DEFAULT_PIXEL_ROSTER_SYNC_URL).strip()
-
-    if not raw_url:
-        return False
-
-    try:
-        parsed = urllib.parse.urlsplit(raw_url)
-        scheme = parsed.scheme.lower()
-        if scheme not in ("http", "https"):
-            return False
-        if parsed.username is not None or parsed.password is not None:
-            return False
-        if parsed.query or parsed.fragment:
-            return False
-        host = (parsed.hostname or "").strip().lower()
-        if host not in _LOOPBACK_HOSTS:
-            return False
-        if parsed.path.rstrip("/") not in ("", "/api/internal/roster-sync"):
-            return False
-        port = parsed.port
-    except ValueError:
-        return False
-
-    effective_host = "127.0.0.1" if host == "localhost" else (f"[{host}]" if ":" in host else host)
-    netloc = f"{effective_host}:{port}" if port is not None else effective_host
-    endpoint = urllib.parse.urlunsplit((scheme, netloc, "/api/internal/roster-sync", "", ""))
-
-    payload = {
-        "roster_preset": roster_preset,
-        "action": action,
-        "slug": slug,
-        "roster": roster,
-    }
-    try:
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(
-            endpoint,
-            data=body,
-            headers={"Content-Type": "application/json; charset=utf-8"},
-            method="POST",
-        )
-        with _NO_PROXY_OPENER.open(req, timeout=timeout) as resp:
-            status = int(getattr(resp, "status", 200))
-            return 200 <= status < 300
-    except Exception:  # noqa: BLE001
-        return False
+__all__ = [
+    "DEFAULT_PIXEL_ROSTER_SYNC_URL",
+    "DEFAULT_ROSTER_SYNC_TIMEOUT",
+    "_push_roster_sync",
+    "create_app",
+]
 
 
 class RecallRequest(BaseModel):
@@ -228,7 +138,7 @@ class SixLineGoalRequest(BaseModel):
     rang_buoc: str = "Video faceless đúng bộ nhận diện, không hứa thu nhập"
     xong_khi: str = "Đạt >= 8/10 điểm chấm chéo, lên Content Calendar"
     can_toi_duyet: str = "Kịch bản và video cuối trước khi đăng"
-    preset_type: str = "growth_video_chain"
+    preset_type: str | None = None
 
 
 class TaskDraftSubmitRequest(BaseModel):
@@ -549,7 +459,7 @@ def create_app(
         )
         ops_engine.emit_choreography(
             event_type="ceo_red_lane_alert",
-            from_slug="chief-of-staff",
+            from_slug="chief-of-staff" if ops_engine.roster_preset == "legacy_9_elite" else "ceo",
             target_station="ceo-red-lane",
             bubble_text=f"Trình Bàn CEO duyệt [{req.decision_id}]: {req.proposal[:55]}",
             badge_tone="warning",
@@ -675,7 +585,7 @@ def create_app(
     def api_memory_recall(req: RecallRequest) -> dict[str, Any]:
         ops_engine.emit_choreography(
             event_type="memory_cabinet_walk",
-            from_slug="market-researcher",
+            from_slug="market-researcher" if ops_engine.roster_preset == "legacy_9_elite" else "nghien-cuu",
             target_station="memory-cabinet",
             bubble_text=f"Tra cứu Tủ Hồ Sơ: '{req.query[:42]}'",
             badge_tone="info",
@@ -709,7 +619,7 @@ def create_app(
             raise HTTPException(status_code=400, detail=res.get("error", "Memory write rejected"))
         ops_engine.emit_choreography(
             event_type="memory_cabinet_walk",
-            from_slug="chief-of-staff",
+            from_slug="chief-of-staff" if ops_engine.roster_preset == "legacy_9_elite" else "ceo",
             target_station="memory-cabinet",
             bubble_text=f"Lưu ký ức [{req.confidence_tier}]: {req.title[:45]}",
             badge_tone="success",
@@ -936,6 +846,15 @@ def create_app(
 
     @app.post("/api/v4/goals/submit")
     def api_v4_submit_goal(req: SixLineGoalRequest) -> dict[str, Any]:
+        effective_preset = nfc(req.preset_type or "").strip()
+        if not effective_preset:
+            fb_row = ops_engine._find_roster_row("facebook-ads")
+            fb_active = fb_row is not None and int(fb_row["active"]) == 1
+            effective_preset = (
+                "core_6_video_chain"
+                if (ops_engine.roster_preset == "modular_v5" or not fb_active)
+                else "growth_video_chain"
+            )
         try:
             res = ops_engine.submit_six_line_goal(
                 muc_tieu=req.muc_tieu,
@@ -944,7 +863,7 @@ def create_app(
                 rang_buoc=req.rang_buoc,
                 xong_khi=req.xong_khi,
                 can_toi_duyet=req.can_toi_duyet,
-                preset_type=req.preset_type,
+                preset_type=effective_preset,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

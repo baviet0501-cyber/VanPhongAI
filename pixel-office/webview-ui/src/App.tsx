@@ -244,7 +244,9 @@ function App() {
       const data = (await resp.json()) as V4StateSnapshot & {
         choreography?: Array<{
           id?: number | string;
-          from_agent_id: number;
+          from_slug?: string | null;
+          to_slug?: string | null;
+          from_agent_id?: number;
           to_agent_id?: number | null;
           target_station?: string | null;
           bubble_text: string;
@@ -259,17 +261,25 @@ function App() {
       if (Array.isArray(data.choreography)) {
         const isFirstSync = seenChoreoIdsRef.current.size === 0;
         for (const ev of data.choreography) {
-          const key = ev.id ?? `${ev.from_agent_id}:${ev.bubble_text}`;
+          const key = ev.id ?? `${ev.from_slug ?? ev.from_agent_id ?? ''}:${ev.bubble_text}`;
           if (!seenChoreoIdsRef.current.has(key)) {
             seenChoreoIdsRef.current.add(key);
             if (!isFirstSync) {
-              os.enqueueChoreography({
-                fromAgentId: ev.from_agent_id,
-                toAgentId: ev.to_agent_id ?? null,
-                targetStation: ev.target_station ?? null,
-                bubbleText: ev.bubble_text,
-                badgeTone: ev.badge_tone ?? 'info',
-              });
+              const fromId =
+                os.findAgentIdBySlug(ev.from_slug) ??
+                (typeof ev.from_agent_id === 'number' ? ev.from_agent_id : null);
+              const toId =
+                os.findAgentIdBySlug(ev.to_slug) ??
+                (typeof ev.to_agent_id === 'number' ? ev.to_agent_id : null);
+              if (fromId !== null) {
+                os.enqueueChoreography({
+                  fromAgentId: fromId,
+                  toAgentId: toId,
+                  targetStation: ev.target_station ?? null,
+                  bubbleText: ev.bubble_text,
+                  badgeTone: ev.badge_tone ?? 'info',
+                });
+              }
             }
           }
         }
@@ -296,27 +306,35 @@ function App() {
 
   const handleTriggerDemoChoreo = useCallback(async () => {
     const os = getOfficeState();
+    const demoFromId = os.findAgentIdBySlug('content') ?? 3;
+    const demoToId =
+      os.findAgentIdBySlug('leader') ?? os.findAgentIdBySlug('san-pham-dao-tao') ?? 6;
     os.enqueueChoreography({
-      fromAgentId: 3,
-      toAgentId: 6,
-      bubbleText: 'Nộp nháp Content cho Copywriter chấm chéo (>=8/10)!',
+      fromAgentId: demoFromId,
+      toAgentId: demoToId,
+      bubbleText: 'Nộp nháp Content cho Trưởng phòng chấm chéo (>=8/10)!',
       badgeTone: 'info',
     });
     try {
-      await fetch('/api/v4/choreography', {
+      const resp = await fetch('/api/v4/choreography/emit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          from_agent_id: 2,
+          event_type: 'memory_cabinet_walk',
+          from_slug: 'nghien-cuu',
+          to_slug: null,
           target_station: 'memory-cabinet',
-          action_type: 'memory_lookup',
           bubble_text: 'Tra cứu Tủ Hồ Sơ VN-FTS5 (chỉ lấy VERIFIED)...',
           badge_tone: 'success',
         }),
       });
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
     } catch {
+      const fallbackResearcherId = os.findAgentIdBySlug('nghien-cuu') ?? 2;
       os.enqueueChoreography({
-        fromAgentId: 2,
+        fromAgentId: fallbackResearcherId,
         targetStation: 'memory-cabinet',
         bubbleText: 'Tra cứu Tủ Hồ Sơ VN-FTS5...',
         badgeTone: 'success',

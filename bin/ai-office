@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-export AI_OFFICE_ROOT="${AI_OFFICE_ROOT:-$ROOT_DIR}"
+export AI_OFFICE_ENGINE_ROOT="${AI_OFFICE_ENGINE_ROOT:-$ROOT_DIR}"
 export PYTHONPATH="$ROOT_DIR/src${PYTHONPATH:+:$PYTHONPATH}"
 
 # Unset ANTHROPIC_API_KEY only when invoking Claude CLI subscription runs if requested,

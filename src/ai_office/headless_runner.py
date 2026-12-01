@@ -51,12 +51,12 @@ SCHEDULE_CATALOG: dict[str, tuple[str, str, str]] = {
     ),
     "kham-thanh-toan-07h30": (
         "tech",
-        "kham-thanh-toan",
-        "Khám sức khỏe trang bán, VietQR và webhook SePay 07:30",
+        "soat-cau-hinh",
+        "Soát cấu hình hệ thống, trang bán, VietQR và webhook SePay 07:30",
     ),
     "tong-ket-21h": (
         "ceo",
-        "tong-ket-ngay",
+        "bao-cao-dieu-hanh",
         "Tổng kết điều hành ngày 21:00 cho CEO",
     ),
     "doi-soat-22h": (
@@ -66,23 +66,23 @@ SCHEDULE_CATALOG: dict[str, tuple[str, str, str]] = {
     ),
     "phan-tich-doi-thu-t2": (
         "nghien-cuu",
-        "phan-tich-doi-thu",
-        "Soi đối thủ đầu tuần Thứ Hai",
+        "ho-so-doi-thu",
+        "Soi và cập nhật hồ sơ đối thủ đầu tuần Thứ Hai",
     ),
     "do-luong-ads-24h": (
         "facebook-ads",
-        "do-luong-ads-24h",
-        "Đo lường hiệu quả quảng cáo và tỷ lệ xem hết 24h",
+        "doc-so-quang-cao-facebook",
+        "Đọc số quảng cáo Facebook và tỷ lệ xem hết 24h",
     ),
     "dang-bai-da-kenh": (
         "social",
-        "dang-bai-da-kenh",
-        "Chuẩn bị và đăng bài đa kênh theo lịch",
+        "goi-dang-da-kenh",
+        "Chuẩn bị gói đăng bài đa kênh theo lịch",
     ),
     "bao-cao-roi-cn": (
         "so-lieu",
-        "bao-cao-roi-nhan-su",
-        "Báo cáo ROI nhân sự AI Chủ nhật",
+        "bang-chi-phi-va-hieu-qua",
+        "Bảng chi phí và hiệu quả (ROI) nhân sự AI Chủ nhật",
     ),
 }
 

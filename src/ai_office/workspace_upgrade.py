@@ -54,6 +54,8 @@ _PROTECTED_REL_EXACT: frozenset[str] = frozenset(
         ".env.production",
     }
 )
+_PROTECTED_REL_PREFIXES_LOWER: tuple[str, ...] = tuple(p.lower() for p in _PROTECTED_REL_PREFIXES)
+_PROTECTED_REL_EXACT_LOWER: frozenset[str] = frozenset(p.lower() for p in _PROTECTED_REL_EXACT)
 
 
 def _now_utc() -> dt.datetime:
@@ -70,7 +72,10 @@ def _assert_contained(path: Path, root: Path, label: str) -> Path:
 
 def _assert_not_protected(rel_path: str) -> None:
     clean = nfc(rel_path).strip().replace("\\", "/")
-    if clean in _PROTECTED_REL_EXACT or any(clean.startswith(pref) for pref in _PROTECTED_REL_PREFIXES):
+    lowered = clean.lower()
+    if lowered in _PROTECTED_REL_EXACT_LOWER or any(
+        lowered.startswith(pref) for pref in _PROTECTED_REL_PREFIXES_LOWER
+    ):
         raise ValueError(f"Protected workspace path cannot be modified by upgrade: {clean!r}")
 
 
@@ -130,7 +135,16 @@ def _read_normalized_bytes(path: Path) -> bytes:
 def _write_text_nfc(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     normalized = nfc(text.replace("\r\n", "\n").replace("\r", "\n"))
-    path.write_bytes(normalized.encode("utf-8"))
+    tmp_path = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp_path.write_bytes(normalized.encode("utf-8"))
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def _frontmatter_end_index(lines: list[str]) -> int | None:
@@ -287,18 +301,29 @@ def _collect_managed_files(
             _register(f".claude/agents/{slug}.md", agent_src, is_agent=True)
 
     # 3a. Core skills: templates/skills/<skill>/<rel> -> .claude/skills/<skill>/<rel>
+    #     (`autovideo` is managed selectively ONLY when `san-xuat` is enabled/installed)
     core_slug_set = set(CORE_ROLE_SLUGS)
     has_core_role = roster_preset == "modular_v5" or any(
         s in core_slug_set for s in active_agent_slugs
     )
+    san_xuat_active = "san-xuat" in active_agent_slugs
     core_skills_dir = templates_root / "skills"
     if core_skills_dir.is_dir() and has_core_role:
         for skill_dir in sorted(
             p for p in core_skills_dir.iterdir() if p.is_dir() and (p / "SKILL.md").is_file()
         ):
+            if skill_dir.name == "autovideo" and not san_xuat_active:
+                continue
             for src_file in sorted(p for p in skill_dir.rglob("*") if p.is_file()):
                 rel_sub = src_file.relative_to(skill_dir).as_posix()
                 _register(f".claude/skills/{skill_dir.name}/{rel_sub}", src_file)
+
+    if san_xuat_active and not has_core_role:
+        av_dir = core_skills_dir / "autovideo"
+        if av_dir.is_dir() and (av_dir / "SKILL.md").is_file():
+            for src_file in sorted(p for p in av_dir.rglob("*") if p.is_file()):
+                rel_sub = src_file.relative_to(av_dir).as_posix()
+                _register(f".claude/skills/autovideo/{rel_sub}", src_file)
 
     # 3b & 4. Active module skills & active module catalogs
     modules_tpl_dir = templates_root / "modules"

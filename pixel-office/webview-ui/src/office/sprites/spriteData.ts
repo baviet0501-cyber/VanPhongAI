@@ -50,15 +50,27 @@ type VariantSource = (
 let variants: VariantSource | null = null;
 
 /**
+ * Role-aware 2D sprite resolver (modular 16-role cast + deterministic #17+ custom roles).
+ */
+export type RoleSpriteResolver = (
+  roleSlug: string | undefined,
+  avatar2dId: number,
+  blink: boolean,
+) => LoadedCharacterData | null;
+let roleResolver: RoleSpriteResolver | null = null;
+
+/**
  * Set the character sprites (the cast's sheets, then external char_N.png) and
  * where their repeats come from, together: both describe the same cast.
  */
 export function setCharacterTemplates(
   data: LoadedCharacterData[],
   variantSource: VariantSource | null = null,
+  roleSpriteResolver: RoleSpriteResolver | null = null,
 ): void {
   loadedCharacters = data;
   variants = variantSource;
+  roleResolver = roleSpriteResolver;
   // Clear cache so sprites are rebuilt from loaded data
   spriteCache.clear();
   templatesVersion++;
@@ -118,6 +130,48 @@ function emptySprite(w: number, h: number): SpriteData {
   return rows;
 }
 
+function buildCharacterSpritesFromData(char: LoadedCharacterData): CharacterSprites {
+  const d = char.down;
+  const u = char.up;
+  const rt = char.right;
+  const flip = flipSpriteHorizontal;
+
+  // A row's sprites at an animation's frames, one sprite per frame (same length).
+  type Frames<F extends readonly number[]> = { -readonly [K in keyof F]: SpriteData };
+  const at = <F extends readonly number[]>(row: SpriteData[], frames: F) =>
+    frames.map((i) => row[i]) as Frames<F>;
+  const flipped = <F extends readonly number[]>(frames: F) =>
+    frames.map((i) => flip(rt[i])) as Frames<F>;
+  const { walk, type, read } = SHEET_FRAMES;
+
+  return {
+    walk: {
+      [Dir.DOWN]: at(d, walk),
+      [Dir.UP]: at(u, walk),
+      [Dir.RIGHT]: at(rt, walk),
+      [Dir.LEFT]: flipped(walk),
+    },
+    typing: {
+      [Dir.DOWN]: at(d, type),
+      [Dir.UP]: at(u, type),
+      [Dir.RIGHT]: at(rt, type),
+      [Dir.LEFT]: flipped(type),
+    },
+    reading: {
+      [Dir.DOWN]: at(d, read),
+      [Dir.UP]: at(u, read),
+      [Dir.RIGHT]: at(rt, read),
+      [Dir.LEFT]: flipped(read),
+    },
+    seated: {
+      [Dir.DOWN]: d[SEATED_FRAME],
+      [Dir.UP]: u[SEATED_FRAME],
+      [Dir.RIGHT]: rt[SEATED_FRAME],
+      [Dir.LEFT]: flip(rt[SEATED_FRAME]),
+    },
+  };
+}
+
 /** A character's sprites: its own sheet, or the nth repeat's (its clothes recoloured),
  *  with its eyes shut when `blink`. */
 export function getCharacterSprites(
@@ -141,46 +195,7 @@ export function getCharacterSprites(
       spriteCache.set(cacheKey, sprites);
       return sprites;
     }
-    const char = variant ?? loadedCharacters[palette];
-    const d = char.down;
-    const u = char.up;
-    const rt = char.right;
-    const flip = flipSpriteHorizontal;
-
-    // A row's sprites at an animation's frames, one sprite per frame (same length).
-    type Frames<F extends readonly number[]> = { -readonly [K in keyof F]: SpriteData };
-    const at = <F extends readonly number[]>(row: SpriteData[], frames: F) =>
-      frames.map((i) => row[i]) as Frames<F>;
-    const flipped = <F extends readonly number[]>(frames: F) =>
-      frames.map((i) => flip(rt[i])) as Frames<F>;
-    const { walk, type, read } = SHEET_FRAMES;
-
-    sprites = {
-      walk: {
-        [Dir.DOWN]: at(d, walk),
-        [Dir.UP]: at(u, walk),
-        [Dir.RIGHT]: at(rt, walk),
-        [Dir.LEFT]: flipped(walk),
-      },
-      typing: {
-        [Dir.DOWN]: at(d, type),
-        [Dir.UP]: at(u, type),
-        [Dir.RIGHT]: at(rt, type),
-        [Dir.LEFT]: flipped(type),
-      },
-      reading: {
-        [Dir.DOWN]: at(d, read),
-        [Dir.UP]: at(u, read),
-        [Dir.RIGHT]: at(rt, read),
-        [Dir.LEFT]: flipped(read),
-      },
-      seated: {
-        [Dir.DOWN]: d[SEATED_FRAME],
-        [Dir.UP]: u[SEATED_FRAME],
-        [Dir.RIGHT]: rt[SEATED_FRAME],
-        [Dir.LEFT]: flip(rt[SEATED_FRAME]),
-      },
-    };
+    sprites = buildCharacterSpritesFromData(variant ?? loadedCharacters[palette]);
   } else {
     // Fallback: return transparent placeholder sprites (16×32)
     const e = emptySprite(16, 32);
@@ -211,4 +226,49 @@ export function getCharacterSprites(
 
   spriteCache.set(cacheKey, sprites);
   return sprites;
+}
+
+/**
+ * Resolve 2D Flat character sprites with full modular role support:
+ * - Canonical roles 0..5 -> cast indices 0..5 (`DEFAULT_CHARACTER_PROFILES`)
+ * - Canonical roles 6..15 -> authored modular profiles (`MODULAR_16_CHARACTER_PROFILES[6..15]`)
+ * - Custom #17+ roles (`avatar2dId >= 16` or unknown `roleSlug`) -> deterministic
+ *   `resolve2DProfileForRole(roleSlug, avatar2dId)` sheet without colliding on 0..5.
+ * Falls back cleanly to `getCharacterSprites(ch.palette, ch.repeat, blink)` for legacy agents.
+ */
+export function getCharacterSpritesForCharacter(
+  ch: {
+    palette: number;
+    repeat: number;
+    roleSlug?: string;
+    visualProfile?: { avatar2dId: number };
+  },
+  blink = false,
+): CharacterSprites {
+  const normalizedSlug = typeof ch.roleSlug === 'string' ? ch.roleSlug.trim().toLowerCase() : '';
+  const hasModularMeta = normalizedSlug.length > 0 || ch.visualProfile !== undefined;
+
+  if (hasModularMeta && roleResolver) {
+    const avatar2dId =
+      ch.visualProfile && Number.isInteger(ch.visualProfile.avatar2dId) && ch.visualProfile.avatar2dId >= 0
+        ? ch.visualProfile.avatar2dId
+        : ch.palette;
+    const cacheKey = `role:${normalizedSlug}:${avatar2dId}:${blink ? 1 : 0}`;
+    const cached = spriteCache.get(cacheKey);
+    if (cached) return cached;
+
+    const resolvedData = roleResolver(normalizedSlug || undefined, avatar2dId, blink);
+    if (!resolvedData && blink) {
+      const openSprites = getCharacterSpritesForCharacter(ch, false);
+      spriteCache.set(cacheKey, openSprites);
+      return openSprites;
+    }
+    if (resolvedData) {
+      const sprites = buildCharacterSpritesFromData(resolvedData);
+      spriteCache.set(cacheKey, sprites);
+      return sprites;
+    }
+  }
+
+  return getCharacterSprites(ch.palette, ch.repeat, blink);
 }

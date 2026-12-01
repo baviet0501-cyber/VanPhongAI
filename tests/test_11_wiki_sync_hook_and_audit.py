@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import unicodedata
 from pathlib import Path
 
@@ -2457,4 +2458,147 @@ def test_safety_audit_markdown_parsing_edge_cases(tmp_path: Path) -> None:
     assert "0911***333" not in joined_phones
     assert "0922***444" not in joined_phones
     assert "0933***555" not in joined_phones
+
+
+def test_c2_goals_submit_defaults_to_core_6_on_modular_v5_and_i1_choreography(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from ai_office.webapp.server import create_app
+    from ai_office.workspace_manager import init_company_workspace
+
+    monkeypatch.setenv("AI_OFFICE_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("AI_OFFICE_DISABLE_HTTP_PUSH", "1")
+    repo_root = Path(__file__).resolve().parents[1]
+    ws = tmp_path / "modular-goal-co"
+    init_company_workspace(
+        slug="modular-goal-co",
+        display_name="Modular Goal Co",
+        workspace_path=ws,
+        industry_template="an-uong",
+        engine_root=repo_root,
+        roster_preset="modular_v5",
+    )
+
+    app = create_app(office_root=ws, seed_if_empty=False, enable_neural=False, roster_preset="modular_v5")
+    with TestClient(app) as client:
+        # C2: POST /api/v4/goals/submit WITHOUT preset_type returns 200 OK on fresh 6-core modular_v5!
+        resp = client.post(
+            "/api/v4/goals/submit",
+            json={
+                "muc_tieu": "Ra 3 video ngắn đầu tuần từ nỗi đau khách hàng",
+                "han": "3 ngày",
+                "ngan_sach_vnd": 0,
+                "rang_buoc": "Video faceless chuẩn bộ nhận diện",
+                "xong_khi": "Đạt >= 8/10 điểm chấm chéo",
+                "can_toi_duyet": "Kịch bản cuối",
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["ok"] is True
+        assignees = [t["assignee_slug"] for t in data["tasks_created"]]
+        assert assignees == ["nghien-cuu", "content", "media", "social"]
+
+        # I1: choreography events resolve canonical modular_v5 IDs & preserve from_slug/to_slug
+        ch_resp = client.post(
+            "/api/v4/choreography/emit",
+            json={
+                "event_type": "handoff_walk",
+                "from_slug": "leader",
+                "to_slug": "social",
+                "bubble_text": "Chốt lịch đăng tuần cho Social!",
+            },
+        )
+        assert ch_resp.status_code == 200, ch_resp.text
+        evt = ch_resp.json()
+        assert evt["from_slug"] == "leader"
+        assert evt["to_slug"] == "social"
+        assert evt["from_agent_id"] == 2  # leader canonical role_id=2 (not fallback 1!)
+        assert evt["to_agent_id"] == 6  # social canonical role_id=6 (not None!)
+
+        state_resp = client.get("/api/v4/state")
+        assert state_resp.status_code == 200
+        choreos = state_resp.json()["choreography"]
+        matched = next((c for c in choreos if c["from_slug"] == "leader" and c["to_slug"] == "social"), None)
+        assert matched is not None
+        assert matched["from_agent_id"] == 2
+        assert matched["to_agent_id"] == 6
+
+
+def test_i5_cli_roster_sync_m1_doctor_engine_built_and_m14_secrets_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from ai_office import cli
+    from ai_office.workspace_manager import init_company_workspace
+
+    home_dir = tmp_path / "home"
+    monkeypatch.setenv("AI_OFFICE_HOME", str(home_dir))
+    repo_root = Path(__file__).resolve().parents[1]
+
+    # M14: Reject initializing a workspace inside or overlapping <AI_OFFICE_HOME>/secrets
+    with pytest.raises(ValueError, match="secrets"):
+        init_company_workspace(
+            slug="bad-sec-1",
+            display_name="Bad Sec 1",
+            workspace_path=home_dir / "secrets" / "nested",
+            industry_template="an-uong",
+            engine_root=repo_root,
+        )
+    with pytest.raises(ValueError, match="secrets"):
+        init_company_workspace(
+            slug="bad-sec-2",
+            display_name="Bad Sec 2",
+            workspace_path=home_dir,
+            industry_template="an-uong",
+            engine_root=repo_root,
+        )
+
+    ws = tmp_path / "sync-co"
+    init_company_workspace(
+        slug="sync-co",
+        display_name="Sync Co",
+        workspace_path=ws,
+        industry_template="an-uong",
+        engine_root=repo_root,
+    )
+
+    # M1: run_doctor checks engine_root pixel-office/dist for isolated workspaces
+    doc = cli.run_doctor(ws, enable_neural=False)
+    expected_built = (
+        (repo_root / "pixel-office" / "dist" / "cli.js").exists()
+        and (repo_root / "pixel-office" / "dist" / "webview" / "index.html").exists()
+    )
+    assert doc["pixel_2d_3d_office_built"] is expected_built
+
+    # I5: CLI enable-role and disable-role push /api/internal/roster-sync best-effort
+    pushed: list[dict[str, object]] = []
+
+    def _fake_push(roster_preset: str, roster: list[dict], **kwargs: object) -> bool:
+        pushed.append({"roster_preset": roster_preset, "count": len(roster), **kwargs})
+        return True
+
+    monkeypatch.setattr(cli, "push_roster_sync", _fake_push)
+    rc_en = cli.main(["--workspace", str(ws), "enable-role", "web-seo"])
+    assert rc_en == 0
+    en_out = json.loads(capsys.readouterr().out)
+    assert en_out["ok"] is True
+    assert en_out["pixel_sync_sent"] is True
+    assert len(pushed) == 1 and pushed[0]["action"] == "enable" and pushed[0]["slug"] == "web-seo"
+
+    rc_dis = cli.main(["--workspace", str(ws), "disable-role", "web-seo"])
+    assert rc_dis == 0
+    dis_out = json.loads(capsys.readouterr().out)
+    assert dis_out["ok"] is True
+    assert dis_out["pixel_sync_sent"] is True
+    assert len(pushed) == 2 and pushed[1]["action"] == "disable" and pushed[1]["slug"] == "web-seo"
+
+    # Best-effort: even if :3100 is down (returns False), CLI still exits 0
+    monkeypatch.setattr(cli, "push_roster_sync", lambda *a, **kw: False)
+    rc_offline = cli.main(["--workspace", str(ws), "enable-role", "seeding"])
+    assert rc_offline == 0
+    off_out = json.loads(capsys.readouterr().out)
+    assert off_out["ok"] is True and off_out["pixel_sync_sent"] is False
+
 

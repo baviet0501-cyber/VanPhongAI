@@ -1,3 +1,8 @@
+export interface SkillTrustChipItem {
+  skill_name: string;
+  trust_level: number;
+}
+
 export interface TrustRosterItem {
   agent_slug: string;
   legacy_alias?: string | null;
@@ -13,7 +18,8 @@ export interface TrustRosterItem {
   eligible_promotion_to?: number | null;
   peer_reviewer: string;
   model?: string;
-  skills?: string[];
+  skills?: Array<string | SkillTrustChipItem>;
+  skill_levels?: Record<string, number>;
   skills_in_training_count?: number;
 }
 
@@ -195,12 +201,57 @@ export function canDisableRosterRole(role: RosterRoleItem): boolean {
   return true;
 }
 
+export function getSkillChipName(skill: string | SkillTrustChipItem): string {
+  return typeof skill === 'string' ? skill : skill.skill_name;
+}
+
+/**
+ * Resolve the per-skill trust level for a skill chip without stamping the role's
+ * aggregate max `trust_level` onto every skill. Checks explicit skill item level,
+ * then `trust.skill_levels[skillName]`, falling back to `1` (`Lv.1`) when absent.
+ */
+export function resolveSkillTrustLevel(
+  trust: TrustRosterItem | undefined,
+  skill: string | SkillTrustChipItem,
+): number {
+  if (typeof skill !== 'string' && Number.isInteger(skill.trust_level) && skill.trust_level >= 1) {
+    return skill.trust_level;
+  }
+  const skillName = getSkillChipName(skill);
+  const perSkill = trust?.skill_levels?.[skillName];
+  if (typeof perSkill === 'number' && Number.isInteger(perSkill) && perSkill >= 1) {
+    return perSkill;
+  }
+  if (Array.isArray(trust?.skills)) {
+    for (const entry of trust.skills) {
+      if (
+        typeof entry !== 'string' &&
+        entry.skill_name === skillName &&
+        Number.isInteger(entry.trust_level) &&
+        entry.trust_level >= 1
+      ) {
+        return entry.trust_level;
+      }
+    }
+  }
+  return 1;
+}
+
 export function buildOpsHandoffPayload(
   rawUrl: string,
   rawNote = '',
 ): OpsHandoffPayload | null {
   const evidenceUrl = rawUrl.trim();
   if (!evidenceUrl) return null;
+  if (!/^https?:\/\//i.test(evidenceUrl)) return null;
+  try {
+    const parsed = new URL(evidenceUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+  } catch {
+    return null;
+  }
   return {
     evidence_url: evidenceUrl,
     operator_note: rawNote.trim(),

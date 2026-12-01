@@ -17,6 +17,7 @@ import {
   MODULAR_16_CHARACTER_PROFILES,
   resolve2DProfileForRole,
 } from '../../core/src/defaultCharacterProfiles.js';
+import { startOfficeSync } from '../src/characters/officeSprites.js';
 import { CharacterRenderer } from '../src/characters/renderer.js';
 import { EYE_FOLDERS, EYE_SHAPES } from '../src/characters/slots.js';
 import {
@@ -30,8 +31,17 @@ import {
   buildDynamicCatalog,
   type LoadedAssetData,
 } from '../src/office/layout/furnitureCatalog.js';
-import { setCharacterTemplates } from '../src/office/sprites/spriteData.js';
-import { type AgentVisualProfile, type OfficeLayout, TileType } from '../src/office/types.js';
+import {
+  getCharacterSpritesForCharacter,
+  getLoadedCharacterCount,
+  setCharacterTemplates,
+} from '../src/office/sprites/spriteData.js';
+import {
+  type AgentVisualProfile,
+  Direction,
+  type OfficeLayout,
+  TileType,
+} from '../src/office/types.js';
 
 const art = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src/characters/art');
 const files = new Map<string, Rgba>(
@@ -371,5 +381,87 @@ describe('OfficeState roleSlug & visualProfile plumbing', () => {
     expect(ch17?.repeat).toBe(1);
     expect(ch17?.seatId).toBe('seat-module-15');
     expect(ch17?.seatId).not.toBe(ch16?.seatId);
+  });
+
+  it('C3 runtime: wires MODULAR_16_CHARACTER_PROFILES + resolve2DProfileForRole into officeSprites & OfficeState without % 6 clones', () => {
+    const state = { renderer, profiles: DEFAULT_CHARACTER_PROFILES };
+    const stop = startOfficeSync({
+      subscribe: () => () => {},
+      getState: () => state as never,
+    });
+
+    try {
+      // Cast size upgrades from 6 -> 16 while preserving DEFAULT_CHARACTER_PROFILES 0..5 verbatim
+      expect(getLoadedCharacterCount()).toBe(16);
+
+      const spriteHash = (s: string[][]) =>
+        createHash('sha256').update(JSON.stringify(s)).digest('hex').slice(0, 16);
+
+      // All 16 canonical roles render 16 distinct 2D front sprites (no % 6 wrapping onto 0..5!)
+      const canonicalHashes = new Set<string>();
+      for (const [idx, slug] of SIXTEEN_CANONICAL_SLUGS.entries()) {
+        const sprites = getCharacterSpritesForCharacter({
+          palette: idx % 6,
+          repeat: Math.floor(idx / 6),
+          roleSlug: slug,
+          visualProfile: { avatar2dId: idx },
+        });
+        canonicalHashes.add(spriteHash(sprites.walk[Direction.DOWN][0]));
+      }
+      expect(canonicalHashes.size).toBe(16);
+
+      // Custom #17+ roles resolve deterministically via resolve2DProfileForRole without colliding on 0..15
+      const hostSpritesA = getCharacterSpritesForCharacter({
+        palette: 0,
+        repeat: 2,
+        roleSlug: 'livestream-host',
+        visualProfile: { avatar2dId: 16 },
+      });
+      const hostSpritesB = getCharacterSpritesForCharacter({
+        palette: 0,
+        repeat: 2,
+        roleSlug: 'livestream-host',
+        visualProfile: { avatar2dId: 16 },
+      });
+      const affiliateSprites = getCharacterSpritesForCharacter({
+        palette: 1,
+        repeat: 2,
+        roleSlug: 'affiliate-lead',
+        visualProfile: { avatar2dId: 17 },
+      });
+      const hostHash = spriteHash(hostSpritesA.walk[Direction.DOWN][0]);
+      const affiliateHash = spriteHash(affiliateSprites.walk[Direction.DOWN][0]);
+      expect(hostHash).toBe(spriteHash(hostSpritesB.walk[Direction.DOWN][0]));
+      expect(canonicalHashes.has(hostHash)).toBe(false);
+      expect(canonicalHashes.has(affiliateHash)).toBe(false);
+      expect(hostHash).not.toBe(affiliateHash);
+
+      // OfficeState.reconcileModularPalettes & findAgentIdBySlug (C3 + I1)
+      const os = new OfficeState(layoutWithModularSeats());
+      os.addAgent(21, 3, 1, undefined, true, 'Chiến lược', undefined, 'leader', {
+        avatar2dId: 9,
+        glbFile: 'character-female-d.glb',
+        outfitTintHex: 0xa855f7,
+        accessoryPreset: 'leader-strategist',
+        accentColor: formatHex(0xa855f7),
+        seatUid: 'seat-module-10',
+      });
+      os.addAgent(22, 1, 0, undefined, true, 'Chiến lược', undefined, 'nghien-cuu', {
+        avatar2dId: 1,
+        glbFile: 'character-male-e.glb',
+        outfitTintHex: null,
+        accessoryPreset: 'researcher',
+        accentColor: formatHex(0x3b82f6),
+        seatUid: 'seat-module-15',
+      });
+      os.reconcileModularPalettes();
+      expect(os.characters.get(21)?.palette).toBe(9);
+      expect(os.characters.get(21)?.repeat).toBe(0);
+      expect(os.findAgentIdBySlug('leader')).toBe(21);
+      expect(os.findAgentIdBySlug('nghien-cuu')).toBe(22);
+      expect(os.findAgentIdBySlug('market-researcher')).toBe(22);
+    } finally {
+      stop();
+    }
   });
 });

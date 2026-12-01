@@ -3,15 +3,18 @@
   Dừng sạch dịch vụ nền VanPhongAI (:3100 Pixel Office trước, :8080 Python Core sau).
 
 .DESCRIPTION
-  Đọc PID đã lưu tại `<AI_OFFICE_HOME>\pids.json`, xác minh dòng lệnh tiến trình
-  trước khi dừng (tuyệt đối không giết nhầm PID bị hệ điều hành tái sử dụng),
-  có bước quét dự phòng an toàn theo mẫu lệnh cổng `:3100`/`:8080`, và dọn tệp `pids.json` cũ.
+  Đọc PID đã lưu tại `<AI_OFFICE_HOME>\pids.json`, chờ `worker.lock` của công ty đang hoạt động
+  nếu có tác vụ nền đang chạy, xác minh dòng lệnh tiến trình trước khi dừng (tuyệt đối không giết
+  nhầm PID bị hệ điều hành tái sử dụng), có bước quét dự phòng an toàn theo mẫu lệnh cổng
+  `:3100`/`:8080`, dọn tệp `pids.json` cũ và chạy `PRAGMA wal_checkpoint(TRUNCATE);` trên
+  `.memory\office_brain.db` của công ty đang hoạt động.
 #>
 [CmdletBinding()]
 param(
     [int]$CorePort = 8080,
     [int]$PixelPort = 3100,
-    [int]$WaitSec = 10
+    [int]$WaitSec = 10,
+    [int]$LockWaitSec = 15
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,6 +24,41 @@ Initialize-AiOfficeConsole
 $AiOfficeHome = Get-AiOfficeHome
 $EngineRoot = Get-AiOfficeEngineRoot -ScriptDir $PSScriptRoot
 $pidFile = Join-Path $AiOfficeHome 'pids.json'
+
+# 0. Tra cứu thư mục công ty đang hoạt động & chờ worker.lock (nếu đang chạy tác vụ headless)
+$activeWsPath = $null
+try {
+    $reg = Read-AiOfficeRegistry -AiOfficeHome $AiOfficeHome
+    if ($null -ne $reg) {
+        $activeSlug = [string](Get-SafeProp -Obj $reg -Name 'active_company' -Default '')
+        if (-not [string]::IsNullOrWhiteSpace($activeSlug)) {
+            $entry = Get-RegistryCompanyEntry -Registry $reg -Slug $activeSlug.Trim()
+            $wsRaw = [string](Get-SafeProp -Obj $entry -Name 'workspace_path' -Default '')
+            if (-not [string]::IsNullOrWhiteSpace($wsRaw)) {
+                $activeWsPath = $wsRaw.Trim()
+            }
+        }
+    }
+} catch {
+    Write-Host ("[stop] Cảnh báo: không đọc được danh bạ workspaces.json ({0}); tiếp tục dừng dịch vụ." -f $_.Exception.Message)
+}
+
+if ($activeWsPath) {
+    $lockPath = Join-Path (Join-Path (Join-Path $activeWsPath '.claude') 'state') 'worker.lock'
+    if (Test-Path -LiteralPath $lockPath -PathType Leaf) {
+        $waitBudget = [Math]::Max(0, $LockWaitSec)
+        Write-Host ("[stop] Phát hiện worker.lock tại '{0}' — chờ tối đa {1}s để tác vụ nền hoàn tất..." -f $lockPath, $waitBudget)
+        $lockDeadline = (Get-Date).AddSeconds($waitBudget)
+        while ((Test-Path -LiteralPath $lockPath -PathType Leaf) -and ((Get-Date) -lt $lockDeadline)) {
+            Start-Sleep -Milliseconds 500
+        }
+        if (Test-Path -LiteralPath $lockPath -PathType Leaf) {
+            Write-Host ("[stop] Cảnh báo: worker.lock vẫn còn sau {0}s; tiếp tục dừng dịch vụ an toàn." -f $waitBudget)
+        } else {
+            Write-Host '[stop] worker.lock đã được giải phóng sạch.'
+        }
+    }
+}
 
 $pixelPatterns = @('pixel-office[\\/]+dist[\\/]+cli\.js')
 $corePatterns = @('ai_office\.cli.+serve')
@@ -83,6 +121,41 @@ try {
 # 4. Xóa tệp pids.json cũ
 if (Test-Path -LiteralPath $pidFile -PathType Leaf) {
     Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
+}
+
+# 5. Checkpoint SQLite WAL (TRUNCATE) cho công ty đang hoạt động sau khi :3100/:8080 đã dừng
+if ($activeWsPath) {
+    $dbPath = Join-Path (Join-Path $activeWsPath '.memory') 'office_brain.db'
+    if (Test-Path -LiteralPath $dbPath -PathType Leaf) {
+        try {
+            $pyInfo = Resolve-AiOfficePython -EngineRoot $EngineRoot
+            $walArgs = New-Object 'System.Collections.Generic.List[string]'
+            foreach ($pref in $pyInfo.Prefix) {
+                if (-not [string]::IsNullOrEmpty($pref)) {
+                    [void]$walArgs.Add($pref)
+                }
+            }
+            [void]$walArgs.Add('-c')
+            [void]$walArgs.Add("import sqlite3, sys; c = sqlite3.connect(sys.argv[1], timeout=10.0); r = c.execute('PRAGMA wal_checkpoint(TRUNCATE);').fetchone(); c.commit(); c.close(); print(r)")
+            [void]$walArgs.Add($dbPath)
+            $walArgArr = $walArgs.ToArray()
+            $prevEap = $ErrorActionPreference
+            try {
+                $ErrorActionPreference = 'Continue'
+                $walOut = & $pyInfo.Exe @walArgArr 2>&1
+                $walRc = $LASTEXITCODE
+            } finally {
+                $ErrorActionPreference = $prevEap
+            }
+            if ($walRc -eq 0) {
+                Write-Host ("[stop] Đã checkpoint SQLite WAL (TRUNCATE) sạch cho '{0}'." -f $dbPath)
+            } else {
+                Write-Host ("[stop] Cảnh báo: SQLite WAL checkpoint trả mã {0} ({1})." -f $walRc, (($walOut | Out-String).Trim()))
+            }
+        } catch {
+            Write-Host ("[stop] Cảnh báo: không thể checkpoint SQLite WAL ({0})." -f $_.Exception.Message)
+        }
+    }
 }
 
 if ($stoppedAny) {

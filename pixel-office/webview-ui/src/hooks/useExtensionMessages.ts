@@ -20,6 +20,7 @@ import { buildDynamicCatalog } from '../office/layout/furnitureCatalog.js';
 import { migrateLayoutColors } from '../office/layout/layoutSerializer.js';
 import { setCarpetSprites } from '../office/sprites/carpetTiles.js';
 import { setPetTemplates } from '../office/sprites/petSpriteData.js';
+import { subscribeCharacterTemplates } from '../office/sprites/spriteData.js';
 import {
   extractToolName,
   isSubagentToolName,
@@ -101,6 +102,13 @@ export interface AgentRoleMeta {
 function isAgentVisualProfile(value: unknown): value is AgentVisualProfile {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const v = value as Record<string, unknown>;
+  const validTint =
+    v.outfitTintHex === undefined ||
+    v.outfitTintHex === null ||
+    (typeof v.outfitTintHex === 'number' &&
+      Number.isInteger(v.outfitTintHex) &&
+      v.outfitTintHex >= 0 &&
+      v.outfitTintHex <= 0xffffff);
   return (
     typeof v.avatar2dId === 'number' &&
     Number.isInteger(v.avatar2dId) &&
@@ -108,7 +116,8 @@ function isAgentVisualProfile(value: unknown): value is AgentVisualProfile {
     typeof v.glbFile === 'string' &&
     typeof v.accessoryPreset === 'string' &&
     typeof v.accentColor === 'string' &&
-    typeof v.seatUid === 'string'
+    typeof v.seatUid === 'string' &&
+    validTint
   );
 }
 
@@ -293,8 +302,17 @@ export function useExtensionMessages(
   // character to a new tile every turn. Cleared by subagentClear/agentClosed.
   const backgroundParentToolIdsRef = useRef<Record<number, Set<string>>>({});
 
-  // the office wears the cast
-  useEffect(() => startOfficeSync(castStore), []);
+  // the office wears the cast — reconcile modular role palettes whenever the sprite bank updates
+  useEffect(() => {
+    const stopCast = startOfficeSync(castStore);
+    const stopTemplates = subscribeCharacterTemplates(() => {
+      getOfficeState().reconcileModularPalettes();
+    });
+    return () => {
+      stopTemplates();
+      stopCast();
+    };
+  }, [getOfficeState]);
 
   useEffect(() => {
     // Buffer agents from existingAgents until layout is loaded
@@ -1019,16 +1037,28 @@ export function useExtensionMessages(
         setAgentContextUsed(id, msg.contextTokens as number, msg.maxContextTokens as number);
       } else if (msg.type === 'vnChoreography') {
         const ev = (msg.event ?? {}) as {
+          from_slug?: string | null;
+          to_slug?: string | null;
           from_agent_id?: number;
           to_agent_id?: number | null;
           target_station?: string | null;
           bubble_text?: string;
           badge_tone?: 'info' | 'success' | 'warning' | 'danger';
         };
-        if (typeof ev.from_agent_id === 'number' && typeof ev.bubble_text === 'string') {
+        const fromId =
+          os.findAgentIdBySlug(ev.from_slug) ??
+          (typeof ev.from_agent_id === 'number' && os.characters.has(ev.from_agent_id)
+            ? ev.from_agent_id
+            : typeof ev.from_agent_id === 'number'
+              ? ev.from_agent_id
+              : null);
+        const toId =
+          os.findAgentIdBySlug(ev.to_slug) ??
+          (typeof ev.to_agent_id === 'number' ? ev.to_agent_id : null);
+        if (fromId !== null && typeof ev.bubble_text === 'string') {
           os.enqueueChoreography({
-            fromAgentId: ev.from_agent_id,
-            toAgentId: ev.to_agent_id ?? null,
+            fromAgentId: fromId,
+            toAgentId: toId,
             targetStation: ev.target_station ?? null,
             bubbleText: ev.bubble_text,
             badgeTone: ev.badge_tone ?? 'info',

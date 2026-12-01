@@ -9,9 +9,11 @@ import {
   buildOpsHandoffPayload,
   canDisableRosterRole,
   formatModelTierLabel,
+  getSkillChipName,
   nextOnboardingStatus,
   type OnboardingStepItem,
   postV5Json,
+  resolveSkillTrustLevel,
   type RosterRoleItem,
   summarizeModelDistribution,
   summarizeOnboardingProgress,
@@ -218,14 +220,52 @@ describe('vnOfficeDrawerHelpers (v5 modular drawer logic)', () => {
     expect(formatModelTierLabel('claude-sonnet-4')).toBe('Sonnet');
   });
 
-  it('validates awaiting_ops live-URL confirmation payload cleanly', () => {
+  it('validates awaiting_ops live-URL confirmation payload cleanly (M10: strict http/https)', () => {
     expect(buildOpsHandoffPayload('   ', 'note')).toBeNull();
+    expect(buildOpsHandoffPayload('javascript:alert(1)', 'note')).toBeNull();
+    expect(buildOpsHandoffPayload('ftp://example.com/file', 'note')).toBeNull();
+    expect(buildOpsHandoffPayload('file:///etc/passwd', 'note')).toBeNull();
+    expect(buildOpsHandoffPayload('not-a-url', 'note')).toBeNull();
     expect(
       buildOpsHandoffPayload('  https://example.com/bai-viet-1  ', '  Đã đăng live  '),
     ).toEqual({
       evidence_url: 'https://example.com/bai-viet-1',
       operator_note: 'Đã đăng live',
     });
+    expect(buildOpsHandoffPayload('http://localhost:8080/live')).toEqual({
+      evidence_url: 'http://localhost:8080/live',
+      operator_note: '',
+    });
+  });
+
+  it('resolves per-skill trust levels accurately without stamping role max onto untrained skills (M9)', () => {
+    const trustRow: TrustRosterItem = {
+      agent_slug: 'content',
+      display_name: '04. Content',
+      block_name: 'Chiến lược & Nội dung',
+      trust_level: 5,
+      trust_label: 'Lv.5 · Tự động',
+      consecutive_pass_streak: 10,
+      clean_days_streak: 14,
+      total_done_tasks: 20,
+      total_demotions: 0,
+      peer_reviewer: 'leader',
+      skills: ['kich-ban-video-ngan', 'bai-dang-mang-xa-hoi', 'ngan-hang-hook'],
+      skill_levels: {
+        'kich-ban-video-ngan': 5,
+        'bai-dang-mang-xa-hoi': 2,
+      },
+    };
+    expect(getSkillChipName('kich-ban-video-ngan')).toBe('kich-ban-video-ngan');
+    expect(getSkillChipName({ skill_name: 'ngan-hang-hook', trust_level: 3 })).toBe(
+      'ngan-hang-hook',
+    );
+    expect(resolveSkillTrustLevel(trustRow, 'kich-ban-video-ngan')).toBe(5);
+    expect(resolveSkillTrustLevel(trustRow, 'bai-dang-mang-xa-hoi')).toBe(2);
+    // Untrained/missing skill MUST fall back to Lv.1, NEVER inherit aggregate max Lv.5
+    expect(resolveSkillTrustLevel(trustRow, 'ngan-hang-hook')).toBe(1);
+    expect(resolveSkillTrustLevel(undefined, 'unknown-skill')).toBe(1);
+    expect(resolveSkillTrustLevel(trustRow, { skill_name: 'custom-skill', trust_level: 4 })).toBe(4);
   });
 });
 
@@ -347,6 +387,41 @@ describe('VnOfficeDrawer v5 API endpoints & E2E selector contract', () => {
     expect(drawerSource).toContain('setModelEvalRoster(null)');
     expect(drawerSource).toContain('syncEpochRef.current += 1');
     expect(drawerSource).toContain('[tab, rosterSyncSeq, rosterPreset, fetchFullRoster, fetchModelEval]');
+  });
+
+  it('enforces C2 goal error UX, I1 demo choreography route, M9 per-skill chips, M11 apply busy/clear, and M12 outfitTintHex validation', () => {
+    const appSource = fs.readFileSync(APP_SOURCE_PATH, 'utf8');
+    const hookSource = fs.readFileSync(
+      path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src/hooks/useExtensionMessages.ts'),
+      'utf8',
+    );
+
+    // C2: handleSubmitSixLineGoal uses postV5Json, renders goal-submit-error, never clears inputs on failure
+    expect(drawerSource).toContain('data-testid="goal-submit-error"');
+    const goalStart = drawerSource.indexOf('const handleSubmitSixLineGoal =');
+    const goalNext = drawerSource.indexOf('\n  const ', goalStart + 1);
+    const goalBody = drawerSource.slice(goalStart, goalNext === -1 ? undefined : goalNext);
+    expect(goalBody).toContain('postV5Json');
+    expect(goalBody).toContain('setGoalSubmitError(');
+    expect(goalBody).not.toContain("setGoalMucTieu('')");
+
+    // I1: App.tsx calls /api/v4/choreography/emit with canonical schema (not 404 /api/v4/choreography)
+    expect(appSource).toContain("fetch('/api/v4/choreography/emit'");
+    expect(appSource).not.toContain("fetch('/api/v4/choreography'");
+    expect(appSource).toContain("from_slug: 'nghien-cuu'");
+
+    // M9: VnOfficeDrawer uses resolveSkillTrustLevel instead of stamping role aggregate max onto every chip
+    expect(drawerSource).toContain('resolveSkillTrustLevel(');
+    expect(drawerSource).not.toContain('{skill} · Lv.{r.trust_level}');
+
+    // M11: handleApplyModelEval guards busyModelRecKey and clears decisionIdByRec[recKey] on success
+    expect(drawerSource).toContain('busyModelRecKey');
+    expect(drawerSource).toContain('delete next[recKey]');
+
+    // M12: isAgentVisualProfile validates outfitTintHex type
+    expect(hookSource).toContain('v.outfitTintHex === undefined');
+    expect(hookSource).toContain('v.outfitTintHex <= 0xffffff');
+    expect(hookSource).toContain('os.findAgentIdBySlug(ev.from_slug)');
   });
 });
 

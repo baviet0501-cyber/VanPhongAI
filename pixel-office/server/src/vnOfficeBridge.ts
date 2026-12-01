@@ -1043,6 +1043,59 @@ export async function syncActiveRosterFromPython(
   return seedNineEliteStaffIfEmpty(store, workspaceRoot);
 }
 
+const LEGACY_TO_CANONICAL_ROLE_SLUG: Readonly<Record<string, string>> = {
+  'chief-of-staff': 'ceo',
+  'market-researcher': 'nghien-cuu',
+  'content-studio-writer': 'content',
+  'creative-media-producer': 'media',
+  'ads-growth-optimizer': 'facebook-ads',
+  'offer-sales-copywriter': 'san-pham-dao-tao',
+  'sales-cskh-specialist': 'sale-cskh',
+  'finance-roi-auditor': 'so-lieu',
+  'tech-payment-guardian': 'tech',
+};
+
+const CANONICAL_TO_LEGACY_ROLE_SLUG: Readonly<Record<string, string>> = Object.fromEntries(
+  Object.entries(LEGACY_TO_CANONICAL_ROLE_SLUG).map(([legacy, canonical]) => [canonical, legacy]),
+);
+
+/**
+ * Resolve a choreography `from_slug` / `to_slug` (canonical v5 slug or legacy v4.1 alias)
+ * to the live monotonic agent ID currently registered in `store`.
+ */
+export function resolveLiveAgentIdBySlug(store: AgentStateStore, rawSlug: unknown): number | null {
+  if (typeof rawSlug !== 'string') {
+    return null;
+  }
+  const clean = rawSlug.trim().toLowerCase();
+  if (!clean) {
+    return null;
+  }
+  const alias = LEGACY_TO_CANONICAL_ROLE_SLUG[clean] ?? CANONICAL_TO_LEGACY_ROLE_SLUG[clean];
+
+  let aliasMatch: number | null = null;
+  for (const agent of store.values()) {
+    const agentSlug = (
+      agent.roleSlug ??
+      (agent.sessionId.startsWith(VN_STAFF_SESSION_PREFIX)
+        ? agent.sessionId.slice(VN_STAFF_SESSION_PREFIX.length)
+        : '')
+    )
+      .trim()
+      .toLowerCase();
+    if (!agentSlug) {
+      continue;
+    }
+    if (agentSlug === clean) {
+      return agent.id;
+    }
+    if (alias && agentSlug === alias && aliasMatch === null) {
+      aliasMatch = agent.id;
+    }
+  }
+  return aliasMatch;
+}
+
 const PROXIED_PREFIXES = [
   '/api/v4/',
   '/api/overview',
@@ -1098,12 +1151,27 @@ export function registerVnOfficeBridgeRoutes(
       reply.code(403).send({ ok: false, error: 'Loopback only' });
       return;
     }
-    const event = (request.body ?? {}) as Record<string, unknown>;
+    const rawEvent = (request.body ?? {}) as Record<string, unknown>;
+    const resolvedEvent: Record<string, unknown> = { ...rawEvent };
+    const fromSlugCandidate = rawEvent['from_slug'] ?? rawEvent['from'];
+    const toSlugCandidate = rawEvent['to_slug'] ?? rawEvent['to'];
+    const liveFromId = resolveLiveAgentIdBySlug(store, fromSlugCandidate);
+    const liveToId = resolveLiveAgentIdBySlug(store, toSlugCandidate);
+    if (liveFromId !== null) {
+      resolvedEvent['from_agent_id'] = liveFromId;
+    }
+    if (liveToId !== null) {
+      resolvedEvent['to_agent_id'] = liveToId;
+    }
     store.broadcast({
       type: 'vnChoreography',
-      event,
+      event: resolvedEvent,
     });
-    reply.send({ ok: true });
+    reply.send({
+      ok: true,
+      from_agent_id: resolvedEvent['from_agent_id'] ?? null,
+      to_agent_id: resolvedEvent['to_agent_id'] ?? null,
+    });
   });
 
   // 3. Loopback-only Dynamic Active Roster Sync Receiver from Python FastAPI Core

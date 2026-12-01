@@ -8,11 +8,13 @@ import {
   canDisableRosterRole,
   type DecisionItem,
   formatModelTierLabel,
+  getSkillChipName,
   type ModelEvalRecommendation,
   nextOnboardingStatus,
   type OfficeTaskItem,
   type OnboardingStepItem,
   postV5Json,
+  resolveSkillTrustLevel,
   type RosterRoleItem,
   summarizeModelDistribution,
   summarizeOnboardingProgress,
@@ -91,6 +93,7 @@ export function VnOfficeDrawer({
   const [goalRangBuoc, setGoalRangBuoc] = useState('Video faceless 1080x1920, đúng bộ nhận diện');
   const [goalXongKhi, setGoalXongKhi] = useState('Đạt >= 8/10 điểm chấm chéo, lên Content Calendar');
   const [goalCanDuyet, setGoalCanDuyet] = useState('Kịch bản và video cuối cùng');
+  const [goalSubmitError, setGoalSubmitError] = useState<string>('');
 
   // Memory recall/remember state
   const [memQuery, setMemQuery] = useState('bang gia goi Growth Da Nang');
@@ -113,6 +116,7 @@ export function VnOfficeDrawer({
   const [modelEvalRecs, setModelEvalRecs] = useState<ModelEvalRecommendation[] | null>(null);
   const [modelEvalRoster, setModelEvalRoster] = useState<RosterRoleItem[] | null>(null);
   const [decisionIdByRec, setDecisionIdByRec] = useState<Record<string, string>>({});
+  const [busyModelRecKey, setBusyModelRecKey] = useState<string | null>(null);
 
   const rosterPreset = v4State?.roster_preset ?? '';
   const syncEpochRef = useRef(0);
@@ -129,6 +133,8 @@ export function VnOfficeDrawer({
       setOpsUrlByTask({});
       setOpsNoteByTask({});
       setDecisionIdByRec({});
+      setBusyModelRecKey(null);
+      setGoalSubmitError('');
       setQuickCmdResult('');
       setMemResults([]);
     }
@@ -306,24 +312,45 @@ export function VnOfficeDrawer({
   };
 
   const handleSubmitSixLineGoal = async () => {
-    const res = await fetch('/api/v4/goals/submit', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+    setGoalSubmitError('');
+    try {
+      const result = await postV5Json<{
+        ok?: boolean;
+        premortem_top_risk?: string;
+        detail?: string;
+        error?: string;
+      }>('/api/v4/goals/submit', {
         muc_tieu: goalMucTieu,
         han: goalHan,
         ngan_sach_vnd: Number(goalBudget) || 0,
         rang_buoc: goalRangBuoc,
         xong_khi: goalXongKhi,
         can_toi_duyet: goalCanDuyet,
-      }),
-    });
-    const data = (await res.json()) as { ok?: boolean; premortem_top_risk?: string };
-    if (res.ok && data.ok) {
+      });
+      if (result.networkError) {
+        const errMsg = 'Không kết nối được Python Core (:8080) khi gửi mục tiêu 6 dòng.';
+        setGoalSubmitError(errMsg);
+        setStatusBanner(errMsg);
+        return;
+      }
+      if (!result.ok || !result.data.ok) {
+        const errMsg =
+          result.data.detail ??
+          result.data.error ??
+          `Không thể tạo chuỗi việc từ mục tiêu 6 dòng (HTTP ${result.status})`;
+        setGoalSubmitError(errMsg);
+        setStatusBanner(errMsg);
+        return;
+      }
+      setGoalSubmitError('');
       setStatusBanner(
-        `Đã họp 1 vòng & tạo chuỗi việc! Rủi ro cần canh: ${data.premortem_top_risk ?? ''}`,
+        `Đã họp 1 vòng & tạo chuỗi việc! Rủi ro cần canh: ${result.data.premortem_top_risk ?? ''}`,
       );
       await onRefreshState();
+    } catch {
+      const errMsg = 'Lỗi kết nối Python Core (:8080) khi gửi mục tiêu 6 dòng.';
+      setGoalSubmitError(errMsg);
+      setStatusBanner(errMsg);
     }
   };
 
@@ -360,7 +387,9 @@ export function VnOfficeDrawer({
       opsNoteByTask[taskCode] ?? '',
     );
     if (!payload) {
-      setStatusBanner(`Vui lòng nhập URL xuất bản thực tế trước khi hoàn tất Ops [${taskCode}]!`);
+      setStatusBanner(
+        `Vui lòng nhập URL xuất bản hợp lệ (bắt đầu bằng http:// hoặc https://) trước khi hoàn tất Ops [${taskCode}]!`,
+      );
       return;
     }
     try {
@@ -512,6 +541,7 @@ export function VnOfficeDrawer({
 
   const handleApplyModelEval = async (rec: ModelEvalRecommendation) => {
     const recKey = `${rec.agent_slug}:${rec.skill_name}`;
+    if (busyModelRecKey === recKey) return;
     const decisionId = (decisionIdByRec[recKey] ?? '').trim().toUpperCase();
     if (!decisionId) {
       setStatusBanner(
@@ -519,6 +549,7 @@ export function VnOfficeDrawer({
       );
       return;
     }
+    setBusyModelRecKey(recKey);
     try {
       const result = await postV5Json<{ ok?: boolean; detail?: string; error?: string }>(
         '/api/v4/model-eval/apply',
@@ -536,6 +567,11 @@ export function VnOfficeDrawer({
         return;
       }
       if (result.ok && result.data.ok) {
+        setDecisionIdByRec((prev) => {
+          const next = { ...prev };
+          delete next[recKey];
+          return next;
+        });
         setStatusBanner(
           `Đã đổi model vai [${rec.agent_slug}] -> ${formatModelTierLabel(rec.recommended_model)} theo ${decisionId}!`,
         );
@@ -552,6 +588,8 @@ export function VnOfficeDrawer({
       setStatusBanner(
         `Lỗi kết nối Python Core (:8080) khi áp dụng đổi model cho ${rec.agent_slug}.`,
       );
+    } finally {
+      setBusyModelRecKey((prev) => (prev === recKey ? null : prev));
     }
   };
 
@@ -713,14 +751,18 @@ export function VnOfficeDrawer({
                     {((r.skills && r.skills.length > 0) ||
                       (r.skills_in_training_count ?? 0) > 0) && (
                       <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
-                        {(r.skills ?? []).slice(0, 4).map((skill) => (
-                          <span
-                            key={skill}
-                            className="px-2 py-0.5 text-2xs border border-border text-text-muted"
-                          >
-                            {skill} · Lv.{r.trust_level}
-                          </span>
-                        ))}
+                        {(r.skills ?? []).slice(0, 4).map((skill) => {
+                          const skillName = getSkillChipName(skill);
+                          const skillLevel = resolveSkillTrustLevel(r, skill);
+                          return (
+                            <span
+                              key={skillName}
+                              className="px-2 py-0.5 text-2xs border border-border text-text-muted"
+                            >
+                              {skillName} · Lv.{skillLevel}
+                            </span>
+                          );
+                        })}
                         {(r.skills_in_training_count ?? 0) > 0 && (
                           <span
                             className="px-2 py-0.5 text-2xs border"
@@ -892,8 +934,7 @@ export function VnOfficeDrawer({
                                 key={skill}
                                 className="px-2 py-0.5 border border-border text-text-muted"
                               >
-                                {skill}
-                                {matchedTrust ? ` · Lv.${matchedTrust.trust_level}` : ''}
+                                {skill} · Lv.{resolveSkillTrustLevel(matchedTrust, skill)}
                               </span>
                             ))}
                           </div>
@@ -973,6 +1014,19 @@ export function VnOfficeDrawer({
                   placeholder="6. CẦN TÔI DUYỆT"
                   className="px-4 py-2 bg-surface border border-border text-text text-xs"
                 />
+                {goalSubmitError && (
+                  <div
+                    data-testid="goal-submit-error"
+                    className="p-3 border text-2xs"
+                    style={{
+                      background: VN_BADGE_COLORS.dangerBg,
+                      borderColor: VN_BADGE_COLORS.dangerBorder,
+                      color: VN_BADGE_COLORS.dangerBorder,
+                    }}
+                  >
+                    {goalSubmitError}
+                  </div>
+                )}
                 <button
                   type="button"
                   data-testid="btn-submit-6line-goal"
@@ -1446,10 +1500,15 @@ export function VnOfficeDrawer({
                           <button
                             type="button"
                             data-testid={`btn-apply-model-${rec.agent_slug}-${rec.skill_name}`}
+                            disabled={busyModelRecKey === recKey}
                             onClick={() => void handleApplyModelEval(rec)}
-                            className="px-3 py-1 border border-border hover:border-accent cursor-pointer shrink-0"
+                            className={`px-3 py-1 border border-border shrink-0 ${
+                              busyModelRecKey === recKey
+                                ? 'opacity-60 cursor-not-allowed text-text-muted'
+                                : 'hover:border-accent cursor-pointer'
+                            }`}
                           >
-                            Áp dụng
+                            {busyModelRecKey === recKey ? 'Đang áp dụng...' : 'Áp dụng'}
                           </button>
                         </div>
                       </div>

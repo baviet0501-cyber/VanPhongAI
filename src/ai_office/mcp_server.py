@@ -321,15 +321,25 @@ def dispatch_tool(store: OfficeMemoryStore, name: str, args: dict[str, Any]) -> 
         try:
             prompt_path = _resolve_mcp_path(store, raw_prompt)
             raw_max = args.get("max_chars")
-            if isinstance(raw_max, bool):
-                raise ValueError(f"Invalid max_chars {raw_max!r}; expected positive integer.")
+            if raw_max is None:
+                parsed_max = 3700
+            elif isinstance(raw_max, bool):
+                raise ValueError(f"Invalid max_chars {raw_max!r}; expected positive finite integer.")
+            elif isinstance(raw_max, float):
+                if not math.isfinite(raw_max) or not raw_max.is_integer() or raw_max <= 0:
+                    raise ValueError(f"Invalid max_chars {raw_max!r}; expected positive finite integer.")
+                parsed_max = int(raw_max)
+            else:
+                parsed_max = int(raw_max)
+                if parsed_max <= 0:
+                    raise ValueError(f"Invalid max_chars {raw_max!r}; expected positive finite integer.")
             return video_lint_prompt(
                 prompt_path,
-                max_chars=int(raw_max) if raw_max is not None else 3700,
+                max_chars=parsed_max,
                 strict=bool(args.get("strict", False)),
                 engine_root=resolve_engine_root(store.office_root),
             )
-        except (FileNotFoundError, ValueError, TypeError, OSError) as exc:
+        except (FileNotFoundError, ValueError, TypeError, OverflowError, OSError) as exc:
             return {"ok": False, "prompt_file": raw_prompt, "error": str(exc)}
     if name == "video_qa_delivery":
         raw_mp4 = str(args.get("mp4_path") or "").strip()
@@ -355,7 +365,7 @@ def dispatch_tool(store: OfficeMemoryStore, name: str, args: dict[str, Any]) -> 
                 strict=bool(args.get("strict", False)),
                 engine_root=resolve_engine_root(store.office_root),
             )
-        except (FileNotFoundError, ValueError, TypeError, OSError) as exc:
+        except (FileNotFoundError, ValueError, TypeError, OverflowError, OSError) as exc:
             return {"ok": False, "mp4_path": raw_mp4, "error": str(exc)}
     raise ValueError(f"Unknown MCP tool: {name}")
 

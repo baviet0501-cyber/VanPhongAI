@@ -51,6 +51,7 @@ from .headless_runner import (
 from .memory_store import OfficeMemoryStore
 from .office_ops import OfficeOperationsEngine, run_three_team_acceptance_tests
 from .paperclip_validator import validate_paperclip_package
+from .pixel_sync import CLI_ROSTER_SYNC_TIMEOUT, push_roster_sync
 from .safety_audit import run_workspace_safety_audit
 from .text_vn import nfc
 from . import video_pipeline
@@ -79,6 +80,9 @@ def _resolve_root(explicit_root: Path | None = None) -> Path:
     env_root = os.environ.get("AI_OFFICE_ROOT", "").strip()
     if env_root:
         return Path(env_root).expanduser().resolve()
+    env_engine = os.environ.get("AI_OFFICE_ENGINE_ROOT", "").strip()
+    if env_engine:
+        return Path(env_engine).expanduser().resolve()
     return ENGINE_ROOT
 
 
@@ -95,6 +99,9 @@ def _resolve_engine_root(ws_root: Path, explicit_engine_root: Path | None = None
                     return Path(raw_eng).expanduser().resolve()
         except (OSError, ValueError):
             pass
+    env_engine = os.environ.get("AI_OFFICE_ENGINE_ROOT", "").strip()
+    if env_engine:
+        return Path(env_engine).expanduser().resolve()
     return ENGINE_ROOT
 
 
@@ -153,8 +160,15 @@ def run_doctor(
         hooks_ok = legacy_hook_ok or v5_hook_ok
 
         team_tests = run_three_team_acceptance_tests()
-        pixel_cli_built = (ws_root / "pixel-office" / "dist" / "cli.js").exists()
-        pixel_webview_built = (ws_root / "pixel-office" / "dist" / "webview" / "index.html").exists()
+        eng_root = _resolve_engine_root(ws_root)
+        pixel_cli_built = (
+            (ws_root / "pixel-office" / "dist" / "cli.js").exists()
+            or (eng_root / "pixel-office" / "dist" / "cli.js").exists()
+        )
+        pixel_webview_built = (
+            (ws_root / "pixel-office" / "dist" / "webview" / "index.html").exists()
+            or (eng_root / "pixel-office" / "dist" / "webview" / "index.html").exists()
+        )
 
         has_paperclip_manifest = (ws_root / ".paperclip.yaml").is_file()
         company_json_valid = _is_company_json_valid(ws_root)
@@ -220,11 +234,12 @@ def run_doctor(
 
 
 def main(argv: list[str] | None = None) -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        try:
-            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-        except Exception:  # noqa: BLE001
-            pass
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:  # noqa: BLE001
+                pass
 
     parser = argparse.ArgumentParser(
         prog="ai-office",
@@ -482,12 +497,21 @@ def main(argv: list[str] | None = None) -> int:
                 model=args.model,
                 display_name=args.display_name,
             )
+            active_roster = ops.get_roster(active_only=True)
+            roster_preset = ops.roster_preset
         except (ValueError, KeyError) as exc:
             _emit_json({"ok": False, "error": str(exc)})
             return 1
         finally:
             store.close()
-        _emit_json({"ok": True, **res})
+        pixel_sync_sent = push_roster_sync(
+            roster_preset,
+            active_roster,
+            action="enable",
+            slug=res["slug"],
+            timeout=CLI_ROSTER_SYNC_TIMEOUT,
+        )
+        _emit_json({"ok": True, **res, "pixel_sync_sent": pixel_sync_sent})
         return 0
 
     if args.cmd == "disable-role":
@@ -499,12 +523,21 @@ def main(argv: list[str] | None = None) -> int:
         try:
             ops = OfficeOperationsEngine(store)
             res = ops.disable_role(slug)
+            active_roster = ops.get_roster(active_only=True)
+            roster_preset = ops.roster_preset
         except (ValueError, KeyError) as exc:
             _emit_json({"ok": False, "error": str(exc)})
             return 1
         finally:
             store.close()
-        _emit_json({"ok": True, **res})
+        pixel_sync_sent = push_roster_sync(
+            roster_preset,
+            active_roster,
+            action="disable",
+            slug=res["slug"],
+            timeout=CLI_ROSTER_SYNC_TIMEOUT,
+        )
+        _emit_json({"ok": True, **res, "pixel_sync_sent": pixel_sync_sent})
         return 0
 
     if args.cmd == "switch":
@@ -517,7 +550,27 @@ def main(argv: list[str] | None = None) -> int:
         except (KeyError, ValueError, RuntimeError) as exc:
             _emit_json({"ok": False, "error": str(exc)})
             return 1
-        _emit_json(res)
+        pixel_sync_sent = False
+        try:
+            target_ws = Path(str(res["workspace_path"])).expanduser().resolve()
+            if (target_ws / ".memory" / "office_brain.db").is_file():
+                sw_store = _open_store(target_ws, enable_neural=False)
+                try:
+                    sw_ops = OfficeOperationsEngine(sw_store)
+                    sw_roster = sw_ops.get_roster(active_only=True)
+                    sw_preset = sw_ops.roster_preset
+                finally:
+                    sw_store.close()
+                pixel_sync_sent = push_roster_sync(
+                    sw_preset,
+                    sw_roster,
+                    action="company_switch",
+                    slug=str(res["active_company"]),
+                    timeout=CLI_ROSTER_SYNC_TIMEOUT,
+                )
+        except Exception:  # noqa: BLE001
+            pixel_sync_sent = False
+        _emit_json({**res, "pixel_sync_sent": pixel_sync_sent})
         return 0
 
     if args.cmd == "pause":

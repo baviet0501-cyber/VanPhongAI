@@ -1203,3 +1203,104 @@ def test_identical_agent_with_custom_model_backfills_missing_baseline_for_future
     assert "model: sonnet" not in frontmatter
 
 
+def test_c1_catalog_default_skills_and_schedule_catalog_exist_on_disk() -> None:
+    from ai_office.headless_runner import SCHEDULE_CATALOG
+    from ai_office.roster_catalog import CANONICAL_ROLE_BY_SLUG
+
+    core_skills = {
+        p.name
+        for p in (TEMPLATES_ROOT / "skills").iterdir()
+        if p.is_dir() and (p / "SKILL.md").is_file()
+    }
+    module_skills_by_role: dict[str, set[str]] = {}
+    for mod_dir in (TEMPLATES_ROOT / "modules").iterdir():
+        sdir = mod_dir / "skills"
+        if sdir.is_dir():
+            module_skills_by_role[mod_dir.name] = {
+                p.name for p in sdir.iterdir() if p.is_dir() and (p / "SKILL.md").is_file()
+            }
+
+    for role in SIXTEEN_CANONICAL_ROLES:
+        slug = role["slug"]
+        role_valid_skills = core_skills | module_skills_by_role.get(slug, set())
+        assert len(role["default_skills"]) >= 3, f"{slug} must have >= 3 canonical default_skills"
+        for skill_slug in role["default_skills"]:
+            assert skill_slug in role_valid_skills, (
+                f"Role {slug!r} default_skill {skill_slug!r} missing from templates/skills or templates/modules/{slug}/skills"
+            )
+        if slug != "ceo":
+            fm = _parse_frontmatter(TEMPLATES_ROOT / "agents" / f"{slug}.md")
+            assert list(role["default_skills"]) == list(fm.get("skills") or []), (
+                f"Role {slug!r} default_skills mismatch against templates/agents/{slug}.md frontmatter"
+            )
+
+    for sched_key, (role_slug, skill_name, _desc) in SCHEDULE_CATALOG.items():
+        assert role_slug in CANONICAL_ROLE_BY_SLUG, f"Schedule {sched_key!r} has unknown role {role_slug!r}"
+        role_spec = CANONICAL_ROLE_BY_SLUG[role_slug]
+        assert skill_name in role_spec["default_skills"], (
+            f"Schedule {sched_key!r} skill {skill_name!r} not in canonical default_skills of {role_slug!r}"
+        )
+        skill_exists = (TEMPLATES_ROOT / "skills" / skill_name / "SKILL.md").is_file() or (
+            TEMPLATES_ROOT / "modules" / role_slug / "skills" / skill_name / "SKILL.md"
+        ).is_file()
+        assert skill_exists, f"Schedule {sched_key!r} skill {skill_name!r} missing SKILL.md on disk"
+
+
+def test_i3_selective_autovideo_i7_legal_notices_and_m8_upgrade_hardening(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_office.workspace_upgrade import _assert_not_protected, _write_text_nfc, plan_company_upgrade
+
+    # I7: Repo root carries exact Apache-2.0 legal notices matching templates/
+    assert (REPO_ROOT / "THIRD-PARTY-NOTICES.md").read_bytes() == (
+        TEMPLATES_ROOT / "THIRD-PARTY-NOTICES.md"
+    ).read_bytes()
+    assert (REPO_ROOT / "LICENSES" / "Apache-2.0.txt").read_bytes() == (
+        TEMPLATES_ROOT / "LICENSES" / "Apache-2.0.txt"
+    ).read_bytes()
+
+    monkeypatch.setenv("AI_OFFICE_HOME", str(tmp_path / "home"))
+    ws = init_company_workspace(
+        slug="av-selective-co",
+        display_name="AV Selective Co",
+        workspace_path=tmp_path / "av-selective-co",
+        industry_template="an-uong",
+        engine_root=REPO_ROOT,
+    )
+    wroot = Path(ws["workspace_path"])
+
+    # I7: Initialized workspace receives legal notices
+    assert (wroot / "THIRD-PARTY-NOTICES.md").is_file()
+    assert (wroot / "LICENSES" / "Apache-2.0.txt").is_file()
+
+    # I3: Fresh 6-core workspace MUST NOT contain .claude/skills/autovideo/
+    assert not (wroot / ".claude" / "skills" / "autovideo").exists()
+    plan_before = plan_company_upgrade(wroot, REPO_ROOT)
+    assert not any(
+        it["rel_path"].startswith(".claude/skills/autovideo/") for it in plan_before["items"]
+    )
+
+    # Enabling `san-xuat` installs `.claude/skills/autovideo/` and upgrade manages it
+    store = OfficeMemoryStore(office_root=wroot, enable_neural=False, sync_wiki=False)
+    try:
+        ops = OfficeOperationsEngine(store)
+        ops.enable_role("san-xuat")
+    finally:
+        store.close()
+
+    assert (wroot / ".claude" / "skills" / "autovideo" / "SKILL.md").is_file()
+    plan_after = plan_company_upgrade(wroot, REPO_ROOT)
+    assert any(it["rel_path"] == ".claude/skills/autovideo/SKILL.md" for it in plan_after["items"])
+
+    # M8: Case-insensitive protected path check + atomic _write_text_nfc
+    for protected_variant in ("current_rules.md", "WIKI/san-pham.md", "OPS/DECISIONS.md", "Secrets/a.env"):
+        with pytest.raises(ValueError, match="Protected workspace path"):
+            _assert_not_protected(protected_variant)
+
+    atomic_target = tmp_path / "atomic_test.md"
+    _write_text_nfc(atomic_target, "Xin chào\r\nThế giới\r\n")
+    assert atomic_target.read_bytes() == "Xin chào\nThế giới\n".encode("utf-8")
+    assert not list(tmp_path.glob("atomic_test.md.*.tmp"))
+
+
+

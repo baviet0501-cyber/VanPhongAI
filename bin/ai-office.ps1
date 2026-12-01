@@ -26,8 +26,8 @@ function Test-PythonProbe {
     }
 }
 
-$HadAiOfficeRoot = Test-Path Env:AI_OFFICE_ROOT
-$PrevAiOfficeRoot = $env:AI_OFFICE_ROOT
+$HadAiOfficeEngineRoot = Test-Path Env:AI_OFFICE_ENGINE_ROOT
+$PrevAiOfficeEngineRoot = $env:AI_OFFICE_ENGINE_ROOT
 $HadPythonPath = Test-Path Env:PYTHONPATH
 $PrevPythonPath = $env:PYTHONPATH
 $HadPythonUtf8 = Test-Path Env:PYTHONUTF8
@@ -35,8 +35,8 @@ $PrevPythonUtf8 = $env:PYTHONUTF8
 
 $ExitCode = 0
 try {
-    if (-not $env:AI_OFFICE_ROOT) {
-        $env:AI_OFFICE_ROOT = $EngineRoot
+    if (-not $env:AI_OFFICE_ENGINE_ROOT) {
+        $env:AI_OFFICE_ENGINE_ROOT = $EngineRoot
     }
 
     $SrcDir = Join-Path $EngineRoot "src"
@@ -79,10 +79,10 @@ try {
         $ExitCode = $LASTEXITCODE
     }
 } finally {
-    if ($HadAiOfficeRoot) {
-        $env:AI_OFFICE_ROOT = $PrevAiOfficeRoot
+    if ($HadAiOfficeEngineRoot) {
+        $env:AI_OFFICE_ENGINE_ROOT = $PrevAiOfficeEngineRoot
     } else {
-        Remove-Item Env:AI_OFFICE_ROOT -ErrorAction SilentlyContinue
+        Remove-Item Env:AI_OFFICE_ENGINE_ROOT -ErrorAction SilentlyContinue
     }
 
     if ($HadPythonPath) {

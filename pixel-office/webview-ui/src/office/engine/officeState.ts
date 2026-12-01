@@ -45,6 +45,22 @@ import { advanceMatrixEffect, startMatrixEffect } from './matrixEffectState.js';
 import { createPet, updatePet } from './petEntity.js';
 import { anchorTile, closestFreeSeat } from './seatPlacement.js';
 
+const LEGACY_TO_CANONICAL_ROLE_SLUG: Readonly<Record<string, string>> = {
+  'chief-of-staff': 'ceo',
+  'market-researcher': 'nghien-cuu',
+  'content-studio-writer': 'content',
+  'creative-media-producer': 'media',
+  'ads-growth-optimizer': 'facebook-ads',
+  'offer-sales-copywriter': 'san-pham-dao-tao',
+  'sales-cskh-specialist': 'sale-cskh',
+  'finance-roi-auditor': 'so-lieu',
+  'tech-payment-guardian': 'tech',
+};
+
+const CANONICAL_TO_LEGACY_ROLE_SLUG: Readonly<Record<string, string>> = Object.fromEntries(
+  Object.entries(LEGACY_TO_CANONICAL_ROLE_SLUG).map(([legacy, canonical]) => [canonical, legacy]),
+);
+
 /** Map a modular role's `avatar2dId` to a valid `(palette, repeat)` for the currently loaded cast.
  *  When a 16-sheet modular cast is loaded, indices 0..15 map directly with `repeat = 0`; when a
  *  legacy 6-sheet cast is loaded (or for #17+ overflow), safely falls back via modulo + repeat. */
@@ -634,6 +650,42 @@ export class OfficeState {
     if (meta.isTeamLead !== undefined) {
       ch.isTeamLead = meta.isTeamLead;
     }
+  }
+
+  /** Reconcile every modular character's `(palette, repeat)` against the loaded cast size
+   *  (e.g. when async wardrobe decoding upgrades the sprite table from 6 -> 16 profiles). */
+  reconcileModularPalettes(): void {
+    const loadedCount = getLoadedCharacterCount();
+    for (const ch of this.characters.values()) {
+      if (
+        ch.visualProfile &&
+        Number.isInteger(ch.visualProfile.avatar2dId) &&
+        ch.visualProfile.avatar2dId >= 0
+      ) {
+        const resolved = resolvePaletteForVisualProfile(ch.visualProfile.avatar2dId, loadedCount);
+        ch.palette = resolved.palette;
+        ch.repeat = resolved.repeat;
+      }
+    }
+  }
+
+  /** Resolve a canonical v5 role slug or legacy v4.1 alias to a live character ID in `characters`. */
+  findAgentIdBySlug(rawSlug?: string | null): number | null {
+    if (typeof rawSlug !== 'string') return null;
+    const clean = rawSlug.trim().toLowerCase();
+    if (!clean) return null;
+    const alias = LEGACY_TO_CANONICAL_ROLE_SLUG[clean] ?? CANONICAL_TO_LEGACY_ROLE_SLUG[clean];
+    let aliasMatch: number | null = null;
+    for (const ch of this.characters.values()) {
+      if (ch.isSubagent) continue;
+      const chSlug = ch.roleSlug?.trim().toLowerCase();
+      if (!chSlug) continue;
+      if (chSlug === clean) return ch.id;
+      if (alias && chSlug === alias && aliasMatch === null) {
+        aliasMatch = ch.id;
+      }
+    }
+    return aliasMatch;
   }
 
   // ── Greeter ───────────────────────────────────────────────────
