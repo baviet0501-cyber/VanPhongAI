@@ -1412,6 +1412,76 @@ def test_run_headless_task_resolves_claude_cmd_via_shutil_which_and_minor_harden
     assert json.loads(capsys.readouterr().out)["ok"] is False
 
 
+def test_run_headless_task_passes_mixed_case_windows_path_to_shutil_which(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import shutil
+    import subprocess
+
+    from ai_office.headless_runner import run_headless_task
+    from ai_office.memory_store import OfficeMemoryStore
+    from ai_office.office_ops import OfficeOperationsEngine
+    from ai_office.workspace_manager import init_company_workspace
+
+    home_dir = tmp_path / "home"
+    monkeypatch.setenv("AI_OFFICE_HOME", str(home_dir))
+    monkeypatch.setenv("PATH", r"C:\system-default-bin")
+
+    ws = tmp_path / "win-path-co"
+    init_company_workspace(
+        slug="win-path-co",
+        display_name="Win Path Co",
+        workspace_path=ws,
+        industry_template="an-uong",
+        engine_root=REPO_ROOT,
+    )
+
+    secrets_dir = home_dir / "secrets"
+    secrets_dir.mkdir(parents=True, exist_ok=True)
+    (secrets_dir / "_runtime.env").write_text(
+        "CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-win-path-test\n"
+        "Path=C:\\custom-claude-bin\n",
+        encoding="utf-8",
+    )
+
+    store = OfficeMemoryStore(
+        db_path=ws / ".memory" / "office_brain.db",
+        office_root=ws,
+        enable_neural=False,
+    )
+    try:
+        ops = OfficeOperationsEngine(store)
+        ops.create_delegated_task(
+            task_code="WIN-PATH-01",
+            title="Test Windows Path casing",
+            assignee_slug="nghien-cuu",
+            delegated_by="ceo",
+            goal_title="Windows VPS",
+        )
+    finally:
+        store.close()
+
+    mock_claude_cmd = r"C:\custom-claude-bin\claude.cmd"
+    which_calls: list[tuple[str, str | None]] = []
+
+    def _fake_which(name: str, mode: int = 0, path: str | None = None) -> str | None:
+        which_calls.append((name, path))
+        return mock_claude_cmd
+
+    class _FakeProc:
+        returncode = 0
+        stdout = "ok"
+        stderr = ""
+
+    monkeypatch.setattr(shutil, "which", _fake_which)
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: _FakeProc())
+
+    res = run_headless_task(ws, "WIN-PATH-01")
+    assert res["ok"] is True
+    assert which_calls == [("claude", r"C:\custom-claude-bin")]
+
+
+
 
 
 

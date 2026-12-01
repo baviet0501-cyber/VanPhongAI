@@ -149,6 +149,14 @@ def _parse_env_file(path: Path) -> dict[str, str]:
     return secrets
 
 
+def _get_env_ci(env: dict[str, str], target_key: str) -> str | None:
+    target_upper = target_key.upper()
+    for key, value in env.items():
+        if key.upper() == target_upper:
+            return value
+    return None
+
+
 def _pop_env_ci(env: dict[str, str], target_upper: frozenset[str] | set[str]) -> None:
     for key in [k for k in env if k.upper() in target_upper]:
         env.pop(key, None)
@@ -539,7 +547,7 @@ def run_headless_task(
                 raw_res = runner(cmd, env, ws_root, timeout_sec)
                 exit_code, stdout, stderr = _parse_runner_result(raw_res)
             else:
-                claude_bin = shutil.which("claude", path=env.get("PATH"))
+                claude_bin = shutil.which("claude", path=_get_env_ci(env, "PATH"))
                 if claude_bin is None:
                     exit_code = 127
                     stdout = ""
