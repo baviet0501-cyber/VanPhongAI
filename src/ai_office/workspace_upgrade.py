@@ -204,7 +204,9 @@ def _hash_file(path: Path, *, is_agent: bool) -> str:
 def _load_company_config(ws_root: Path) -> dict[str, Any]:
     cfg_path = ws_root / "company.json"
     if not cfg_path.is_file():
-        return {}
+        raise FileNotFoundError(
+            f"Missing company.json in workspace ({ws_root}); initialize with `ai-office init-company` first."
+        )
     raw = _read_normalized_text(cfg_path)
     data = json.loads(raw)
     if not isinstance(data, dict):

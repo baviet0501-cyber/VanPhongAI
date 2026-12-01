@@ -43,7 +43,7 @@ ai-office init-company --slug <ma-cong-ty> --name "<Tên Thương Hiệu>" --pat
 1. Đọc `.claude/skills/phong-van-thuong-hieu/SKILL.md` (hoặc `<ENGINE_ROOT>/templates/skills/phong-van-thuong-hieu/SKILL.md`).
 2. Phỏng vấn chủ doanh nghiệp tối đa 6 lượt, mỗi lượt tối đa 3 câu hỏi rõ ràng, không đoán thay dữ kiện còn thiếu (để `chưa có dữ liệu`).
 3. Ghi bản thảo `wiki/ho-so-doanh-nghiep.md` (UTF-8 NFC, LF) và trình chủ đọc duyệt.
-4. Ngay sau khi chủ nói duyệt: gọi MCP `approve_wiki_page` (hoặc `ai-office approve-wiki ho-so-doanh-nghiep.md --approver CEO`) để chuyển trang sang `ĐÃ DUYỆT`, nâng `subject_key="wiki:ho-so-doanh-nghiep.md"` lên `VERIFIED` trong `.memory/office_brain.db` và tự đồng bộ `CURRENT_RULES.md`.
+4. Ngay sau khi chủ nói duyệt: gọi MCP `approve_wiki_page` (hoặc `ai-office --workspace "<Đường-dẫn-workspace>" approve-wiki ho-so-doanh-nghiep.md --approver CEO`) để chuyển trang sang `ĐÃ DUYỆT`, nâng `subject_key="wiki:ho-so-doanh-nghiep.md"` lên `VERIFIED` trong `.memory/office_brain.db` và tự đồng bộ `CURRENT_RULES.md`.
 5. Cập nhật `ops/tien-do-trien-khai.md`: đặt bước 1 là `XONG`, ghi ngày.
 
 **Xong khi:** `wiki/ho-so-doanh-nghiep.md` có dòng `Trạng thái: ĐÃ DUYỆT` với nguyên văn lời duyệt của chủ.
@@ -74,7 +74,7 @@ ai-office init-company --slug <ma-cong-ty> --name "<Tên Thương Hiệu>" --pat
 | `luu-tru/khuon-goc/` | Có bản gốc `CLAUDE.md`, `.claude/agents/`, `.claude/skills/`, `ops/kho-skill-ngoai.md` |
 | Bí mật ngoài workspace | Không có `.env` sống trong workspace; tệp `secrets/<slug>.env` nằm ngoài workspace |
 
-5. Chạy `ai-office doctor --workspace "<Đường-dẫn-workspace>" --audit-safety` để xác nhận sức khỏe hệ thống và kiểm toán an toàn sạch.
+5. Chạy `ai-office --workspace "<Đường-dẫn-workspace>" doctor --audit-safety` để xác nhận sức khỏe hệ thống và kiểm toán an toàn sạch.
 6. Cập nhật `ops/tien-do-trien-khai.md`: đặt bước 3 là `XONG`, ghi ngày.
 7. Báo chủ đúng 3 ý, nhắc đoạn chat theo dạng `＠[tên]`:
    - Workspace công ty đã dựng xong tại `<Đường-dẫn-workspace>` với 6 vai lõi nào.

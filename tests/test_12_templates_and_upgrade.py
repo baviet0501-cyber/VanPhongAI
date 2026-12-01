@@ -1059,3 +1059,36 @@ def test_upgrade_active_module_skills_and_catalog_and_ignores_nfd(
     )
     assert not (wroot / ".claude" / "agents" / "web-seo.md").exists()
 
+
+def test_upgrade_requires_company_json_and_never_pollutes_uninitialized_dir(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from ai_office import cli
+    from ai_office.workspace_upgrade import apply_company_upgrade, plan_company_upgrade
+
+    # Uninitialized directory (and legacy-like .claude/agents/ without company.json)
+    bare_dir = tmp_path / "uninitialized"
+    (bare_dir / ".claude" / "agents").mkdir(parents=True, exist_ok=True)
+
+    with pytest.raises(FileNotFoundError, match="company.json"):
+        plan_company_upgrade(bare_dir, REPO_ROOT)
+    with pytest.raises(FileNotFoundError, match="company.json"):
+        apply_company_upgrade(bare_dir, REPO_ROOT)
+
+    rc_dry = cli.main(["--workspace", str(bare_dir), "upgrade-company"])
+    assert rc_dry == 1
+    dry_err = json.loads(capsys.readouterr().out)
+    assert dry_err["ok"] is False
+    assert "company.json" in dry_err["error"]
+
+    rc_apply = cli.main(["--workspace", str(bare_dir), "upgrade-company", "--apply"])
+    assert rc_apply == 1
+    apply_err = json.loads(capsys.readouterr().out)
+    assert apply_err["ok"] is False
+    assert "company.json" in apply_err["error"]
+
+    assert not (bare_dir / "CLAUDE.md").exists()
+    assert not (bare_dir / ".claude" / "skills").exists()
+    assert not (bare_dir / "luu-tru").exists()
+    assert not (bare_dir / "ops").exists()
+
