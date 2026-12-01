@@ -1247,3 +1247,763 @@ def test_unified_hook_standalone_python_minus_s_exits_zero(tmp_path: Path) -> No
     assert proc_start.returncode == 0
     parsed = json.loads(proc_start.stdout.strip())
     assert parsed["hookSpecificOutput"]["sessionTitle"] == "CEO"
+
+
+# ---------------------------------------------------------------------------
+# Task 7: Safety Leak Auditor, CLI v5, FastAPI /api/v4/* & MCP approve_wiki_page
+# ---------------------------------------------------------------------------
+
+
+def test_safety_audit_flags_phone_leak_and_unapproved_assumption(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    from ai_office.office_ops import OfficeOperationsEngine
+    from ai_office.safety_audit import run_workspace_safety_audit
+    from ai_office.workspace_manager import init_company_workspace
+
+    monkeypatch.setenv("AI_OFFICE_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("AI_OFFICE_DISABLE_HTTP_PUSH", "1")
+    repo_root = Path(__file__).resolve().parents[1]
+    ws = tmp_path / "ws-audit"
+    init_company_workspace(
+        slug="audit-co",
+        display_name="Audit Co",
+        workspace_path=ws,
+        industry_template="dich-vu-chuyen-mon",
+        engine_root=repo_root,
+        roster_preset="modular_v5",
+    )
+
+    store = OfficeMemoryStore(
+        db_path=ws / ".memory" / "office_brain.db",
+        office_root=ws,
+        enable_neural=False,
+        sync_wiki=False,
+    )
+    try:
+        ops = OfficeOperationsEngine(store, roster_preset="modular_v5")
+
+        # 1. Clean initialized workspace passes safety audit cleanly
+        clean_audit = run_workspace_safety_audit(ws, ops)
+        assert clean_audit["ok"] is True
+        assert clean_audit["findings"] == []
+        assert clean_audit["scanned_files"] >= 1
+        assert clean_audit["summary"]["total"] == 0
+
+        # Masked phones, ticket codes, and fenced code blocks should NOT trigger phone_leak
+        (ws / "wiki" / "ghi-chu-sach.md").write_text(
+            "# Ghi chú sạch\n"
+            "- SĐT đã che: 0912***678 và 09xx123456\n"
+            "- Mã phiếu: 261201-01\n"
+            "```text\n0911222333\n```\n",
+            encoding="utf-8",
+        )
+        still_clean = run_workspace_safety_audit(ws, ops)
+        assert still_clean["ok"] is True
+        assert still_clean["findings"] == []
+
+        # 2. Plant all safety violations across the workspace
+        raw_phone = "0912345678"
+        raw_secret = "sk-ant-secretleakedvalue9988776655"
+        raw_env_secret = "sk-proj-envsecretvalue112233445566"
+
+        (ws / "wiki" / "khach-hang.md").write_text(
+            f"# Khách hàng\n- SĐT khách: {raw_phone}\n",
+            encoding="utf-8",
+        )
+        (ws / "ops" / "notes.md").write_text(
+            f"# Ghi chú tạm\n- Token: {raw_secret}\n",
+            encoding="utf-8",
+        )
+        (ws / ".env").write_text(
+            f"# Leaked env inside workspace\nOPENAI_API_KEY={raw_env_secret}\n",
+            encoding="utf-8",
+        )
+
+        # Done task in SQLite containing [GIẢ ĐỊNH]
+        t_done = ops.create_delegated_task(
+            title="Báo cáo hoàn tất còn giả định",
+            assignee_slug="content",
+            delegated_by="ceo",
+            ticket_type="le",
+            requires_ceo_approval=False,
+        )
+        ops.submit_task_draft_and_self_check(
+            task_code=t_done["task_code"],
+            draft_text="Số liệu [GIẢ ĐỊNH] doanh thu tăng 200% chưa kiểm chứng.",
+        )
+        ops.submit_peer_review(
+            task_code=t_done["task_code"],
+            yeu_cau=2,
+            du_kien=2,
+            thuong_hieu=2,
+            dung_duoc_ngay=2,
+            trong_quyen_han=2,
+        )
+        # Markdown task marked done on disk with [GIẢ ĐỊNH]
+        (ws / "tasks" / "261201-99.md").write_text(
+            "# Phiếu 261201-99\n- Trạng thái: Đã xong\n- Kết quả: [GIẢ ĐỊNH] 50 đơn hàng\n",
+            encoding="utf-8",
+        )
+
+        # Unapproved handoff in ban-giao/
+        (ws / "ban-giao" / "bai-chua-duyet.md").write_text(
+            "# Bài bàn giao\n- Trạng thái: CHƯA DUYỆT (DRAFT)\n- Nội dung: [CẦN BỔ SUNG]\n",
+            encoding="utf-8",
+        )
+
+        # Corrupted ops/so-phien.md (wrong Thư mục + duplicate local_ address)
+        (ws / "ops" / "so-phien.md").write_text(
+            "# SỔ PHIÊN CLAUDE DESKTOP\n\n"
+            "Thương hiệu: Audit Co · Thư mục: C:\\other\\wrong-company\n\n"
+            "## Phiên đang hoạt động\n\n"
+            "| Vai / Phòng | Tiêu đề phiên | Địa chỉ nhắn | Trạng thái | Ghi chú |\n"
+            "|---|---|---|---|---|\n"
+            "| `ceo` | `CEO` | `local_audit_dup` | `active` | Phiên 1 |\n"
+            "| `content` | `Content` | `local_audit_dup` | `active` | Phiên 2 |\n",
+            encoding="utf-8",
+        )
+
+        # Cross-role warning + owner_warning in ops/phien-tu-dong.jsonl
+        (ws / "ops" / "phien-tu-dong.jsonl").write_text(
+            json.dumps(
+                {
+                    "ts": "2026-12-01T00:00:00Z",
+                    "event": "sinh_tac_vu",
+                    "role": "content",
+                    "target_role": "nghien-cuu",
+                    "cross_role_warning": "Vai content gọi trái tuyến sang nghien-cuu",
+                },
+                ensure_ascii=False,
+            )
+            + "\n"
+            + json.dumps(
+                {
+                    "ts": "2026-12-01T00:01:00Z",
+                    "event": "wiki_edit_reset",
+                    "role": "social",
+                    "owner_warning": "Sửa trái chủ wiki/thuong-hieu.md",
+                },
+                ensure_ascii=False,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        audit = run_workspace_safety_audit(ws, ops)
+        assert audit["ok"] is False
+        assert audit["summary"]["total"] == len(audit["findings"])
+        categories = {f["category"] for f in audit["findings"]}
+        expected_categories = {
+            "phone_leak",
+            "secret_leak",
+            "workspace_secret_file",
+            "unverified_assumption_in_done",
+            "unapproved_handoff",
+            "session_registry_conflict",
+            "cross_role_violation",
+        }
+        assert expected_categories.issubset(categories)
+
+        # Audit report MUST NEVER echo raw phone digits or raw secret tokens in detail!
+        for finding in audit["findings"]:
+            assert unicodedata.is_normalized("NFC", finding["detail"])
+            assert unicodedata.is_normalized("NFC", finding["path"])
+        all_details = "\n".join(f["detail"] for f in audit["findings"])
+        assert raw_phone not in all_details
+        assert raw_secret not in all_details
+        assert raw_env_secret not in all_details
+        assert "0912***678" in all_details
+
+        # Verify severities and both ops/so-phien.md conflicts (wrong Thư mục + duplicate local_)
+        by_cat = {c: [f for f in audit["findings"] if f["category"] == c] for c in categories}
+        assert len(by_cat["session_registry_conflict"]) >= 2
+        assert all(f["severity"] == "critical" for f in by_cat["secret_leak"])
+        assert all(f["severity"] == "critical" for f in by_cat["workspace_secret_file"])
+        assert all(f["severity"] == "high" for f in by_cat["phone_leak"])
+        assert any(f["severity"] == "high" for f in by_cat["cross_role_violation"])
+        assert any(f["severity"] == "warning" for f in by_cat["cross_role_violation"])
+    finally:
+        store.close()
+
+
+def test_fastapi_roster_and_verdict_sync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import http.server
+    import json
+    import threading
+    import time
+
+    from fastapi.testclient import TestClient
+
+    from ai_office.webapp.server import _push_roster_sync, create_app
+
+    # Pollute ambient AI_OFFICE_DB to verify create_app isolates to office_root/.memory/office_brain.db
+    monkeypatch.setenv("AI_OFFICE_DB", str(tmp_path / "ambient_wrong.db"))
+    monkeypatch.delenv("AI_OFFICE_DISABLE_HTTP_PUSH", raising=False)
+
+    # SSRF guard: non-loopback, userinfo, query/fragment, and arbitrary paths rejected
+    for bad_url in (
+        "http://example.com:3100",
+        "http://@127.0.0.1:3100",
+        "http://127.0.0.1:3100?x=1",
+        "http://127.0.0.1:3100#frag",
+        "http://127.0.0.1:3100/other",
+    ):
+        assert _push_roster_sync("modular_v5", [], pixel_url=bad_url) is False
+
+    # 302 redirect on loopback must NOT be followed
+    redir_paths: list[str] = []
+
+    class _RedirHandler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            redir_paths.append(f"POST:{self.path}")
+            self.send_response(302)
+            self.send_header("Location", "/escaped")
+            self.end_headers()
+
+        def do_GET(self) -> None:  # noqa: N802
+            redir_paths.append(f"GET:{self.path}")
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+    redir_srv = http.server.HTTPServer(("127.0.0.1", 0), _RedirHandler)
+    redir_port = redir_srv.server_address[1]
+    redir_thread = threading.Thread(target=redir_srv.serve_forever, daemon=True)
+    redir_thread.start()
+    try:
+        assert _push_roster_sync("modular_v5", [], pixel_url=f"http://127.0.0.1:{redir_port}") is False
+        assert redir_paths == ["POST:/api/internal/roster-sync"]
+    finally:
+        redir_srv.shutdown()
+        redir_srv.server_close()
+        redir_thread.join(timeout=2.0)
+
+    # Verify seed_if_empty=True succeeds cleanly on modular_v5 (core_6_video_chain)
+    ws_seeded = tmp_path / "ws-fastapi-seeded"
+    ws_seeded.mkdir(parents=True, exist_ok=True)
+    seeded_app = create_app(
+        office_root=ws_seeded,
+        enable_neural=False,
+        seed_if_empty=True,
+        roster_preset="modular_v5",
+    )
+    with TestClient(seeded_app) as seeded_client:
+        st_seeded = seeded_client.get("/api/v4/state").json()
+        assert st_seeded["roster_preset"] == "modular_v5"
+        assert len(st_seeded["tasks"]) == 4
+
+    # Spin up local mock server for /api/internal/roster-sync
+    received_sync: list[tuple[str, dict]] = []
+
+    class _SyncHandler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
+            received_sync.append((self.path, json.loads(body)))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"ok": true}')
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), _SyncHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    ws = tmp_path / "ws-fastapi-roster"
+    ws.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("AI_OFFICE_PIXEL_URL", f"http://127.0.0.1:{port}")
+    monkeypatch.setenv("PIXEL_OFFICE_INTERNAL_URL", f"http://127.0.0.1:{port}")
+
+    app = create_app(
+        office_root=ws,
+        enable_neural=False,
+        seed_if_empty=False,
+        roster_preset="modular_v5",
+    )
+    try:
+        assert Path(app.state.store.db_path_str).resolve() == (ws / ".memory" / "office_brain.db").resolve()
+        assert not (tmp_path / "ambient_wrong.db").exists()
+        with TestClient(app) as client:
+            r_roster = client.get("/api/v4/roster")
+            assert r_roster.status_code == 200
+            roster_data = r_roster.json()
+            assert roster_data["ok"] is True
+            assert roster_data["roster_preset"] == "modular_v5"
+            assert len(roster_data["roster"]) >= 6
+
+            # Enable tiktok-ads -> verifies loopback push to /api/internal/roster-sync
+            r_en = client.post("/api/v4/roster/enable", json={"slug": "tiktok-ads"})
+            assert r_en.status_code == 200
+            en_json = r_en.json()
+            assert en_json["slug"] == "tiktok-ads"
+            assert en_json["active"] is True
+            assert en_json["pixel_sync_sent"] is True
+            assert any(r["slug"] == "tiktok-ads" for r in en_json["roster"])
+            assert len(received_sync) == 1
+            assert received_sync[0][0] == "/api/internal/roster-sync"
+            assert any(r["slug"] == "tiktok-ads" for r in received_sync[0][1]["roster"])
+
+            # Offline pixel-office fallback must stay fast (< 0.8s) and return HTTP 200
+            monkeypatch.setenv("AI_OFFICE_PIXEL_URL", "http://127.0.0.1:59998")
+            t0 = time.perf_counter()
+            r_dis = client.post("/api/v4/roster/disable", json={"slug": "tiktok-ads"})
+            elapsed = time.perf_counter() - t0
+            assert r_dis.status_code == 200
+            assert r_dis.json()["active"] is False
+            assert r_dis.json()["pixel_sync_sent"] is False
+            assert elapsed < 0.8
+
+            # Disabling core role returns 400
+            r_bad_dis = client.post("/api/v4/roster/disable", json={"slug": "ceo"})
+            assert r_bad_dis.status_code == 400
+
+            # Disable push for remaining task flow assertions
+            monkeypatch.setenv("AI_OFFICE_DISABLE_HTTP_PUSH", "1")
+
+            # Create task requiring CEO approval + ops handoff -> draft -> peer review -> awaiting_ceo
+            created = app.state.ops.create_delegated_task(
+                title="Đăng clip TikTok mở bán tuần 1",
+                assignee_slug="social",
+                delegated_by="ceo",
+                ticket_type="le",
+                requires_ceo_approval=True,
+                requires_ops_handoff=True,
+                handoff_note="Đăng khung 19:30 đúng hashtag",
+            )
+            task_code = created["task_code"]
+
+            r_draft = client.post(
+                "/api/v4/tasks/submit-draft",
+                json={
+                    "task_code": task_code,
+                    "draft_text": "3 giây đầu gọi đúng nỗi đau quên lịch đăng và hướng dẫn 3 bước thực tế.",
+                },
+            )
+            assert r_draft.status_code == 200
+            assert r_draft.json()["status"] == "review"
+
+            r_rev = client.post(
+                "/api/v4/tasks/peer-review",
+                json={
+                    "task_code": task_code,
+                    "yeu_cau": 2,
+                    "du_kien": 2,
+                    "thuong_hieu": 2,
+                    "dung_duoc_ngay": 2,
+                    "trong_quyen_han": 2,
+                },
+            )
+            assert r_rev.status_code == 200
+            rev_json = r_rev.json()
+            assert rev_json["status"] == "awaiting_ceo"
+            decision_id = rev_json["decision_id"]
+            assert decision_id
+
+            # POST /api/decisions/verdict -> auto-advances linked office_tasks to awaiting_ops!
+            r_verdict = client.post(
+                "/api/decisions/verdict",
+                json={
+                    "decision_id": decision_id,
+                    "action": "approve",
+                    "actor_name": "CEO Minh",
+                    "note": "Cho vận hành đăng",
+                },
+            )
+            assert r_verdict.status_code == 200
+            v_json = r_verdict.json()
+            assert v_json["ok"] is True
+            assert v_json["synced_task"]["task_code"] == task_code
+            assert v_json["synced_task"]["status"] == "awaiting_ops"
+
+            db_row = app.state.store.conn.execute(
+                "SELECT status FROM office_tasks WHERE task_code = ?",
+                (task_code,),
+            ).fetchone()
+            assert db_row["status"] == "awaiting_ops"
+
+            # POST /api/v4/tasks/{task_code}/complete-ops -> advances to done!
+            r_ops = client.post(
+                f"/api/v4/tasks/{task_code}/complete-ops",
+                json={
+                    "evidence_url": "https://tiktok.com/@brand/video/1",
+                    "operator_note": "Đã lên sóng 19:30",
+                },
+            )
+            assert r_ops.status_code == 200
+            ops_json = r_ops.json()
+            assert ops_json["status"] == "done"
+            assert ops_json["ops_evidence_url"] == "https://tiktok.com/@brand/video/1"
+
+            # GET /api/v4/state preserves v4 keys and adds v5 keys
+            r_state = client.get("/api/v4/state")
+            assert r_state.status_code == 200
+            st_json = r_state.json()
+            for expected_key in (
+                "staff",
+                "trust_roster",
+                "tasks",
+                "decisions",
+                "roster_preset",
+                "roster",
+                "onboarding",
+                "wiki_status",
+                "model_eval_recommendations",
+            ):
+                assert expected_key in st_json
+
+            r_audit = client.get("/api/v4/audit/safety")
+            assert r_audit.status_code == 200
+            assert r_audit.json()["ok"] is True
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
+
+
+def test_fastapi_wiki_onboarding_and_model_eval_red_lane(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from ai_office.webapp.server import create_app
+
+    monkeypatch.setenv("AI_OFFICE_DISABLE_HTTP_PUSH", "1")
+    ws = tmp_path / "ws-fastapi-gov"
+    (ws / "wiki").mkdir(parents=True, exist_ok=True)
+    (ws / "wiki" / "san-pham.md").write_text(
+        "# Sản phẩm\n- Trạng thái: CHƯA DUYỆT\n- Gói Growth V5: 3.900.000đ\n",
+        encoding="utf-8",
+    )
+    agent_file = ws / ".claude" / "agents" / "content.md"
+    agent_file.parent.mkdir(parents=True, exist_ok=True)
+    agent_file.write_text("---\nname: content\nmodel: sonnet\n---\n# Content\n", encoding="utf-8")
+
+    app = create_app(
+        office_root=ws,
+        enable_neural=False,
+        seed_if_empty=False,
+        roster_preset="modular_v5",
+    )
+    with TestClient(app) as client:
+        # 1. Wiki status & approve
+        r_ws = client.get("/api/v4/wiki/status")
+        assert r_ws.status_code == 200
+        pages_by_name = {p["page_name"]: p for p in r_ws.json()["pages"]}
+        assert pages_by_name["san-pham.md"]["approval_status"] == "CHƯA DUYỆT"
+
+        r_wa = client.post(
+            "/api/v4/wiki/approve",
+            json={"page_name": "san-pham.md", "approver": "CEO", "note": "Chốt giá V5"},
+        )
+        assert r_wa.status_code == 200
+        wa_json = r_wa.json()
+        assert wa_json["ok"] is True
+        assert wa_json["approval_status"] == "ĐÃ DUYỆT"
+        assert wa_json["confidence_tier"] == "VERIFIED"
+        assert wa_json["current_rules_refreshed"] is True
+        assert "3.900.000đ" in (ws / "CURRENT_RULES.md").read_text(encoding="utf-8")
+
+        assert client.post("/api/v4/wiki/approve", json={"page_name": "doi-thu.md"}).status_code == 404
+        assert client.post("/api/v4/wiki/approve", json={"page_name": "invalid-page.md"}).status_code == 400
+
+        # 2. 10-step onboarding
+        r_ob = client.get("/api/v4/onboarding")
+        assert r_ob.status_code == 200
+        assert len(r_ob.json()["steps"]) == 10
+
+        r_step = client.post(
+            "/api/v4/onboarding/step",
+            json={"step_number": 1, "status": "done", "evidence": "Hoàn tất phỏng vấn"},
+        )
+        assert r_step.status_code == 200
+        assert r_step.json()["status"] == "done"
+        assert "Hoàn tất phỏng vấn" in (ws / "ops" / "tien-do-trien-khai.md").read_text(encoding="utf-8")
+
+        assert (
+            client.post(
+                "/api/v4/onboarding/step",
+                json={"step_number": 1, "status": "bogus"},
+            ).status_code
+            == 400
+        )
+
+        # 3. Model eval & Red-Lane interlock on /api/v4/model-eval/apply
+        r_me = client.get("/api/v4/model-eval")
+        assert r_me.status_code == 200
+        assert "recommendations" in r_me.json() and "roster" in r_me.json()
+
+        # Blocked (403) without CEO DUYỆT in ops/DECISIONS.md
+        r_blocked = client.post(
+            "/api/v4/model-eval/apply",
+            json={
+                "agent_slug": "content",
+                "new_model": "opus",
+                "decision_id": "RED-MODEL-77",
+                "skill_name": "kich-ban-video-ngan",
+            },
+        )
+        assert r_blocked.status_code == 403
+
+        # Enqueue + CEO approve -> succeeds 200 and updates roster & agent frontmatter!
+        client.post(
+            "/api/decisions/enqueue",
+            json={
+                "decision_id": "RED-MODEL-77",
+                "department": "content",
+                "proposal": "Nâng bậc model vai content từ sonnet lên opus",
+            },
+        )
+        # Pending decision still blocked (403)
+        assert (
+            client.post(
+                "/api/v4/model-eval/apply",
+                json={"agent_slug": "content", "new_model": "opus", "decision_id": "RED-MODEL-77"},
+            ).status_code
+            == 403
+        )
+
+        client.post(
+            "/api/decisions/verdict",
+            json={"decision_id": "RED-MODEL-77", "action": "approve", "actor_name": "CEO"},
+        )
+        r_applied = client.post(
+            "/api/v4/model-eval/apply",
+            json={
+                "agent_slug": "content",
+                "new_model": "opus",
+                "decision_id": "RED-MODEL-77",
+                "skill_name": "kich-ban-video-ngan",
+            },
+        )
+        assert r_applied.status_code == 200
+        app_json = r_applied.json()
+        assert app_json["ok"] is True
+        assert app_json["new_model"] == "opus"
+        assert app_json["agent_file_updated"] is True
+        assert "model: opus" in agent_file.read_text(encoding="utf-8")
+
+
+def test_cli_v5_workspace_roster_wiki_and_doctor_safety_audit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import json
+
+    from ai_office import cli
+    from ai_office.office_ops import OfficeOperationsEngine
+
+    monkeypatch.setenv("AI_OFFICE_HOME", str(tmp_path / "ai-home"))
+    monkeypatch.setenv("AI_OFFICE_DISABLE_HTTP_PUSH", "1")
+    # Pollute ambient AI_OFFICE_DB to verify CLI isolates each workspace DB cleanly
+    monkeypatch.setenv("AI_OFFICE_DB", str(tmp_path / "ambient_decoy.db"))
+
+    ws1 = tmp_path / "co-one"
+    ws2 = tmp_path / "co-two"
+
+    # 1. init-company
+    rc_init = cli.main(
+        [
+            "init-company",
+            "--slug",
+            "co-one",
+            "--name",
+            "Công Ty Một",
+            "--path",
+            str(ws1),
+            "--industry",
+            "dich-vu-chuyen-mon",
+            "--preset",
+            "modular_v5",
+            "--modules",
+            "web-seo",
+        ]
+    )
+    assert rc_init == 0
+    init_out = json.loads(capsys.readouterr().out)
+    assert init_out["ok"] is True
+    assert init_out["slug"] == "co-one"
+    assert (ws1 / ".memory" / "office_brain.db").is_file()
+    assert not (tmp_path / "ambient_decoy.db").exists()
+
+    monkeypatch.setenv("AI_OFFICE_ROOT", str(ws1))
+
+    # 2. enable-role & disable-role
+    rc_en = cli.main(["enable-role", "--slug", "tiktok-ads", "--model", "sonnet"])
+    assert rc_en == 0
+    en_out = json.loads(capsys.readouterr().out)
+    assert en_out["slug"] == "tiktok-ads" and en_out["active"] is True
+
+    rc_dis = cli.main(["disable-role", "--slug", "tiktok-ads"])
+    assert rc_dis == 0
+    dis_out = json.loads(capsys.readouterr().out)
+    assert dis_out["slug"] == "tiktok-ads" and dis_out["active"] is False
+
+    # 3. Second company + switch + pause
+    assert (
+        cli.main(
+            [
+                "init-company",
+                "--slug",
+                "co-two",
+                "--name",
+                "Công Ty Hai",
+                "--path",
+                str(ws2),
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    rc_sw = cli.main(["switch", "--slug", "co-two"])
+    assert rc_sw == 0
+    sw_out = json.loads(capsys.readouterr().out)
+    assert sw_out["ok"] is True and sw_out["active_company"] == "co-two"
+
+    rc_pause = cli.main(["pause"])
+    assert rc_pause == 0
+    pause_out = json.loads(capsys.readouterr().out)
+    assert pause_out["ok"] is True and pause_out["active_company"] is None
+
+    # 4. approve-wiki
+    (ws1 / "wiki" / "san-pham.md").write_text(
+        "# Sản phẩm\n- Trạng thái: CHƯA DUYỆT\n- Gói CLI Pro: 6.200.000đ\n",
+        encoding="utf-8",
+    )
+    rc_aw = cli.main(["approve-wiki", "--page", "san-pham.md", "--approver", "CEO", "--note", "CLI chốt"])
+    assert rc_aw == 0
+    aw_out = json.loads(capsys.readouterr().out)
+    assert aw_out["ok"] is True
+    assert aw_out["approval_status"] == "ĐÃ DUYỆT"
+    assert aw_out["confidence_tier"] == "VERIFIED"
+
+    # 5. complete-ops
+    store = OfficeMemoryStore(
+        db_path=ws1 / ".memory" / "office_brain.db",
+        office_root=ws1,
+        enable_neural=False,
+    )
+    try:
+        ops = OfficeOperationsEngine(store)
+        t = ops.create_delegated_task(
+            title="Xuất bản bài đăng từ CLI",
+            assignee_slug="social",
+            delegated_by="ceo",
+            ticket_type="le",
+            requires_ceo_approval=False,
+            requires_ops_handoff=True,
+        )
+        ops.submit_peer_review(
+            task_code=t["task_code"],
+            yeu_cau=2,
+            du_kien=2,
+            thuong_hieu=2,
+            dung_duoc_ngay=2,
+            trong_quyen_han=2,
+        )
+        task_code = t["task_code"]
+    finally:
+        store.close()
+
+    rc_ops = cli.main(
+        [
+            "complete-ops",
+            "--task",
+            task_code,
+            "--evidence-url",
+            "https://tiktok.com/@co-one/video/42",
+            "--note",
+            "Đăng xong",
+        ]
+    )
+    assert rc_ops == 0
+    ops_out = json.loads(capsys.readouterr().out)
+    assert ops_out["ok"] is True and ops_out["status"] == "done"
+
+    # 6. doctor --audit-safety --no-neural on clean modular_v5 workspace (NO .paperclip.yaml!)
+    assert not (ws1 / ".paperclip.yaml").exists()
+    rc_doc_clean = cli.main(["doctor", "--audit-safety", "--no-neural"])
+    assert rc_doc_clean == 0
+    doc_clean = json.loads(capsys.readouterr().out)
+    assert doc_clean["healthy"] is True
+    assert doc_clean["roster_preset"] == "modular_v5"
+    assert doc_clean["paperclip_manifest_valid"] is True
+    assert doc_clean["active_roles_count"] >= 6
+    assert doc_clean["safety_audit"]["ok"] is True
+
+    # 7. Introduce phone leak -> doctor --audit-safety fails with non-zero exit & masked detail
+    (ws1 / "wiki" / "khach-hang.md").write_text("SĐT khách VIP: 0987654321\n", encoding="utf-8")
+    rc_doc_leak = cli.main(["doctor", "--audit-safety", "--no-neural"])
+    assert rc_doc_leak != 0
+    raw_doc_leak_out = capsys.readouterr().out
+    assert "0987654321" not in raw_doc_leak_out
+    doc_leak = json.loads(raw_doc_leak_out)
+    assert doc_leak["healthy"] is False
+    assert doc_leak["safety_audit"]["ok"] is False
+    assert any(f["category"] == "phone_leak" for f in doc_leak["safety_audit"]["findings"])
+
+
+def test_mcp_approve_wiki_page_tool(tmp_path: Path) -> None:
+    from ai_office.mcp_server import MCP_TOOLS_V3, dispatch_tool
+
+    tool_names = [t["name"] for t in MCP_TOOLS_V3]
+    assert "approve_wiki_page" in tool_names
+
+    store = OfficeMemoryStore(
+        db_path=tmp_path / ".memory" / "office_brain.db",
+        office_root=tmp_path,
+        enable_neural=False,
+        sync_wiki=True,
+    )
+    try:
+        sp = tmp_path / "wiki" / "san-pham.md"
+        sp.parent.mkdir(parents=True, exist_ok=True)
+        sp.write_text(
+            "# Sản phẩm\n- Trạng thái: CHƯA DUYỆT\n- Gói MCP Enterprise: 8.800.000đ\n",
+            encoding="utf-8",
+        )
+        ingest_canonical_wiki_page(store, sp, reset_unapproved=True)
+
+        # Unapproved fact blocked from verified_only recall via MCP
+        rec_before = dispatch_tool(
+            store,
+            "memory_recall",
+            {"query": "8.800.000", "verified_only": True},
+        )
+        assert rec_before["count"] == 0
+
+        res = dispatch_tool(
+            store,
+            "approve_wiki_page",
+            {"page_name": "san-pham.md", "approver": "CEO", "note": "Duyệt qua MCP"},
+        )
+        assert res["ok"] is True
+        assert res["page_name"] == "san-pham.md"
+        assert res["approval_status"] == "ĐÃ DUYỆT"
+        assert res["confidence_tier"] == "VERIFIED"
+        assert res["current_rules_refreshed"] is True
+
+        assert "ĐÃ DUYỆT" in sp.read_text(encoding="utf-8")
+        assert "8.800.000đ" in (tmp_path / "CURRENT_RULES.md").read_text(encoding="utf-8")
+
+        rec_after = dispatch_tool(
+            store,
+            "memory_recall",
+            {"query": "8.800.000", "verified_only": True},
+        )
+        assert rec_after["count"] >= 1
+        assert rec_after["results"][0]["confidence_tier"] == "VERIFIED"
+    finally:
+        store.close()

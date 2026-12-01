@@ -11,8 +11,13 @@ Connects the live Vanilla HTML/CSS/JS workspace directly to:
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 import json
 import os
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -39,8 +44,113 @@ from ..office_ops import (
     OfficeOperationsEngine,
     run_three_team_acceptance_tests,
 )
+from ..safety_audit import run_workspace_safety_audit
 from ..sales_enablement import score_vn_champ_bant
-from ..security import sanitize_untrusted_web_content
+from ..security import (
+    RedLaneApprovalRequiredError,
+    require_red_lane_approval,
+    sanitize_untrusted_web_content,
+)
+from ..wiki_sync import approve_canonical_wiki_page, list_canonical_wiki_status
+
+_LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
+DEFAULT_PIXEL_ROSTER_SYNC_URL = "http://127.0.0.1:3100"
+DEFAULT_ROSTER_SYNC_TIMEOUT = 0.4
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse all HTTP 3xx redirects so SSRF cannot pivot off loopback responses."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        if fp is not None:
+            try:
+                fp.close()
+            except Exception:  # noqa: BLE001
+                pass
+        raise urllib.error.URLError(f"Redirects disabled (HTTP {code})")
+
+
+_NO_PROXY_OPENER = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}),
+    _NoRedirectHandler(),
+)
+
+
+def _push_roster_sync(
+    roster_preset: str,
+    roster: list[dict[str, Any]],
+    *,
+    action: str = "sync",
+    slug: str | None = None,
+    pixel_url: str | None = None,
+    timeout: float = DEFAULT_ROSTER_SYNC_TIMEOUT,
+) -> bool:
+    """
+    Best-effort, non-blocking loopback HTTP POST to `<pixel_url>/api/internal/roster-sync`.
+    Mirrors the SSRF-safe, proxy-bypass, no-redirect pattern of `office_hook._push_choreography`.
+    """
+    if os.environ.get("AI_OFFICE_DISABLE_HTTP_PUSH") == "1":
+        return False
+
+    if pixel_url is not None:
+        raw_url = pixel_url.strip()
+    elif "AI_OFFICE_PIXEL_URL" in os.environ:
+        raw_url = os.environ.get("AI_OFFICE_PIXEL_URL", "").strip()
+    else:
+        raw_url = os.environ.get("PIXEL_OFFICE_INTERNAL_URL", DEFAULT_PIXEL_ROSTER_SYNC_URL).strip()
+
+    if not raw_url:
+        return False
+
+    try:
+        parsed = urllib.parse.urlsplit(raw_url)
+        scheme = parsed.scheme.lower()
+        if scheme not in ("http", "https"):
+            return False
+        if parsed.username is not None or parsed.password is not None:
+            return False
+        if parsed.query or parsed.fragment:
+            return False
+        host = (parsed.hostname or "").strip().lower()
+        if host not in _LOOPBACK_HOSTS:
+            return False
+        if parsed.path.rstrip("/") not in ("", "/api/internal/roster-sync"):
+            return False
+        port = parsed.port
+    except ValueError:
+        return False
+
+    effective_host = "127.0.0.1" if host == "localhost" else (f"[{host}]" if ":" in host else host)
+    netloc = f"{effective_host}:{port}" if port is not None else effective_host
+    endpoint = urllib.parse.urlunsplit((scheme, netloc, "/api/internal/roster-sync", "", ""))
+
+    payload = {
+        "roster_preset": roster_preset,
+        "action": action,
+        "slug": slug,
+        "roster": roster,
+    }
+    try:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            endpoint,
+            data=body,
+            headers={"Content-Type": "application/json; charset=utf-8"},
+            method="POST",
+        )
+        with _NO_PROXY_OPENER.open(req, timeout=timeout) as resp:
+            status = int(getattr(resp, "status", 200))
+            return 200 <= status < 300
+    except Exception:  # noqa: BLE001
+        return False
 
 
 class RecallRequest(BaseModel):
@@ -188,6 +298,43 @@ class ChoreographyEmitRequest(BaseModel):
     badge_tone: str = "info"
 
 
+class RosterEnableRequest(BaseModel):
+    slug: str
+    department_name: str | None = None
+    is_department_head: bool | None = None
+    model: str | None = None
+    display_name: str | None = None
+    custom_skills: list[str] | None = None
+
+
+class RosterDisableRequest(BaseModel):
+    slug: str
+
+
+class CompleteOpsHandoffRequest(BaseModel):
+    evidence_url: str
+    operator_note: str = ""
+
+
+class WikiApproveRequest(BaseModel):
+    page_name: str
+    approver: str = "CEO"
+    note: str = ""
+
+
+class OnboardingStepRequest(BaseModel):
+    step_number: int
+    status: str
+    evidence: str = ""
+
+
+class ModelEvalApplyRequest(BaseModel):
+    agent_slug: str
+    new_model: str
+    decision_id: str
+    skill_name: str | None = None
+
+
 def _seed_starter_memories_if_empty(store: OfficeMemoryStore) -> None:
     total = int(store.conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0])
     if total > 0:
@@ -261,10 +408,13 @@ def create_app(
     db_path: Path | str | None = None,
     *,
     seed_if_empty: bool = True,
+    enable_neural: bool = True,
+    roster_preset: str | None = None,
 ) -> FastAPI:
-    root = Path(office_root or os.environ.get("AI_OFFICE_ROOT") or Path(__file__).resolve().parents[3])
-    store = OfficeMemoryStore(db_path=db_path, office_root=root, enable_neural=True)
-    ops_engine = OfficeOperationsEngine(store)
+    root = Path(office_root or os.environ.get("AI_OFFICE_ROOT") or Path(__file__).resolve().parents[3]).resolve()
+    effective_db: Path | str = db_path if db_path is not None else (root / ".memory" / "office_brain.db")
+    store = OfficeMemoryStore(db_path=effective_db, office_root=root, enable_neural=enable_neural)
+    ops_engine = OfficeOperationsEngine(store, roster_preset=roster_preset)
     if seed_if_empty:
         _seed_starter_memories_if_empty(store)
         # Seed initial monthly Claude 20x subscription cost & 1 sample task chain if empty
@@ -275,11 +425,17 @@ def create_app(
                 amount_vnd=5_100_000,
                 agent_slug="shared",
                 cost_type="fixed",
-                note="Dùng chung cho cả 9 nhân sự tinh nhuệ",
+                note="Dùng chung cho toàn đội ngũ nhân sự AI",
             )
         if int(store.conn.execute("SELECT COUNT(*) FROM office_tasks").fetchone()[0]) == 0:
+            prev_disable = os.environ.get("AI_OFFICE_DISABLE_HTTP_PUSH")
             os.environ["AI_OFFICE_DISABLE_HTTP_PUSH"] = "1"
             try:
+                starter_preset = (
+                    "core_6_video_chain"
+                    if ops_engine.roster_preset == "modular_v5"
+                    else "growth_video_chain"
+                )
                 ops_engine.submit_six_line_goal(
                     muc_tieu="Ra 3 video ngắn về nỗi đau quên việc & trang bán tự động VietQR",
                     han="3 ngày",
@@ -287,9 +443,13 @@ def create_app(
                     rang_buoc="Video faceless 1080x1920 đúng nhận diện, không hứa thu nhập",
                     xong_khi="Đạt >= 8/10 điểm chấm chéo, lên Content Calendar",
                     can_toi_duyet="Kịch bản cuối, video và ngân sách chạy thử",
+                    preset_type=starter_preset,
                 )
             finally:
-                os.environ.pop("AI_OFFICE_DISABLE_HTTP_PUSH", None)
+                if prev_disable is None:
+                    os.environ.pop("AI_OFFICE_DISABLE_HTTP_PUSH", None)
+                else:
+                    os.environ["AI_OFFICE_DISABLE_HTTP_PUSH"] = prev_disable
 
     static_dir = Path(__file__).resolve().parent / "static"
     fonts_dir = root / "departments" / "creative" / "fonts"
@@ -297,10 +457,21 @@ def create_app(
     campaigns_dir.mkdir(parents=True, exist_ok=True)
     decisions_file = root / "ops" / "DECISIONS.md"
 
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            try:
+                store.close()
+            except Exception:  # noqa: BLE001
+                pass
+
     app = FastAPI(
         title="VN AI Office Command Center",
-        version="4.0.0",
-        description="Hệ Điều Hành Văn Phòng AI 2D/3D (9 Nhân Sự Tinh Nhuệ + Thang 5 Nấc + VPS 24/7)",
+        version="5.0.0",
+        description="Hệ Điều Hành Văn Phòng AI 2D/3D (Modular 16-Role Roster + Thang 5 Nấc + Multi-Company)",
+        lifespan=_lifespan,
     )
     app.state.store = store
     app.state.ops = ops_engine
@@ -395,14 +566,39 @@ def create_app(
         )
         if not res.get("ok"):
             raise HTTPException(status_code=400, detail=res.get("error", "Cannot update decision"))
+
+        resolved_did = str(res.get("decision_id") or req.decision_id).strip()
+        linked_rows = store.conn.execute(
+            "SELECT task_code FROM office_tasks WHERE UPPER(decision_id) = UPPER(?) ORDER BY id ASC",
+            (resolved_did,),
+        ).fetchall()
+        synced_tasks: list[dict[str, Any]] = []
+        for lr in linked_rows:
+            try:
+                synced_tasks.append(
+                    ops_engine.apply_ceo_approval_to_task(
+                        str(lr["task_code"]),
+                        verdict=req.action,
+                        actor_name=req.actor_name,
+                        note=req.note,
+                    )
+                )
+            except (KeyError, ValueError):
+                continue
+
         ops_engine.emit_choreography(
             event_type="ceo_verdict_issued",
-            from_slug="chief-of-staff",
+            from_slug="chief-of-staff" if ops_engine.roster_preset == "legacy_9_elite" else "ceo",
             target_station="ceo-red-lane",
-            bubble_text=f"CEO đã xử lý [{req.decision_id}] → {req.action.upper()}!",
+            bubble_text=f"CEO đã xử lý [{resolved_did}] → {req.action.upper()}!",
             badge_tone="success" if req.action == "approve" else "warning",
         )
-        return {**res, "decisions": list_decisions(decisions_file)}
+        return {
+            **res,
+            "decisions": list_decisions(decisions_file),
+            "synced_task": synced_tasks[0] if synced_tasks else None,
+            "synced_tasks": synced_tasks,
+        }
 
     @app.post("/api/memory/recall")
     def api_memory_recall(req: RecallRequest) -> dict[str, Any]:
@@ -492,6 +688,8 @@ def create_app(
         return {
             "ok": True,
             "staff": list(NINE_ELITE_STAFF),
+            "roster_preset": ops_engine.roster_preset,
+            "roster": ops_engine.get_roster(active_only=True),
             "trust_roster": ops_engine.get_trust_roster(),
             "tasks": ops_engine.list_tasks(),
             "decisions": decisions,
@@ -500,44 +698,202 @@ def create_app(
             "finance_roi": ops_engine.compute_finance_and_bot_roi(),
             "knowledge_audit": ops_engine.audit_knowledge_gaps_and_conflicts(),
             "inbox_playbook": list(INBOX_OBJECTION_PLAYBOOK),
+            "onboarding": ops_engine.get_onboarding_progress(),
+            "wiki_status": list_canonical_wiki_status(root),
+            "model_eval_recommendations": ops_engine.compute_model_routing_recommendations(),
             "choreography": ops_engine.list_recent_choreography(since_id=since_choreo_id),
         }
 
+    @app.get("/api/v4/roster")
+    def api_v4_roster(active_only: bool = True) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "roster_preset": ops_engine.roster_preset,
+            "roster": ops_engine.get_roster(active_only=active_only),
+        }
+
+    @app.post("/api/v4/roster/enable")
+    def api_v4_roster_enable(req: RosterEnableRequest) -> dict[str, Any]:
+        try:
+            res = ops_engine.enable_role(
+                req.slug,
+                department_name=req.department_name,
+                is_department_head=req.is_department_head,
+                model=req.model,
+                display_name=req.display_name,
+                custom_skills=req.custom_skills,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        active_roster = ops_engine.get_roster(active_only=True)
+        pixel_sync_sent = _push_roster_sync(
+            ops_engine.roster_preset,
+            active_roster,
+            action="enable",
+            slug=res["slug"],
+        )
+        return {
+            "ok": True,
+            **res,
+            "role": res,
+            "roster": active_roster,
+            "pixel_sync_sent": pixel_sync_sent,
+        }
+
+    @app.post("/api/v4/roster/disable")
+    def api_v4_roster_disable(req: RosterDisableRequest) -> dict[str, Any]:
+        try:
+            res = ops_engine.disable_role(req.slug)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        active_roster = ops_engine.get_roster(active_only=True)
+        pixel_sync_sent = _push_roster_sync(
+            ops_engine.roster_preset,
+            active_roster,
+            action="disable",
+            slug=res["slug"],
+        )
+        return {
+            "ok": True,
+            **res,
+            "role": res,
+            "roster": active_roster,
+            "pixel_sync_sent": pixel_sync_sent,
+        }
+
+    @app.post("/api/v4/tasks/{task_code}/complete-ops")
+    def api_v4_complete_ops_handoff(
+        task_code: str,
+        req: CompleteOpsHandoffRequest,
+    ) -> dict[str, Any]:
+        try:
+            return ops_engine.complete_ops_handoff(
+                task_code,
+                evidence_url=req.evidence_url,
+                operator_note=req.operator_note,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/v4/wiki/approve")
+    def api_v4_wiki_approve(req: WikiApproveRequest) -> dict[str, Any]:
+        try:
+            return approve_canonical_wiki_page(
+                store,
+                req.page_name,
+                approver=req.approver,
+                note=req.note,
+            )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/v4/wiki/status")
+    def api_v4_wiki_status() -> dict[str, Any]:
+        return {"ok": True, "pages": list_canonical_wiki_status(root)}
+
+    @app.get("/api/v4/onboarding")
+    def api_v4_onboarding() -> dict[str, Any]:
+        return {"ok": True, "steps": ops_engine.get_onboarding_progress()}
+
+    @app.post("/api/v4/onboarding/step")
+    def api_v4_onboarding_step(req: OnboardingStepRequest) -> dict[str, Any]:
+        try:
+            return ops_engine.update_onboarding_step(
+                req.step_number,
+                req.status,
+                evidence=req.evidence,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/v4/model-eval")
+    def api_v4_model_eval() -> dict[str, Any]:
+        return {
+            "ok": True,
+            "recommendations": ops_engine.compute_model_routing_recommendations(),
+            "roster": ops_engine.get_roster(active_only=True),
+        }
+
+    @app.post("/api/v4/model-eval/apply")
+    def api_v4_model_eval_apply(req: ModelEvalApplyRequest) -> dict[str, Any]:
+        try:
+            require_red_lane_approval(
+                "modify_rules_agents_skills",
+                req.decision_id,
+                decisions_file,
+            )
+        except RedLaneApprovalRequiredError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        try:
+            return ops_engine.apply_approved_model_change(
+                req.agent_slug,
+                req.new_model,
+                decision_id=req.decision_id,
+                skill_name=req.skill_name,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/v4/audit/safety")
+    def api_v4_audit_safety() -> dict[str, Any]:
+        return run_workspace_safety_audit(root, ops_engine)
+
     @app.post("/api/v4/goals/submit")
     def api_v4_submit_goal(req: SixLineGoalRequest) -> dict[str, Any]:
-        res = ops_engine.submit_six_line_goal(
-            muc_tieu=req.muc_tieu,
-            han=req.han,
-            ngan_sach_vnd=req.ngan_sach_vnd,
-            rang_buoc=req.rang_buoc,
-            xong_khi=req.xong_khi,
-            can_toi_duyet=req.can_toi_duyet,
-            preset_type=req.preset_type,
-        )
+        try:
+            res = ops_engine.submit_six_line_goal(
+                muc_tieu=req.muc_tieu,
+                han=req.han,
+                ngan_sach_vnd=req.ngan_sach_vnd,
+                rang_buoc=req.rang_buoc,
+                xong_khi=req.xong_khi,
+                can_toi_duyet=req.can_toi_duyet,
+                preset_type=req.preset_type,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         if not res.get("ok"):
             raise HTTPException(status_code=400, detail=res.get("error", "Invalid 6-line goal"))
         return res
 
     @app.post("/api/v4/tasks/submit-draft")
     def api_v4_submit_draft(req: TaskDraftSubmitRequest) -> dict[str, Any]:
-        return ops_engine.submit_task_draft_and_self_check(
-            task_code=req.task_code,
-            draft_text=req.draft_text,
-            evidence_ref=req.evidence_ref,
-            content_format=req.content_format,
-        )
+        try:
+            return ops_engine.submit_task_draft_and_self_check(
+                task_code=req.task_code,
+                draft_text=req.draft_text,
+                evidence_ref=req.evidence_ref,
+                content_format=req.content_format,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/v4/tasks/peer-review")
     def api_v4_peer_review(req: PeerReviewSubmitRequest) -> dict[str, Any]:
-        return ops_engine.submit_peer_review(
-            task_code=req.task_code,
-            yeu_cau=req.yeu_cau,
-            du_kien=req.du_kien,
-            thuong_hieu=req.thuong_hieu,
-            dung_duoc_ngay=req.dung_duoc_ngay,
-            trong_quyen_han=req.trong_quyen_han,
-            three_fixes=req.three_fixes,
-        )
+        try:
+            return ops_engine.submit_peer_review(
+                task_code=req.task_code,
+                yeu_cau=req.yeu_cau,
+                du_kien=req.du_kien,
+                thuong_hieu=req.thuong_hieu,
+                dung_duoc_ngay=req.dung_duoc_ngay,
+                trong_quyen_han=req.trong_quyen_han,
+                three_fixes=req.three_fixes,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/v4/tasks/scan-3h")
     def api_v4_scan_3h() -> dict[str, Any]:

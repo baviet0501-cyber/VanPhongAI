@@ -1,9 +1,19 @@
 #!/usr/bin/env python3
 """
-Unified Command-Line Interface (`ai-office`) for the Vietnamese AI Office v3.0
-=============================================================================
+Unified Command-Line Interface (`ai-office`) for the Vietnamese AI Office v5.0
+==============================================================================
 Subcommands:
-  - `doctor`        : Full system, neural memory, hooks, agents & Paperclip manifest check
+  - `doctor`        : System, neural memory, hooks, roster, Paperclip & optional `--audit-safety` check
+  - `init-company`  : Initialize an isolated per-company workspace & SQLite roster/onboarding DB
+  - `enable-role`   : Enable a canonical module role or register a custom `#17+` role
+  - `disable-role`  : Disable a module role (core roles are protected)
+  - `switch`        : Hot-swap active company workspace (WAL-checkpoints previous DB)
+  - `pause`         : WAL-checkpoint and pause the currently active company workspace
+  - `approve-wiki`  : Promote a canonical `wiki/*.md` page to `ĐÃ DUYỆT` + `VERIFIED`
+  - `complete-ops`  : Complete an `awaiting_ops` task with verified evidence URL
+  - `verify-team`   : Run 3 automated team acceptance tests
+  - `ab-skill-eval` : Shadow-evaluate old vs. new skill copy output
+  - `quick-cmd`     : Execute one of the 6 daily CEO quick commands
   - `brief`         : Print shift-start department brief
   - `remember`      : Store a verified fact in bi-temporal neural/FTS5 memory
   - `recall`        : Query bi-temporal memory (supports unaccented `đ/Đ`, synonyms, `as_of`)
@@ -31,57 +41,211 @@ from .geo_publisher import OmnichannelRepurposer
 from .memory_store import OfficeMemoryStore
 from .office_ops import OfficeOperationsEngine, run_three_team_acceptance_tests
 from .paperclip_validator import validate_paperclip_package
+from .safety_audit import run_workspace_safety_audit
+from .text_vn import nfc
+from .wiki_sync import approve_canonical_wiki_page, list_canonical_wiki_status
+from .workspace_manager import (
+    init_company_workspace,
+    pause_active_company,
+    switch_active_company,
+)
+
+ENGINE_ROOT = Path(__file__).resolve().parents[2]
 
 
-def _resolve_root() -> Path:
-    return Path(os.environ.get("AI_OFFICE_ROOT") or Path(__file__).resolve().parents[2])
+def _resolve_root(explicit_root: Path | None = None) -> Path:
+    if explicit_root is not None:
+        return Path(explicit_root).expanduser().resolve()
+    env_root = os.environ.get("AI_OFFICE_ROOT", "").strip()
+    if env_root:
+        return Path(env_root).expanduser().resolve()
+    return ENGINE_ROOT
 
 
-def run_doctor(root: Path) -> dict[str, Any]:
-    store = OfficeMemoryStore(office_root=root, enable_neural=True)
-    ops = OfficeOperationsEngine(store)
-    st = store.stats()
-    claude_agents = sorted(p.name for p in (root / ".claude" / "agents").glob("*.md"))
-    docs_files = sorted(p.name for p in (root / "docs").glob("*.md"))
-    hooks_ok = (root / ".claude" / "hooks" / "memory_shield_hook.py").exists()
-    paperclip_check = validate_paperclip_package(root)
-    team_tests = run_three_team_acceptance_tests()
-    pixel_cli_built = (root / "pixel-office" / "dist" / "cli.js").exists()
-    pixel_webview_built = (root / "pixel-office" / "dist" / "webview" / "index.html").exists()
-
-    checks = {
-        "version": "4.0.0",
-        "python_version": sys.version.split()[0],
-        "office_root": str(root),
-        "neural_vec_enabled": st["neural_vec_enabled"],
-        "claude_subagents_count": len(claude_agents),
-        "claude_subagents": claude_agents,
-        "trust_ladder_count": len(ops.get_trust_roster()),
-        "team_acceptance_tests_ok": team_tests["ok"],
-        "pixel_2d_3d_office_built": pixel_cli_built and pixel_webview_built,
-        "handbooks_count": len(docs_files),
-        "anti_amnesia_hook_installed": hooks_ok,
-        "paperclip_manifest_valid": paperclip_check["ok"],
-        "paperclip_agents_count": paperclip_check.get("agent_count", 0),
-        "paperclip_errors": paperclip_check.get("errors", []),
-        "db_stats": st,
-    }
-    checks["healthy"] = bool(
-        st["neural_vec_enabled"]
-        and len(claude_agents) == 9
-        and hooks_ok
-        and paperclip_check["ok"]
-        and team_tests["ok"]
+def _open_store(root: Path, *, enable_neural: bool = True) -> OfficeMemoryStore:
+    ws_root = Path(root).expanduser().resolve()
+    return OfficeMemoryStore(
+        db_path=ws_root / ".memory" / "office_brain.db",
+        office_root=ws_root,
+        enable_neural=enable_neural,
     )
-    store.close()
-    return checks
+
+
+def _emit_json(payload: Any) -> None:
+    print(nfc(json.dumps(payload, ensure_ascii=False, indent=2)))
+
+
+def _has_v5_hook_configured(root: Path) -> bool:
+    settings_path = root / ".claude" / "settings.json"
+    if not settings_path.is_file():
+        return False
+    try:
+        raw = settings_path.read_text(encoding="utf-8-sig")
+    except OSError:
+        return False
+    return "office_hook.py" in raw
+
+
+def _is_company_json_valid(root: Path) -> bool:
+    cfg_path = root / "company.json"
+    if not cfg_path.is_file():
+        return False
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and bool(str(data.get("slug") or "").strip()) and bool(
+        str(data.get("roster_preset") or "").strip()
+    )
+
+
+def run_doctor(
+    root: Path,
+    *,
+    audit_safety: bool = False,
+    enable_neural: bool = True,
+) -> dict[str, Any]:
+    ws_root = Path(root).expanduser().resolve()
+    store = _open_store(ws_root, enable_neural=enable_neural)
+    try:
+        ops = OfficeOperationsEngine(store)
+        st = store.stats()
+        claude_agents = sorted(p.name for p in (ws_root / ".claude" / "agents").glob("*.md"))
+        docs_files = sorted(p.name for p in (ws_root / "docs").glob("*.md"))
+        legacy_hook_ok = (ws_root / ".claude" / "hooks" / "memory_shield_hook.py").exists()
+        v5_hook_ok = _has_v5_hook_configured(ws_root)
+        hooks_ok = legacy_hook_ok or v5_hook_ok
+
+        team_tests = run_three_team_acceptance_tests()
+        pixel_cli_built = (ws_root / "pixel-office" / "dist" / "cli.js").exists()
+        pixel_webview_built = (ws_root / "pixel-office" / "dist" / "webview" / "index.html").exists()
+
+        has_paperclip_manifest = (ws_root / ".paperclip.yaml").is_file()
+        company_json_valid = _is_company_json_valid(ws_root)
+        active_roster = ops.get_roster(active_only=True)
+        wiki_status = list_canonical_wiki_status(ws_root)
+
+        is_modular_v5 = (ops.roster_preset == "modular_v5") and not has_paperclip_manifest
+        if is_modular_v5:
+            paperclip_check: dict[str, Any] = {"ok": True, "agent_count": 0, "errors": [], "skipped": True}
+        else:
+            paperclip_check = validate_paperclip_package(ws_root)
+
+        checks: dict[str, Any] = {
+            "version": "5.0.0",
+            "python_version": sys.version.split()[0],
+            "office_root": nfc(str(ws_root)),
+            "roster_preset": ops.roster_preset,
+            "active_roles_count": len(active_roster),
+            "company_json_valid": company_json_valid,
+            "neural_vec_enabled": st["neural_vec_enabled"],
+            "claude_subagents_count": len(claude_agents),
+            "claude_subagents": claude_agents,
+            "trust_ladder_count": len(ops.get_trust_roster()),
+            "team_acceptance_tests_ok": team_tests["ok"],
+            "pixel_2d_3d_office_built": pixel_cli_built and pixel_webview_built,
+            "handbooks_count": len(docs_files),
+            "anti_amnesia_hook_installed": hooks_ok,
+            "paperclip_manifest_valid": paperclip_check["ok"],
+            "paperclip_agents_count": paperclip_check.get("agent_count", 0),
+            "paperclip_errors": paperclip_check.get("errors", []),
+            "wiki_status": wiki_status,
+            "db_stats": st,
+        }
+
+        neural_ok = st["neural_vec_enabled"] if enable_neural else True
+        if is_modular_v5:
+            base_healthy = bool(
+                neural_ok
+                and company_json_valid
+                and len(active_roster) >= 6
+                and hooks_ok
+                and team_tests["ok"]
+            )
+        else:
+            base_healthy = bool(
+                neural_ok
+                and len(claude_agents) == 9
+                and hooks_ok
+                and paperclip_check["ok"]
+                and team_tests["ok"]
+            )
+
+        if audit_safety:
+            safety_audit = run_workspace_safety_audit(ws_root, ops)
+            checks["safety_audit"] = safety_audit
+            checks["healthy"] = bool(base_healthy and safety_audit["ok"])
+        else:
+            checks["healthy"] = base_healthy
+
+        return checks
+    finally:
+        store.close()
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="ai-office", description="VN AI Office OS v4.0 CLI (2D/3D + 9 Elite Staff)")
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:  # noqa: BLE001
+            pass
+
+    parser = argparse.ArgumentParser(
+        prog="ai-office",
+        description="VN AI Office OS v5.0 CLI (Multi-Company Workspaces + 16-Role Modular Roster + 2D/3D)",
+    )
+    parser.add_argument(
+        "--workspace",
+        type=Path,
+        default=None,
+        help="Đường dẫn thư mục công ty (ghi đè AI_OFFICE_ROOT)",
+    )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    sub.add_parser("doctor", help="Kiểm tra sức khỏe toàn diện hệ thống, Neural Memory, 9 Nhân sự & 2D/3D Office")
+    p_doc = sub.add_parser(
+        "doctor",
+        help="Kiểm tra sức khỏe toàn diện hệ thống, Neural Memory, Roster, Hook & Kiểm toán an toàn",
+    )
+    p_doc.add_argument("--audit-safety", action="store_true", help="Chạy kiểm toán rò rỉ SĐT/bí mật/giả định")
+    p_doc.add_argument("--no-neural", action="store_true", help="Bỏ qua kiểm tra neural ONNX vector")
+
+    p_init = sub.add_parser("init-company", help="Khởi tạo workspace công ty độc lập và bảng đội hình v5")
+    p_init.add_argument("--slug", required=True)
+    p_init.add_argument("--name", required=True)
+    p_init.add_argument("--path", type=Path, required=True)
+    p_init.add_argument("--industry", default="dich-vu-chuyen-mon")
+    p_init.add_argument("--preset", default="modular_v5", choices=["modular_v5", "legacy_9_elite"])
+    p_init.add_argument("--modules", default="", help="Danh sách slug module phân cách bởi dấu phẩy")
+
+    p_en = sub.add_parser("enable-role", help="Bật vai module chuẩn hoặc tạo vai tùy biến (#17+)")
+    p_en.add_argument("role_slug", nargs="?", default=None)
+    p_en.add_argument("--slug", dest="slug_opt", default=None)
+    p_en.add_argument("--dept", default=None)
+    p_en.add_argument("--head", action="store_const", const=True, default=None)
+    p_en.add_argument("--model", default=None)
+    p_en.add_argument("--display-name", default=None)
+
+    p_dis = sub.add_parser("disable-role", help="Tắt vai module (cấm tắt vai lõi)")
+    p_dis.add_argument("role_slug", nargs="?", default=None)
+    p_dis.add_argument("--slug", dest="slug_opt", default=None)
+
+    p_sw = sub.add_parser("switch", help="Chuyển công ty đang hoạt động (checkpoint SQLite WAL công ty cũ)")
+    p_sw.add_argument("company_slug", nargs="?", default=None)
+    p_sw.add_argument("--slug", dest="slug_opt", default=None)
+
+    sub.add_parser("pause", help="Tạm dừng công ty đang hoạt động và checkpoint SQLite WAL")
+
+    p_aw = sub.add_parser("approve-wiki", help="CEO duyệt 1 trong 13 trang wiki chuẩn (wiki/*.md)")
+    p_aw.add_argument("page_pos", nargs="?", default=None)
+    p_aw.add_argument("--page", dest="page_opt", default=None)
+    p_aw.add_argument("--approver", default="CEO")
+    p_aw.add_argument("--note", default="")
+
+    p_cops = sub.add_parser("complete-ops", help="Xác nhận hoàn tất bàn giao vận hành (awaiting_ops -> done)")
+    p_cops.add_argument("--task", dest="task_code", required=True)
+    p_cops.add_argument("--evidence-url", required=True)
+    p_cops.add_argument("--note", default="")
+
     sub.add_parser("verify-team", help="Chạy tự động 3 Bài Test Nghiệm Thu Đội (Giao việc, Chống bịa, Quyền hạn)")
 
     p_ab = sub.add_parser("ab-skill-eval", help="Chấm đấu thầu A/B kỹ năng cũ vs kỹ năng mới trước khi thay thế")
@@ -142,16 +306,152 @@ def main(argv: list[str] | None = None) -> int:
     p_serve.add_argument("--port", type=int, default=8080)
 
     args = parser.parse_args(argv)
-    root = _resolve_root()
+    root = _resolve_root(args.workspace)
 
     if args.cmd == "doctor":
-        res = run_doctor(root)
-        print(json.dumps(res, ensure_ascii=False, indent=2))
+        res = run_doctor(
+            root,
+            audit_safety=bool(args.audit_safety),
+            enable_neural=not bool(args.no_neural),
+        )
+        _emit_json(res)
         return 0 if res["healthy"] else 1
+
+    if args.cmd == "init-company":
+        modules = [m.strip() for m in str(args.modules or "").split(",") if m.strip()]
+        try:
+            ws_res = init_company_workspace(
+                slug=args.slug,
+                display_name=args.name,
+                workspace_path=args.path,
+                industry_template=args.industry,
+                engine_root=ENGINE_ROOT,
+                roster_preset=args.preset,
+                enabled_modules=modules,
+            )
+            ws_path = Path(ws_res["workspace_path"])
+            store = _open_store(ws_path, enable_neural=False)
+            try:
+                ops = OfficeOperationsEngine(store, roster_preset=args.preset)
+                active_roles = ops.get_roster(active_only=True)
+                onboarding_steps = ops.get_onboarding_progress()
+            finally:
+                store.close()
+        except (ValueError, RuntimeError, OSError) as exc:
+            _emit_json({"ok": False, "error": str(exc)})
+            return 1
+        _emit_json(
+            {
+                **ws_res,
+                "active_roles_count": len(active_roles),
+                "onboarding_steps_count": len(onboarding_steps),
+            }
+        )
+        return 0
+
+    if args.cmd == "enable-role":
+        slug = args.slug_opt or args.role_slug
+        if not slug:
+            _emit_json({"ok": False, "error": "Missing required --slug argument"})
+            return 1
+        store = _open_store(root, enable_neural=False)
+        try:
+            ops = OfficeOperationsEngine(store)
+            res = ops.enable_role(
+                slug,
+                department_name=args.dept,
+                is_department_head=args.head,
+                model=args.model,
+                display_name=args.display_name,
+            )
+        except (ValueError, KeyError) as exc:
+            _emit_json({"ok": False, "error": str(exc)})
+            return 1
+        finally:
+            store.close()
+        _emit_json({"ok": True, **res})
+        return 0
+
+    if args.cmd == "disable-role":
+        slug = args.slug_opt or args.role_slug
+        if not slug:
+            _emit_json({"ok": False, "error": "Missing required --slug argument"})
+            return 1
+        store = _open_store(root, enable_neural=False)
+        try:
+            ops = OfficeOperationsEngine(store)
+            res = ops.disable_role(slug)
+        except (ValueError, KeyError) as exc:
+            _emit_json({"ok": False, "error": str(exc)})
+            return 1
+        finally:
+            store.close()
+        _emit_json({"ok": True, **res})
+        return 0
+
+    if args.cmd == "switch":
+        slug = args.slug_opt or args.company_slug
+        if not slug:
+            _emit_json({"ok": False, "error": "Missing required --slug argument"})
+            return 1
+        try:
+            res = switch_active_company(slug)
+        except (KeyError, ValueError, RuntimeError) as exc:
+            _emit_json({"ok": False, "error": str(exc)})
+            return 1
+        _emit_json(res)
+        return 0
+
+    if args.cmd == "pause":
+        try:
+            res = pause_active_company()
+        except RuntimeError as exc:
+            _emit_json({"ok": False, "error": str(exc)})
+            return 1
+        _emit_json(res)
+        return 0
+
+    if args.cmd == "approve-wiki":
+        page = args.page_opt or args.page_pos
+        if not page:
+            _emit_json({"ok": False, "error": "Missing required --page argument"})
+            return 1
+        store = _open_store(root, enable_neural=False)
+        try:
+            res = approve_canonical_wiki_page(
+                store,
+                page,
+                approver=args.approver,
+                note=args.note,
+            )
+        except (FileNotFoundError, ValueError) as exc:
+            _emit_json({"ok": False, "error": str(exc)})
+            return 1
+        finally:
+            store.close()
+        _emit_json(res)
+        return 0 if res.get("ok") else 1
+
+    if args.cmd == "complete-ops":
+        store = _open_store(root, enable_neural=False)
+        try:
+            ops = OfficeOperationsEngine(store)
+            res = ops.complete_ops_handoff(
+                args.task_code,
+                evidence_url=args.evidence_url,
+                operator_note=args.note,
+            )
+        except (KeyError, ValueError) as exc:
+            _emit_json({"ok": False, "error": str(exc)})
+            return 1
+        finally:
+            store.close()
+        _emit_json(res)
+        return 0 if res.get("ok") else 1
 
     if args.cmd == "verify-team":
         res = run_three_team_acceptance_tests()
-        print(json.dumps(res, ensure_ascii=False, indent=2))
+        _emit_json(res)
         return 0 if res["ok"] else 1
 
     if args.cmd == "ab-skill-eval":
@@ -160,70 +460,80 @@ def main(argv: list[str] | None = None) -> int:
             candidate_b_output=args.new_text,
             content_format=args.format,
         )
-        print(json.dumps(res, ensure_ascii=False, indent=2))
+        _emit_json(res)
         return 0
 
     if args.cmd == "quick-cmd":
-        store = OfficeMemoryStore(office_root=root)
-        ops = OfficeOperationsEngine(store)
-        out = ops.execute_quick_command(args.command_text)
-        store.close()
-        print(json.dumps(out, ensure_ascii=False, indent=2))
+        store = _open_store(root)
+        try:
+            ops = OfficeOperationsEngine(store)
+            out = ops.execute_quick_command(args.command_text)
+        finally:
+            store.close()
+        _emit_json(out)
         return 0 if out.get("ok") else 1
 
     if args.cmd == "brief":
-        store = OfficeMemoryStore(office_root=root)
-        print(store.build_startup_brief(department=args.dept))
-        store.close()
+        store = _open_store(root)
+        try:
+            print(nfc(store.build_startup_brief(department=args.dept)))
+        finally:
+            store.close()
         return 0
 
     if args.cmd == "remember":
-        store = OfficeMemoryStore(office_root=root)
-        out = store.remember(
-            title=args.title,
-            content=args.content,
-            department=args.dept,
-            category=args.category,
-            subject_key=args.subject_key,
-            source_ref=args.source_ref,
-            valid_from=args.valid_from,
-            pinned=args.pinned,
-            confidence_tier=args.confidence,
-        )
-        store.close()
-        print(json.dumps(out, ensure_ascii=False, indent=2))
+        store = _open_store(root)
+        try:
+            out = store.remember(
+                title=args.title,
+                content=args.content,
+                department=args.dept,
+                category=args.category,
+                subject_key=args.subject_key,
+                source_ref=args.source_ref,
+                valid_from=args.valid_from,
+                pinned=args.pinned,
+                confidence_tier=args.confidence,
+            )
+        finally:
+            store.close()
+        _emit_json(out)
         return 0 if out.get("ok") else 1
 
     if args.cmd == "recall":
-        store = OfficeMemoryStore(office_root=root)
-        out = store.recall(
-            query=args.query,
-            department=args.dept,
-            as_of=args.as_of,
-            limit=args.limit,
-            verified_only=args.verified_only,
-        )
-        store.close()
-        print(json.dumps(out, ensure_ascii=False, indent=2))
+        store = _open_store(root)
+        try:
+            out = store.recall(
+                query=args.query,
+                department=args.dept,
+                as_of=args.as_of,
+                limit=args.limit,
+                verified_only=args.verified_only,
+            )
+        finally:
+            store.close()
+        _emit_json(out)
         return 0
 
     if args.cmd == "lint-copy":
         txt = args.file.read_text(encoding="utf-8") if args.file else (args.text or "")
         out = verify_vietnamese_copy(txt, content_format=args.format)
-        print(json.dumps(out, ensure_ascii=False, indent=2))
+        _emit_json(out)
         return 0 if out["passed_qa"] else 2
 
     if args.cmd == "coach":
-        store = OfficeMemoryStore(office_root=root)
-        out = store.learn_from_feedback(
-            department=args.dept,
-            rule_summary=args.rule,
-            ai_draft=args.draft,
-            ceo_final=args.final,
-            force_promote=args.force,
-        )
-        store.close()
-        print(json.dumps(out, ensure_ascii=False, indent=2))
+        store = _open_store(root)
+        try:
+            out = store.learn_from_feedback(
+                department=args.dept,
+                rule_summary=args.rule,
+                ai_draft=args.draft,
+                ceo_final=args.final,
+                force_promote=args.force,
+            )
+        finally:
+            store.close()
+        _emit_json(out)
         return 0
 
     if args.cmd == "repurpose":
@@ -235,7 +545,7 @@ def main(argv: list[str] | None = None) -> int:
             price_vnd=args.price,
             benchmark_cost_vnd=args.benchmark_cost,
         )
-        print(json.dumps(out, ensure_ascii=False, indent=2))
+        _emit_json(out)
         return 0
 
     if args.cmd == "render-assets":

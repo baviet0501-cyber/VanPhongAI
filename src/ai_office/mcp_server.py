@@ -24,6 +24,7 @@ from .copy_qa import verify_vietnamese_copy
 from .memory_store import OfficeMemoryStore
 from .sales_enablement import score_vn_champ_bant
 from .security import sanitize_untrusted_web_content
+from .wiki_sync import approve_canonical_wiki_page
 
 MCP_TOOLS_V3: list[dict[str, Any]] = [
     {
@@ -73,6 +74,7 @@ MCP_TOOLS_V3: list[dict[str, Any]] = [
                 "as_of": {"type": "string"},
                 "limit": {"type": "integer", "default": 8},
                 "include_history": {"type": "boolean", "default": False},
+                "verified_only": {"type": "boolean", "default": False},
             },
         },
     },
@@ -150,6 +152,22 @@ MCP_TOOLS_V3: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "approve_wiki_page",
+        "description": (
+            "Duyệt 1 trong 13 trang Wiki chuẩn (`wiki/*.md`): chuyển trạng thái sang ĐÃ DUYỆT, "
+            "ghi lịch sử duyệt, nâng bản ghi `office_brain.db` lên VERIFIED và cập nhật `CURRENT_RULES.md`."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["page_name"],
+            "properties": {
+                "page_name": {"type": "string"},
+                "approver": {"type": "string", "default": "CEO"},
+                "note": {"type": "string", "default": ""},
+            },
+        },
+    },
 ]
 
 
@@ -177,6 +195,7 @@ def dispatch_tool(store: OfficeMemoryStore, name: str, args: dict[str, Any]) -> 
             as_of=args.get("as_of"),
             limit=int(args.get("limit", 8)),
             include_history=bool(args.get("include_history", False)),
+            verified_only=bool(args.get("verified_only", False)),
         )
     if name == "learn_from_feedback":
         return store.learn_from_feedback(
@@ -213,67 +232,79 @@ def dispatch_tool(store: OfficeMemoryStore, name: str, args: dict[str, Any]) -> 
             budget_fit_confirmed=bool(args["budget_fit_confirmed"]),
             vat_invoice_required=bool(args.get("vat_invoice_required", False)),
         )
+    if name == "approve_wiki_page":
+        return approve_canonical_wiki_page(
+            store,
+            str(args["page_name"]),
+            approver=str(args.get("approver") or "CEO"),
+            note=str(args.get("note") or ""),
+        )
     raise ValueError(f"Unknown MCP tool: {name}")
 
 
 def run_stdio_server(store: OfficeMemoryStore | None = None) -> None:
+    owns_store = store is None
     mem_store = store or OfficeMemoryStore()
-    for raw_line in sys.stdin:
-        line = raw_line.strip()
-        if not line:
-            continue
-        try:
-            msg = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-
-        msg_id = msg.get("id")
-        method = msg.get("method", "")
-        if msg_id is None:
-            continue
-
-        try:
-            if method == "initialize":
-                result = {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": {"tools": {}},
-                    "serverInfo": {
-                        "name": "ai-office-memory",
-                        "version": "3.0.0",
-                        "neuralVecEnabled": mem_store.vec_enabled,
-                    },
-                }
-            elif method == "ping":
-                result = {}
-            elif method == "tools/list":
-                result = {"tools": MCP_TOOLS_V3}
-            elif method == "tools/call":
-                params = msg.get("params", {}) or {}
-                out = dispatch_tool(mem_store, params.get("name", ""), params.get("arguments", {}) or {})
-                result = {
-                    "content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False, indent=2)}],
-                    "isError": bool(isinstance(out, dict) and out.get("ok") is False),
-                }
-            else:
-                sys.stdout.write(
-                    json.dumps(
-                        {
-                            "jsonrpc": "2.0",
-                            "id": msg_id,
-                            "error": {"code": -32601, "message": f"Method not found: {method}"},
-                        },
-                        ensure_ascii=False,
-                    )
-                    + "\n"
-                )
-                sys.stdout.flush()
+    try:
+        for raw_line in sys.stdin:
+            line = raw_line.strip()
+            if not line:
                 continue
-            response = {"jsonrpc": "2.0", "id": msg_id, "result": result}
-        except Exception as exc:  # noqa: BLE001
-            response = {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32000, "message": str(exc)}}
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError:
+                continue
 
-        sys.stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
-        sys.stdout.flush()
+            msg_id = msg.get("id")
+            method = msg.get("method", "")
+            if msg_id is None:
+                continue
+
+            try:
+                if method == "initialize":
+                    result = {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {
+                            "name": "ai-office-memory",
+                            "version": "5.0.0",
+                            "neuralVecEnabled": mem_store.vec_enabled,
+                        },
+                    }
+                elif method == "ping":
+                    result = {}
+                elif method == "tools/list":
+                    result = {"tools": MCP_TOOLS_V3}
+                elif method == "tools/call":
+                    params = msg.get("params", {}) or {}
+                    out = dispatch_tool(mem_store, params.get("name", ""), params.get("arguments", {}) or {})
+                    result = {
+                        "content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False, indent=2)}],
+                        "isError": bool(isinstance(out, dict) and out.get("ok") is False),
+                    }
+                else:
+                    sys.stdout.write(
+                        json.dumps(
+                            {
+                                "jsonrpc": "2.0",
+                                "id": msg_id,
+                                "error": {"code": -32601, "message": f"Method not found: {method}"},
+                            },
+                            ensure_ascii=False,
+                        )
+                        + "\n"
+                    )
+                    sys.stdout.flush()
+                    continue
+                response = {"jsonrpc": "2.0", "id": msg_id, "result": result}
+            except Exception as exc:  # noqa: BLE001
+                response = {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32000, "message": str(exc)}}
+
+            sys.stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
+    finally:
+        if owns_store:
+            mem_store.close()
 
 
 if __name__ == "__main__":
