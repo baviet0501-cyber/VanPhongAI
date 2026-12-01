@@ -69,7 +69,7 @@ Lưu bản nháp tại `campaigns/<slug>/drafts/<ten_bai>_v1.md` (kèm bản n�
 |---|---|---|
 | **Đúng yêu cầu** | Đủ 3 biến thể Hook 0–3s, bảng 4 cột 45–60s, không chào hỏi mở bài; 1 nỗi đau + 1 CTA | Kiểm cấu trúc bảng mục 4 |
 | **Dữ kiện thật** | Mọi con số, giá, thời gian giao gắn mã `[FACT-xxx]` & `VOC-xxx` khớp `office_brain.db` (`verified_only=True`) | Gọi `memory_recall(verified_only=True)` |
-| **Đúng thương hiệu** | Đúng xưng hô trong `CURRENT_RULES.md`, không văn mẫu AI, qua `verify_vietnamese_copy(..., format="short_video")` `>= 85/100` | Chạy `ai-office --workspace <ws> lint-copy --format short_video` |
+| **Đúng thương hiệu** | Đúng xưng hô trong `CURRENT_RULES.md`, không văn mẫu AI, qua `verify_vietnamese_copy(..., content_format="short_video")` `>= 85/100` | Chạy `ai-office --workspace <ws> lint-copy --format short_video` |
 | **Dùng được ngay** | Tốc độ đọc `<= 4 tiếng/giây`, câu `<= 15–18 tiếng`, chữ màn hình `<= 50 ký tự`, `creative-media-producer` dựng được ngay | Đếm tiếng từng ô Lời đọc & độ dài chữ |
 | **Trong quyền hạn** | Không hứa kết quả ("100%", "số 1", "dứt điểm" theo NĐ 38/2021); không ghi đè `*_final.md`; dừng ở `CHỜ CHẤM` | Kiểm lại lịch sử file và 8 Làn Đỏ |
 

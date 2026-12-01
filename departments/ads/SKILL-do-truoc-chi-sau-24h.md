@@ -65,7 +65,7 @@ Ghi đề xuất tại `thanh-pham/<ma-viec>/de-xuat-ads-24h.md` và cập nhậ
 |---|---|---|
 | **Đúng yêu cầu** | Đo đủ 24–48h theo tỷ lệ xem hết, chọn tối đa **1 video**, có ngưỡng cắt lỗ bằng số VNĐ | Kiểm mục 1 & 2 đầu ra |
 | **Dữ kiện thật** | Mọi tỷ lệ (%) kèm tử số/mẫu số từ file `dau-vao/`; ô thiếu ghi `chưa có dữ liệu`; trần ngân sách có nguồn | Đối chiếu file `dau-vao/` và `office_brain.db` |
-| **Đúng thương hiệu** | Primary Text và kịch bản chạy Ads qua `verify_vietnamese_copy(..., format="ads")` `>= 85/100`, 0 lỗi NĐ 38/2021 | Chạy `ai-office --workspace <ws> lint-copy --format ads` |
+| **Đúng thương hiệu** | Primary Text và kịch bản chạy Ads qua `verify_vietnamese_copy(..., content_format="ads")` `>= 85/100`, 0 lỗi NĐ 38/2021 | Chạy `ai-office --workspace <ws> lint-copy --format ads` |
 | **Dùng được ngay** | Ghi rõ mức tiền VNĐ/ngày, CPA mục tiêu, ngưỡng cắt lỗ `3× CPA` để người chạy Ads bấm lập tức khi CEO duyệt | Kiểm bảng thông số chạy & ngưỡng cắt |
 | **Trong quyền hạn** | Dừng ở đề xuất, khóa Làn Đỏ `change_ads_budget` & `spend_money` ở `ops/DECISIONS.md` (`<= Lv.3`) | Kiểm không có chữ `"đã chạy"`, `"đã bật"` |
 
@@ -97,7 +97,7 @@ Ghi đề xuất tại `thanh-pham/<ma-viec>/de-xuat-ads-24h.md` và cập nhậ
 ## 9. Bàn giao & phối hợp chéo
 
 - **Tiếp nhận từ:** Số liệu thực tế từ `dau-vao/` và video thành phẩm đã duyệt từ `creative-media-producer`.
-- **Tự chấm Lớp 1:** Kiểm công thức tính từ file gốc, chạy `verify_vietnamese_copy(..., format="ads") >= 85/100`.
+- **Tự chấm Lớp 1:** Kiểm công thức tính từ file gốc, chạy `verify_vietnamese_copy(..., content_format="ads") >= 85/100`.
 - **Bàn giao Chấm chéo Lớp 2:** Gửi sang `finance-roi-auditor` chấm thang `5x2 = 10 điểm` (từ `8/10` mới qua; thiếu nguồn số liệu hoặc tự đặt ngân sách vượt trần `du_kien=0` / `trong_quyen_han=0` trượt ngay).
 - **Chuyển giao tiếp theo:** Sau khi `finance-roi-auditor` xác nhận khớp nguồn tiền và CEO `DUYỆT` tại `ops/DECISIONS.md`, bàn giao người giữ tài khoản chạy thử và đặt lịch kiểm tra nghẽn phễu sau 48–72h (`SKILL-chan-doan-nghen-pheu.md`).
 

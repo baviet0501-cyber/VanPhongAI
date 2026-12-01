@@ -67,7 +67,7 @@ Lưu báo cáo chẩn đoán tại `thanh-pham/<ma-viec>/chan-doan-nghen-pheu.md
 |---|---|---|
 | **Đúng yêu cầu** | Đủ 4 tầng kiểm tra theo thứ tự; mỗi chiến dịch có đúng 1 kết luận hợp lệ và tối đa 1 biến sửa | Kiểm bảng mục 1 & 2 |
 | **Dữ kiện thật** | Mọi CPA/CTR ghi rõ phép chia từ cột có trong `dau-vao/`; đối chiếu tiền thật với `ops/FINANCE_ROI_LEDGER.md` | Tính lại tử số/mẫu số trên file gốc |
-| **Đúng thương hiệu** | Không kết luận cảm tính, sạch văn mẫu AI; qua `verify_vietnamese_copy(..., format="ads")` `>= 85/100` | Chạy `ai-office --workspace <ws> lint-copy --format ads` |
+| **Đúng thương hiệu** | Không kết luận cảm tính, sạch văn mẫu AI; qua `verify_vietnamese_copy(..., content_format="ads")` `>= 85/100` | Chạy `ai-office --workspace <ws> lint-copy --format ads` |
 | **Dùng được ngay** | Chỉ rõ nghẽn ở tầng nào (Pixel / Mỏi creative / Sales Page / Inbox) kèm ngày xem lại `3–7 ngày` và ngưỡng cắt lỗ | Kiểm cột Sửa đúng 1 thứ & Ngày xem lại |
 | **Trong quyền hạn** | Không gán `CHỈNH`/tắt khi chi dưới `3× CPA`; mọi thay đổi tiền dừng ở `ops/DECISIONS.md` (`change_ads_budget`) | Kiểm không có lệnh tự ý tắt/tăng camp |
 
