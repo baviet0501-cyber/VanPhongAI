@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import unicodedata
 from pathlib import Path
@@ -13,6 +14,7 @@ import pytest
 
 from ai_office.memory_store import OfficeMemoryStore
 from ai_office.workspace_manager import (
+    _checkpoint_workspace_wal,
     get_company_secret_env_path,
     get_runtime_secret_env_path,
     init_company_workspace,
@@ -279,3 +281,47 @@ def test_windows_ps1_launcher_runs_help_without_leaking_env() -> None:
     assert payload["unsetAfter"] == [False, False, False]
     assert payload["rc2"] == 0
     assert payload["restored"] == ["C:\\orig-ai-root", "C:\\orig-pythonpath", "1"]
+
+
+def test_load_company_secrets_handles_utf8_bom(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AI_OFFICE_HOME", str(tmp_path / "home"))
+    secret_path = get_company_secret_env_path("cong-ty-bom")
+    bom_content = "# comment\nSEPAY_WEBHOOK_API_KEY=bom-ok\n"
+    secret_path.write_text(bom_content, encoding="utf-8-sig")
+
+    secrets = load_company_secrets("cong-ty-bom")
+    assert secrets == {"SEPAY_WEBHOOK_API_KEY": "bom-ok"}
+    assert all(not k.startswith("\ufeff") for k in secrets)
+
+    # Also verify BOM directly preceding the first key (no leading comment line)
+    secret_path.write_text("DIRECT_KEY=direct-val\n", encoding="utf-8-sig")
+    assert load_company_secrets("cong-ty-bom") == {"DIRECT_KEY": "direct-val"}
+
+
+def test_checkpoint_wal_raises_when_busy_and_false_when_missing(
+    tmp_path: Path,
+) -> None:
+    missing_ws = tmp_path / "ws-missing"
+    assert _checkpoint_workspace_wal(missing_ws) is False
+
+    busy_ws = tmp_path / "ws-busy"
+    db_path = busy_ws / ".memory" / "office_brain.db"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+
+    writer = sqlite3.connect(str(db_path))
+    try:
+        writer.execute("PRAGMA journal_mode=WAL;")
+        writer.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT);")
+        writer.commit()
+        writer.execute("BEGIN IMMEDIATE;")
+        writer.execute("INSERT INTO items (name) VALUES ('uncommitted');")
+
+        with pytest.raises(RuntimeError, match="SQLite WAL checkpoint busy"):
+            _checkpoint_workspace_wal(busy_ws, timeout=0.05)
+    finally:
+        writer.rollback()
+        writer.close()
+
+    assert _checkpoint_workspace_wal(busy_ws) is True

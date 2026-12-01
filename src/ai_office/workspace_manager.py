@@ -84,7 +84,7 @@ def load_company_secrets(slug: str) -> dict[str, str]:
     if not secret_path.exists():
         return {}
     secrets: dict[str, str] = {}
-    for raw_line in secret_path.read_text(encoding="utf-8").splitlines():
+    for raw_line in secret_path.read_text(encoding="utf-8-sig").splitlines():
         line = raw_line.strip()
         if not line or line.startswith("#"):
             continue
@@ -277,16 +277,20 @@ def _render_current_rules_md(
     )
 
 
-def _checkpoint_workspace_wal(workspace_path: Path) -> bool:
+def _checkpoint_workspace_wal(workspace_path: Path, timeout: float = 15.0) -> bool:
     """Flush and truncate SQLite WAL for `<workspace>/.memory/office_brain.db` if present."""
     db_path = Path(workspace_path) / ".memory" / "office_brain.db"
     if not db_path.exists():
         return False
-    conn = sqlite3.connect(str(db_path), timeout=15.0)
+    conn = sqlite3.connect(str(db_path), timeout=timeout)
     try:
         row = conn.execute("PRAGMA wal_checkpoint(TRUNCATE);").fetchone()
+        if row is None or int(row[0]) != 0:
+            raise RuntimeError(
+                f"SQLite WAL checkpoint busy for {db_path} (row={row}); close active writers before switching/pausing."
+            )
         conn.commit()
-        return row is not None and int(row[0]) == 0
+        return True
     finally:
         conn.close()
 
