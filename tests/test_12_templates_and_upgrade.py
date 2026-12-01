@@ -1092,3 +1092,69 @@ def test_upgrade_requires_company_json_and_never_pollutes_uninitialized_dir(
     assert not (bare_dir / "luu-tru").exists()
     assert not (bare_dir / "ops").exists()
 
+
+def test_identical_agent_with_custom_model_backfills_missing_baseline_for_future_upgrade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_office.workspace_upgrade import apply_company_upgrade, plan_company_upgrade
+
+    monkeypatch.setenv("AI_OFFICE_HOME", str(tmp_path / "home"))
+    tmp_engine = tmp_path / "engine"
+    shutil.copytree(TEMPLATES_ROOT, tmp_engine / "templates")
+
+    ws = init_company_workspace(
+        slug="backfill-co",
+        display_name="Backfill Co",
+        workspace_path=tmp_path / "backfill-co",
+        industry_template="an-uong",
+        engine_root=tmp_engine,
+    )
+    wroot = Path(ws["workspace_path"])
+
+    ws_agent = wroot / ".claude" / "agents" / "content.md"
+    ws_agent.write_text(
+        ws_agent.read_text(encoding="utf-8").replace("model: sonnet", "model: opus", 1),
+        encoding="utf-8",
+        newline="\n",
+    )
+    base_agent = wroot / "luu-tru" / "khuon-goc" / ".claude" / "agents" / "content.md"
+    assert base_agent.is_file()
+    base_agent.unlink()
+
+    plan1 = plan_company_upgrade(wroot, tmp_engine)
+    item1 = next(it for it in plan1["items"] if it["rel_path"] == ".claude/agents/content.md")
+    assert item1["category"] == "identical"
+    assert item1["has_baseline"] is False
+    assert item1["preserved_model"] == "opus"
+
+    res1 = apply_company_upgrade(wroot, tmp_engine)
+    assert res1["ok"] is True
+    assert res1["preserved_models"].get("content") == "opus"
+    assert base_agent.is_file()
+    assert "model: opus" in ws_agent.read_text(encoding="utf-8").split("---\n", 2)[1]
+
+    # Subsequent engine template update must classify as replaceable (not unknown) and preserve model: opus
+    tpl_agent = tmp_engine / "templates" / "agents" / "content.md"
+    tpl_agent.write_text(
+        tpl_agent.read_text(encoding="utf-8") + "\n<!-- engine v5.2 backfill regression -->\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    plan2 = plan_company_upgrade(wroot, tmp_engine)
+    item2 = next(it for it in plan2["items"] if it["rel_path"] == ".claude/agents/content.md")
+    assert item2["category"] == "replaceable"
+    assert item2["has_baseline"] is True
+    assert item2["preserved_model"] == "opus"
+
+    res2 = apply_company_upgrade(wroot, tmp_engine)
+    assert res2["ok"] is True
+    assert ".claude/agents/content.md" in res2["applied"]
+    assert res2["preserved_models"].get("content") == "opus"
+    upgraded_text = ws_agent.read_text(encoding="utf-8")
+    assert "<!-- engine v5.2 backfill regression -->" in upgraded_text
+    frontmatter = upgraded_text.split("---\n", 2)[1]
+    assert "model: opus" in frontmatter
+    assert "model: sonnet" not in frontmatter
+
+

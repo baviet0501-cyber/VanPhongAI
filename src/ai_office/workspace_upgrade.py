@@ -655,10 +655,9 @@ def apply_company_upgrade(
                 preserved_models[ws_file.stem] = str(item["preserved_model"])
             # Backfill baseline only when baseline dir already exists AND normalized content is verified identical
             if had_baseline_dir and not base_file.is_file() and ws_file.is_file():
-                tpl_bytes = _read_normalized_bytes(tpl_src)
-                if _read_normalized_bytes(ws_file) == tpl_bytes:
+                if _hash_file(ws_file, is_agent=is_agent) == _hash_file(tpl_src, is_agent=is_agent):
                     base_file.parent.mkdir(parents=True, exist_ok=True)
-                    base_file.write_bytes(tpl_bytes)
+                    base_file.write_bytes(_read_normalized_bytes(tpl_src))
         else:
             if is_agent and item.get("preserved_model") and ws_file.is_file():
                 preserved_models[ws_file.stem] = str(item["preserved_model"])
