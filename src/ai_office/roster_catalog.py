@@ -44,35 +44,96 @@ CUSTOM_GLB_POOL: tuple[str, ...] = (
 
 CUSTOM_TINT_PALETTE: tuple[int, ...] = (
     0x8B5CF6,
-    0x14B8A6,
+    0x0D9488,
     0xF43F5E,
     0x6366F1,
-    0x84CC16,
-    0xF97316,
+    0x65A30D,
+    0xEA580C,
     0x0EA5E9,
     0xD946EF,
-    0xEAB308,
+    0xCA8A04,
     0x22C55E,
     0xFB7185,
-    0x3B82F6,
+    0x4F46E5,
+)
+
+VALID_MEMORY_DEPARTMENTS: frozenset[str] = frozenset(
+    {
+        "global",
+        "executive",
+        "research",
+        "marketing",
+        "content",
+        "creative",
+        "ads",
+        "offer",
+        "sales",
+        "finance",
+        "tech",
+        "qa",
+        "analytics",
+        "strategy",
+        "ops",
+    }
 )
 
 DEPARTMENT_NAME_TO_SLUG: dict[str, str] = {
     "Ban Điều Hành": "executive",
-    "Chiến lược & Nội dung": "strategy-content",
-    "Hình ảnh & Video": "creative-video",
-    "Quảng cáo & Số liệu": "ads-finance",
-    "Kinh doanh": "sales-offer",
+    "Chiến lược & Nội dung": "content",
+    "Hình ảnh & Video": "creative",
+    "Quảng cáo & Số liệu": "ads",
+    "Kinh doanh": "sales",
     "Kỹ thuật": "tech",
+    "Khối Tăng Trưởng": "marketing",
+    "Khối Doanh Thu": "sales",
+    "Khối Vận Hành & Tech": "ops",
 }
+
+CANONICAL_ROLE_DEPARTMENT_KEYS: dict[str, str] = {
+    "ceo": "executive",
+    "leader": "marketing",
+    "nghien-cuu": "research",
+    "content": "content",
+    "media": "creative",
+    "social": "content",
+    "seeding": "content",
+    "facebook-ads": "ads",
+    "tiktok-ads": "ads",
+    "google-ads": "ads",
+    "san-pham-dao-tao": "offer",
+    "sale-cskh": "sales",
+    "so-lieu": "finance",
+    "tech": "tech",
+    "web-seo": "tech",
+    "san-xuat": "creative",
+}
+
+_DEPARTMENT_SLUG_KEYWORDS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("dieu-hanh", "ceo", "executive"), "executive"),
+    (("nghien-cuu", "thi-truong", "research"), "research"),
+    (("quang-cao", "ads"), "ads"),
+    (("tai-chinh", "ke-toan", "so-lieu", "roi", "finance"), "finance"),
+    (("san-pham", "dao-tao", "offer"), "offer"),
+    (("kinh-doanh", "chot-sale", "cskh", "ban-hang", "doanh-thu", "sale"), "sales"),
+    (("hinh-anh", "video", "thiet-ke", "media", "san-xuat", "creative"), "creative"),
+    (("ky-thuat", "web", "seo", "he-thong", "tech"), "tech"),
+    (("noi-dung", "kich-ban", "mang-xa-hoi", "seeding", "cong-dong", "content"), "content"),
+    (("chien-luoc", "tang-truong", "marketing"), "marketing"),
+)
 
 
 def department_slug_for_name(department_name: str) -> str:
-    """Map a Vietnamese department display name to a stable ASCII department key."""
+    """Map a Vietnamese or ASCII department display name to a valid `OfficeMemoryStore` department key."""
     clean = nfc(department_name).strip()
     if clean in DEPARTMENT_NAME_TO_SLUG:
         return DEPARTMENT_NAME_TO_SLUG[clean]
-    return slugify_vn(clean) or "custom"
+    slug = slugify_vn(clean)
+    if slug in VALID_MEMORY_DEPARTMENTS:
+        return slug
+    for keywords, mapped in _DEPARTMENT_SLUG_KEYWORDS:
+        if any(kw in slug for kw in keywords):
+            return mapped
+    return "ops"
 
 
 def _make_role(
@@ -434,6 +495,17 @@ SIXTEEN_CANONICAL_ROLES: tuple[dict[str, Any], ...] = (
 
 CANONICAL_ROLE_BY_SLUG: dict[str, dict[str, Any]] = {role["slug"]: role for role in SIXTEEN_CANONICAL_ROLES}
 CORE_ROLE_SLUGS: tuple[str, ...] = tuple(role["slug"] for role in SIXTEEN_CANONICAL_ROLES if role["tier"] == "core")
+CANONICAL_SEAT_UIDS: frozenset[str] = frozenset(
+    str(role["visual_profile"]["seat_uid"]) for role in SIXTEEN_CANONICAL_ROLES
+)
+CANONICAL_ACCENT_COLORS: frozenset[str] = frozenset(
+    str(role["visual_profile"]["accent_color"]).strip().lower() for role in SIXTEEN_CANONICAL_ROLES
+)
+CANONICAL_OUTFIT_TINTS: frozenset[int] = frozenset(
+    int(role["visual_profile"]["outfit_tint_hex"])
+    for role in SIXTEEN_CANONICAL_ROLES
+    if isinstance(role["visual_profile"].get("outfit_tint_hex"), int)
+)
 LEGACY_ALIAS_TO_CANONICAL: dict[str, str] = {
     role["legacy_alias"]: role["slug"]
     for role in SIXTEEN_CANONICAL_ROLES
@@ -461,6 +533,19 @@ def _deterministic_seed(slug: str, department_name: str, salt: int = 0) -> int:
     return int.from_bytes(hashlib.sha256(payload).digest()[:8], "big")
 
 
+def allocate_overflow_seat_uid(existing_profiles: list[dict[str, Any]]) -> str:
+    """Return the first free `seat-overflow-<n>` (`n >= 17`), reserving all 16 canonical seats."""
+    used_seats = set(CANONICAL_SEAT_UIDS) | {
+        str(p["seat_uid"])
+        for p in existing_profiles
+        if isinstance(p, dict) and p.get("seat_uid")
+    }
+    overflow_idx = 17
+    while f"seat-overflow-{overflow_idx}" in used_seats:
+        overflow_idx += 1
+    return f"seat-overflow-{overflow_idx}"
+
+
 def allocate_custom_visual_profile(
     slug: str,
     department_name: str,
@@ -469,8 +554,10 @@ def allocate_custom_visual_profile(
     """
     Deterministically allocate a non-colliding `visual_profile` for custom roles (#17+).
 
-    Picks the smallest free `avatar_2d_id >= 16`, a distinct non-null `outfit_tint_hex`,
-    `accessory_preset="custom-role"`, and the first unused `seat-module-*` or `seat-overflow-<n>`.
+    Reserves all 16 canonical seats (`seat-staff-01..09`, `seat-module-10..16`) and canonical
+    accent colors; picks the smallest free `avatar_2d_id >= 16`, a distinct non-null
+    `outfit_tint_hex` whose `#rrggbb` never collides with any existing `accent_color`,
+    `accessory_preset="custom-role"`, and `seat-overflow-<n>` (`n >= 17`).
     """
     clean_slug = nfc(slug).strip()
     clean_dept = nfc(department_name).strip()
@@ -480,27 +567,22 @@ def allocate_custom_visual_profile(
         for p in existing_profiles
         if isinstance(p, dict) and p.get("avatar_2d_id") is not None
     }
-    used_seats = {
-        str(p["seat_uid"])
-        for p in existing_profiles
-        if isinstance(p, dict) and p.get("seat_uid")
-    }
-    used_tints = {
+    used_tints = set(CANONICAL_OUTFIT_TINTS) | {
         int(p["outfit_tint_hex"])
         for p in existing_profiles
         if isinstance(p, dict) and isinstance(p.get("outfit_tint_hex"), int)
+    }
+    used_accents = set(CANONICAL_ACCENT_COLORS) | {
+        str(p["accent_color"]).strip().lower()
+        for p in existing_profiles
+        if isinstance(p, dict) and p.get("accent_color")
     }
 
     avatar_2d_id = 16
     while avatar_2d_id in used_avatars:
         avatar_2d_id += 1
 
-    seat_uid = next((seat for seat in MODULAR_SEAT_POOL if seat not in used_seats), None)
-    if seat_uid is None:
-        overflow_idx = 1
-        while f"seat-overflow-{overflow_idx}" in used_seats:
-            overflow_idx += 1
-        seat_uid = f"seat-overflow-{overflow_idx}"
+    seat_uid = allocate_overflow_seat_uid(existing_profiles)
 
     seed = _deterministic_seed(clean_slug, clean_dept)
     glb_file = CUSTOM_GLB_POOL[seed % len(CUSTOM_GLB_POOL)]
@@ -509,7 +591,7 @@ def allocate_custom_visual_profile(
     palette_start = seed % len(CUSTOM_TINT_PALETTE)
     for offset in range(len(CUSTOM_TINT_PALETTE)):
         candidate = CUSTOM_TINT_PALETTE[(palette_start + offset) % len(CUSTOM_TINT_PALETTE)]
-        if candidate not in used_tints:
+        if candidate not in used_tints and f"#{candidate:06x}" not in used_accents:
             outfit_tint_hex = candidate
             break
 
@@ -518,7 +600,7 @@ def allocate_custom_visual_profile(
         while True:
             raw = _deterministic_seed(clean_slug, clean_dept, salt=attempt + 1) & 0xFFFFFF
             candidate = raw | 0x202020
-            if candidate not in used_tints:
+            if candidate not in used_tints and f"#{candidate:06x}" not in used_accents:
                 outfit_tint_hex = candidate
                 break
             attempt += 1

@@ -31,8 +31,11 @@ from .copy_qa import verify_vietnamese_copy
 from .memory_store import OfficeMemoryStore, now_iso, today_iso
 from .roster_catalog import (
     CANONICAL_ROLE_BY_SLUG,
+    CANONICAL_ROLE_DEPARTMENT_KEYS,
+    CANONICAL_TO_LEGACY_ALIAS,
     SIXTEEN_CANONICAL_ROLES,
     allocate_custom_visual_profile,
+    allocate_overflow_seat_uid,
     department_slug_for_name,
     get_canonical_role,
     resolve_canonical_slug,
@@ -555,7 +558,7 @@ class OfficeOperationsEngine:
                     (
                         row["slug"],
                         row["display_name"],
-                        department_slug_for_name(row["department_name"]),
+                        self._role_department_key(str(row["slug"])),
                         row["department_name"],
                         now,
                     ),
@@ -641,7 +644,20 @@ class OfficeOperationsEngine:
             return row
         canonical = resolve_canonical_slug(clean)
         if canonical != clean:
-            return self.conn.execute("SELECT * FROM office_roster WHERE slug = ?", (canonical,)).fetchone()
+            row = self.conn.execute("SELECT * FROM office_roster WHERE slug = ?", (canonical,)).fetchone()
+            if row is not None:
+                return row
+        row = self.conn.execute("SELECT * FROM office_roster WHERE legacy_alias = ?", (clean,)).fetchone()
+        if row is not None:
+            return row
+        legacy = CANONICAL_TO_LEGACY_ALIAS.get(canonical)
+        if legacy:
+            row = self.conn.execute(
+                "SELECT * FROM office_roster WHERE slug = ? OR legacy_alias = ?",
+                (legacy, legacy),
+            ).fetchone()
+            if row is not None:
+                return row
         return None
 
     def get_roster(self, *, active_only: bool = True) -> list[dict[str, Any]]:
@@ -750,6 +766,26 @@ class OfficeOperationsEngine:
                 if custom_skills is not None
                 else spec["default_skills"]
             )
+            existing_rows = self.conn.execute("SELECT visual_profile_json FROM office_roster").fetchall()
+            existing_profiles = [json.loads(r["visual_profile_json"] or "{}") for r in existing_rows]
+            used_seats = {
+                str(p["seat_uid"])
+                for p in existing_profiles
+                if isinstance(p, dict) and p.get("seat_uid")
+            }
+            used_avatars = {
+                int(p["avatar_2d_id"])
+                for p in existing_profiles
+                if isinstance(p, dict) and p.get("avatar_2d_id") is not None
+            }
+            vp = dict(spec["visual_profile"])
+            if vp.get("seat_uid") in used_seats:
+                vp["seat_uid"] = allocate_overflow_seat_uid(existing_profiles)
+            if vp.get("avatar_2d_id") in used_avatars:
+                next_avatar = 16
+                while next_avatar in used_avatars:
+                    next_avatar += 1
+                vp["avatar_2d_id"] = next_avatar
             self.conn.execute(
                 """
                 INSERT INTO office_roster (
@@ -769,7 +805,7 @@ class OfficeOperationsEngine:
                     spec["default_reviewer"],
                     json.dumps(spec["allowed_tools"], ensure_ascii=False),
                     json.dumps(skills_list, ensure_ascii=False),
-                    json.dumps(spec["visual_profile"], ensure_ascii=False),
+                    json.dumps(vp, ensure_ascii=False),
                     now,
                     now,
                 ),
@@ -834,7 +870,7 @@ class OfficeOperationsEngine:
             ) VALUES (?, ?, ?, ?, 1, ?)
             ON CONFLICT(agent_slug) DO NOTHING
             """,
-            (target_slug, resolved_name, department_slug_for_name(clean_dept), clean_dept, now),
+            (target_slug, resolved_name, self._role_department_key(target_slug), clean_dept, now),
         )
         self.conn.commit()
         self._sync_trust_markdown()
@@ -888,22 +924,51 @@ class OfficeOperationsEngine:
         (ops_dir / "bots.md").write_text(nfc("\n".join(lines)), encoding="utf-8")
 
     def _role_short_name(self, agent_slug: str) -> str:
+        row = self._find_roster_row(agent_slug)
+        if row is not None:
+            row_slug = str(row["slug"])
+            row_display = nfc(str(row["display_name"])).strip()
+            staff = STAFF_BY_SLUG.get(row_slug)
+            if staff is not None:
+                if row_display == nfc(str(staff["display_name"])).strip():
+                    return str(staff["short_name"])
+                return row_display
+            canon = CANONICAL_ROLE_BY_SLUG.get(row_slug)
+            if canon is not None:
+                if row_display == nfc(str(canon["display_name"])).strip():
+                    return str(canon["short_name"])
+                return row_display
+            return row_display or row_slug
         if agent_slug in STAFF_BY_SLUG:
             return str(STAFF_BY_SLUG[agent_slug]["short_name"])
-        canon = CANONICAL_ROLE_BY_SLUG.get(agent_slug)
-        if canon:
+        canon = get_canonical_role(agent_slug)
+        if canon is not None:
             return str(canon["short_name"])
-        row = self.conn.execute("SELECT display_name FROM office_roster WHERE slug = ?", (agent_slug,)).fetchone()
-        return str(row["display_name"]) if row else agent_slug
+        return agent_slug
 
     def _role_department_key(self, agent_slug: str) -> str:
+        row = self._find_roster_row(agent_slug)
+        if row is not None:
+            row_slug = str(row["slug"])
+            row_dept = nfc(str(row["department_name"])).strip()
+            staff = STAFF_BY_SLUG.get(row_slug)
+            if staff is not None and row_dept == nfc(str(staff["block"])).strip():
+                return str(staff["department"])
+            canon = CANONICAL_ROLE_BY_SLUG.get(row_slug)
+            if canon is not None and row_dept == nfc(str(canon["department_name"])).strip():
+                return CANONICAL_ROLE_DEPARTMENT_KEYS.get(
+                    row_slug, department_slug_for_name(row_dept)
+                )
+            return department_slug_for_name(row_dept)
         if agent_slug in STAFF_BY_SLUG:
             return str(STAFF_BY_SLUG[agent_slug]["department"])
-        canon = CANONICAL_ROLE_BY_SLUG.get(agent_slug)
-        if canon:
-            return department_slug_for_name(str(canon["department_name"]))
-        row = self.conn.execute("SELECT department_name FROM office_roster WHERE slug = ?", (agent_slug,)).fetchone()
-        return department_slug_for_name(str(row["department_name"])) if row else "ops"
+        canon = get_canonical_role(agent_slug)
+        if canon is not None:
+            return CANONICAL_ROLE_DEPARTMENT_KEYS.get(
+                str(canon["slug"]),
+                department_slug_for_name(str(canon["department_name"])),
+            )
+        return "ops"
 
     # ── Live 0-Token Choreography Emitter ────────────────────────────────────
 

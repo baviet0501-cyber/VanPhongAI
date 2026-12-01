@@ -17,6 +17,7 @@ from ai_office.office_ops import NINE_ELITE_STAFF, OfficeOperationsEngine
 from ai_office.roster_catalog import (
     SIXTEEN_CANONICAL_ROLES,
     allocate_custom_visual_profile,
+    department_slug_for_name,
     resolve_canonical_slug,
 )
 from ai_office.workspace_manager import (
@@ -419,6 +420,22 @@ def test_legacy_9_elite_preset_preserves_exact_9_staff(tmp_path: Path) -> None:
         ops_explicit = OfficeOperationsEngine(store_explicit, roster_preset="legacy_9_elite")
         assert ops_explicit.roster_preset == "legacy_9_elite"
         assert [r["slug"] for r in ops_explicit.get_roster(active_only=True)] == expected_legacy_slugs
+        # Enabling a v5 canonical slug that aliases an existing legacy staff member must reuse that row (no seat collision)
+        aliased = ops_explicit.enable_role("facebook-ads")
+        assert aliased["slug"] == "ads-growth-optimizer"
+        assert aliased["visual_profile"]["seat_uid"] == "seat-staff-05"
+        roster_after = ops_explicit.get_roster(active_only=False)
+        assert len(roster_after) == 9
+        assert len({r["visual_profile"]["seat_uid"] for r in roster_after}) == 9
+        with pytest.raises(ValueError, match="Cannot disable core role"):
+            ops_explicit.disable_role("ceo")
+
+        # Custom role added into legacy_9_elite must reserve seat-module-10..16 and take seat-overflow-17
+        custom_in_legacy = ops_explicit.enable_role("livestream-host", department_name="Kinh doanh")
+        assert custom_in_legacy["visual_profile"]["seat_uid"] == "seat-overflow-17"
+        web_seo_in_legacy = ops_explicit.enable_role("web-seo")
+        assert web_seo_in_legacy["visual_profile"]["seat_uid"] == "seat-module-15"
+        assert len({r["visual_profile"]["seat_uid"] for r in ops_explicit.get_roster(active_only=False)}) == 11
     finally:
         store_explicit.close()
 
@@ -474,6 +491,9 @@ def test_sixteen_canonical_roles_have_unique_visual_profiles_and_custom_17_alloc
     assert web_roles == {"nghien-cuu", "seeding", "tech", "web-seo"}
 
     all_canonical_vps = [r["visual_profile"] for r in SIXTEEN_CANONICAL_ROLES]
+    canonical_accents = {str(vp["accent_color"]).strip().lower() for vp in all_canonical_vps}
+    assert len(canonical_accents) == 16
+
     vp17_a = allocate_custom_visual_profile("livestream-host", "Kinh doanh", all_canonical_vps)
     vp17_b = allocate_custom_visual_profile("livestream-host", "Kinh doanh", all_canonical_vps)
     assert vp17_a == vp17_b
@@ -481,13 +501,37 @@ def test_sixteen_canonical_roles_have_unique_visual_profiles_and_custom_17_alloc
     assert vp17_a["avatar_2d_id"] >= 16
     assert isinstance(vp17_a["outfit_tint_hex"], int)
     assert vp17_a["accessory_preset"] == "custom-role"
+    assert vp17_a["seat_uid"] == "seat-overflow-17"
     assert vp17_a["seat_uid"] not in seat_uids
-    assert vp17_a["seat_uid"].startswith("seat-overflow-")
+    assert vp17_a["accent_color"].lower() not in canonical_accents
 
+    # Even with partial profiles (e.g. core-only or legacy_9_elite), seat-module-10..16 stay reserved
     core_only_vps = [r["visual_profile"] for r in SIXTEEN_CANONICAL_ROLES if r["tier"] == "core"]
     vp_partial = allocate_custom_visual_profile("livestream-host", "Kinh doanh", core_only_vps)
-    assert vp_partial["seat_uid"].startswith("seat-module-")
-    assert vp_partial["seat_uid"] not in {vp["seat_uid"] for vp in core_only_vps}
+    assert vp_partial["seat_uid"] == "seat-overflow-17"
+    assert vp_partial["seat_uid"] not in seat_uids
+    assert vp_partial["accent_color"].lower() not in canonical_accents
+
+    # Sequential allocation across 20 custom roles (palette + fallback) never collides on accent_color or seat_uid
+    accumulated_vps = list(all_canonical_vps)
+    seen_accents = set(canonical_accents)
+    seen_seats = set(seat_uids)
+    for idx in range(20):
+        vp_next = allocate_custom_visual_profile(f"custom-role-{idx}", "Kinh doanh", accumulated_vps)
+        assert vp_next["seat_uid"] == f"seat-overflow-{17 + idx}"
+        assert vp_next["seat_uid"] not in seen_seats
+        assert vp_next["accent_color"].lower() not in seen_accents
+        seen_seats.add(vp_next["seat_uid"])
+        seen_accents.add(vp_next["accent_color"].lower())
+        accumulated_vps.append(vp_next)
+
+    # Explicit accent_color without outfit_tint_hex in existing_profiles must still be excluded
+    forced_collision_vps = list(all_canonical_vps) + [
+        {"accent_color": vp17_a["accent_color"], "outfit_tint_hex": None, "seat_uid": "seat-overflow-17"}
+    ]
+    vp17_alt = allocate_custom_visual_profile("livestream-host", "Kinh doanh", forced_collision_vps)
+    assert vp17_alt["accent_color"].lower() != vp17_a["accent_color"].lower()
+    assert vp17_alt["seat_uid"] == "seat-overflow-18"
 
     store = OfficeMemoryStore(office_root=tmp_path, enable_neural=False, sync_wiki=False)
     try:
@@ -575,3 +619,112 @@ def test_office_ops_reads_company_json_preset_and_enabled_modules_idempotently(
         assert "web-seo" not in [r["slug"] for r in ops2.get_roster(active_only=True)]
     finally:
         store2.close()
+
+
+def test_role_department_key_aligns_with_memory_store_and_respects_overrides(
+    tmp_path: Path,
+) -> None:
+    valid_depts = set(OfficeMemoryStore.VALID_DEPARTMENTS)
+    expected_canonical_depts = {
+        "ceo": "executive",
+        "leader": "marketing",
+        "nghien-cuu": "research",
+        "content": "content",
+        "media": "creative",
+        "social": "content",
+        "seeding": "content",
+        "facebook-ads": "ads",
+        "tiktok-ads": "ads",
+        "google-ads": "ads",
+        "san-pham-dao-tao": "offer",
+        "sale-cskh": "sales",
+        "so-lieu": "finance",
+        "tech": "tech",
+        "web-seo": "tech",
+        "san-xuat": "creative",
+    }
+    assert set(expected_canonical_depts.keys()) == {r["slug"] for r in SIXTEEN_CANONICAL_ROLES}
+
+    # Every canonical department name and arbitrary custom name maps to a VALID_DEPARTMENTS key
+    for role in SIXTEEN_CANONICAL_ROLES:
+        assert department_slug_for_name(role["department_name"]) in valid_depts
+    assert department_slug_for_name("Phòng Thử Nghiệm Mới") in valid_depts
+
+    store = OfficeMemoryStore(office_root=tmp_path / "v5-depts", enable_neural=False, sync_wiki=False)
+    try:
+        ops = OfficeOperationsEngine(store, roster_preset="modular_v5")
+        for slug, expected_dept in expected_canonical_depts.items():
+            actual_dept = ops._role_department_key(slug)
+            assert actual_dept in valid_depts, f"{slug} mapped to invalid dept {actual_dept!r}"
+            assert actual_dept == expected_dept
+
+        # trigger_trust_incident on so-lieu must persist under "finance" (not fall back to "content")
+        ops.enable_role("so-lieu")
+        ops.trigger_trust_incident(
+            "so-lieu",
+            incident_summary="Sai tỷ lệ đối soát chi phí tuần",
+            root_cause_type="audit_gap",
+            proposed_fix="Bắt buộc kiểm tra đối chiếu công nợ trước khi báo cáo",
+        )
+        cand = store.conn.execute(
+            "SELECT department FROM coaching_candidates ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()
+        assert cand is not None and cand["department"] == "finance"
+
+        # enable_role() overrides on department_name and display_name must take precedence over static catalog
+        ops.enable_role(
+            "web-seo",
+            department_name="Kinh doanh",
+            display_name="15. SEO Chốt Đơn",
+        )
+        assert ops._role_department_key("web-seo") == "sales"
+        assert ops._role_short_name("web-seo") == "15. SEO Chốt Đơn"
+    finally:
+        store.close()
+
+
+def test_late_inserted_canonical_role_reallocates_when_preferred_seat_is_occupied(
+    tmp_path: Path,
+) -> None:
+    store = OfficeMemoryStore(office_root=tmp_path / "partial-seat-guard", enable_neural=False, sync_wiki=False)
+    try:
+        ops = OfficeOperationsEngine(store, roster_preset="legacy_9_elite")
+        # Simulate a pre-existing row that manually occupied seat-module-16 (san-xuat's preferred seat)
+        store.conn.execute(
+            """
+            INSERT INTO office_roster (
+                slug, legacy_alias, display_name, tier, department_name, is_department_head,
+                model, reviewer_slug, active, allowed_tools_json, default_skills_json,
+                visual_profile_json, created_at, updated_at
+            ) VALUES (
+                'legacy-squatter', NULL, 'Legacy Squatter', 'module', 'Kinh doanh', 0,
+                'sonnet', 'chief-of-staff', 1, '["Read"]', '[]', ?, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'
+            )
+            """,
+            (
+                json.dumps(
+                    {
+                        "avatar_2d_id": 15,
+                        "glb_file": "character-male-d.glb",
+                        "outfit_tint_hex": 0x112233,
+                        "accessory_preset": "custom-role",
+                        "accent_color": "#112233",
+                        "seat_uid": "seat-module-16",
+                    }
+                ),
+            ),
+        )
+        store.conn.commit()
+
+        inserted = ops.enable_role("san-xuat")
+        assert inserted["slug"] == "san-xuat"
+        assert inserted["visual_profile"]["seat_uid"] == "seat-overflow-17"
+        assert inserted["visual_profile"]["avatar_2d_id"] >= 16
+
+        roster = ops.get_roster(active_only=False)
+        seats = [r["visual_profile"]["seat_uid"] for r in roster]
+        avatars = [r["visual_profile"]["avatar_2d_id"] for r in roster]
+        assert len(seats) == len(set(seats))
+        assert len(avatars) == len(set(avatars))
+    finally:
+        store.close()
