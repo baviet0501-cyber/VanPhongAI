@@ -349,7 +349,7 @@ class OfficeOperationsEngine:
         if not cfg_path.is_file():
             return {}
         try:
-            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+            data = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
             return {}
         return data if isinstance(data, dict) else {}
@@ -774,9 +774,11 @@ class OfficeOperationsEngine:
                 if isinstance(p, dict) and p.get("seat_uid")
             }
             used_avatars = {
-                int(p["avatar_2d_id"])
+                p["avatar_2d_id"]
                 for p in existing_profiles
-                if isinstance(p, dict) and p.get("avatar_2d_id") is not None
+                if isinstance(p, dict)
+                and isinstance(p.get("avatar_2d_id"), int)
+                and not isinstance(p.get("avatar_2d_id"), bool)
             }
             vp = dict(spec["visual_profile"])
             if vp.get("seat_uid") in used_seats:
@@ -1262,7 +1264,7 @@ class OfficeOperationsEngine:
                 f"{r['clean_days_streak']}/14 | {r['total_demotions']} | {promo} |"
             )
         lines.append("")
-        (ops_dir / "TRUST_LADDER.md").write_text("\n".join(lines), encoding="utf-8")
+        (ops_dir / "TRUST_LADDER.md").write_text(nfc("\n".join(lines)), encoding="utf-8")
 
     # ── 2. 6-Line Goal, Max 2-Hop Delegation & Reverse Peer-Review (5x2=10) ──
 

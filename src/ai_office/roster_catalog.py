@@ -505,6 +505,7 @@ CANONICAL_OUTFIT_TINTS: frozenset[int] = frozenset(
     int(role["visual_profile"]["outfit_tint_hex"])
     for role in SIXTEEN_CANONICAL_ROLES
     if isinstance(role["visual_profile"].get("outfit_tint_hex"), int)
+    and not isinstance(role["visual_profile"].get("outfit_tint_hex"), bool)
 )
 LEGACY_ALIAS_TO_CANONICAL: dict[str, str] = {
     role["legacy_alias"]: role["slug"]
@@ -518,7 +519,7 @@ CANONICAL_TO_LEGACY_ALIAS: dict[str, str] = {
 
 def resolve_canonical_slug(slug_or_alias: str) -> str:
     """Resolve a v4.1 legacy alias or v5 canonical slug to its canonical v5 slug."""
-    clean = nfc(slug_or_alias).strip()
+    clean = nfc(slug_or_alias).strip().lower()
     return LEGACY_ALIAS_TO_CANONICAL.get(clean, clean)
 
 
@@ -563,14 +564,18 @@ def allocate_custom_visual_profile(
     clean_dept = nfc(department_name).strip()
 
     used_avatars = {
-        int(p["avatar_2d_id"])
+        p["avatar_2d_id"]
         for p in existing_profiles
-        if isinstance(p, dict) and p.get("avatar_2d_id") is not None
+        if isinstance(p, dict)
+        and isinstance(p.get("avatar_2d_id"), int)
+        and not isinstance(p.get("avatar_2d_id"), bool)
     }
     used_tints = set(CANONICAL_OUTFIT_TINTS) | {
-        int(p["outfit_tint_hex"])
+        p["outfit_tint_hex"]
         for p in existing_profiles
-        if isinstance(p, dict) and isinstance(p.get("outfit_tint_hex"), int)
+        if isinstance(p, dict)
+        and isinstance(p.get("outfit_tint_hex"), int)
+        and not isinstance(p.get("outfit_tint_hex"), bool)
     }
     used_accents = set(CANONICAL_ACCENT_COLORS) | {
         str(p["accent_color"]).strip().lower()
