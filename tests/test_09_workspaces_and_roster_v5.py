@@ -15,6 +15,8 @@ import pytest
 from ai_office.memory_store import OfficeMemoryStore
 from ai_office.office_ops import NINE_ELITE_STAFF, OfficeOperationsEngine
 from ai_office.roster_catalog import (
+    BUNDLED_CHARACTER_GLBS,
+    CUSTOM_GLB_POOL,
     SIXTEEN_CANONICAL_ROLES,
     allocate_custom_visual_profile,
     department_slug_for_name,
@@ -498,6 +500,14 @@ def test_sixteen_canonical_roles_have_unique_visual_profiles_and_custom_17_alloc
     assert len(seat_uids) == 16
     assert bash_roles == {"san-xuat"}
     assert web_roles == {"nghien-cuu", "seeding", "tech", "web-seo"}
+
+    models_dir = REPO_ROOT / "pixel-office" / "webview-ui" / "public" / "assets" / "models" / "characters"
+    for glb_name in (*BUNDLED_CHARACTER_GLBS, *CUSTOM_GLB_POOL):
+        assert (models_dir / glb_name).is_file(), f"Unbundled GLB in pool: {glb_name}"
+    for role in SIXTEEN_CANONICAL_ROLES:
+        glb_name = role["visual_profile"]["glb_file"]
+        assert glb_name in BUNDLED_CHARACTER_GLBS, f"Role {role['slug']} references non-bundled GLB {glb_name}"
+        assert (models_dir / glb_name).is_file(), f"Missing GLB on disk for {role['slug']}: {glb_name}"
 
     all_canonical_vps = [r["visual_profile"] for r in SIXTEEN_CANONICAL_ROLES]
     canonical_accents = {str(vp["accent_color"]).strip().lower() for vp in all_canonical_vps}

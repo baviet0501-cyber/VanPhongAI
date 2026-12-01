@@ -12,6 +12,7 @@ import {
   instantiateRiggedGlbActor,
   preloadAllOfficeCharacterGlbs,
   type RiggedGlbActor,
+  select3DVisualForRole,
   transitionActorClip,
 } from './characterAssetRegistry.js';
 import {
@@ -20,7 +21,7 @@ import {
   type FaceOverlayHandle,
 } from './characterFaceOverlay.js';
 import {
-  attachRoleAccessoriesToBones,
+  attachRoleAccessoriesByPreset,
   type RoleSocketAttachmentHandle,
 } from './characterModularSockets.js';
 import { CozyClayMaterialKit } from './cozyClayMaterials.js';
@@ -148,6 +149,14 @@ interface FallbackClayRig {
   paletteKey: string;
 }
 
+function buildCharacterVisualKey(ch: Character): string {
+  const vp = ch.visualProfile;
+  const vpKey = vp
+    ? `${vp.glbFile}|${vp.outfitTintHex ?? ''}|${vp.accessoryPreset}|${vp.accentColor}|${vp.avatar2dId}`
+    : '';
+  return `${ch.isSubagent ? '1' : '0'}:${ch.roleSlug ?? ''}:${vpKey}`;
+}
+
 interface CharacterActorEntry {
   container: THREE.Group;
   glbActor: RiggedGlbActor | null;
@@ -155,6 +164,7 @@ interface CharacterActorEntry {
   roleSockets: RoleSocketAttachmentHandle | null;
   fallbackRig: FallbackClayRig | null;
   voxelRig: ArticulatedVoxelActor | null;
+  visualKey: string;
   shadowDisc: THREE.Mesh;
   pickMesh: THREE.Mesh;
   doneFlashUntilMs: number;
@@ -506,6 +516,7 @@ export class DioramaCharacterManager {
     for (const ch of characters) {
       liveIds.add(ch.id);
       const palKey = `${getCharacterTemplatesVersion()}:${ch.palette}:${ch.repeat}:${ch.id}`;
+      const nextVisualKey = buildCharacterVisualKey(ch);
 
       let entry = this.actors.get(ch.id);
       if (!entry) {
@@ -528,12 +539,30 @@ export class DioramaCharacterManager {
           roleSockets: null,
           fallbackRig: null,
           voxelRig: null,
+          visualKey: nextVisualKey,
           shadowDisc,
           pickMesh,
           doneFlashUntilMs: 0,
           wasWalkingChoreo: false,
         };
         this.actors.set(ch.id, entry);
+      } else if (entry.visualKey !== nextVisualKey) {
+        // Re-key cached 3D actors cleanly when roleSlug / visualProfile changes (e.g. company hot-swap)
+        entry.roleSockets?.dispose();
+        entry.roleSockets = null;
+        entry.faceOverlay?.dispose();
+        entry.faceOverlay = null;
+        if (entry.glbActor) {
+          entry.container.remove(entry.glbActor.root);
+          entry.glbActor.dispose();
+          entry.glbActor = null;
+        }
+        if (entry.voxelRig) {
+          entry.container.remove(entry.voxelRig.root);
+          entry.voxelRig.dispose();
+          entry.voxelRig = null;
+        }
+        entry.visualKey = nextVisualKey;
       }
 
       // Determine ergonomic seated status (typing OR resting/idle right on own chair tile)
@@ -572,18 +601,19 @@ export class DioramaCharacterManager {
 
         // Upgrade seamlessly to Rigged CC0 Kenney Mini Character GLB as soon as cached!
         if (!entry.glbActor) {
-          const glb = instantiateRiggedGlbActor(ch.id, ch.isSubagent);
+          const glb = instantiateRiggedGlbActor(ch.id, ch.isSubagent, ch.roleSlug, ch.visualProfile);
           if (glb) {
             entry.glbActor = glb;
             entry.container.add(glb.root);
 
             if (!ch.isSubagent) {
-              const roleIdx = ((Math.abs(ch.id) - 1) % 9) + 1;
-              entry.roleSockets = attachRoleAccessoriesToBones(
-                roleIdx,
+              const visual = select3DVisualForRole(ch.roleSlug, ch.id, false, ch.visualProfile);
+              entry.roleSockets = attachRoleAccessoriesByPreset(
+                visual.accessoryPreset,
                 glb.bones.head,
                 glb.bones.torso,
                 this.clayKit,
+                visual.accentColor,
               );
               const pal = extractCharacterPalette(ch.palette, ch.repeat);
               entry.faceOverlay = createCharacterFaceOverlay(pal.skinHex);
@@ -709,6 +739,8 @@ export class DioramaCharacterManager {
             ch.isSubagent,
             this.voxelLitMat,
             this.voxelSilMat,
+            ch.roleSlug,
+            ch.visualProfile,
           );
           entry.container.add(entry.voxelRig.root);
         }
@@ -823,6 +855,7 @@ export class DioramaCharacterManager {
     layerPickable: number,
     _voxelCache: VoxelGeometryCache,
   ): void {
+    void _voxelCache;
     const liveIds = new Set<string>();
 
     for (const pet of petsList) {

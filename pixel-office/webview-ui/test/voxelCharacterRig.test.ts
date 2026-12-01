@@ -14,12 +14,12 @@ import type { OfficeLayout, Seat } from '../src/office/types.js';
 import { Direction, TileType } from '../src/office/types.js';
 
 describe('voxelCharacterRig (3D Pixel Articulated Models)', () => {
-  it('defines 9 unique canonical VN staff voxel profiles with distinct hairstyles and outfits', () => {
-    expect(VOXEL_ROLE_PROFILES.length).toBe(9);
+  it('defines 16 unique canonical VN staff voxel profiles with distinct hairstyles and outfits', () => {
+    expect(VOXEL_ROLE_PROFILES.length).toBe(16);
     const hairstyles = new Set(VOXEL_ROLE_PROFILES.map((p) => p.hairStyle));
     const accessories = new Set(VOXEL_ROLE_PROFILES.map((p) => p.accessory));
-    expect(hairstyles.size).toBe(9);
-    expect(accessories.size).toBeGreaterThanOrEqual(8);
+    expect(hairstyles.size).toBe(16);
+    expect(accessories.size).toBe(16);
   });
 
   it('builds articulated 3D Pixel characters for all 9 staff + robot subagent with face expressions', () => {

@@ -13,9 +13,14 @@ export interface CozyClayStylizeOptions {
   stencilRef?: number;
   /** Optional gentle pastel desaturation multiplier (default 0.88) */
   saturationScale?: number;
+  /** Optional subtle pastel outfit tint (0xRRGGBB) applied only to body/outfit meshes */
+  outfitTintHex?: number | null;
+  /** Blend strength for outfitTintHex in [0, 0.55] (default 0.28) */
+  outfitTintStrength?: number;
 }
 
 const DEFAULT_RIM_COLOR = 0xfff1dc;
+const SKIN_OR_FACE_MESH_PATTERN = /(skin|face|head|eye)/i;
 
 /**
  * Gently warms and softens harsh digital colors into a cohesive Cozy Soft Clay / Pastel palette.
@@ -67,6 +72,12 @@ export function stylizeLoadedGlbToSoftClay(
   const envMapIntensity = options.envMapIntensity ?? 0.18;
   const rimStrength = options.rimStrength ?? 0.14;
   const stencilRef = options.stencilRef ?? 2;
+  const rawStrength = options.outfitTintStrength ?? 0.28;
+  const tintStrength = Math.max(0, Math.min(0.55, Number.isFinite(rawStrength) ? rawStrength : 0.28));
+  const softenedOutfitTint =
+    options.outfitTintHex != null && Number.isFinite(options.outfitTintHex) && tintStrength > 0
+      ? new THREE.Color(softenPastelHex(options.outfitTintHex & 0xffffff, 0.86, 0.02))
+      : null;
   const createdMaterials: THREE.Material[] = [];
 
   root.traverse((obj) => {
@@ -74,12 +85,19 @@ export function stylizeLoadedGlbToSoftClay(
     if (!mesh.isMesh) return;
     mesh.castShadow = true;
     mesh.receiveShadow = true;
+    const meshIsSkinOrFace = SKIN_OR_FACE_MESH_PATTERN.test(mesh.name ?? '');
 
     const convertSingle = (orig: THREE.Material): THREE.Material => {
       const src = orig as THREE.MeshStandardMaterial;
+      const baseColor = src.color ? src.color.clone() : new THREE.Color(0xffffff);
+      const matIsSkinOrFace = meshIsSkinOrFace || SKIN_OR_FACE_MESH_PATTERN.test(src.name ?? '');
+      if (softenedOutfitTint && !matIsSkinOrFace) {
+        baseColor.lerp(softenedOutfitTint, tintStrength);
+      }
+
       const cloned = new THREE.MeshStandardMaterial({
         name: src.name ? `${src.name}_softClay` : 'softClay',
-        color: src.color ? src.color.clone() : new THREE.Color(0xffffff),
+        color: baseColor,
         map: src.map ?? null,
         normalMap: src.normalMap ?? null,
         roughness,
