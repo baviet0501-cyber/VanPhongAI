@@ -13,6 +13,7 @@ scripts and `remotion-kit/kit/` template:
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -55,16 +56,20 @@ def resolve_engine_root(
     return ENGINE_ROOT
 
 
+def _is_symlink_or_junction(p: Path) -> bool:
+    return p.is_symlink() or (hasattr(os.path, "isjunction") and os.path.isjunction(p))
+
+
 def _resolve_existing_executable(raw: str) -> str | None:
     cleaned = raw.strip()
     if not cleaned:
         return None
     cand = Path(cleaned).expanduser()
     if cand.is_file():
-        return str(cand.resolve())
+        return os.path.abspath(str(cand))
     found = shutil.which(cleaned)
     if found and Path(found).is_file():
-        return str(Path(found).resolve())
+        return os.path.abspath(str(found))
     return None
 
 
@@ -84,7 +89,7 @@ def resolve_video_python(engine_root: Path | str | None = None) -> str:
     eng = Path(engine_root).expanduser().resolve() if engine_root is not None else ENGINE_ROOT
     venv_py = eng / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     if venv_py.is_file():
-        return str(venv_py.resolve())
+        return os.path.abspath(str(venv_py))
 
     return sys.executable
 
@@ -109,8 +114,14 @@ def _validate_script_path(script_name: str, engine_root: Path) -> Path:
 
     scripts_dir = (_autovideo_root(engine_root) / "scripts").resolve()
     candidate = scripts_dir / script_name
+    if candidate.is_symlink() or _is_symlink_or_junction(candidate):
+        raise ValueError(f"Autovideo script cannot be a symlink or junction: {script_name!r}")
     resolved = candidate.resolve()
-    if not resolved.is_relative_to(scripts_dir) or resolved.parent != scripts_dir:
+    if (
+        not resolved.is_relative_to(scripts_dir)
+        or resolved.parent != scripts_dir
+        or resolved.name != script_name
+    ):
         raise ValueError(f"Autovideo script escapes scripts directory: {script_name!r}")
     if not resolved.is_file():
         raise FileNotFoundError(f"Autovideo script not found: {resolved}")
@@ -169,7 +180,12 @@ def run_autovideo_script(
         stderr = f"{raw_err}\n{timeout_msg}".strip() if raw_err else timeout_msg
         exit_code = 124
 
-    output = (stdout or stderr).strip()
+    out_s = stdout.strip()
+    err_s = stderr.strip()
+    if exit_code != 0 and out_s and err_s:
+        output = f"{out_s}\n{err_s}"
+    else:
+        output = out_s or err_s
     return {
         "ok": exit_code == 0,
         "exit_code": exit_code,
@@ -219,6 +235,9 @@ def video_lint_prompt(
     engine_root: Path | str | None = None,
 ) -> dict[str, Any]:
     """Run `kiem_prompt_anh.py` on an image prompt file (safe with spaces & Vietnamese paths)."""
+    if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars <= 0:
+        raise ValueError(f"Invalid max_chars {max_chars!r}; expected positive integer.")
+
     p = Path(prompt_file).expanduser().resolve()
     if not p.is_file():
         raise FileNotFoundError(f"Prompt file not found: {p}")
@@ -226,9 +245,7 @@ def video_lint_prompt(
     eng = Path(engine_root).expanduser().resolve() if engine_root is not None else ENGINE_ROOT
     with tempfile.TemporaryDirectory(prefix="ai_office_vlint_") as tmp_dir:
         json_out = Path(tmp_dir) / "lint.json"
-        extra_args = [str(p)]
-        if max_chars is not None and int(max_chars) > 0:
-            extra_args.extend(["--toi-da", str(int(max_chars))])
+        extra_args = [str(p), "--toi-da", str(max_chars)]
         if strict:
             extra_args.append("--nghiem")
         extra_args.extend(["-o", str(json_out)])
@@ -256,7 +273,7 @@ def video_lint_prompt(
         "script": res["script"],
         "python": res["python"],
         "prompt_file": nfc(str(p)),
-        "max_chars": int(max_chars) if max_chars is not None else 0,
+        "max_chars": max_chars,
         "strict": bool(strict),
         "output": res["output"],
         "stdout": res["stdout"],
@@ -275,22 +292,31 @@ def video_qa_delivery(
     engine_root: Path | str | None = None,
 ) -> dict[str, Any]:
     """Run `kiem_ban_giao.py` technical QA on a deliverable MP4 file."""
-    p = Path(mp4_path).expanduser().resolve()
-    if not p.is_file():
-        raise FileNotFoundError(f"Video file not found: {p}")
-
     clean_resolution = str(resolution).strip() if resolution else ""
     if clean_resolution and not _RESOLUTION_RE.fullmatch(clean_resolution):
         raise ValueError(f"Invalid resolution {resolution!r}; expected WIDTHxHEIGHT (e.g. '1080x1920').")
 
+    if isinstance(fps, bool):
+        raise ValueError(f"Invalid fps {fps!r}; expected positive finite number.")
+    try:
+        fps_val = float(fps)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid fps {fps!r}; expected positive finite number.") from exc
+    if not math.isfinite(fps_val) or fps_val <= 0:
+        raise ValueError(f"Invalid fps {fps!r}; expected positive finite number.")
+
+    p = Path(mp4_path).expanduser().resolve()
+    if not p.is_file():
+        raise FileNotFoundError(f"Video file not found: {p}")
+
+    fps_arg = str(int(fps_val) if isinstance(fps, int) else fps_val)
     eng = Path(engine_root).expanduser().resolve() if engine_root is not None else ENGINE_ROOT
     with tempfile.TemporaryDirectory(prefix="ai_office_vqa_") as tmp_dir:
         json_out = Path(tmp_dir) / "qa.json"
         extra_args = [str(p)]
         if clean_resolution:
             extra_args.extend(["--kich-thuoc", clean_resolution])
-        if fps is not None and float(fps) > 0:
-            extra_args.extend(["--fps", str(fps)])
+        extra_args.extend(["--fps", fps_arg])
         if check_correlation:
             extra_args.append("--tuong-quan")
         if strict:
@@ -313,7 +339,7 @@ def video_qa_delivery(
         "python": res["python"],
         "mp4_path": nfc(str(p)),
         "resolution": clean_resolution,
-        "fps": fps,
+        "fps": fps if isinstance(fps, int) else fps_val,
         "check_correlation": bool(check_correlation),
         "strict": bool(strict),
         "output": res["output"],
@@ -349,18 +375,34 @@ def init_remotion_project(
     if not src_kit.is_dir():
         raise FileNotFoundError(f"Remotion template kit not found: {src_kit}")
 
-    campaigns_root = (ws / "campaigns").resolve()
-    dest = (campaigns_root / clean_slug / "remotion").resolve()
-    if not dest.is_relative_to(campaigns_root) or not dest.is_relative_to(ws):
+    raw_campaigns = ws / "campaigns"
+    raw_slug_dir = raw_campaigns / clean_slug
+    raw_dest = raw_slug_dir / "remotion"
+
+    for comp in (raw_campaigns, raw_slug_dir, raw_dest):
+        if _is_symlink_or_junction(comp):
+            raise ValueError(f"Symlink or junction forbidden in Remotion path: {comp}")
+
+    dest = raw_dest.resolve()
+    if (
+        dest != raw_dest
+        or dest == raw_campaigns
+        or not dest.is_relative_to(raw_campaigns)
+        or not dest.is_relative_to(ws)
+    ):
         raise ValueError(f"Destination escapes workspace campaigns directory: {dest}")
     if dest == src_kit or dest.is_relative_to(src_kit) or src_kit.is_relative_to(dest):
         raise ValueError("Destination Remotion directory must not overlap template kit directory")
 
-    if dest.exists():
+    if raw_dest.exists() or _is_symlink_or_junction(raw_dest):
+        if _is_symlink_or_junction(raw_dest):
+            raise ValueError(f"Symlink or junction forbidden at destination: {raw_dest}")
         if not overwrite:
             raise FileExistsError(
-                f"Remotion project already exists at {dest}; pass overwrite=True to replace."
+                f"Remotion project already exists at {raw_dest}; pass overwrite=True to replace."
             )
+        if not raw_dest.is_dir():
+            raise ValueError(f"Destination exists and is not a directory: {raw_dest}")
         shutil.rmtree(dest)
 
     dest.parent.mkdir(parents=True, exist_ok=True)

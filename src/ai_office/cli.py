@@ -45,6 +45,7 @@ from .office_ops import OfficeOperationsEngine, run_three_team_acceptance_tests
 from .paperclip_validator import validate_paperclip_package
 from .safety_audit import run_workspace_safety_audit
 from .text_vn import nfc
+from . import video_pipeline
 from .video_pipeline import (
     init_remotion_project,
     run_autovideo_script,
@@ -660,12 +661,13 @@ def main(argv: list[str] | None = None) -> int:
         return proc.returncode
 
     if args.cmd == "video":
-        ws_root = _resolve_root(
+        explicit_ws = (
             getattr(args, "video_workspace", None)
             or getattr(args, "video_group_workspace", None)
             or args.workspace
         )
-        eng_root = _resolve_engine_root(ws_root)
+        ws_root = _resolve_root(explicit_ws)
+        eng_root = video_pipeline.resolve_engine_root(ws_root)
         try:
             if args.video_cmd == "check-env":
                 res = video_check_env(engine_root=eng_root, strict=bool(args.strict))
@@ -703,7 +705,7 @@ def main(argv: list[str] | None = None) -> int:
                 res = run_autovideo_script(
                     args.script_name,
                     extra,
-                    cwd=ws_root,
+                    cwd=explicit_ws,
                     engine_root=eng_root,
                 )
             else:

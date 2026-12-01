@@ -448,3 +448,273 @@ def test_video_qa_delivery_flags_validation_and_corrupt_mp4_handling(tmp_path: P
     assert bool(res_real["output"])
 
 
+def test_resolve_video_python_preserves_pep405_venv_symlink(tmp_path: Path, monkeypatch) -> None:
+    import os
+
+    from ai_office import video_pipeline
+
+    monkeypatch.delenv("AI_OFFICE_VIDEO_PYTHON", raising=False)
+    monkeypatch.delenv("ALL1_PYTHON", raising=False)
+
+    base_py = tmp_path / "base_python" / ("python.exe" if os.name == "nt" else "python")
+    base_py.parent.mkdir(parents=True, exist_ok=True)
+    base_py.write_text("", encoding="utf-8")
+
+    fake_eng = tmp_path / "engine"
+    venv_py = fake_eng / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    venv_py.parent.mkdir(parents=True, exist_ok=True)
+
+    symlink_created = False
+    try:
+        os.symlink(base_py, venv_py)
+        symlink_created = True
+    except (OSError, NotImplementedError):
+        venv_py.write_text("", encoding="utf-8")
+
+    orig_resolve = Path.resolve
+
+    def _guard_resolve(self: Path, strict: bool = False) -> Path:
+        if self.name == venv_py.name and ".venv" in self.parts:
+            raise AssertionError(f"resolve() must not dereference venv executable symlink: {self}")
+        return orig_resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", _guard_resolve)
+
+    resolved_venv = video_pipeline.resolve_video_python(fake_eng)
+    assert resolved_venv == os.path.abspath(str(venv_py))
+    if symlink_created:
+        assert resolved_venv != os.path.abspath(str(base_py))
+
+    # Env override executable also preserves symlink path without .resolve()
+    env_link = tmp_path / "env_venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    env_link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.symlink(base_py, env_link)
+    except (OSError, NotImplementedError):
+        env_link.write_text("", encoding="utf-8")
+
+    monkeypatch.setenv("AI_OFFICE_VIDEO_PYTHON", str(env_link))
+    resolved_env = video_pipeline.resolve_video_python(fake_eng)
+    assert resolved_env == os.path.abspath(str(env_link))
+
+
+def test_init_remotion_rejects_regular_file_and_symlinks(tmp_path: Path, monkeypatch) -> None:
+    import os
+
+    import pytest
+
+    from ai_office import video_pipeline
+    from ai_office.video_pipeline import init_remotion_project
+
+    ws = tmp_path / "ws"
+    dest = ws / "campaigns" / "file-target" / "remotion"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text("not-a-directory", encoding="utf-8")
+
+    # Regular file at dest -> FileExistsError when overwrite=False, ValueError when overwrite=True
+    with pytest.raises(FileExistsError):
+        init_remotion_project(ws, "file-target", engine_root=REPO_ROOT, overwrite=False)
+    with pytest.raises(ValueError, match="not a directory"):
+        init_remotion_project(ws, "file-target", engine_root=REPO_ROOT, overwrite=True)
+    assert dest.is_file() and dest.read_text(encoding="utf-8") == "not-a-directory"
+
+    # Reject symlink/junction on any of campaigns/, campaigns/<slug>/, campaigns/<slug>/remotion/
+    for blocked_name in ("campaigns", "sym-slug", "remotion"):
+        monkeypatch.setattr(
+            video_pipeline,
+            "_is_symlink_or_junction",
+            lambda p, target=blocked_name: p.name == target,
+        )
+        with pytest.raises(ValueError, match="Symlink or junction"):
+            init_remotion_project(ws, "sym-slug", engine_root=REPO_ROOT, overwrite=True)
+    monkeypatch.undo()
+
+    # Real symlink check when OS permits symlink creation
+    real_target = tmp_path / "outside_dir"
+    real_target.mkdir()
+    sym_dest = ws / "campaigns" / "real-sym" / "remotion"
+    sym_dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.symlink(real_target, sym_dest, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        return
+    with pytest.raises(ValueError, match="Symlink or junction"):
+        init_remotion_project(ws, "real-sym", engine_root=REPO_ROOT, overwrite=True)
+
+
+def test_mcp_workspace_containment_and_numeric_validation(tmp_path: Path, monkeypatch) -> None:
+    import pytest
+
+    from ai_office import video_pipeline
+    from ai_office.mcp_server import _resolve_mcp_path, dispatch_tool
+    from ai_office.memory_store import OfficeMemoryStore
+
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+    outside_prompt = outside_dir / "secret.txt"
+    outside_prompt.write_text("secret", encoding="utf-8")
+    outside_mp4 = outside_dir / "secret.mp4"
+    outside_mp4.write_bytes(b"fake")
+
+    inside_mp4 = ws / "giao" / "ok.mp4"
+    inside_mp4.parent.mkdir(parents=True, exist_ok=True)
+    inside_mp4.write_bytes(b"fake")
+
+    store = OfficeMemoryStore(
+        db_path=ws / ".memory" / "office_brain.db",
+        office_root=ws,
+        enable_neural=False,
+    )
+    try:
+        with pytest.raises(ValueError, match="escapes active workspace root"):
+            _resolve_mcp_path(store, "../../escape.txt")
+        with pytest.raises(ValueError, match="escapes active workspace root"):
+            _resolve_mcp_path(store, str(outside_prompt))
+
+        for bad_prompt in ("../../escape.txt", str(outside_prompt)):
+            res_lint = dispatch_tool(store, "video_lint_prompt", {"prompt_file": bad_prompt})
+            assert res_lint["ok"] is False
+            assert "escapes active workspace root" in res_lint["error"]
+
+        for bad_mp4 in ("../../escape.mp4", str(outside_mp4)):
+            res_qa = dispatch_tool(store, "video_qa_delivery", {"mp4_path": bad_mp4})
+            assert res_qa["ok"] is False
+            assert "escapes active workspace root" in res_qa["error"]
+
+        # Invalid max_chars & fps rejected cleanly (including bools, <= 0, NaN/Inf)
+        inside_prompt = ws / "prompts" / "ok.txt"
+        inside_prompt.parent.mkdir(parents=True, exist_ok=True)
+        inside_prompt.write_text("9:16 vertical shot", encoding="utf-8")
+
+        for bad_max in (0, -10, True, False):
+            with pytest.raises(ValueError):
+                video_pipeline.video_lint_prompt(inside_prompt, max_chars=bad_max, engine_root=REPO_ROOT)
+            bad_mcp_lint = dispatch_tool(
+                store, "video_lint_prompt", {"prompt_file": "prompts/ok.txt", "max_chars": bad_max}
+            )
+            assert bad_mcp_lint["ok"] is False
+
+        for bad_fps in (0, -24, float("nan"), float("inf"), True, False):
+            with pytest.raises(ValueError):
+                video_pipeline.video_qa_delivery(inside_mp4, fps=bad_fps, engine_root=REPO_ROOT)
+            bad_mcp_qa = dispatch_tool(
+                store, "video_qa_delivery", {"mp4_path": "giao/ok.mp4", "fps": bad_fps}
+            )
+            assert bad_mcp_qa["ok"] is False
+
+        # String float fps like "29.97" works in MCP dispatch_tool
+        monkeypatch.setattr(
+            video_pipeline,
+            "run_autovideo_script",
+            lambda *a, **kw: {
+                "ok": True,
+                "exit_code": 0,
+                "script": "kiem_ban_giao.py",
+                "python": "python",
+                "stdout": "OK",
+                "stderr": "",
+                "output": "OK",
+            },
+        )
+        ok_fps_qa = dispatch_tool(store, "video_qa_delivery", {"mp4_path": "giao/ok.mp4", "fps": "29.97"})
+        assert ok_fps_qa["ok"] is True
+        assert ok_fps_qa["fps"] == 29.97
+    finally:
+        store.close()
+
+
+def test_run_autovideo_script_timeout_whitespace_and_symlink_guard(tmp_path: Path, monkeypatch) -> None:
+    import subprocess
+
+    import pytest
+
+    from ai_office import video_pipeline
+    from ai_office.video_pipeline import run_autovideo_script
+
+    def _raise_timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(
+            cmd=["python", "kiem_moi_truong.py"],
+            timeout=5,
+            output=b"   \n  ",
+            stderr=b"stderr trace",
+        )
+
+    monkeypatch.setattr(subprocess, "run", _raise_timeout)
+    res_to = run_autovideo_script("kiem_moi_truong.py", engine_root=REPO_ROOT, timeout_sec=5)
+    assert res_to["ok"] is False
+    assert res_to["exit_code"] == 124
+    assert "timed out after 5s" in res_to["stderr"]
+    assert "stderr trace" in res_to["output"]
+    assert "timed out after 5s" in res_to["output"]
+
+    # Whitespace-only stdout with non-zero stderr surfaces stderr; both non-empty combines on failure
+    class _FakeProc:
+        def __init__(self, rc: int, out: str, err: str):
+            self.returncode = rc
+            self.stdout = out
+            self.stderr = err
+
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: _FakeProc(1, "  \n ", "fatal error"))
+    res_ws = run_autovideo_script("kiem_moi_truong.py", engine_root=REPO_ROOT)
+    assert res_ws["ok"] is False
+    assert res_ws["output"] == "fatal error"
+
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: _FakeProc(2, "partial stdout", "fatal stderr"))
+    res_both = run_autovideo_script("kiem_moi_truong.py", engine_root=REPO_ROOT)
+    assert res_both["ok"] is False
+    assert res_both["output"] == "partial stdout\nfatal stderr"
+
+    # Symlink guard in _validate_script_path
+    monkeypatch.setattr(video_pipeline, "_is_symlink_or_junction", lambda p: True)
+    with pytest.raises(ValueError, match="symlink or junction"):
+        run_autovideo_script("kiem_moi_truong.py", engine_root=REPO_ROOT)
+
+
+def test_video_cli_uses_video_pipeline_resolve_engine_root_and_explicit_cwd(tmp_path: Path, monkeypatch, capsys) -> None:
+    import json
+
+    from ai_office import cli, video_pipeline
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+
+    seen_engine_calls: list[Path] = []
+    seen_cwds: list[Path | str | None] = []
+
+    def _spy_resolve_engine_root(ws_root=None, explicit_engine_root=None):
+        seen_engine_calls.append(ws_root)
+        return REPO_ROOT
+
+    def _stub_run(script_name, extra_args=None, *, cwd=None, engine_root=None, timeout_sec=120):
+        seen_cwds.append(cwd)
+        return {
+            "ok": True,
+            "exit_code": 0,
+            "script": script_name,
+            "python": "python",
+            "stdout": "OK",
+            "stderr": "",
+            "output": "OK",
+        }
+
+    monkeypatch.setattr(video_pipeline, "resolve_engine_root", _spy_resolve_engine_root)
+    monkeypatch.setattr(cli, "run_autovideo_script", _stub_run)
+
+    # Without --workspace: cwd is None
+    rc_no_ws = cli.main(["video", "run", "kiem_moi_truong.py"])
+    assert rc_no_ws == 0
+    assert json.loads(capsys.readouterr().out)["ok"] is True
+    assert seen_cwds[-1] is None
+    assert len(seen_engine_calls) == 1
+
+    # With --workspace: cwd is explicit ws Path and resolve_engine_root received ws.resolve()
+    rc_with_ws = cli.main(["--workspace", str(ws), "video", "run", "kiem_moi_truong.py"])
+    assert rc_with_ws == 0
+    assert json.loads(capsys.readouterr().out)["ok"] is True
+    assert Path(seen_cwds[-1]).resolve() == ws.resolve()
+    assert seen_engine_calls[-1] == ws.resolve()
+
+
+
