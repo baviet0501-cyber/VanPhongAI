@@ -32,6 +32,7 @@ from ai_office.roster_catalog import SIXTEEN_CANONICAL_ROLES  # noqa: E402
 from ai_office.wiki_sync import CANONICAL_WIKI_PAGES  # noqa: E402
 
 TEXT_SUFFIXES: frozenset[str] = frozenset({".md", ".txt", ".json", ".yaml", ".yml"})
+SKIP_DIR_NAMES: frozenset[str] = frozenset({"node_modules", "__pycache__"})
 STALE_BRAIN_RE = re.compile(r"(?<![a-zA-Z0-9_-])brain/")
 STALE_ALL1_CMD_RE = re.compile(r"/all1-company:[a-zA-Z0-9_-]+")
 MAX_AGENT_BYTES = 24_000
@@ -139,6 +140,9 @@ def validate_template_tree(templates_root: Path) -> dict[str, Any]:
 
     if root.is_dir():
         for file_path in sorted(p for p in root.rglob("*") if p.is_file()):
+            rel_parts = file_path.relative_to(root).parts
+            if any(part in SKIP_DIR_NAMES for part in rel_parts):
+                continue
             rel_path = file_path.relative_to(root).as_posix()
             if file_path.suffix.lower() not in TEXT_SUFFIXES:
                 continue

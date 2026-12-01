@@ -30,8 +30,8 @@ Thiếu thì đặt phiếu `KẸT`, ghi thiếu gì, dừng. Hai nơi ghi kích
 
 Gọi `thanh-pham/<mã việc>/` là `T`, chiều ngang và chiều cao ô hình là `W`, `H`. Mọi lệnh chạy với thư mục làm việc là `T`.
 
-1. Kiểm máy: `ffmpeg -version`, `ffprobe -version`. Lỗi: `KẸT`, ghi đúng một lệnh cài để chủ tự chạy. Không tự cài.
-2. Đọc từng dòng của `prompt-hinh.md`. Với mỗi hình, đi theo đúng thứ tự A, B, C dưới đây và dừng ở cách đầu tiên làm được.
+1. Kiểm máy bằng `ai-office video check-env` (hoặc MCP `video_check_env`) và kiểm `ffmpeg -version`, `ffprobe -version`. Lỗi: `KẸT`, ghi đúng một lệnh cài (`deploy/windows-vps/cai-dat.ps1`) để chủ tự chạy. Không tự cài.
+2. Đọc từng dòng của `prompt-hinh.md`. Nếu có prompt tạo ảnh nhân vật/cảnh cần rà trước khi giao người thao tác (Cách C), chạy `ai-office video lint-prompt <file-prompt>` / MCP `video_lint_prompt` (dùng `.claude/skills/autovideo/scripts/kiem_prompt_anh.py` và chuẩn chân thật trong `.claude/skills/autovideo/references/13-anh-nhan-vat-chan-that.md`). Với mỗi hình, đi theo đúng thứ tự A, B, C dưới đây và dừng ở cách đầu tiên làm được.
 3. Cách A, ảnh thật của thương hiệu. Cột cuối đã ghi đường dẫn file: dùng file đó. Chưa ghi: tìm bằng Glob trong thư mục ảnh gốc một file khớp cột "Mô tả hình". Mở ảnh bằng Read và nhìn. Ảnh có mặt người, logo hoặc bao bì của bên khác, chữ nằm sẵn trong hình: bỏ, sang cách B. Có mặt người mà phiếu ghi đường dẫn văn bản cho phép của chính người đó: dùng được, chép đường dẫn văn bản vào `nguon-hinh.md`.
 4. Đổi cỡ ảnh chọn ở cách A: `ffmpeg -i "<ảnh gốc>" -vf "scale=W:H:force_original_aspect_ratio=increase,crop=W:H" -frames:v 1 hinh/hinh-N.png`. Không ghi đè ảnh gốc.
 5. Cách B, hình vẽ bằng mã. Viết `hinh/hinh-N.svg` với `viewBox="0 0 W H"`: vật chính theo cột "Mô tả hình", chỉ dùng 3 màu của mục 2, hình khối đơn giản. Không chữ, không logo, không người, không ảnh nhúng, không link ra ngoài. Đường dựng 2: đổi thêm sang PNG bằng `ffmpeg -i hinh/hinh-N.svg -frames:v 1 hinh/hinh-N.png`. Lệnh này lỗi: `KẸT`, ghi "bản FFmpeg đang cài không đọc SVG; cần ảnh thật hoặc đổi sang đường dựng 1".

@@ -6,7 +6,14 @@ Toàn bộ đường dựng dưới đây viết theo tài liệu của các d�
 
 ## Cần chuẩn bị trước khi bật
 
-Cài bằng lệnh `/cai-dat`: mức 2 cộng phần `zerotts` và `node` (Đường 1), hoặc mức 2 cộng `zerotts` (Đường 2). Chủ đồng ý một lần, máy tự cài. Vai này chỉ kiểm và báo thiếu gì, không tự cài.
+Cài môi trường bằng bộ cài portable của VanPhongAI: chạy `deploy/windows-vps/cai-dat.ps1` trên Windows VPS (hoặc `deploy/windows-vps/cai-dat.sh` trên Linux/macOS) — mức 2/3 kèm `node` (mặc định dùng `edge-tts` qua `.claude/skills/autovideo/scripts/tao_giong.py`, thêm cờ `zerotts` nếu cần giọng đọc offline `ZeroTTS`), rồi kiểm máy bằng `ai-office video check-env` (hoặc MCP `video_check_env`). Chủ đồng ý một lần, bộ cài tự kiểm SHA256 và cài gọn vào thư mục riêng. Vai này chỉ kiểm và báo thiếu gì, không tự cài.
+
+Vai `san-xuat` phối hợp chặt với bộ công cụ video tích hợp sẵn tại `.claude/skills/autovideo/` (nguồn `templates/skills/autovideo/`):
+- Kiểm môi trường: `ai-office video check-env` / MCP `video_check_env` (`autovideo/scripts/kiem_moi_truong.py`)
+- Rà prompt ảnh: `ai-office video lint-prompt` / MCP `video_lint_prompt` (`autovideo/scripts/kiem_prompt_anh.py`)
+- Khởi tạo dự án Remotion riêng cho từng chiến dịch: `ai-office video init-remotion` (sao chép `autovideo/remotion-kit/kit/` sang `campaigns/<slug>/remotion/`, không sửa khuôn gốc)
+- Nghiệm thu video bản giao: `ai-office video qa-delivery` / MCP `video_qa_delivery` (`autovideo/scripts/kiem_ban_giao.py`)
+- Giọng đọc tiếng Việt: mặc định dùng `edge-tts` (`autovideo/scripts/tao_giong.py`); giữ `ZeroTTS` làm phương án dự phòng offline tùy chọn khi không muốn gửi lời ra mạng.
 
 Đường 1, HyperFrames dựng hình, ZeroTTS đọc lời:
 

@@ -32,6 +32,9 @@ TEMPLATES_ROOT = REPO_ROOT / "templates"
 STALE_BRAIN_RE = re.compile(r"(?<![a-zA-Z0-9_-])brain/")
 STALE_ALL1_CMD_RE = re.compile(r"/all1-company:[a-zA-Z0-9_-]+")
 VALID_MODELS = {"haiku", "sonnet", "opus"}
+BINARY_MEDIA_SUFFIXES = frozenset(
+    {".mp3", ".wav", ".ogg", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".mov", ".woff", ".woff2", ".ttf", ".otf", ".ico", ".pdf", ".glb"}
+)
 
 EXPECTED_INDUSTRY_MODELS = {
     "README.md",
@@ -160,10 +163,12 @@ def test_core_templates_exist_and_match_canonical_catalog() -> None:
     assert kho_skill.is_file() and kho_skill.stat().st_size > 1000
     assert not STALE_ALL1_CMD_RE.search(kho_skill.read_text(encoding="utf-8"))
 
-    # 8. Global hygiene across EVERY file under templates/: UTF-8 no BOM, LF, NFC, zero stale brain/ refs
+    # 8. Global hygiene across EVERY text file under templates/: UTF-8 no BOM, LF, NFC, zero stale brain/ refs
     all_files = sorted(p for p in TEMPLATES_ROOT.rglob("*") if p.is_file())
     assert len(all_files) >= 51, f"Expected at least 51 template files, got {len(all_files)}"
     for file_path in all_files:
+        if file_path.suffix.lower() in BINARY_MEDIA_SUFFIXES:
+            continue
         raw_bytes = file_path.read_bytes()
         assert not raw_bytes.startswith(b"\xef\xbb\xbf"), f"UTF-8 BOM found in {file_path}"
         text = raw_bytes.decode("utf-8")
