@@ -45,6 +45,7 @@ import { claudeProvider, hookProviderById, hookProviders } from './providers/ind
 import { recentCharactersMessage, recordCharacterUse } from './recentCharacters.js';
 import { launchStandaloneAgent } from './terminal/standaloneAgentLauncher.js';
 import type { TerminalSessions } from './terminal/terminalSessions.js';
+import type { AgentVisualProfile } from './types.js';
 import { applyUsageBridgeChoice, usageSnapshotMessages } from './usageLimits.js';
 
 type WsSend = (message: Record<string, unknown>) => void;
@@ -725,7 +726,16 @@ function handleWebviewReady(send: WsSend, ctx: ClientMessageContext): void {
   const directoryNames: Record<number, string> = {};
   const externalAgents: Record<number, boolean> = {};
   const persistedSeats = adapter?.loadSeats() ?? {};
-  const agentMeta: Record<number, { palette?: number; repeat?: number; seatId?: string }> = {};
+  const agentMeta: Record<
+    number,
+    {
+      palette?: number;
+      repeat?: number;
+      seatId?: string;
+      roleSlug?: string;
+      visualProfile?: AgentVisualProfile;
+    }
+  > = {};
   for (const [id, agent] of store) {
     agentIds.push(id);
     if (agent.directoryName) {
@@ -735,11 +745,28 @@ function handleWebviewReady(send: WsSend, ctx: ClientMessageContext): void {
       externalAgents[id] = true;
     }
     const persisted = persistedSeats[String(id)];
-    agentMeta[id] = {
+    const metaEntry: {
+      palette?: number;
+      repeat?: number;
+      seatId?: string;
+      roleSlug?: string;
+      visualProfile?: AgentVisualProfile;
+    } = {
       palette: agent.palette,
       repeat: agent.repeat,
-      seatId: persisted?.seatId ?? agent.seatId,
+      // Virtual VN AI Office staff seats are server-authoritative (prevents stale
+      // persisted numeric-ID seats from overriding a company swap or roster sync).
+      seatId: agent.sessionId.startsWith('vn-staff-')
+        ? agent.seatId
+        : (persisted?.seatId ?? agent.seatId),
     };
+    if (agent.roleSlug !== undefined) {
+      metaEntry.roleSlug = agent.roleSlug;
+    }
+    if (agent.visualProfile !== undefined) {
+      metaEntry.visualProfile = agent.visualProfile;
+    }
+    agentMeta[id] = metaEntry;
   }
   // Before the agents, so their cards appear in order rather than reshuffle.
   send(cardOrderMessage(adapter));

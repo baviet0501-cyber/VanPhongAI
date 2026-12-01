@@ -2,6 +2,16 @@ import type * as vscode from 'vscode';
 
 import type { BackgroundSpawns } from './backgroundSpawns.js';
 
+/** Normalized visual appearance & seat assignment for a VN AI Office modular role. */
+export interface AgentVisualProfile {
+  avatar2dId: number;
+  glbFile: string;
+  outfitTintHex?: number | null;
+  accessoryPreset: string;
+  accentColor: string;
+  seatUid: string;
+}
+
 export interface AgentState {
   id: number;
   sessionId: string;
@@ -102,4 +112,10 @@ export interface AgentState {
   /** The seat it asks for when it appears (a resumed conversation's old seat);
    *  the office seats it elsewhere when that one is taken. */
   seatId?: string;
+
+  // -- VN AI Office modular roster identity & visual profile --
+  /** Canonical or custom role slug (e.g. 'ceo', 'leader', 'web-seo', 'livestream-host'). */
+  roleSlug?: string;
+  /** Normalized 2D/3D visual profile synced from Python Core or canonical seeds. */
+  visualProfile?: AgentVisualProfile;
 }

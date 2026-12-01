@@ -1,5 +1,7 @@
 import { DEFAULT_MAX_CONTEXT_TOKENS } from './constants.js';
-import type { AgentState } from './types.js';
+import type { AgentState, AgentVisualProfile } from './types.js';
+
+export type { AgentVisualProfile };
 
 type RequiredInit = 'id' | 'sessionId' | 'projectDir' | 'jsonlFile' | 'isExternal';
 

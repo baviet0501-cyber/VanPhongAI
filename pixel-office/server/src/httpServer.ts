@@ -3,6 +3,7 @@ import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import Fastify from 'fastify';
+import * as path from 'path';
 
 import { agentCreatedMessage } from './agentMessages.js';
 import type { AgentRuntime } from './agentRuntime.js';
@@ -129,7 +130,9 @@ export async function createHttpServer(options: HttpServerOptions): Promise<Http
     ptyManager: options.ptyManager,
   });
   if (!options.embedded) {
-    registerVnOfficeBridgeRoutes(app, options.store, options.token);
+    registerVnOfficeBridgeRoutes(app, options.store, options.token, {
+      workspaceRoot: options.packageRoot ? path.dirname(options.packageRoot) : process.cwd(),
+    });
   }
 
   // ── Listen ──────────────────────────────────────────────────

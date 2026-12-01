@@ -50,7 +50,7 @@ import { PtySessionManager } from './terminal/ptySessionManager.js';
 import { RemotePtySessions, startPtyHostProcess } from './terminal/remotePtySessions.js';
 import { reattachTerminalAgents } from './terminal/standaloneAgentLauncher.js';
 import type { TerminalSessions } from './terminal/terminalSessions.js';
-import { seedNineEliteStaffIfEmpty } from './vnOfficeBridge.js';
+import { syncActiveRosterFromPython } from './vnOfficeBridge.js';
 import { isLoopbackHost, normalizeHostname } from './wsAuth.js';
 
 // ── Argument parsing ──────────────────────────────────────────
@@ -334,9 +334,17 @@ async function main(): Promise<void> {
     if (reattached.length > 0) {
       console.log(`[Pixel Agents] Reattached ${reattached.length} running agent(s)`);
     }
-    const seededCount = seedNineEliteStaffIfEmpty(store, path.dirname(packageRoot));
-    if (seededCount > 0) {
-      console.log(`[VN AI Office] Seeded ${seededCount} canonical Vietnamese Elite Staff into office`);
+    const pythonBaseUrl = (process.env['AI_OFFICE_PYTHON_URL'] ?? 'http://127.0.0.1:8080').replace(
+      /\/+$/,
+      '',
+    );
+    const syncedCount = await syncActiveRosterFromPython(
+      store,
+      path.dirname(packageRoot),
+      pythonBaseUrl,
+    );
+    if (syncedCount > 0) {
+      console.log(`[VN AI Office] Loaded ${syncedCount} active AI staff into office`);
     }
 
     // Wire hook events: HTTP POST -> runtime -> hookEventHandler -> agents
