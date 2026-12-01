@@ -941,3 +941,296 @@ def test_unified_hook_pushes_choreography_to_local_mock_server(
     stop_ev = received[3][1]
     assert stop_ev["from_slug"] == "content"
     assert stop_ev["badge_tone"] == "success"
+
+
+def test_unified_hook_multi_company_db_isolation_against_ai_office_db(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_office.hooks.office_hook import get_db_brief, process_hook_event
+
+    company_a = tmp_path / "company_a"
+    company_b = tmp_path / "company_b"
+    company_c = tmp_path / "company_c"
+
+    store_a = OfficeMemoryStore(
+        db_path=company_a / ".memory" / "office_brain.db",
+        office_root=company_a,
+        enable_neural=False,
+    )
+    try:
+        store_a.remember(
+            title="Bí mật Công ty A",
+            content="SECRET_COMPANY_A_ONLY_9911",
+            department="global",
+            confidence_tier="VERIFIED",
+            pinned=True,
+        )
+    finally:
+        store_a.close()
+
+    store_b = OfficeMemoryStore(
+        db_path=company_b / ".memory" / "office_brain.db",
+        office_root=company_b,
+        enable_neural=False,
+    )
+    try:
+        store_b.remember(
+            title="Thông tin Công ty B",
+            content="COMPANY_B_BRIEF_8822",
+            department="global",
+            confidence_tier="VERIFIED",
+            pinned=True,
+        )
+    finally:
+        store_b.close()
+
+    # Pollute env with Company A's DB path
+    monkeypatch.setenv("AI_OFFICE_DB", str(company_a / ".memory" / "office_brain.db"))
+    monkeypatch.setenv("AI_OFFICE_ROOT", str(company_a))
+
+    brief_b = get_db_brief(company_b)
+    assert "COMPANY_B_BRIEF_8822" in brief_b
+    assert "SECRET_COMPANY_A_ONLY_9911" not in brief_b
+
+    # PostToolUse on Company B's canonical wiki MUST write only to Company B's DB
+    wiki_b = company_b / "wiki" / "san-pham.md"
+    wiki_b.parent.mkdir(parents=True, exist_ok=True)
+    wiki_b.write_text("# Sản phẩm B\n- Trạng thái: ĐÃ DUYỆT\n- Fact: COMPANY_B_WIKI_EDIT_7733\n", encoding="utf-8")
+
+    process_hook_event(
+        {
+            "hook_event_name": "PostToolUse",
+            "session_id": "s_iso",
+            "tool_name": "Edit",
+            "tool_input": {"file_path": str(wiki_b)},
+        },
+        company_b,
+        pixel_url="",
+    )
+
+    check_a = OfficeMemoryStore(
+        db_path=company_a / ".memory" / "office_brain.db",
+        office_root=company_a,
+        enable_neural=False,
+    )
+    try:
+        assert check_a.recall(query="COMPANY_B_WIKI_EDIT_7733", verified_only=False)["results"] == []
+    finally:
+        check_a.close()
+
+    check_b = OfficeMemoryStore(
+        db_path=company_b / ".memory" / "office_brain.db",
+        office_root=company_b,
+        enable_neural=False,
+    )
+    try:
+        hits_b = check_b.recall(query="COMPANY_B_WIKI_EDIT_7733", verified_only=False)
+        assert hits_b["count"] >= 1
+    finally:
+        check_b.close()
+
+    # Legacy MCP CLI fallback subprocess MUST receive Company C's root/db, not Company A's
+    mcp_script = company_c / "mcp" / "office_memory_mcp.py"
+    mcp_script.parent.mkdir(parents=True, exist_ok=True)
+    mcp_script.write_text(
+        "import os\nprint(os.environ.get('AI_OFFICE_ROOT','') + '|' + os.environ.get('AI_OFFICE_DB',''))\n",
+        encoding="utf-8",
+    )
+    brief_c = get_db_brief(company_c)
+    assert brief_c == f"{company_c}|{company_c / '.memory' / 'office_brain.db'}"
+
+
+def test_unified_hook_segmented_vietnamese_nhan_vai_labels(tmp_path: Path) -> None:
+    from ai_office.hooks.office_hook import process_hook_event, resolve_role_label
+
+    cases = [
+        ("Kế toán", "so-lieu"),
+        ("Thiết kế", "media"),
+        ("Sản phẩm", "san-pham-dao-tao"),
+        ("Chốt sale", "sale-cskh"),
+        ("Sale", "sale-cskh"),
+        ("CSKH", "sale-cskh"),
+        ("Điều hành", "ceo"),
+        ("Web", "web-seo"),
+        ("SEO", "web-seo"),
+    ]
+    for idx, (label, expected_slug) in enumerate(cases):
+        slug, title = resolve_role_label(label)
+        assert slug == expected_slug, f"{label!r} resolved to {slug!r}, expected {expected_slug!r}"
+        assert title == label
+
+        sid = f"s_seg_{idx}"
+        out = process_hook_event(
+            {"hook_event_name": "UserPromptSubmit", "session_id": sid, "prompt": f"/nhan-vai {label}"},
+            tmp_path,
+            pixel_url="",
+        )
+        assert out is not None
+        assert out["hookSpecificOutput"]["sessionTitle"] == label
+
+        start = process_hook_event(
+            {"hook_event_name": "SessionStart", "source": "resume", "session_id": sid},
+            tmp_path,
+            pixel_url="",
+        )
+        assert start is not None
+        assert start["hookSpecificOutput"]["sessionTitle"] == label
+
+
+def test_unified_hook_choreography_ssrf_redirects_and_localhost_fast_fail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import http.server
+    import threading
+    import time
+
+    from ai_office.hooks.office_hook import _push_choreography
+
+    monkeypatch.delenv("AI_OFFICE_DISABLE_HTTP_PUSH", raising=False)
+
+    # Query, fragment, arbitrary paths, and userinfo (including empty username '@') MUST be rejected
+    for bad_url in (
+        "http://127.0.0.1:3100#frag",
+        "http://127.0.0.1:3100?x=1",
+        "http://127.0.0.1:3100/other/endpoint",
+        "http://@127.0.0.1:3100",
+        "http://user:pass@127.0.0.1:3100",
+        "http://example.com:3100",
+    ):
+        assert _push_choreography(bad_url, {"event_type": "handoff_walk"}) is False
+
+    # 302 redirects MUST NOT be followed
+    seen_paths: list[str] = []
+
+    class _RedirectHandler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            seen_paths.append(f"POST:{self.path}")
+            self.send_response(302)
+            self.send_header("Location", "/redirected")
+            self.end_headers()
+
+        def do_GET(self) -> None:  # noqa: N802
+            seen_paths.append(f"GET:{self.path}")
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), _RedirectHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        ok = _push_choreography(f"http://127.0.0.1:{port}", {"event_type": "handoff_walk"})
+        assert ok is False
+        assert seen_paths == ["POST:/api/internal/choreography"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
+
+    # `localhost` normalizes to `127.0.0.1` so Windows dual-stack never doubles timeout beyond 0.5s
+    t0 = time.perf_counter()
+    assert _push_choreography("http://localhost:59999", {"event_type": "handoff_walk"}) is False
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 0.5
+
+
+def test_unified_hook_session_roles_normalization_and_atomic_save(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    from ai_office.hooks import office_hook
+
+    state_dir = tmp_path / ".claude" / "state"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    roles_file = state_dir / "session_roles.json"
+
+    roles_file.write_text(
+        json.dumps(
+            {
+                "s_legacy": {"role_slug": "chief-of-staff", "title": "  Trợ lý  "},
+                "s_bad_types": {"role_slug": 123, "title": ""},
+                "s_corrupt": "not-a-dict",
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    out_legacy = office_hook.process_hook_event(
+        {"hook_event_name": "SessionStart", "source": "resume", "session_id": "s_legacy"},
+        tmp_path,
+        pixel_url="",
+    )
+    assert out_legacy is not None
+    assert out_legacy["hookSpecificOutput"]["sessionTitle"] == "Trợ lý"
+
+    out_bad = office_hook.process_hook_event(
+        {"hook_event_name": "SessionStart", "source": "resume", "session_id": "s_bad_types"},
+        tmp_path,
+        pixel_url="",
+    )
+    assert out_bad is not None
+    assert out_bad["hookSpecificOutput"]["sessionTitle"] == "CEO"
+
+    out_corrupt = office_hook.process_hook_event(
+        {"hook_event_name": "SessionStart", "source": "resume", "session_id": "s_corrupt"},
+        tmp_path,
+        pixel_url="",
+    )
+    assert out_corrupt is not None
+    assert out_corrupt["hookSpecificOutput"]["sessionTitle"] == "CEO"
+
+    log_recs = [
+        json.loads(line)
+        for line in (tmp_path / "ops" / "phien-tu-dong.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert [r["role"] for r in log_recs] == ["ceo", "ceo", "ceo"]
+
+    # Simulated PermissionError during os.replace MUST NOT truncate existing session_roles.json or leak .tmp files
+    before_bytes = roles_file.read_bytes()
+
+    def _always_perm_error(src: Path | str, dst: Path | str) -> None:
+        raise PermissionError("locked by AV")
+
+    monkeypatch.setattr(office_hook.os, "replace", _always_perm_error)
+    monkeypatch.setattr(office_hook.time, "sleep", lambda _s: None)
+    office_hook._save_session_role(state_dir, "s_new", title="Content", role_slug="content")
+    assert roles_file.read_bytes() == before_bytes
+    assert list(state_dir.glob(".session_roles.*.tmp")) == []
+
+
+def test_unified_hook_standalone_python_minus_s_exits_zero(tmp_path: Path) -> None:
+    import json
+    import subprocess
+    import sys
+
+    hook_file = Path(__file__).resolve().parents[1] / "src" / "ai_office" / "hooks" / "office_hook.py"
+
+    proc_empty = subprocess.run(
+        [sys.executable, "-S", str(hook_file)],
+        input="",
+        text=True,
+        capture_output=True,
+        env={"PATH": ""},
+        check=False,
+    )
+    assert proc_empty.returncode == 0
+    assert "Traceback" not in proc_empty.stderr
+    assert "Traceback" not in proc_empty.stdout
+
+    proc_start = subprocess.run(
+        [sys.executable, "-S", str(hook_file)],
+        input=json.dumps({"hook_event_name": "SessionStart", "source": "startup", "session_id": "s_std"}),
+        text=True,
+        capture_output=True,
+        env={"CLAUDE_PROJECT_DIR": str(tmp_path), "PATH": ""},
+        check=False,
+    )
+    assert proc_start.returncode == 0
+    parsed = json.loads(proc_start.stdout.strip())
+    assert parsed["hookSpecificOutput"]["sessionTitle"] == "CEO"

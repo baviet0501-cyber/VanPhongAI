@@ -31,11 +31,20 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+if __package__ in (None, ""):
+    _SRC_DIR = str(Path(__file__).resolve().parents[2])
+    if _SRC_DIR not in sys.path:
+        sys.path.insert(0, _SRC_DIR)
 
 from ai_office.memory_store import OfficeMemoryStore
 from ai_office.roster_catalog import (
@@ -55,7 +64,59 @@ _TICKET_CODE_RE = re.compile(r"\b\d{6}-\d{2}\b")
 _NHAN_VAI_RE = re.compile(r"^/nhan-vai(?:\s+(.*))?$", flags=re.IGNORECASE)
 _LEADING_ROLE_NUM_RE = re.compile(r"^\d+\.\s*")
 _SESSION_ID_UNSAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
-_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+_SHORT_ROLE_ALIASES: dict[str, str] = {
+    "dieu hanh": "ceo",
+    "tro ly dieu hanh": "ceo",
+    "truong phong": "leader",
+    "chien luoc": "leader",
+    "thi truong": "nghien-cuu",
+    "kich ban": "content",
+    "thiet ke": "media",
+    "mang xa hoi": "social",
+    "cong dong": "seeding",
+    "fb ads": "facebook-ads",
+    "san pham": "san-pham-dao-tao",
+    "dao tao": "san-pham-dao-tao",
+    "sale": "sale-cskh",
+    "chot sale": "sale-cskh",
+    "cskh": "sale-cskh",
+    "ban hang": "sale-cskh",
+    "ke toan": "so-lieu",
+    "so lieu": "so-lieu",
+    "roi": "so-lieu",
+    "ky thuat": "tech",
+    "thanh toan": "tech",
+    "web": "web-seo",
+    "seo": "web-seo",
+    "video": "san-xuat",
+}
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse all HTTP 3xx redirects so SSRF cannot pivot off loopback responses."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        if fp is not None:
+            try:
+                fp.close()
+            except Exception:  # noqa: BLE001
+                pass
+        raise urllib.error.URLError(f"Redirects disabled (HTTP {code})")
+
+
+_NO_PROXY_OPENER = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}),
+    _NoRedirectHandler(),
+)
 
 
 def now_iso() -> str:
@@ -82,6 +143,9 @@ def resolve_project_root(cwd: str) -> Path:
     env_dir = os.environ.get("CLAUDE_PROJECT_DIR")
     if env_dir:
         return Path(env_dir).resolve()
+    office_root = os.environ.get("AI_OFFICE_ROOT")
+    if office_root:
+        return Path(office_root).resolve()
     if cwd:
         return Path(cwd).resolve()
     return Path(__file__).resolve().parents[3]
@@ -147,13 +211,18 @@ def resolve_role_label(label: str) -> tuple[str, str]:
     for role in SIXTEEN_CANONICAL_ROLES:
         disp_clean = _LEADING_ROLE_NUM_RE.sub("", role["display_name"])
         segments = [
-            fold_vn(seg)
+            fold_vn(seg.strip())
             for src in (role["short_name"], disp_clean)
             for seg in re.split(r"[&/()]+", src)
             if seg.strip()
         ]
         if folded in segments:
             return role["slug"], clean_title
+
+    # 4b. Explicit short Vietnamese / ASCII alias match
+    short_match = _SHORT_ROLE_ALIASES.get(folded)
+    if short_match and short_match in CANONICAL_ROLE_BY_SLUG:
+        return short_match, clean_title
 
     # 5. Folded department match (map to department head when unambiguous)
     dept_matches = [
@@ -217,21 +286,25 @@ def _push_choreography(
 
     try:
         parsed = urllib.parse.urlsplit(raw_url)
-        if parsed.scheme.lower() not in ("http", "https"):
+        scheme = parsed.scheme.lower()
+        if scheme not in ("http", "https"):
             return False
-        if parsed.username or parsed.password:
+        if parsed.username is not None or parsed.password is not None:
+            return False
+        if parsed.query or parsed.fragment:
             return False
         host = (parsed.hostname or "").strip().lower()
         if host not in _LOOPBACK_HOSTS:
             return False
-        _ = parsed.port  # Validates numeric port range if specified
+        if parsed.path.rstrip("/") not in ("", "/api/internal/choreography"):
+            return False
+        port = parsed.port  # Validates numeric port range if specified
     except ValueError:
         return False
 
-    if parsed.path.rstrip("/") == "/api/internal/choreography":
-        endpoint = raw_url.rstrip("/")
-    else:
-        endpoint = f"{raw_url.rstrip('/')}/api/internal/choreography"
+    effective_host = "127.0.0.1" if host == "localhost" else (f"[{host}]" if ":" in host else host)
+    netloc = f"{effective_host}:{port}" if port is not None else effective_host
+    endpoint = urllib.parse.urlunsplit((scheme, netloc, "/api/internal/choreography", "", ""))
 
     try:
         body = json.dumps(event, ensure_ascii=False).encode("utf-8")
@@ -252,6 +325,24 @@ def _session_roles_path(state_dir: Path) -> Path:
     return state_dir / "session_roles.json"
 
 
+def _normalize_session_role_entry(entry: dict[str, Any]) -> dict[str, str]:
+    raw_slug = entry.get("role_slug")
+    raw_title = entry.get("title")
+    clean_slug = nfc(raw_slug).strip() if isinstance(raw_slug, str) else ""
+    clean_title = nfc(raw_title).strip() if isinstance(raw_title, str) else ""
+    resolved_slug = resolve_canonical_slug(clean_slug) if clean_slug else "ceo"
+    if not resolved_slug:
+        resolved_slug = "ceo"
+    normalized: dict[str, str] = {
+        "role_slug": resolved_slug,
+        "title": clean_title or "CEO",
+    }
+    raw_updated = entry.get("updated_at")
+    if isinstance(raw_updated, str) and raw_updated.strip():
+        normalized["updated_at"] = raw_updated.strip()
+    return normalized
+
+
 def _load_session_roles(state_dir: Path) -> dict[str, dict[str, str]]:
     path = _session_roles_path(state_dir)
     if not path.is_file():
@@ -260,7 +351,7 @@ def _load_session_roles(state_dir: Path) -> dict[str, dict[str, str]]:
         raw = json.loads(path.read_text(encoding="utf-8", errors="replace"))
         if isinstance(raw, dict):
             return {
-                str(k): v
+                str(k): _normalize_session_role_entry(v)
                 for k, v in raw.items()
                 if isinstance(v, dict)
             }
@@ -272,29 +363,32 @@ def _load_session_roles(state_dir: Path) -> dict[str, dict[str, str]]:
 def _save_session_role(state_dir: Path, safe_sid: str, *, title: str, role_slug: str) -> None:
     state_dir.mkdir(parents=True, exist_ok=True)
     roles = _load_session_roles(state_dir)
-    roles[safe_sid] = {
-        "title": nfc(title),
-        "role_slug": role_slug,
-        "updated_at": now_iso(),
-    }
+    roles[safe_sid] = _normalize_session_role_entry(
+        {
+            "title": title,
+            "role_slug": role_slug,
+            "updated_at": now_iso(),
+        }
+    )
     path = _session_roles_path(state_dir)
-    tmp_path = state_dir / f".session_roles.{os.getpid()}.tmp"
+    tmp_name = f".session_roles.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp"
+    tmp_path = state_dir / tmp_name
     try:
         tmp_path.write_text(
             json.dumps(roles, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
             newline="\n",
         )
-        os.replace(tmp_path, path)
+        for attempt in range(5):
+            try:
+                os.replace(tmp_path, path)
+                break
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.01)
     except Exception:  # noqa: BLE001
-        try:
-            path.write_text(
-                json.dumps(roles, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-                newline="\n",
-            )
-        except Exception:  # noqa: BLE001
-            pass
+        pass
     finally:
         if tmp_path.exists():
             try:
@@ -326,6 +420,7 @@ def get_db_brief(project_root: Path) -> str:
         store: OfficeMemoryStore | None = None
         try:
             store = OfficeMemoryStore(
+                db_path=db_file,
                 office_root=project_root,
                 enable_neural=False,
                 sync_wiki=False,
@@ -344,9 +439,13 @@ def get_db_brief(project_root: Path) -> str:
     if not mcp_script.is_file():
         return ""
     try:
+        child_env = os.environ.copy()
+        child_env["AI_OFFICE_ROOT"] = str(project_root)
+        child_env["AI_OFFICE_DB"] = str(db_file)
         proc = subprocess.run(
             [sys.executable, str(mcp_script), "--cli", "brief", "--dept", "global"],
             cwd=str(project_root),
+            env=child_env,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -461,10 +560,14 @@ def handle_post_tool_use(
         and is_canonical_wiki_page(p, root)
     ):
         saved_role = _get_session_role(state_dir, safe_sid)
-        editor_role = saved_role.get("role_slug") if saved_role else None
+        editor_role = saved_role["role_slug"] if saved_role else "ceo"
         store: OfficeMemoryStore | None = None
         try:
-            store = OfficeMemoryStore(office_root=root, enable_neural=False)
+            store = OfficeMemoryStore(
+                db_path=root / ".memory" / "office_brain.db",
+                office_root=root,
+                enable_neural=False,
+            )
             ing = ingest_canonical_wiki_page(
                 store,
                 p,
@@ -512,7 +615,7 @@ def handle_stop(
         return
     safe_sid = sanitize_session_id(data.get("session_id"))
     state_dir.mkdir(parents=True, exist_ok=True)
-    last_msg = nfc((data.get("last_assistant_message") or "").strip())
+    last_msg = nfc(str(data.get("last_assistant_message") or "").strip())
     if last_msg:
         rec = {"ts": now_iso(), "event": "turn_checkpoint", "summary_tail": last_msg[:600]}
         with (state_dir / f"wal_{safe_sid}.jsonl").open("a", encoding="utf-8", newline="\n") as f:
@@ -559,8 +662,11 @@ def handle_pre_compact(data: dict[str, Any], project_root: Path, state_dir: Path
         for raw in wal_path.read_text(encoding="utf-8", errors="replace").splitlines()[-100:]:
             try:
                 rec = json.loads(raw)
-                if rec.get("event") == "file_modified" and rec.get("file_path") not in mod_files:
-                    mod_files.append(str(rec["file_path"]))
+                if not isinstance(rec, dict):
+                    continue
+                fp = rec.get("file_path")
+                if rec.get("event") == "file_modified" and fp and str(fp) not in mod_files:
+                    mod_files.append(str(fp))
                 elif rec.get("event") == "turn_checkpoint" and rec.get("summary_tail"):
                     checkpoints.append(str(rec["summary_tail"]))
             except json.JSONDecodeError:
@@ -651,8 +757,8 @@ def handle_session_start(
 
     saved_role = _get_session_role(state_dir, safe_sid)
     if saved_role:
-        role_slug = saved_role.get("role_slug", "ceo")
-        session_title = saved_role.get("title", "CEO")
+        role_slug = saved_role.get("role_slug") or "ceo"
+        session_title = saved_role.get("title") or "CEO"
     else:
         role_slug = "ceo"
         session_title = "CEO"
