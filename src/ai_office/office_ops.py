@@ -3107,18 +3107,38 @@ class OfficeOperationsEngine:
             key = (str(r["agent_slug"]), str(r["skill_name"]))
             grouped.setdefault(key, []).append(r)
 
+        roster_model_cache: dict[str, str | None] = {}
         recommendations: list[dict[str, Any]] = []
         for (agent_slug, skill_name) in sorted(grouped.keys()):
             items = grouped[(agent_slug, skill_name)]
-            if len(items) < 5:
-                continue
+            regular_items = [r for r in items if int(r["escalated_once"]) == 0]
 
-            current_model = self._normalize_model_tier(str(items[0]["model_used"]))
+            if agent_slug not in roster_model_cache:
+                roster_row = self._find_roster_row(agent_slug)
+                if roster_row is not None and roster_row["model"] and str(roster_row["model"]).strip():
+                    roster_model_cache[agent_slug] = self._normalize_model_tier(str(roster_row["model"]))
+                else:
+                    roster_model_cache[agent_slug] = None
+
+            current_model = roster_model_cache[agent_slug]
+            if current_model is None:
+                if not regular_items:
+                    continue
+                current_model = self._normalize_model_tier(str(regular_items[0]["model_used"]))
+
             if current_model not in MODEL_TIER_LADDER:
                 continue
             tier_idx = MODEL_TIER_LADDER.index(current_model)
 
-            recent5 = items[:5]
+            tier_items = [
+                r
+                for r in regular_items
+                if self._normalize_model_tier(str(r["model_used"])) == current_model
+            ]
+            if len(tier_items) < 5:
+                continue
+
+            recent5 = tier_items[:5]
             fail_count_5 = sum(1 for r in recent5 if int(r["round1_score"]) < 8)
             severe_count_5 = sum(1 for r in recent5 if int(r["severe_error"]) == 1)
             pass_round1_count_5 = sum(
@@ -3147,8 +3167,8 @@ class OfficeOperationsEngine:
                         ),
                     }
                 )
-            elif len(items) >= 10 and tier_idx > 0:
-                recent10 = items[:10]
+            elif len(tier_items) >= 10 and tier_idx > 0:
+                recent10 = tier_items[:10]
                 all_clean_9plus = all(
                     int(r["round1_score"]) >= 9
                     and int(r["severe_error"]) == 0

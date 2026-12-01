@@ -947,6 +947,17 @@ def test_model_router_recommends_upgrade_after_2_of_5_failures_and_updates_agent
         assert mo_hinh_md == unicodedata.normalize("NFC", mo_hinh_md)
         assert "content" in mo_hinh_md and "opus" in mo_hinh_md
 
+        # Subsequent recommendation computation must immediately clear the stale sonnet -> opus upgrade
+        recs_post_apply = ops.compute_model_routing_recommendations()
+        assert not any(
+            r["agent_slug"] == "content"
+            and r["skill_name"] == "kich-ban-video-ngan"
+            and r["action"] == "upgrade"
+            for r in recs_post_apply
+        )
+        mo_hinh_post = (tmp_path / "ops" / "mo-hinh.md").read_text(encoding="utf-8")
+        assert "| `content` | `kich-ban-video-ngan` | `upgrade` |" not in mo_hinh_post
+
         phien_ban_md = (tmp_path / "ops" / "phien-ban.md").read_text(encoding="utf-8")
         assert phien_ban_md == unicodedata.normalize("NFC", phien_ban_md)
         assert "Thương hiệu đã tự sửa" in phien_ban_md
@@ -1112,5 +1123,149 @@ def test_blind_review_hides_model_used_from_draft_payload(tmp_path: Path) -> Non
         assert eval_row["round1_score"] == 9
         assert eval_row["agent_slug"] == "content"
         assert eval_row["skill_name"] == "bai-dang-mang-xa-hoi"
+    finally:
+        store.close()
+
+
+def test_model_router_ignores_escalated_once_and_mixed_tier_rows(tmp_path: Path) -> None:
+    store = OfficeMemoryStore(office_root=tmp_path, enable_neural=False, sync_wiki=False)
+    try:
+        ops = OfficeOperationsEngine(store, roster_preset="modular_v5")
+
+        # 1. `content` (live office_roster.model = "sonnet") has 5 regular sonnet tickets (2 fail < 8)
+        sonnet_codes: list[str] = []
+        for idx, sc in enumerate(
+            [
+                (2, 2, 2, 2, 2),  # 10
+                (1, 2, 1, 1, 2),  # 7 (fail)
+                (2, 2, 2, 2, 2),  # 10
+                (1, 2, 1, 1, 2),  # 7 (fail)
+                (2, 2, 2, 2, 2),  # 10
+            ],
+            start=1,
+        ):
+            t = ops.create_delegated_task(
+                title=f"Bài sonnet #{idx}",
+                assignee_slug="content",
+                delegated_by="ceo",
+                ticket_type="le",
+                skill_name="viet-bai-seo",
+                requires_ceo_approval=False,
+            )
+            sonnet_codes.append(t["task_code"])
+            ops.submit_peer_review(
+                task_code=t["task_code"],
+                yeu_cau=sc[0],
+                du_kien=sc[1],
+                thuong_hieu=sc[2],
+                dung_duoc_ngay=sc[3],
+                trong_quyen_han=sc[4],
+            )
+            ops.record_model_eval(t["task_code"], model_used="sonnet")
+
+        # Add a newer one-shot escalated_once=True row on `opus` (10/10) for `content`
+        t_esc = ops.create_delegated_task(
+            title="Bài nâng bậc 1 lần lên opus",
+            assignee_slug="content",
+            delegated_by="ceo",
+            ticket_type="le",
+            skill_name="viet-bai-seo",
+            requires_ceo_approval=False,
+        )
+        ops.submit_peer_review(
+            task_code=t_esc["task_code"],
+            yeu_cau=2,
+            du_kien=2,
+            thuong_hieu=2,
+            dung_duoc_ngay=2,
+            trong_quyen_han=2,
+        )
+        esc_eval = ops.record_model_eval(t_esc["task_code"], model_used="opus", escalated_once=True)
+        assert esc_eval["escalated_once"] is True
+        assert esc_eval["model_used"] == "opus"
+
+        # Router must STILL read live `sonnet` from office_roster, ignore the opus escalated_once row,
+        # and emit sonnet -> opus upgrade over the 5 regular sonnet tickets.
+        recs = ops.compute_model_routing_recommendations()
+        up_rec = next(
+            (
+                r
+                for r in recs
+                if r["agent_slug"] == "content"
+                and r["skill_name"] == "viet-bai-seo"
+                and r["action"] == "upgrade"
+            ),
+            None,
+        )
+        assert up_rec is not None
+        assert up_rec["current_model"] == "sonnet"
+        assert up_rec["recommended_model"] == "opus"
+        assert up_rec["sample_size"] == 5
+        assert set(up_rec["task_codes"]) == set(sonnet_codes)
+        assert t_esc["task_code"] not in up_rec["task_codes"]
+
+        # 2. Mixed-tier rows & escalated_once=True rows on current tier must not cross-contaminate:
+        # `media` (sonnet) has 1 older haiku failure + 4 clean sonnet rows + 1 escalated_once sonnet failure.
+        # Regular sonnet count = 4 (< 5), so NO upgrade recommendation should fire.
+        t_old_haiku = ops.create_delegated_task(
+            title="Ảnh haiku cũ trượt",
+            assignee_slug="media",
+            delegated_by="ceo",
+            ticket_type="le",
+            skill_name="anh-carousel",
+            requires_ceo_approval=False,
+        )
+        ops.submit_peer_review(
+            task_code=t_old_haiku["task_code"],
+            yeu_cau=1,
+            du_kien=0,
+            thuong_hieu=2,
+            dung_duoc_ngay=2,
+            trong_quyen_han=2,
+        )
+        ops.record_model_eval(t_old_haiku["task_code"], model_used="haiku")
+
+        for idx in range(1, 5):
+            t_sonnet = ops.create_delegated_task(
+                title=f"Ảnh sonnet chuẩn #{idx}",
+                assignee_slug="media",
+                delegated_by="ceo",
+                ticket_type="le",
+                skill_name="anh-carousel",
+                requires_ceo_approval=False,
+            )
+            ops.submit_peer_review(
+                task_code=t_sonnet["task_code"],
+                yeu_cau=2,
+                du_kien=2,
+                thuong_hieu=2,
+                dung_duoc_ngay=2,
+                trong_quyen_han=2,
+            )
+            ops.record_model_eval(t_sonnet["task_code"], model_used="sonnet")
+
+        t_esc_sonnet = ops.create_delegated_task(
+            title="Ảnh escalated_once sonnet trượt",
+            assignee_slug="media",
+            delegated_by="ceo",
+            ticket_type="le",
+            skill_name="anh-carousel",
+            requires_ceo_approval=False,
+        )
+        ops.submit_peer_review(
+            task_code=t_esc_sonnet["task_code"],
+            yeu_cau=1,
+            du_kien=0,
+            thuong_hieu=1,
+            dung_duoc_ngay=2,
+            trong_quyen_han=2,
+        )
+        ops.record_model_eval(t_esc_sonnet["task_code"], model_used="sonnet", escalated_once=True)
+
+        recs_after = ops.compute_model_routing_recommendations()
+        assert not any(
+            r["agent_slug"] == "media" and r["skill_name"] == "anh-carousel"
+            for r in recs_after
+        )
     finally:
         store.close()
