@@ -49,7 +49,7 @@ Kiểm tra Node.js (`>= v20`) và sản phẩm dựng tại `<ENGINE_ROOT>/pixel
 ### Trên macOS / Linux
 
 1. Khởi chạy Core API: `AI_OFFICE_ROOT="<workspace>" ai-office serve --host 127.0.0.1 --port 8080`
-2. Khởi chạy giao diện Pixel Office: `node "<ENGINE_ROOT>/pixel-office/dist/cli.js" --port 3100 --no-open`
+2. Khởi chạy giao diện Pixel Office: `node "<ENGINE_ROOT>/pixel-office/dist/cli.js" --host 127.0.0.1 --port 3100`
 3. Chuyển công ty: dừng hai tiến trình trên, chạy `ai-office switch <slug>`, rồi khởi chạy lại với workspace mới.
 
 **Xong khi:** `http://127.0.0.1:8080/api/overview` trả JSON hợp lệ đúng `slug` của công ty đang hoạt động, và `http://127.0.0.1:3100` mở được văn phòng.

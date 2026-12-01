@@ -2,7 +2,7 @@
 
 Chủ trang: CEO · Cập nhật: chưa có dữ liệu · Gói Claude của chủ: chưa có dữ liệu
 
-Skill dùng trang này: `chon-va-cham-mo-hinh` (đồng bộ với bảng `model_eval_ledger` trong `.memory/office_brain.db`). Dùng tên gọi `opus`, `sonnet`, `haiku`, `fable`, không ghi mã phiên bản. `fable` và `opus` chỉ chọn khi gói của chủ dùng được.
+Skill dùng trang này: `chon-va-cham-mo-hinh` (đồng bộ với bảng `model_eval_ledger` trong `.memory/office_brain.db`). Dùng tên gọi `opus`, `sonnet`, `haiku`, không ghi mã phiên bản. `opus` chỉ chọn khi gói của chủ dùng được.
 
 ## 1. Mức hiện hành theo loại việc
 

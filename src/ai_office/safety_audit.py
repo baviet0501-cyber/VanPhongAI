@@ -60,7 +60,7 @@ _HANDOFF_UNAPPROVED_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 _THU_MUC_RE = re.compile(r"Thư\s+mục(?:\*\*)?\s*:\s*(?:\*\*)?\s*([^\n|]+)", flags=re.IGNORECASE)
 _FENCE_OPEN_RE = re.compile(r"^(`{3,}|~{3,})(.*)$")
 _ACTIVE_SESSION_HEADING_RE = re.compile(
-    r"^##[ \t]+Phiên\s+đang\s+hoạt\s+động[ \t]*$",
+    r"^##[ \t]+(?:Phiên\s+đang\s+hoạt\s+động|Đoạn\s+chat\s+đang\s+dùng)[ \t]*$",
     flags=re.IGNORECASE | re.MULTILINE,
 )
 _NEXT_H2_RE = re.compile(r"^##[ \t]+", flags=re.MULTILINE)
@@ -428,6 +428,7 @@ def _check_session_registry(
                 continue
             for addr in set(_LOCAL_ADDR_RE.findall(stripped)):
                 addr_counts[addr] = addr_counts.get(addr, 0) + 1
+        heading_label = nfc(m_active.group(0).strip())
         for addr, count in sorted(addr_counts.items()):
             if count > 1:
                 _add_finding(
@@ -435,7 +436,7 @@ def _check_session_registry(
                     category="session_registry_conflict",
                     severity="high",
                     path="ops/so-phien.md",
-                    detail=f"Duplicate active session address `{addr}` ({count} rows in `## Phiên đang hoạt động`).",
+                    detail=f"Duplicate active session address `{addr}` ({count} rows in `{heading_label}`).",
                 )
 
 

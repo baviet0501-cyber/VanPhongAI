@@ -1581,5 +1581,160 @@ def test_all1_memory_ledgers_provisioned_protected_and_cli_wiki_synced(
     assert doc_out["safety_audit"]["ok"] is True
 
 
+def test_parity_fixes_bots_preservation_so_phien_wiki_sync_and_legacy_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from ai_office import cli
+    from ai_office.office_ops import BOTS_ROSTER_SYNC_END, BOTS_ROSTER_SYNC_START
+    from ai_office.safety_audit import run_workspace_safety_audit
+    from ai_office.wiki_sync import sync_all_wiki_pages
+
+    monkeypatch.setenv("AI_OFFICE_HOME", str(tmp_path / "home"))
+
+    # 1. ops/bots.md preserves ## Phòng ban, ## Nấc quyền theo loại việc, and CEO notes across
+    #    cli.main(["init-company"]), OfficeOperationsEngine, enable_role(), and doctor
+    ws_path = tmp_path / "parity-fix-co"
+    rc_init = cli.main(
+        [
+            "init-company",
+            "--slug",
+            "parity-fix-co",
+            "--name",
+            "Parity Fix Co",
+            "--path",
+            str(ws_path),
+            "--industry",
+            "b2b-dich-vu",
+            "--preset",
+            "modular_v5",
+        ]
+    )
+    assert rc_init == 0
+    _ = json.loads(capsys.readouterr().out)
+
+    bots_path = ws_path / "ops" / "bots.md"
+    bots_after_init = bots_path.read_text(encoding="utf-8")
+    assert "## Phòng ban" in bots_after_init
+    assert "## Vai lõi" in bots_after_init
+    assert "## Vai module" in bots_after_init
+    assert "## Nấc quyền theo loại việc" in bots_after_init
+    assert BOTS_ROSTER_SYNC_START in bots_after_init
+    assert BOTS_ROSTER_SYNC_END in bots_after_init
+
+    # Add user/CEO notes outside the sync markers (before and after)
+    bots_with_note = bots_after_init.replace(
+        "## Phòng ban",
+        "<!-- ceo-top-note: keep me -->\n\n## Phòng ban",
+        1,
+    ) + "\n<!-- ceo-bottom-note: keep me too -->\n"
+    bots_path.write_text(bots_with_note, encoding="utf-8", newline="\n")
+
+    store = OfficeMemoryStore(office_root=ws_path, enable_neural=False, sync_wiki=False)
+    try:
+        ops = OfficeOperationsEngine(store)
+        ops.enable_role("web-seo")
+    finally:
+        store.close()
+
+    rc_doc = cli.main(["--workspace", str(ws_path), "doctor", "--audit-safety", "--no-neural"])
+    assert rc_doc == 0
+    doc_out = json.loads(capsys.readouterr().out)
+    assert doc_out["healthy"] is True
+    assert doc_out["safety_audit"]["ok"] is True
+
+    bots_final = bots_path.read_text(encoding="utf-8")
+    assert "## Phòng ban" in bots_final
+    assert "## Nấc quyền theo loại việc" in bots_final
+    assert "<!-- ceo-top-note: keep me -->" in bots_final
+    assert "<!-- ceo-bottom-note: keep me too -->" in bots_final
+    assert bots_final.count(BOTS_ROSTER_SYNC_START) == 1
+    assert bots_final.count(BOTS_ROSTER_SYNC_END) == 1
+    sync_section = bots_final.split(BOTS_ROSTER_SYNC_START, 1)[1].split(BOTS_ROSTER_SYNC_END, 1)[0]
+    web_seo_sync_line = next(line for line in sync_section.splitlines() if "`web-seo`" in line)
+    assert "BẬT" in web_seo_sync_line
+
+    # 2. ops/so-phien.md uses rich template with ## Đoạn chat đang dùng & valid Thư mục:,
+    #    and safety_audit detects duplicate local_... under ## Đoạn chat đang dùng
+    so_phien_path = ws_path / "ops" / "so-phien.md"
+    so_phien_txt = so_phien_path.read_text(encoding="utf-8")
+    assert "## Đoạn chat đang dùng" in so_phien_txt
+    assert f"Thương hiệu: Parity Fix Co · Thư mục: {ws_path.resolve()}" in so_phien_txt
+
+    so_phien_dup = so_phien_txt.replace(
+        "| CEO | thư mục thương hiệu | `ceo` | chưa có dữ liệu | chưa có dữ liệu | theo gói | chưa có dữ liệu | chưa có dữ liệu |",
+        "| CEO | thư mục thương hiệu | `ceo` | `local_dup_01` | s1 | opus | 2026-12-01 | ĐANG DÙNG |\n"
+        "| Content | Phòng Chiến lược và Nội dung | `content` | `local_dup_01` | s2 | sonnet | 2026-12-01 | ĐANG DÙNG |",
+        1,
+    )
+    so_phien_path.write_text(so_phien_dup, encoding="utf-8", newline="\n")
+    audit_dup = run_workspace_safety_audit(ws_path)
+    assert audit_dup["ok"] is False
+    assert any(
+        f["category"] == "session_registry_conflict" and "local_dup_01" in f["detail"]
+        for f in audit_dup["findings"]
+    )
+
+    # 3. sync_all_wiki_pages preserves an existing ĐÃ DUYỆT page as VERIFIED & validates office_root
+    store2 = OfficeMemoryStore(office_root=ws_path, enable_neural=False, sync_wiki=False)
+    try:
+        app_res = approve_canonical_wiki_page(store2, "san-pham.md", approver="CEO", note="Duyệt giá")
+        assert app_res["confidence_tier"] == "VERIFIED"
+
+        sync_res = sync_all_wiki_pages(store2, ws_path)
+        assert sync_res["synced_count"] == 13
+        sp_entry = next(p for p in sync_res["pages"] if p["page_name"] == "san-pham.md")
+        assert sp_entry["approval_status"] == STATUS_APPROVED
+        assert sp_entry["confidence_tier"] == "VERIFIED"
+
+        row = store2.conn.execute(
+            """
+            SELECT confidence_tier
+            FROM memories
+            WHERE category = 'canonical_wiki' AND subject_key = 'wiki:san-pham' AND status = 'active'
+            """
+        ).fetchone()
+        assert row is not None and str(row["confidence_tier"]) == "VERIFIED"
+
+        with pytest.raises(ValueError, match="office_root mismatch"):
+            sync_all_wiki_pages(store2, tmp_path / "other-workspace")
+    finally:
+        store2.close()
+
+    # 4. cli.main(["init-company", ..., "--preset", "legacy_9_elite"]) -> rc == 0 & wiki_synced_count == 0
+    legacy_ws = tmp_path / "legacy-cli-co"
+    rc_leg = cli.main(
+        [
+            "init-company",
+            "--slug",
+            "legacy-cli-co",
+            "--name",
+            "Legacy CLI Co",
+            "--path",
+            str(legacy_ws),
+            "--industry",
+            "an-uong",
+            "--preset",
+            "legacy_9_elite",
+        ]
+    )
+    assert rc_leg == 0
+    leg_out = json.loads(capsys.readouterr().out)
+    assert leg_out["ok"] is True
+    assert leg_out["wiki_synced_count"] == 0
+
+    # 5. Template parity checks: mo-hinh.md drops unsupported fable; lich-chay.md documents SCHEDULE_CATALOG
+    mo_hinh_txt = (TEMPLATES_ROOT / "ops" / "mo-hinh.md").read_text(encoding="utf-8")
+    assert "fable" not in mo_hinh_txt
+    lich_chay_txt = (TEMPLATES_ROOT / "ops" / "lich-chay.md").read_text(encoding="utf-8")
+    assert "SCHEDULE_CATALOG" in lich_chay_txt
+    van_phong_txt = (TEMPLATES_ROOT / "lifecycle-skills" / "van-phong" / "SKILL.md").read_text(encoding="utf-8")
+    assert "--host 127.0.0.1 --port 3100" in van_phong_txt
+    assert "--no-open" not in van_phong_txt
+    cai_dat_txt = (TEMPLATES_ROOT / "lifecycle-skills" / "cai-dat" / "SKILL.md").read_text(encoding="utf-8")
+    assert "-Command" in cai_dat_txt
+    assert "-Phan <phần1>,<phần2>" in cai_dat_txt
+
+
+
 
 

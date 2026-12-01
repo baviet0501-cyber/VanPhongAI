@@ -521,7 +521,14 @@ def sync_all_wiki_pages(
     immediately indexed in `.memory/office_brain.db` (`category='canonical_wiki'`,
     `subject_key='wiki:<stem>'`), preserving `ĐÃ DUYỆT` -> `VERIFIED` and `CHƯA DUYỆT` -> `HYPOTHESIS`.
     """
-    root = Path(office_root).expanduser().resolve() if office_root is not None else store.office_root.resolve()
+    store_root = store.office_root.resolve()
+    if office_root is not None:
+        resolved_arg = Path(office_root).expanduser().resolve()
+        if resolved_arg != store_root:
+            raise ValueError(
+                f"office_root mismatch: {resolved_arg} != store.office_root ({store_root})"
+            )
+    root = store_root
     wiki_dir = root / "wiki"
     synced_pages: list[dict[str, Any]] = []
     missing_pages: list[str] = []

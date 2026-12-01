@@ -673,7 +673,27 @@ def _build_claude_settings(engine_root: Path, workspace_root: Path) -> dict[str,
     }
 
 
-def _render_so_phien_md(slug: str, display_name: str, workspace_root: Path) -> str:
+def _render_so_phien_md(
+    slug: str,
+    display_name: str,
+    workspace_root: Path,
+    engine_root: Path | None = None,
+) -> str:
+    if engine_root is not None:
+        tpl_path = Path(engine_root).expanduser().resolve() / "templates" / "ops" / "so-phien.md"
+        if tpl_path.is_file():
+            raw = _read_normalized_template_bytes(tpl_path).decode("utf-8")
+            header_line = f"Thương hiệu: {display_name} · Thư mục: {workspace_root}"
+            updated, count = re.subn(
+                r"^Thương\s+hiệu:[^\n]*·[ \t]*Thư\s+mục:[^\n]*$",
+                lambda _m: header_line,
+                raw,
+                count=1,
+                flags=re.MULTILINE,
+            )
+            if count > 0:
+                return updated
+            return f"{header_line}\n\n{raw}" if "Thư mục:" not in raw else raw
     return (
         "# SỔ PHIÊN CLAUDE DESKTOP (`ops/so-phien.md`)\n\n"
         f"Thương hiệu: {display_name} · Thư mục: {workspace_root}\n\n"
@@ -784,7 +804,10 @@ def init_company_workspace(
 
     so_phien_path = ws_root / "ops" / "so-phien.md"
     if not so_phien_path.exists():
-        _write_text_nfc(so_phien_path, _render_so_phien_md(clean_slug, clean_name, ws_root))
+        _write_text_nfc(
+            so_phien_path,
+            _render_so_phien_md(clean_slug, clean_name, ws_root, engine_root=eng_root),
+        )
 
     current_rules_path = ws_root / "CURRENT_RULES.md"
     if not current_rules_path.exists():

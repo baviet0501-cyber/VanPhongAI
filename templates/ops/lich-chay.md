@@ -4,6 +4,8 @@ Chủ trang: CEO. Mọi lịch bắt đầu ở trạng thái `TẮT`. CEO chỉ
 
 Lịch chạy tự động khi máy/Windows VPS đang bật (qua `ai-office run-scheduled-agent` hoặc ứng dụng Claude Desktop đang mở) và công ty đang ở trạng thái `active`.
 
+Lưu ý CLI: `ai-office run-scheduled-agent --schedule <tên>` nhận mã chuẩn trong `SCHEDULE_CATALOG` (ví dụ `quet-noi-dau-08h`, `tong-ket-21h`) hoặc dạng `<vai>:<skill>` (ví dụ `nghien-cuu:quet-noi-dau`).
+
 | Tên lịch | Trạng thái | Chạy thử lần cuối | Ghi chú |
 |---|---|---|---|
 | `quet-bang-viec` | TẮT | | |

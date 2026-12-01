@@ -72,7 +72,9 @@ Chỉ giữ các dòng của phần thực sự sẽ cài. Chỉ câu trả lờ
 
 ## Bước 4: Cài
 
-- Windows: `cai-dat.ps1 -Muc <số>`, hoặc `cai-dat.ps1 -Phan <phần> <phần>…` khi chủ chỉ chọn một số phần (ví dụ `cai-dat.ps1 -Phan zerotts`).
+- Windows: `cai-dat.ps1 -Muc <số>` khi cài theo mức; khi chủ chỉ chọn từng phần riêng lẻ:
+  - Một phần: `powershell -NoProfile -ExecutionPolicy Bypass -File "<ENGINE_ROOT>\deploy\windows-vps\cai-dat.ps1" -Phan <phần>` (ví dụ `-Phan zerotts`).
+  - Nhiều phần: `powershell -NoProfile -ExecutionPolicy Bypass -Command "& '<ENGINE_ROOT>\deploy\windows-vps\cai-dat.ps1' -Phan <phần1>,<phần2>"` (hoặc gọi riêng từng phần; không truyền nhiều tên cách nhau bằng dấu cách sau `-Phan` khi dùng `-File` vì PowerShell sẽ gán từ thứ hai vào `-ThuMuc`).
 - macOS/Linux: `cai-dat.sh <số>` hoặc `cai-dat.sh phan <phần>…` (ví dụ `cai-dat.sh phan zerotts`).
 
 - Mức 3 và 4 mất 3 đến 10 phút: chạy nền (lệnh chạy dài), báo chủ một dòng rằng đang cài. Không hỏi lại giữa chừng.

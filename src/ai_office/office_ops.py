@@ -72,6 +72,8 @@ DEFAULT_ONBOARDING_STEPS: tuple[tuple[int, str, str], ...] = (
 )
 _ROLE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _FRONTMATTER_MODEL_RE = re.compile(r"^(model\s*:\s*).*$", re.MULTILINE)
+BOTS_ROSTER_SYNC_START = "<!-- AI-OFFICE-ROSTER-SYNC:START -->"
+BOTS_ROSTER_SYNC_END = "<!-- AI-OFFICE-ROSTER-SYNC:END -->"
 
 _CEO_VERDICT_APPROVED: frozenset[str] = frozenset({"duyet", "approved", "approve", "a"})
 _CEO_VERDICT_REVISION: frozenset[str] = frozenset(
@@ -1193,6 +1195,7 @@ class OfficeOperationsEngine:
         roster = self.get_roster(active_only=False)
         active_count = sum(1 for r in roster if r["active"])
         lines = [
+            BOTS_ROSTER_SYNC_START,
             f"# Danh Sách Nhân Sự AI (`ops/bots.md`) — Chế độ `{self.roster_preset}`",
             "",
             f"- **Đang bật:** `{active_count}/{len(roster)}` nhân sự",
@@ -1209,8 +1212,36 @@ class OfficeOperationsEngine:
                 f"| `{r['slug']}` | {r['display_name']} | {tier_label} | {r['department_name']} | "
                 f"{head_label} | `{r['model']}` | `{seat_uid}` | **{status_label}** |"
             )
-        lines.append("")
-        (ops_dir / "bots.md").write_text(nfc("\n".join(lines)), encoding="utf-8")
+        lines.append(BOTS_ROSTER_SYNC_END)
+        sync_block = nfc("\n".join(lines))
+
+        bots_path = ops_dir / "bots.md"
+        if not bots_path.exists():
+            updated = f"{sync_block}\n"
+        else:
+            raw_existing = bots_path.read_text(encoding="utf-8-sig")
+            existing = nfc(raw_existing.replace("\r\n", "\n").replace("\r", "\n"))
+            s_idx = existing.find(BOTS_ROSTER_SYNC_START)
+            e_idx = (
+                existing.find(BOTS_ROSTER_SYNC_END, s_idx + len(BOTS_ROSTER_SYNC_START))
+                if s_idx != -1
+                else -1
+            )
+            if s_idx != -1 and e_idx != -1:
+                after_end = existing[e_idx + len(BOTS_ROSTER_SYNC_END) :]
+                updated = f"{existing[:s_idx]}{sync_block}{after_end}"
+                if not updated.endswith("\n"):
+                    updated = f"{updated}\n"
+            elif (
+                existing.lstrip().startswith("# Danh Sách Nhân Sự AI (`ops/bots.md`)")
+                or existing.lstrip().startswith("# Danh Sách Nhân Sự AI (ops/bots.md)")
+            ) and "## Phòng ban" not in existing:
+                updated = f"{sync_block}\n"
+            else:
+                base = existing.rstrip("\n")
+                updated = f"{base}\n\n{sync_block}\n" if base else f"{sync_block}\n"
+
+        bots_path.write_text(nfc(updated), encoding="utf-8", newline="\n")
 
     def _role_short_name(self, agent_slug: str) -> str:
         row = self._find_roster_row(agent_slug)
