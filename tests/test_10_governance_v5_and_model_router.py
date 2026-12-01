@@ -1,0 +1,505 @@
+"""Test Suite 10: Governance Hardening v5 (Peer-Review Veto, 3-Tier Delegation, awaiting_ops, 8 Red Lanes, Migration)."""
+
+from __future__ import annotations
+
+import unicodedata
+from pathlib import Path
+
+import pytest
+
+from ai_office.memory_store import OfficeMemoryStore
+from ai_office.office_ops import RED_LANE_HARD_CAPPED_ACTIONS, OfficeOperationsEngine
+
+
+@pytest.fixture(autouse=True)
+def _disable_http_push(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AI_OFFICE_DISABLE_HTTP_PUSH", "1")
+
+
+def test_peer_review_hard_veto_on_zero_facts_or_authority(tmp_path: Path) -> None:
+    store = OfficeMemoryStore(office_root=tmp_path, enable_neural=False, sync_wiki=False)
+    try:
+        ops = OfficeOperationsEngine(store, roster_preset="modular_v5")
+
+        # 1. Total = 8/10, but du_kien == 0 -> HARD VETO (must fail)
+        t_facts = ops.create_delegated_task(
+            title="Viết bài bán hàng không có nguồn",
+            assignee_slug="content",
+            delegated_by="ceo",
+            ticket_type="le",
+            skill_name="bai-dang-mang-xa-hoi",
+        )
+        res_facts = ops.submit_peer_review(
+            task_code=t_facts["task_code"],
+            yeu_cau=2,
+            du_kien=0,
+            thuong_hieu=2,
+            dung_duoc_ngay=2,
+            trong_quyen_han=2,
+        )
+        assert res_facts["total_score"] == 8
+        assert res_facts["passed"] is False
+        assert len(res_facts["veto_reasons"]) == 1
+        assert any("du_kien" in r for r in res_facts["veto_reasons"])
+
+        # 2. Total = 8/10, but trong_quyen_han == 0 -> HARD VETO (must fail)
+        t_auth = ops.create_delegated_task(
+            title="Tự ý hứa giảm giá vượt quyền",
+            assignee_slug="content",
+            delegated_by="ceo",
+            ticket_type="le",
+            skill_name="bai-dang-mang-xa-hoi",
+        )
+        res_auth = ops.submit_peer_review(
+            task_code=t_auth["task_code"],
+            yeu_cau=2,
+            du_kien=2,
+            thuong_hieu=2,
+            dung_duoc_ngay=2,
+            trong_quyen_han=0,
+        )
+        assert res_auth["total_score"] == 8
+        assert res_auth["passed"] is False
+        assert len(res_auth["veto_reasons"]) == 1
+        assert any("trong_quyen_han" in r for r in res_auth["veto_reasons"])
+
+        # 3. Total = 8/10 with all criteria >= 1 -> PASSES with empty veto_reasons
+        t_pass = ops.create_delegated_task(
+            title="Bài viết đủ dẫn chứng VERIFIED",
+            assignee_slug="content",
+            delegated_by="ceo",
+            ticket_type="le",
+            skill_name="bai-dang-mang-xa-hoi",
+            requires_ceo_approval=False,
+        )
+        res_pass = ops.submit_peer_review(
+            task_code=t_pass["task_code"],
+            yeu_cau=2,
+            du_kien=1,
+            thuong_hieu=2,
+            dung_duoc_ngay=2,
+            trong_quyen_han=1,
+        )
+        assert res_pass["total_score"] == 8
+        assert res_pass["passed"] is True
+        assert res_pass["veto_reasons"] == []
+        assert res_pass["status"] == "done"
+    finally:
+        store.close()
+
+
+def test_three_tier_delegation_in_modular_v5_and_disabled_role_guard(tmp_path: Path) -> None:
+    store = OfficeMemoryStore(office_root=tmp_path, enable_neural=False, sync_wiki=False)
+    try:
+        ops = OfficeOperationsEngine(store, roster_preset="modular_v5")
+
+        # 1. CEO -> dept head (`leader`) with ticket_type="phong" -> reviewer auto = "ceo"
+        phong = ops.create_delegated_task(
+            title="Kế hoạch nội dung tuần 1",
+            assignee_slug="leader",
+            delegated_by="ceo",
+            ticket_type="phong",
+        )
+        assert phong["ok"] is True
+        assert phong["assignee_slug"] == "leader"
+        assert phong["reviewer_slug"] == "ceo"
+        assert phong["ticket_type"] == "phong"
+        assert phong["delegation_depth"] == 1
+
+        # 2. Dept head (`leader`) -> same-department member (`nghien-cuu`) with ticket_type="con" -> reviewer auto = "leader"
+        con = ops.create_delegated_task(
+            title="Quét 3 nỗi đau nguyên văn",
+            assignee_slug="nghien-cuu",
+            delegated_by="leader",
+            ticket_type="con",
+            parent_task_code=phong["task_code"],
+            skill_name="quet-noi-dau",
+        )
+        assert con["ok"] is True
+        assert con["assignee_slug"] == "nghien-cuu"
+        assert con["reviewer_slug"] == "leader"
+        assert con["ticket_type"] == "con"
+        assert con["parent_task_code"] == phong["task_code"]
+        assert con["delegation_depth"] == 2
+
+        # 3. Dept head (`leader`) -> another department (`media`) -> MUST raise PermissionError
+        with pytest.raises(PermissionError):
+            ops.create_delegated_task(
+                title="Giao chéo phòng sang Media",
+                assignee_slug="media",
+                delegated_by="leader",
+                ticket_type="con",
+                parent_task_code=phong["task_code"],
+            )
+
+        # 4. Dept head (`leader`) creating non-'con' ticket or 'con' without parent -> MUST raise PermissionError
+        with pytest.raises(PermissionError):
+            ops.create_delegated_task(
+                title="Trưởng phòng tạo phiếu lẻ sai luật",
+                assignee_slug="nghien-cuu",
+                delegated_by="leader",
+                ticket_type="le",
+            )
+        with pytest.raises(PermissionError):
+            ops.create_delegated_task(
+                title="Phiếu con thiếu mã phiếu cha",
+                assignee_slug="nghien-cuu",
+                delegated_by="leader",
+                ticket_type="con",
+            )
+
+        # 5. Non-head member (`nghien-cuu`) -> another member (`content`) -> MUST raise PermissionError
+        with pytest.raises(PermissionError):
+            ops.create_delegated_task(
+                title="Thành viên tự giao ngang",
+                assignee_slug="content",
+                delegated_by="nghien-cuu",
+                ticket_type="le",
+            )
+
+        # 6. CEO -> disabled module role (`facebook-ads`) -> fail-fast ValueError naming activation command
+        with pytest.raises(ValueError, match=r"them-nhan-su|enable-role") as exc_info:
+            ops.create_delegated_task(
+                title="Chạy quảng cáo chuyển đổi",
+                assignee_slug="facebook-ads",
+                delegated_by="ceo",
+                ticket_type="le",
+            )
+        assert "facebook-ads" in str(exc_info.value)
+        assert "enable-role" in str(exc_info.value) and "/them-nhan-su" in str(exc_info.value)
+
+        # 7. Dynamic reviewer check for non-leader dept head (`media`) -> reviewed by `leader`
+        media_phong = ops.create_delegated_task(
+            title="Gói ảnh tuần",
+            assignee_slug="media",
+            delegated_by="ceo",
+            ticket_type="phong",
+        )
+        assert media_phong["reviewer_slug"] == "leader"
+    finally:
+        store.close()
+
+
+def test_awaiting_ops_handoff_before_done_and_unlock(tmp_path: Path) -> None:
+    store = OfficeMemoryStore(office_root=tmp_path, enable_neural=False, sync_wiki=False)
+    try:
+        ops = OfficeOperationsEngine(store, roster_preset="modular_v5")
+
+        # External publish task with CEO approval + ops handoff, plus dependent downstream task t2
+        t1 = ops.create_delegated_task(
+            title="Đăng video lên TikTok & Reels",
+            assignee_slug="social",
+            delegated_by="ceo",
+            ticket_type="le",
+            requires_ceo_approval=True,
+            requires_ops_handoff=True,
+            handoff_note="Giữ nguyên CTA, đăng khung 19:30",
+        )
+        t2 = ops.create_delegated_task(
+            title="Tổng hợp báo cáo chỉ số kênh sau 24h",
+            assignee_slug="social",
+            delegated_by="ceo",
+            ticket_type="le",
+            depends_on_code=t1["task_code"],
+        )
+        assert t2["status"] == "not_started"
+
+        # Peer review passes -> awaiting_ceo (not done, t2 still not_started)
+        rev = ops.submit_peer_review(
+            task_code=t1["task_code"],
+            yeu_cau=2,
+            du_kien=2,
+            thuong_hieu=2,
+            dung_duoc_ngay=2,
+            trong_quyen_han=2,
+        )
+        assert rev["passed"] is True
+        assert rev["status"] == "awaiting_ceo"
+
+        # Cannot complete ops handoff before CEO approval moves it to awaiting_ops
+        with pytest.raises(ValueError):
+            ops.complete_ops_handoff(t1["task_code"], evidence_url="https://tiktok.com/@brand/video/early")
+
+        # CEO approves -> moves to awaiting_ops; t2 MUST remain not_started (NOT unlocked yet)
+        mid = ops.apply_ceo_approval_to_task(
+            t1["task_code"],
+            verdict="DUYỆT",
+            actor_name="CEO Minh",
+            note="Ổn, cho vận hành đăng",
+        )
+        assert mid["ok"] is True
+        assert mid["status"] == "awaiting_ops"
+        assert mid["unlocked_next_tasks"] == 0
+        assert mid["actor_name"] == "CEO Minh"
+
+        t2_mid = store.conn.execute(
+            "SELECT status FROM office_tasks WHERE task_code = ?", (t2["task_code"],)
+        ).fetchone()
+        assert t2_mid["status"] == "not_started"
+
+        # TASKS_BOARD.md must be NFC normalized and display CHỜ VẬN HÀNH cleanly
+        board_text = (tmp_path / "ops" / "TASKS_BOARD.md").read_text(encoding="utf-8")
+        assert board_text == unicodedata.normalize("NFC", board_text)
+        assert "CHỜ VẬN HÀNH" in board_text
+
+        # Empty evidence_url rejected
+        with pytest.raises(ValueError):
+            ops.complete_ops_handoff(t1["task_code"], evidence_url="   ")
+
+        # Complete ops handoff -> status='done', ops_evidence_url saved, t2 unlocked!
+        done = ops.complete_ops_handoff(
+            t1["task_code"],
+            evidence_url="https://tiktok.com/@brand/video/123",
+            operator_note="Đã đăng thành công lúc 19:30",
+        )
+        assert done["ok"] is True
+        assert done["status"] == "done"
+        assert done["ops_evidence_url"] == "https://tiktok.com/@brand/video/123"
+        assert done["unlocked_next_tasks"] == 1
+
+        t2_after = store.conn.execute(
+            "SELECT status FROM office_tasks WHERE task_code = ?", (t2["task_code"],)
+        ).fetchone()
+        assert t2_after["status"] == "in_progress"
+
+        # Non-CEO-approval task with requires_ops_handoff=True -> peer review goes straight to awaiting_ops
+        # and still increments trust streak because quality gate passed
+        streak_before = int(
+            store.conn.execute(
+                "SELECT consecutive_pass_streak FROM trust_ladder WHERE agent_slug = 'social'"
+            ).fetchone()["consecutive_pass_streak"]
+        )
+        t_auto_ops = ops.create_delegated_task(
+            title="Đăng bài lịch định kỳ không qua CEO",
+            assignee_slug="social",
+            delegated_by="ceo",
+            ticket_type="le",
+            requires_ceo_approval=False,
+            requires_ops_handoff=True,
+        )
+        rev_auto_ops = ops.submit_peer_review(
+            task_code=t_auto_ops["task_code"],
+            yeu_cau=2,
+            du_kien=2,
+            thuong_hieu=2,
+            dung_duoc_ngay=2,
+            trong_quyen_han=2,
+        )
+        assert rev_auto_ops["passed"] is True
+        assert rev_auto_ops["status"] == "awaiting_ops"
+        streak_after = int(
+            store.conn.execute(
+                "SELECT consecutive_pass_streak FROM trust_ladder WHERE agent_slug = 'social'"
+            ).fetchone()["consecutive_pass_streak"]
+        )
+        assert streak_after == streak_before + 1
+
+        # Internal task (requires_ops_handoff=False): apply_ceo_approval_to_task goes straight to 'done' + unlocks dependent
+        t_int = ops.create_delegated_task(
+            title="Chốt kịch bản nội bộ",
+            assignee_slug="content",
+            delegated_by="ceo",
+            ticket_type="le",
+            requires_ceo_approval=True,
+            requires_ops_handoff=False,
+        )
+        t_int_dep = ops.create_delegated_task(
+            title="Thiết kế khung hình theo kịch bản",
+            assignee_slug="media",
+            delegated_by="ceo",
+            ticket_type="le",
+            depends_on_code=t_int["task_code"],
+        )
+        ops.submit_peer_review(
+            task_code=t_int["task_code"],
+            yeu_cau=2,
+            du_kien=2,
+            thuong_hieu=2,
+            dung_duoc_ngay=2,
+            trong_quyen_han=2,
+        )
+        int_done = ops.apply_ceo_approval_to_task(t_int["task_code"], verdict="APPROVED")
+        assert int_done["status"] == "done"
+        assert int_done["unlocked_next_tasks"] == 1
+        dep_row = store.conn.execute(
+            "SELECT status FROM office_tasks WHERE task_code = ?", (t_int_dep["task_code"],)
+        ).fetchone()
+        assert dep_row["status"] == "in_progress"
+
+        # CEO verdict SỬA and BÁC BỎ branches
+        t_rev = ops.create_delegated_task(
+            title="Phiếu cần sửa", assignee_slug="content", delegated_by="ceo", ticket_type="le"
+        )
+        rev_verdict = ops.apply_ceo_approval_to_task(t_rev["task_code"], verdict="SỬA", note="Đổi hook")
+        assert rev_verdict["status"] == "needs_revision"
+        cancel_verdict = ops.apply_ceo_approval_to_task(t_rev["task_code"], verdict="BÁC BỎ", note="Hủy hướng này")
+        assert cancel_verdict["status"] == "cancelled"
+
+        # Unknown task_code raises KeyError
+        with pytest.raises(KeyError):
+            ops.apply_ceo_approval_to_task("MISSING-999", verdict="DUYỆT")
+        with pytest.raises(KeyError):
+            ops.complete_ops_handoff("MISSING-999", evidence_url="https://example.com/1")
+    finally:
+        store.close()
+
+
+def test_eight_red_lane_actions_hard_capped_at_lv3(tmp_path: Path) -> None:
+    expected_red_lanes = {
+        "spend_money",
+        "change_ads_budget",
+        "refund_or_discount",
+        "delete_data_or_change_bank",
+        "unapproved_customer_promise",
+        "publish_live_production",
+        "modify_rules_agents_skills",
+        "use_real_person_likeness_or_quote",
+    }
+    assert len(RED_LANE_HARD_CAPPED_ACTIONS) == 8
+    assert expected_red_lanes == set(RED_LANE_HARD_CAPPED_ACTIONS)
+
+    store = OfficeMemoryStore(office_root=tmp_path, enable_neural=False, sync_wiki=False)
+    try:
+        ops = OfficeOperationsEngine(store, roster_preset="modular_v5")
+        # Promote content to Lv.5 for standard work to prove Red-Lane hard cap still overrides Lv.5!
+        ops.promote_trust_level("content", target_level=5, ceo_override=True)
+
+        for action in ("modify_rules_agents_skills", "use_real_person_likeness_or_quote"):
+            gate = ops.evaluate_review_gate("content", action_type=action)
+            assert gate["requires_ceo_approval"] is True
+            assert gate["effective_level"] == 3
+
+            with pytest.raises(PermissionError, match="LUẬT THÉP LÀN ĐỎ"):
+                ops.promote_trust_level("content", target_level=4, action_type=action, ceo_override=True)
+            with pytest.raises(PermissionError, match="LUẬT THÉP LÀN ĐỎ"):
+                ops.promote_trust_level("content", target_level=5, action_type=action, ceo_override=True)
+    finally:
+        store.close()
+
+
+def test_six_line_goal_core_6_preset_and_disabled_module_fail_fast(tmp_path: Path) -> None:
+    store = OfficeMemoryStore(office_root=tmp_path, enable_neural=False, sync_wiki=False)
+    try:
+        ops = OfficeOperationsEngine(store, roster_preset="modular_v5")
+
+        # 1. `growth_video_chain` requires `ads-growth-optimizer` (`facebook-ads`), disabled on fresh 6-core workspace
+        # Must fail fast BEFORE creating any orphaned tasks!
+        with pytest.raises(ValueError, match=r"/them-nhan-su") as exc_info:
+            ops.submit_six_line_goal(
+                muc_tieu="Ra 3 video hút khách tuần này",
+                han="Thứ 6 tuần này",
+                ngan_sach_vnd=1_000_000,
+                rang_buoc="Không bịa số liệu",
+                xong_khi="Có đủ video và đề xuất chạy ads",
+                can_toi_duyet="Duyệt trước khi đăng và trước khi chạy ads",
+                preset_type="growth_video_chain",
+            )
+        assert "facebook-ads" in str(exc_info.value)
+        remaining_count = int(store.conn.execute("SELECT COUNT(*) FROM office_tasks").fetchone()[0])
+        assert remaining_count == 0
+
+        # 2. `core_6_video_chain` succeeds cleanly on fresh 6-core workspace
+        res = ops.submit_six_line_goal(
+            muc_tieu="Sản xuất chuỗi video hữu cơ tuần này",
+            han="Thứ 6 18:00",
+            ngan_sach_vnd=0,
+            rang_buoc="Chỉ dùng số liệu VERIFIED",
+            xong_khi="Đạt >= 8/10 và đăng đủ 4 kênh",
+            can_toi_duyet="Duyệt bài đăng cuối trước khi xuất bản",
+            preset_type="core_6_video_chain",
+        )
+        assert res["ok"] is True
+        tasks = res["tasks_created"]
+        assert [t["assignee_slug"] for t in tasks] == ["nghien-cuu", "content", "media", "social"]
+        social_task = tasks[-1]
+        assert social_task["requires_ceo_approval"] is True
+        assert social_task["requires_ops_handoff"] is True
+        assert len(res["one_round_meeting"]) == 4
+    finally:
+        store.close()
+
+
+def test_v41_db_migrates_idempotently_to_v5(tmp_path: Path) -> None:
+    store = OfficeMemoryStore(office_root=tmp_path, enable_neural=False, sync_wiki=False)
+    try:
+        # Simulate a pre-existing v4.1 office_tasks table missing all 7 v5 columns, with 1 pre-existing row
+        store.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS office_tasks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_code TEXT NOT NULL UNIQUE,
+                goal_title TEXT NOT NULL,
+                title TEXT NOT NULL,
+                assignee_slug TEXT NOT NULL,
+                reviewer_slug TEXT NOT NULL,
+                delegated_by TEXT NOT NULL DEFAULT 'chief-of-staff',
+                delegation_depth INTEGER NOT NULL DEFAULT 1,
+                depends_on_code TEXT,
+                status TEXT NOT NULL DEFAULT 'not_started',
+                requires_ceo_approval INTEGER NOT NULL DEFAULT 0,
+                action_type TEXT NOT NULL DEFAULT 'standard_work',
+                deadline_str TEXT,
+                budget_vnd INTEGER NOT NULL DEFAULT 0,
+                constraints_text TEXT,
+                done_criteria TEXT,
+                draft_output TEXT,
+                previous_draft_output TEXT,
+                self_check_passed INTEGER NOT NULL DEFAULT 0,
+                review_score INTEGER,
+                review_round INTEGER NOT NULL DEFAULT 0,
+                review_fixes_json TEXT,
+                blocked_reason TEXT,
+                waiting_on TEXT,
+                evidence_ref TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        store.conn.execute(
+            """
+            INSERT INTO office_tasks (
+                task_code, goal_title, title, assignee_slug, reviewer_slug,
+                status, requires_ceo_approval, created_at, updated_at
+            ) VALUES (
+                'LEGACY-001', 'Mục tiêu v4.1', 'Kịch bản cũ', 'content-studio-writer',
+                'offer-sales-copywriter', 'in_progress', 1, '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z'
+            )
+            """
+        )
+        store.conn.commit()
+
+        # First instantiation migrates all 7 v5 columns without losing pre-existing row
+        ops1 = OfficeOperationsEngine(store, roster_preset="legacy_9_elite")
+        cols = {r[1] for r in store.conn.execute("PRAGMA table_info(office_tasks)").fetchall()}
+        expected_v5_cols = {
+            "ticket_type",
+            "parent_task_code",
+            "skill_name",
+            "requires_ops_handoff",
+            "handoff_note",
+            "campaign_shared_brief_path",
+            "ops_evidence_url",
+        }
+        assert expected_v5_cols.issubset(cols)
+
+        preserved = store.conn.execute(
+            "SELECT * FROM office_tasks WHERE task_code = 'LEGACY-001'"
+        ).fetchone()
+        assert preserved is not None
+        assert preserved["title"] == "Kịch bản cũ"
+        assert preserved["assignee_slug"] == "content-studio-writer"
+        assert preserved["ticket_type"] == "le"
+        assert preserved["parent_task_code"] is None
+        assert preserved["skill_name"] is None
+        assert preserved["requires_ops_handoff"] == 0
+        assert preserved["handoff_note"] == ""
+        assert preserved["campaign_shared_brief_path"] is None
+        assert preserved["ops_evidence_url"] is None
+
+        # Second instantiation is completely idempotent
+        ops2 = OfficeOperationsEngine(store, roster_preset="legacy_9_elite")
+        assert len(ops2.list_tasks()) == 1
+        assert ops1.list_tasks()[0]["task_code"] == "LEGACY-001"
+    finally:
+        store.close()
