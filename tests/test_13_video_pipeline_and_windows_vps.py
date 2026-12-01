@@ -1653,3 +1653,75 @@ def test_register_tasks_ps1_dry_run_exits_zero() -> None:
     proc_unreg = _run_ps1(script, ["-Unregister", "-DryRun"])
     assert proc_unreg.returncode == 0, f"register-tasks.ps1 -Unregister -DryRun failed:\n{proc_unreg.stdout}\n{proc_unreg.stderr}"
 
+
+def test_windows_vps_secret_key_validation_and_ops_error_propagation(tmp_path: Path, monkeypatch) -> None:
+    import json
+    import subprocess
+    from datetime import date
+
+    from ai_office.workspace_manager import init_company_workspace
+
+    home_dir = tmp_path / "home"
+    monkeypatch.setenv("AI_OFFICE_HOME", str(home_dir))
+    secrets_dir = home_dir / "secrets"
+    secrets_dir.mkdir(parents=True, exist_ok=True)
+    (secrets_dir / "key-co.env").write_text(
+        "VALID_KEY_1=ok_val\n"
+        "BAD-KEY=nope\n"
+        "1BAD=nope\n"
+        "A B=nope\n"
+        "ANTHROPIC_API_KEY=sk-ant-forbidden\n"
+        "AI_OFFICE_DB=forbidden.db\n",
+        encoding="utf-8",
+    )
+
+    common_ps1 = REPO_ROOT / "deploy" / "windows-vps" / "_common.ps1"
+    ps_check = (
+        f". '{str(common_ps1)}'; "
+        f"$m = Import-AiOfficeSecretEnv -CompanySlug 'key-co' -AiOfficeHome '{str(home_dir)}'; "
+        "$m.Keys | Sort-Object | ConvertTo-Json -Compress"
+    )
+    proc_keys = subprocess.run(
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_check],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        check=False,
+    )
+    assert proc_keys.returncode == 0, f"Import-AiOfficeSecretEnv failed: {proc_keys.stderr}"
+    assert json.loads(proc_keys.stdout.strip()) == "VALID_KEY_1"
+
+    ws = tmp_path / "ws-leak"
+    init_company_workspace(
+        slug="leak-co",
+        display_name="Leak Co",
+        workspace_path=ws,
+        industry_template="an-uong",
+        engine_root=REPO_ROOT,
+    )
+    raw_secret = "super-secret-value-998877"
+    (ws / ".env").write_text(f"LEAKED_TOKEN={raw_secret}\n", encoding="utf-8")
+
+    ops_ps1 = REPO_ROOT / "deploy" / "windows-vps" / "run-scheduled-ops.ps1"
+    proc_ops = _run_ps1(
+        ops_ps1,
+        ["-Job", "07h", "-DryRun"],
+        env={"AI_OFFICE_HOME": str(home_dir)},
+    )
+    assert proc_ops.returncode == 1, (
+        f"Expected run-scheduled-ops.ps1 -Job 07h to fail on audit-safety violation, got {proc_ops.returncode}:\n"
+        f"STDOUT:\n{proc_ops.stdout}\nSTDERR:\n{proc_ops.stderr}"
+    )
+
+    today_str = date.today().isoformat()
+    alert_file = ws / "ops" / "reports" / f"alerts-{today_str}.log"
+    assert alert_file.is_file(), f"Expected alerts file on doctor --audit-safety failure: {alert_file}"
+    alert_text = alert_file.read_text(encoding="utf-8")
+    assert "doctor --audit-safety" in alert_text
+    assert raw_secret not in alert_text
+    assert raw_secret not in proc_ops.stdout
+    assert raw_secret not in proc_ops.stderr
+
+

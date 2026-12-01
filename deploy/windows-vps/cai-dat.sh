@@ -88,9 +88,21 @@ dat_bien() { # tên giá-trị
   local f dong="export $1=\"$2\" # ai-office-cai-dat"
   for f in "$HOME/.zshrc" "$HOME/.bashrc"; do
     [ -f "$f" ] || [ "$f" = "$HOME/.zshrc" -a "$HE" = mac ] || continue
-    sed -i.bak "/^export $1=.*# ai-office-cai-dat$/d" "$f" 2>/dev/null && rm -f "$f.bak"
+    if [ -f "$f" ]; then
+      sed -i.bak "/^export $1=.*# ai-office-cai-dat$/d" "$f" 2>/dev/null && rm -f "$f.bak"
+    fi
     printf '%s\n' "$dong" >> "$f"
   done
+}
+
+nap_path_all1() {
+  local d
+  for d in "$TOOLS/node/bin" "$TOOLS/ffmpeg/bin" "$TOOLS/gh/bin" "$VENV/bin"; do
+    if [ -d "$d" ]; then
+      case ":$PATH:" in *":$d:"*) ;; *) PATH="$d:$PATH" ;; esac
+    fi
+  done
+  export PATH
 }
 
 python_chon() {
@@ -123,7 +135,7 @@ trang_thai() { # phần -> 0 nếu đã có
     ffmpeg) co_lenh ffmpeg && co_lenh ffprobe ;;
     python) nhap_duoc "$py" 'import numpy, cv2, faster_whisper, edge_tts' ;;
     python-day-du) nhap_duoc "$py" 'import PIL, scipy, playwright, rembg, yt_dlp, resemblyzer, torch' ;;
-    vanphong-core) nhap_duoc "$py" 'import yaml, fastapi, uvicorn, sqlite_vec, onnxruntime, PIL, playwright' ;;
+    vanphong-core) nhap_duoc "$py" 'import ai_office, yaml, fastapi, uvicorn, sqlite_vec, onnxruntime, PIL, playwright' ;;
     pixel-office) [ -f "$ENGINE_ROOT/pixel-office/dist/cli.js" ] && [ -f "$ENGINE_ROOT/pixel-office/dist/webview/index.html" ] ;;
     git) co_lenh git && co_lenh gh ;;
     zerotts) nhap_duoc "$py" 'import zerotts' ;;
@@ -273,6 +285,7 @@ cai_vanphong_core() {
 }
 
 cai_pixel_office() {
+  nap_path_all1
   local pixel_dir="$ENGINE_ROOT/pixel-office"
   [ -f "$pixel_dir/package.json" ] || { ghi "Không tìm thấy $pixel_dir/package.json"; return 1; }
   co_lenh npm || { ghi "Chưa có npm trên PATH. Cài phần node trước."; return 1; }
@@ -358,12 +371,11 @@ for p in "${PHAN[@]}"; do
     LOI=$((LOI + 1))
     ghi "LỖI khi cài $p. Xem dòng ở trên."
   fi
+  nap_path_all1
 done
 rm -rf "$TAI"
 
-for d in "$TOOLS/node/bin" "$TOOLS/ffmpeg/bin" "$TOOLS/gh/bin" "$VENV/bin"; do
-  if [ -d "$d" ]; then PATH="$d:$PATH"; fi
-done
+nap_path_all1
 in_trang_thai
 
 PY="$(python_chon)"

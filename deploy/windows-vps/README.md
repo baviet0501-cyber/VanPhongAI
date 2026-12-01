@@ -25,7 +25,7 @@ Toàn bộ phần mềm nhị phân (`Node.js LTS`, `FFmpeg GPL`, `uv`, `Portabl
 powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows-vps\cai-dat.ps1 -Muc kiem
 
 # Bước 2: Cài đặt theo nhu cầu
-#   -Muc 0 : Lõi VanPhongAI Python [neural,web,creative] + kiểm pixel-office
+#   -Muc 0 : Lõi VanPhongAI Python [neural,web,creative] + cài/dựng pixel-office
 #   -Muc 1 : Văn phòng 2D/3D (Node.js + VanPhongAI core + build pixel-office)
 #   -Muc 2 : Video cơ bản (FFmpeg + Python autovideo + VanPhongAI core)
 #   -Muc 3 : Đầy đủ Video + Văn phòng 2D/3D (khuyên dùng cho VPS vận hành)
@@ -128,6 +128,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows-vps\registe
 | `AI-Office-Daily-22h` | Hằng ngày `22:00` | `quick-cmd "Tổng kết tuần"` (ROI/doanh thu) + lịch Lv.5 `doi-soat-22h` (+ Chủ Nhật `bao-cao-roi-cn`) |
 | `AI-Office-Backup-03h` | Hằng ngày `03:00` | Sao lưu nguyên tử `office_brain.db` (giữ 14 bản) + checkpoint WAL + kiểm toán an toàn đêm |
 
+> **Lưu ý quyền Administrator:** Để đăng ký tác vụ `AI-Office-Startup` (`AtStartup`) hoặc chạy với `-RunWithoutLogon` (`S4U` khi đóng RDP), hãy mở PowerShell bằng **Run as Administrator** và chạy `register-tasks.ps1` một lần trên Windows Server.
+>
 > Nếu công ty đang ở trạng thái `paused` hoặc `active_company` là `null`, `run-scheduled-ops.ps1` lập tức in `skipped: company paused` và thoát mã `0`.
 
 ---

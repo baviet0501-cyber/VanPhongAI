@@ -92,6 +92,38 @@ function Write-Utf8NfcFile {
     [System.IO.File]::WriteAllText($Path, $norm, $utf8NoBom)
 }
 
+function Write-AlertLogLine {
+    param([string]$Message)
+    $alertFile = Join-Path $reportsDir ("alerts-{0}.log" -f $today)
+    $stamp = Get-Date -Format 'yyyy-MM-ddTHH:mm:ssK'
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $norm = ("[{0}] {1}`n" -f $stamp, $Message).Normalize([System.Text.NormalizationForm]::FormC)
+    [System.IO.File]::AppendAllText($alertFile, $norm, $utf8NoBom)
+    return $alertFile
+}
+
+function Test-DeterministicCliStep {
+    param(
+        [Parameter(Mandatory = $true)]
+        $Res,
+        [Parameter(Mandatory = $true)]
+        [string]$Label,
+        [Parameter(Mandatory = $true)]
+        [string]$OutPath,
+        [switch]$WriteAlertOnFailure
+    )
+    if ($Res.ExitCode -ne 0) {
+        $script:ErrorCount++
+        $errBrief = if (-not [string]::IsNullOrWhiteSpace($Res.Stderr)) { $Res.Stderr } else { "xem $OutPath" }
+        Write-SchedLog ("{0} ERROR (exit={1}): {2}" -f $Label, $Res.ExitCode, $errBrief)
+        if ($WriteAlertOnFailure) {
+            [void](Write-AlertLogLine -Message ("CẢNH BÁO {0} thất bại (exit={1}) -> xem báo cáo: {2}" -f $Label, $Res.ExitCode, $OutPath))
+        }
+        return $false
+    }
+    return $true
+}
+
 $pyInfo = Resolve-AiOfficePython -EngineRoot $EngineRoot
 $srcDir = Join-Path $EngineRoot 'src'
 $script:ErrorCount = 0
@@ -183,6 +215,7 @@ function Invoke-Job07h {
     $outPath = Join-Path $reportsDir ("morning-health-{0}.json" -f $today)
     Write-Utf8NfcFile -Path $outPath -Content ($res.Output + "`n")
     Write-SchedLog ("07h doctor --audit-safety -> {0} (exit={1})" -f $outPath, $res.ExitCode)
+    [void](Test-DeterministicCliStep -Res $res -Label '07h doctor --audit-safety' -OutPath $outPath -WriteAlertOnFailure)
     Invoke-Lv5ScheduledAgent -ScheduleName 'kham-thanh-toan-07h30'
 }
 
@@ -191,6 +224,7 @@ function Invoke-Job08h {
     $outPath = Join-Path $reportsDir ("pending-08h-{0}.json" -f $today)
     Write-Utf8NfcFile -Path $outPath -Content ($res.Output + "`n")
     Write-SchedLog ("08h pending decisions -> {0} (exit={1})" -f $outPath, $res.ExitCode)
+    [void](Test-DeterministicCliStep -Res $res -Label '08h pending decisions' -OutPath $outPath)
     Invoke-Lv5ScheduledAgent -ScheduleName 'quet-noi-dau-08h'
     if ((Get-Date).DayOfWeek -eq [System.DayOfWeek]::Monday) {
         Invoke-Lv5ScheduledAgent -ScheduleName 'phan-tich-doi-thu-t2'
@@ -209,10 +243,7 @@ function Invoke-Job3h {
     $blockedList = Get-SafeProp -Obj $parsed -Name 'blocked_tasks' -Default $null
     $blockedCount = if ($null -ne $blockedList) { @($blockedList).Count } else { 0 }
     if ($blockedCount -gt 0) {
-        $alertFile = Join-Path $reportsDir ("alerts-{0}.log" -f $today)
-        $stamp = Get-Date -Format 'yyyy-MM-ddTHH:mm:ssK'
-        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-        [System.IO.File]::AppendAllText($alertFile, ("[{0}] CẢNH BÁO {1} TASK KẸT: {2}`n" -f $stamp, $blockedCount, $res.Output), $utf8NoBom)
+        $alertFile = Write-AlertLogLine -Message ("CẢNH BÁO {0} TASK KẸT: {1}" -f $blockedCount, $res.Output)
         Write-SchedLog ("3h scan-stuck: CẢNH BÁO {0} task kẹt -> {1}" -f $blockedCount, $alertFile)
     } else {
         Write-SchedLog '3h scan-stuck: sạch (0 task kẹt — Silent-When-Healthy)'
@@ -224,6 +255,7 @@ function Invoke-Job21h {
     $outPath = Join-Path $reportsDir ("ceo-21h-{0}.json" -f $today)
     Write-Utf8NfcFile -Path $outPath -Content ($res.Output + "`n")
     Write-SchedLog ("21h CEO quick report -> {0} (exit={1})" -f $outPath, $res.ExitCode)
+    [void](Test-DeterministicCliStep -Res $res -Label '21h CEO quick report' -OutPath $outPath)
     Invoke-Lv5ScheduledAgent -ScheduleName 'tong-ket-21h'
 }
 
@@ -232,6 +264,7 @@ function Invoke-Job22h {
     $outPath = Join-Path $reportsDir ("finance-22h-{0}.json" -f $today)
     Write-Utf8NfcFile -Path $outPath -Content ($res.Output + "`n")
     Write-SchedLog ("22h finance & ROI summary -> {0} (exit={1})" -f $outPath, $res.ExitCode)
+    [void](Test-DeterministicCliStep -Res $res -Label '22h finance & ROI summary' -OutPath $outPath)
     Invoke-Lv5ScheduledAgent -ScheduleName 'doi-soat-22h'
     if ((Get-Date).DayOfWeek -eq [System.DayOfWeek]::Sunday) {
         Invoke-Lv5ScheduledAgent -ScheduleName 'bao-cao-roi-cn'
@@ -276,6 +309,7 @@ function Invoke-Job03h {
     $auditPath = Join-Path $reportsDir ("nightly-audit-{0}.json" -f $today)
     Write-Utf8NfcFile -Path $auditPath -Content ($auditRes.Output + "`n")
     Write-SchedLog ("03h nightly safety audit -> {0} (exit={1})" -f $auditPath, $auditRes.ExitCode)
+    [void](Test-DeterministicCliStep -Res $auditRes -Label '03h nightly safety audit' -OutPath $auditPath -WriteAlertOnFailure)
 }
 
 switch ($Job) {

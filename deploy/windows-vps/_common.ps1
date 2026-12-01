@@ -102,19 +102,6 @@ function Get-RegistryCompanyEntry {
     return (Get-SafeProp -Obj $companies -Name $Slug -Default $null)
 }
 
-function Format-WinProcessArg {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$Value
-    )
-    if ($Value -notmatch '[\s"]') {
-        return $Value
-    }
-    $escaped = $Value -replace '(\\*)"', '$1$1\"'
-    $escaped = $escaped -replace '(\\+)$', '$1$1'
-    return ('"' + $escaped + '"')
-}
-
 function Resolve-AiOfficePython {
     param(
         [Parameter(Mandatory = $true)]
@@ -198,7 +185,7 @@ function Import-AiOfficeSecretEnv {
             continue
         }
         $key = $line.Substring(0, $eqIdx).Trim()
-        if ([string]::IsNullOrWhiteSpace($key)) {
+        if ($key -cnotmatch '^[A-Za-z_][A-Za-z0-9_]*$') {
             continue
         }
         if ($forbiddenSet.Contains($key)) {
@@ -227,7 +214,7 @@ function Remove-ForbiddenChildEnvVars {
     }
     foreach ($item in @(Get-ChildItem Env:)) {
         if ($targetUpper.Contains($item.Name)) {
-            Remove-Item -Path ("Env:{0}" -f $item.Name) -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath ("Env:{0}" -f $item.Name) -ErrorAction SilentlyContinue
         }
     }
 }
@@ -320,10 +307,25 @@ function Start-DetachedOfficeProcess {
         }
     }
 
-    # Không dùng dấu ngoặc kép (") trong mã Python -c để an toàn tuyệt đối trên Windows PowerShell 5.1.
-    # Mọi biến môi trường (kể cả bí mật công ty khi chạy :8080) được kế thừa qua process environment,
-    # tuyệt đối không truyền bí mật qua sys.argv / CommandLine.
-    $pySpawner = "import subprocess, sys; cwd, out_p, err_p = sys.argv[1:4]; cmd = sys.argv[4:]; fl = getattr(subprocess, 'CREATE_NO_WINDOW', 0) | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0) | getattr(subprocess, 'DETACHED_PROCESS', 0); out_f = open(out_p, 'ab'); err_f = open(err_p, 'ab'); p = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out_f, stderr=err_f, close_fds=True, creationflags=fl); out_f.close(); err_f.close(); print(p.pid)"
+    # Không dùng dấu ngoặc kép (") trong mã Python -c và đóng gói {cwd, out_log, err_log, cmd}
+    # thành 1 tham số Base64-JSON ASCII duy nhất để PowerShell 5.1 không bao giờ tách nhầm dấu cách,
+    # dấu ngoặc kép, dấu "\" cuối đường dẫn (D:\) hoặc ký tự tiếng Việt.
+    # Dùng CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP (bỏ DETACHED_PROCESS vì xung đột với CREATE_NO_WINDOW).
+    $cmdList = New-Object 'System.Collections.Generic.List[string]'
+    [void]$cmdList.Add($FilePath)
+    foreach ($arg in $ArgumentList) {
+        [void]$cmdList.Add([string]$arg)
+    }
+    $payloadObj = [pscustomobject]@{
+        cwd     = $WorkingDirectory
+        out_log = $StdoutPath
+        err_log = $StderrPath
+        cmd     = [string[]]$cmdList.ToArray()
+    }
+    $payloadJson = ($payloadObj | ConvertTo-Json -Depth 4 -Compress).Normalize([System.Text.NormalizationForm]::FormC)
+    $payloadB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($payloadJson))
+
+    $pySpawner = "import base64, json, subprocess, sys; cfg = json.loads(base64.b64decode(sys.argv[1]).decode('utf-8')); cmd = cfg['cmd'] if isinstance(cfg['cmd'], list) else [cfg['cmd']]; fl = getattr(subprocess, 'CREATE_NO_WINDOW', 0) | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0); out_f = open(cfg['out_log'], 'ab'); err_f = open(cfg['err_log'], 'ab'); p = subprocess.Popen(cmd, cwd=cfg['cwd'], stdin=subprocess.DEVNULL, stdout=out_f, stderr=err_f, close_fds=True, creationflags=fl); out_f.close(); err_f.close(); print(p.pid)"
 
     $launcherArgs = New-Object 'System.Collections.Generic.List[string]'
     foreach ($pref in $PythonPrefix) {
@@ -333,13 +335,7 @@ function Start-DetachedOfficeProcess {
     }
     [void]$launcherArgs.Add('-c')
     [void]$launcherArgs.Add($pySpawner)
-    [void]$launcherArgs.Add($WorkingDirectory)
-    [void]$launcherArgs.Add($StdoutPath)
-    [void]$launcherArgs.Add($StderrPath)
-    [void]$launcherArgs.Add($FilePath)
-    foreach ($arg in $ArgumentList) {
-        [void]$launcherArgs.Add([string]$arg)
-    }
+    [void]$launcherArgs.Add($payloadB64)
     $argArray = $launcherArgs.ToArray()
 
     $prevEap = $ErrorActionPreference
@@ -444,36 +440,44 @@ function Stop-VerifiedOfficeProcess {
     }
 
     # Thu gom đệ quy toàn bộ tiến trình con của $TargetPid đã xác minh
-    # (xử lý triệt để trường hợp .venv\Scripts\python.exe sinh ra Python312\python.exe trên Windows)
+    # Kiểm tra CreationDate >= parent CreationDate để chống giết nhầm tiến trình cũ khi Windows tái sử dụng ParentProcessId.
     $descendants = New-Object 'System.Collections.Generic.List[int]'
-    try {
-        $allProcs = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, ParentProcessId -ErrorAction SilentlyContinue | Where-Object { $null -ne $_ })
-        $childrenByParent = @{}
-        foreach ($p in $allProcs) {
-            if ($null -eq $p.ProcessId -or $null -eq $p.ParentProcessId) { continue }
-            $cpid = [int]$p.ProcessId
-            $ppid = [int]$p.ParentProcessId
-            if (-not $childrenByParent.ContainsKey($ppid)) {
-                $childrenByParent[$ppid] = New-Object 'System.Collections.Generic.List[int]'
+    $parentCreation = $procInfo.CreationDate
+    if ($null -ne $parentCreation) {
+        try {
+            $allProcs = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, ParentProcessId, CreationDate -ErrorAction SilentlyContinue | Where-Object { $null -ne $_ })
+            $childrenByParent = @{}
+            foreach ($p in $allProcs) {
+                if ($null -eq $p.ProcessId -or $null -eq $p.ParentProcessId -or $null -eq $p.CreationDate) { continue }
+                $cpid = [int]$p.ProcessId
+                $ppid = [int]$p.ParentProcessId
+                if (-not $childrenByParent.ContainsKey($ppid)) {
+                    $childrenByParent[$ppid] = New-Object 'System.Collections.Generic.List[object]'
+                }
+                [void]$childrenByParent[$ppid].Add($p)
             }
-            [void]$childrenByParent[$ppid].Add($cpid)
-        }
-        $visited = New-Object 'System.Collections.Generic.HashSet[int]'
-        [void]$visited.Add($TargetPid)
-        $queue = New-Object 'System.Collections.Generic.Queue[int]'
-        $queue.Enqueue($TargetPid)
-        while ($queue.Count -gt 0) {
-            $curr = $queue.Dequeue()
-            if ($childrenByParent.ContainsKey($curr)) {
-                foreach ($childId in $childrenByParent[$curr]) {
-                    if ($childId -gt 0 -and $childId -ne $PID -and $visited.Add($childId)) {
-                        [void]$descendants.Add($childId)
-                        $queue.Enqueue($childId)
+            $visited = New-Object 'System.Collections.Generic.HashSet[int]'
+            [void]$visited.Add($TargetPid)
+            $queue = New-Object 'System.Collections.Generic.Queue[object]'
+            $queue.Enqueue([pscustomobject]@{ Pid = $TargetPid; CreationDate = $parentCreation })
+            while ($queue.Count -gt 0) {
+                $curr = $queue.Dequeue()
+                $currPid = [int]$curr.Pid
+                $currCreation = $curr.CreationDate
+                if ($childrenByParent.ContainsKey($currPid)) {
+                    foreach ($c in $childrenByParent[$currPid]) {
+                        $childId = [int]$c.ProcessId
+                        if ($childId -gt 0 -and $childId -ne $PID -and $null -ne $c.CreationDate -and $c.CreationDate -ge $parentCreation -and $c.CreationDate -ge $currCreation) {
+                            if ($visited.Add($childId)) {
+                                [void]$descendants.Add($childId)
+                                $queue.Enqueue([pscustomobject]@{ Pid = $childId; CreationDate = $c.CreationDate })
+                            }
+                        }
                     }
                 }
             }
-        }
-    } catch {}
+        } catch {}
+    }
 
     $stopOrder = New-Object 'System.Collections.Generic.List[int]'
     for ($i = $descendants.Count - 1; $i -ge 0; $i--) {

@@ -16,7 +16,7 @@
 
 .PARAMETER Muc
   kiem  Chỉ kiểm tra môi trường, hoàn toàn chỉ đọc (mặc định)
-  0     Lõi VanPhongAI: Python venv [neural,web,creative] + kiểm pixel-office
+  0     Lõi VanPhongAI: Python venv [neural,web,creative] + cài/dựng pixel-office
   1     Văn phòng trực quan 2D/3D: node, vanphong-core, pixel-office
   2     Video cơ bản + lõi: ffmpeg, python, vanphong-core
   3     Video đầy đủ + Văn phòng 2D/3D: ffmpeg, python, python-day-du, node, vanphong-core, pixel-office
@@ -261,7 +261,7 @@ function Get-TrangThai {
         $pyOk = Test-NhapDuoc $py 'import numpy, cv2, faster_whisper, edge_tts'
         $pyDayDu = Test-NhapDuoc $py 'import PIL, scipy, playwright, rembg, yt_dlp, resemblyzer, torch'
         $zerotts = Test-NhapDuoc $py 'import zerotts'
-        $coreOk = Test-NhapDuoc $py 'import yaml, fastapi, uvicorn, sqlite_vec, onnxruntime, PIL, playwright'
+        $coreOk = Test-NhapDuoc $py 'import ai_office, yaml, fastapi, uvicorn, sqlite_vec, onnxruntime, PIL, playwright'
     }
 
     $pixelCli = Join-Path (Join-Path (Join-Path $EngineRoot 'pixel-office') 'dist') 'cli.js'

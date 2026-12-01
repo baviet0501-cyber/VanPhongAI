@@ -155,7 +155,22 @@ Write-Host (" MỞ THƯ MỤC TRONG CLAUDE DESKTOP : {0}" -f $workspacePath)
 Write-Host (" TỆP BÍ MẬT NGOÀI WORKSPACE  : {0}" -f $secretEnvPath)
 if (-not $SkipStart) {
     Write-Host (" API / WEB COMMAND CENTER    : http://127.0.0.1:{0}/api/overview" -f $CorePort)
-    Write-Host (" VĂN PHÒNG 2D/3D PIXEL       : http://127.0.0.1:{0}" -f $PixelPort)
+    $pixelActive = $false
+    $pidFile = Join-Path $AiOfficeHome 'pids.json'
+    if (Test-Path -LiteralPath $pidFile -PathType Leaf) {
+        try {
+            $pidObj = Get-Content -LiteralPath $pidFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            $pxEntry = Get-SafeProp -Obj $pidObj -Name 'pixel' -Default $null
+            if ($null -ne $pxEntry -and [int](Get-SafeProp -Obj $pxEntry -Name 'pid' -Default 0) -gt 0) {
+                $pixelActive = $true
+            }
+        } catch {}
+    }
+    if ($pixelActive) {
+        Write-Host (" VĂN PHÒNG 2D/3D PIXEL       : http://127.0.0.1:{0}" -f $PixelPort)
+    } else {
+        Write-Host ' VĂN PHÒNG 2D/3D PIXEL       : (chưa bật / bị bỏ qua)'
+    }
 }
 Write-Host ' LƯU Ý CHỐNG NHẮN NHẦM PHIÊN : Kiểm tra dòng "Thương hiệu · Thư mục"'
 Write-Host '                               trong ops\so-phien.md trước khi nhắn!'

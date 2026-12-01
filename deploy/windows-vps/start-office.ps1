@@ -84,14 +84,20 @@ if (Test-Path -LiteralPath $pidFile -PathType Leaf) {
     try {
         $oldPids = Get-Content -LiteralPath $pidFile -Raw -Encoding UTF8 | ConvertFrom-Json
         $oldCore = Get-SafeProp -Obj $oldPids -Name 'core' -Default $null
+        $oldPixel = Get-SafeProp -Obj $oldPids -Name 'pixel' -Default $null
         $oldCorePid = Get-SafeProp -Obj $oldCore -Name 'pid' -Default 0
+        $oldPixelPid = Get-SafeProp -Obj $oldPixel -Name 'pid' -Default 0
         $oldCompany = [string](Get-SafeProp -Obj $oldPids -Name 'company_slug' -Default '')
         $coreAlive = $false
+        $pixelAlive = $false
         if ($oldCorePid -and ([int]$oldCorePid -gt 0)) {
             $coreAlive = ($null -ne (Get-Process -Id ([int]$oldCorePid) -ErrorAction SilentlyContinue))
         }
-        if ($coreAlive) {
-            Write-Host "[start] Đang có phiên cũ (công ty '$oldCompany', PID $oldCorePid). Dừng sạch trước khi khởi chạy lại..."
+        if ($oldPixelPid -and ([int]$oldPixelPid -gt 0)) {
+            $pixelAlive = ($null -ne (Get-Process -Id ([int]$oldPixelPid) -ErrorAction SilentlyContinue))
+        }
+        if ($coreAlive -or $pixelAlive) {
+            Write-Host "[start] Đang có phiên cũ (công ty '$oldCompany', core PID $oldCorePid, pixel PID $oldPixelPid). Dừng sạch trước khi khởi chạy lại..."
             & (Join-Path $PSScriptRoot 'stop-office.ps1') -CorePort $CorePort -PixelPort $PixelPort
         }
     } catch {}
@@ -124,12 +130,12 @@ $corePid = 0
 try {
     Remove-ForbiddenChildEnvVars -Keys @('ANTHROPIC_API_KEY', 'AI_OFFICE_DB')
     foreach ($k in $secretMap.Keys) {
-        if (Test-Path -Path ("Env:{0}" -f $k)) {
-            $savedEnv[$k] = (Get-Item -Path ("Env:{0}" -f $k)).Value
+        if (Test-Path -LiteralPath ("Env:{0}" -f $k)) {
+            $savedEnv[$k] = (Get-Item -LiteralPath ("Env:{0}" -f $k)).Value
         } else {
             [void]$injectedKeys.Add($k)
         }
-        Set-Item -Path ("Env:{0}" -f $k) -Value $secretMap[$k]
+        Set-Item -LiteralPath ("Env:{0}" -f $k) -Value $secretMap[$k]
     }
 
     $env:AI_OFFICE_ROOT = $workspacePath
@@ -158,10 +164,10 @@ try {
 } finally {
     # Xóa sạch bí mật khỏi phiên cha ngay sau khi spawn :8080 để không truyền sang :3100
     foreach ($k in $injectedKeys) {
-        Remove-Item -Path ("Env:{0}" -f $k) -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath ("Env:{0}" -f $k) -ErrorAction SilentlyContinue
     }
     foreach ($k in $savedEnv.Keys) {
-        Set-Item -Path ("Env:{0}" -f $k) -Value $savedEnv[$k]
+        Set-Item -LiteralPath ("Env:{0}" -f $k) -Value $savedEnv[$k]
     }
     if ($null -ne $prevPythonPath) { $env:PYTHONPATH = $prevPythonPath } else { Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue }
     if ($null -ne $prevAiOfficeRoot) { $env:AI_OFFICE_ROOT = $prevAiOfficeRoot } else { Remove-Item Env:AI_OFFICE_ROOT -ErrorAction SilentlyContinue }
