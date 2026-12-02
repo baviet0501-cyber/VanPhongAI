@@ -12,7 +12,6 @@ import {
   CAMERA_FOLLOW_LERP,
   DIORAMA_CANVAS_TEST_ID,
   DIORAMA_CEO_BEACON_HEX,
-  DIORAMA_DESK_LAMP_WARM_HEX,
   DIORAMA_DUST_MOTE_HEX,
   DIORAMA_FOV_DEG,
   DIORAMA_MEMORY_GLOW_HEX,
@@ -178,7 +177,7 @@ export function DioramaCanvas({
       uSunColor: { value: new THREE.Color(DIORAMA_MOOD_PRESETS.sunny_afternoon.sunGlowHex) },
       uSunDir: { value: new THREE.Vector3(0.45, 0.55, 0.5).normalize() },
     };
-    const skyGeo = new THREE.SphereGeometry(140, 32, 16);
+    const skyGeo = new THREE.SphereGeometry(140, 16, 10);
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
@@ -269,42 +268,30 @@ export function DioramaCanvas({
     const memoryStrip = new THREE.Mesh(memGlowGeo, memGlowMat);
     scene.add(memoryStrip);
 
-    // Cozy Sunlit Diorama 3-Point + Rim + Desk Lamp Lighting Rig
+    // Cozy Sunlit Diorama 3-Light Rig (0 PointLights -> lean PBR fragment shaders!)
     const hemiLight = new THREE.HemisphereLight(0xfffaf0, 0x8f7a62, 0.72);
     scene.add(hemiLight);
 
     const dirLight = new THREE.DirectionalLight(0xffe8c2, 2.35);
     dirLight.castShadow = true;
-    const shadowSize = isSoftwareGl ? 512 : 2048;
+    const shadowSize = isSoftwareGl ? 512 : 1024;
     dirLight.shadow.mapSize.set(shadowSize, shadowSize);
     dirLight.shadow.camera.near = 2;
-    dirLight.shadow.camera.far = 72;
-    dirLight.shadow.camera.left = -16;
-    dirLight.shadow.camera.right = 16;
-    dirLight.shadow.camera.top = 14;
-    dirLight.shadow.camera.bottom = -14;
-    dirLight.shadow.bias = -0.0003;
-    dirLight.shadow.normalBias = 0.025;
-    dirLight.shadow.radius = 2.6;
+    dirLight.shadow.camera.far = 64;
+    dirLight.shadow.camera.left = -15.5;
+    dirLight.shadow.camera.right = 15.5;
+    dirLight.shadow.camera.top = 13.5;
+    dirLight.shadow.camera.bottom = -13.5;
+    dirLight.shadow.bias = -0.00035;
+    dirLight.shadow.normalBias = 0.028;
+    dirLight.shadow.radius = 1.6;
     dirLight.shadow.intensity = 0.72;
     scene.add(dirLight);
     scene.add(dirLight.target);
 
-    const fillLight = new THREE.DirectionalLight(0x9ec5ff, 0.42);
+    const fillLight = new THREE.DirectionalLight(0x9ec5ff, 0.48);
     fillLight.position.set(-16, 13, -12);
     scene.add(fillLight);
-
-    const rimLight = new THREE.DirectionalLight(0xffd7a8, 0.38);
-    rimLight.position.set(-14, 9, 16);
-    scene.add(rimLight);
-
-    const workstationLights: THREE.PointLight[] = [];
-    for (let i = 0; i < 8; i++) {
-      const pl = new THREE.PointLight(DIORAMA_DESK_LAMP_WARM_HEX, 0, 5.6, 1.8);
-      pl.castShadow = false;
-      scene.add(pl);
-      workstationLights.push(pl);
-    }
 
     // HDR Selective Bloom + Subtle Vignette Post-Processing (hardware GPU only; software GL stays direct)
     let composer: EffectComposer | null = null;
@@ -428,18 +415,6 @@ export function DioramaCanvas({
         m.emissiveIntensity = curPreset.deskLampEmissive;
       }
 
-      for (let i = 0; i < workstationLights.length; i++) {
-        const pl = workstationLights[i]!;
-        const pos = built.deskLightPositions[i];
-        if (pos) {
-          pl.position.set(pos[0], pos[1], pos[2]);
-          pl.intensity = curPreset.deskLampIntensity;
-        } else {
-          pl.position.set(0, 0, 0);
-          pl.intensity = 0;
-        }
-      }
-
       if (built.ceoBeaconPos) {
         ceoBeacon.position.set(built.ceoBeaconPos[0], built.ceoBeaconPos[1], built.ceoBeaconPos[2]);
       }
@@ -480,7 +455,7 @@ export function DioramaCanvas({
 
       hemiLight.color.setHex(preset.hemiSkyHex);
       hemiLight.groundColor.setHex(preset.hemiGroundHex);
-      hemiLight.intensity = preset.hemiIntensity;
+      hemiLight.intensity = preset.hemiIntensity + preset.deskLampIntensity * 0.085;
       dirLight.color.setHex(preset.dirHex);
       dirLight.intensity = preset.dirIntensity;
       dirLight.shadow.intensity = preset.shadowIntensity;
@@ -492,9 +467,7 @@ export function DioramaCanvas({
       dirLight.position.set(cx + preset.dirPos[0], preset.dirPos[1], cz + preset.dirPos[2]);
 
       fillLight.color.setHex(preset.fillHex);
-      fillLight.intensity = preset.fillIntensity;
-      rimLight.color.setHex(preset.rimHex);
-      rimLight.intensity = preset.rimIntensity;
+      fillLight.intensity = preset.fillIntensity + preset.rimIntensity * 0.35;
       dustMat.opacity = preset.dustOpacity;
       renderer.toneMappingExposure = preset.exposure;
 
@@ -505,12 +478,6 @@ export function DioramaCanvas({
       }
       if (vignettePass?.uniforms?.uStrength) {
         vignettePass.uniforms.uStrength.value = preset.vignetteStrength;
-      }
-
-      for (const pl of workstationLights) {
-        if (pl.position.lengthSq() > 0.1) {
-          pl.intensity = preset.deskLampIntensity;
-        }
       }
       renderer.shadowMap.needsUpdate = true;
     };
@@ -539,7 +506,7 @@ export function DioramaCanvas({
       if (rect.width < 2 || rect.height < 2) return;
       widthCss = rect.width;
       heightCss = rect.height;
-      dpr = isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+      dpr = isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
       renderer.setPixelRatio(dpr);
       renderer.setSize(widthCss, heightCss, false);
       if (composer) {
@@ -553,7 +520,6 @@ export function DioramaCanvas({
       camera.updateProjectionMatrix();
       camera.updateMatrixWorld();
       orbitDirty = true;
-      renderer.shadowMap.needsUpdate = true;
     };
 
     syncViewportSize();
@@ -587,7 +553,6 @@ export function DioramaCanvas({
       orbitRef.current.azimuth += dAz;
       orbitRef.current.polar = Math.max(0.35, Math.min(1.3, orbitRef.current.polar + dPol));
       orbitDirty = true;
-      renderer.shadowMap.needsUpdate = true;
     };
 
     // Pointer / Wheel / Raycaster Interactions
@@ -619,8 +584,12 @@ export function DioramaCanvas({
       canvas.setPointerCapture(e.pointerId);
     };
 
+    let lastHoverPickMs = 0;
     const onPointerMove = (e: PointerEvent): void => {
       if (!orbitRef.current.isDragging) {
+        const nowHover = performance.now();
+        if (nowHover - lastHoverPickMs < 50) return;
+        lastHoverPickMs = nowHover;
         const hit = pickAtClient(e.clientX, e.clientY);
         officeState.hoveredAgentId =
           hit?.pickKind === 'character' ? (hit.agentId as number) : null;
@@ -644,7 +613,7 @@ export function DioramaCanvas({
         orbitRef.current.azimuth -= dx * 0.0075;
         orbitRef.current.polar = Math.max(0.35, Math.min(1.3, orbitRef.current.polar - dy * 0.006));
       }
-      renderer.shadowMap.needsUpdate = true;
+      orbitDirty = true;
     };
 
     const onPointerUp = (e: PointerEvent): void => {
@@ -711,6 +680,7 @@ export function DioramaCanvas({
         8.5,
         Math.min(44, orbitRef.current.distance + e.deltaY * 0.018),
       );
+      orbitDirty = true;
     };
 
     const onContextMenu = (e: MouseEvent): void => e.preventDefault();
@@ -738,6 +708,8 @@ export function DioramaCanvas({
     let rafId = 0;
     let lastSimTime = performance.now();
     let lastDrawTime = 0;
+    let lastDustUpdateTime = 0;
+    let lastShadowWalkUpdateTime = 0;
 
     const loop = (now: number): void => {
       rafId = requestAnimationFrame(loop);
@@ -872,18 +844,21 @@ export function DioramaCanvas({
             : baseGlow * 0.45;
       }
 
-      // Animate Floating Sunlit Dust Motes
-      const curCols = Math.max(8, officeState.getLayout().cols - 2);
-      const curRows = Math.max(8, officeState.getLayout().rows - 2);
-      const posAttr = dustGeo.getAttribute('position') as THREE.BufferAttribute;
-      for (let i = 0; i < DUST_MOTE_COUNT; i++) {
-        const s = dustSeeds[i]!;
-        const x = 1.5 + (((s * 5.3 + now * 0.00018) % curCols) + curCols) % curCols;
-        const y = 0.45 + Math.sin(now * 0.0008 + s) * 0.35 + (i % 5) * 0.24;
-        const z = 1.5 + (((s * 3.7 + Math.cos(now * 0.0004 + s) * 0.6) % curRows) + curRows) % curRows;
-        posAttr.setXYZ(i, x, y, z);
+      // Animate Floating Sunlit Dust Motes (~12Hz upload cap)
+      if (now - lastDustUpdateTime >= 78) {
+        lastDustUpdateTime = now;
+        const curCols = Math.max(8, officeState.getLayout().cols - 2);
+        const curRows = Math.max(8, officeState.getLayout().rows - 2);
+        const posAttr = dustGeo.getAttribute('position') as THREE.BufferAttribute;
+        for (let i = 0; i < DUST_MOTE_COUNT; i++) {
+          const s = dustSeeds[i]!;
+          const x = 1.5 + (((s * 5.3 + now * 0.00018) % curCols) + curCols) % curCols;
+          const y = 0.45 + Math.sin(now * 0.0008 + s) * 0.35 + (i % 5) * 0.24;
+          const z = 1.5 + (((s * 3.7 + Math.cos(now * 0.0004 + s) * 0.6) % curRows) + curRows) % curRows;
+          posAttr.setXYZ(i, x, y, z);
+        }
+        posAttr.needsUpdate = true;
       }
-      posAttr.needsUpdate = true;
 
       // Update CEO Red-Lane Beacon
       if (pendingRedRef.current > 0) {
@@ -921,12 +896,17 @@ export function DioramaCanvas({
         voxelCache,
       );
 
-      if (anyWalking || styleChanged) {
+      if (styleChanged || (anyWalking && now - lastShadowWalkUpdateTime >= 95)) {
+        lastShadowWalkUpdateTime = now;
         renderer.shadowMap.needsUpdate = true;
       }
 
-      if (composer) {
-        composer.render();
+      const useBloomComposer =
+        composer !== null &&
+        !orbitRef.current.isDragging &&
+        DIORAMA_MOOD_PRESETS[moodRef.current].bloomStrength >= 0.2;
+      if (useBloomComposer) {
+        composer!.render();
       } else {
         renderer.render(scene, camera);
       }

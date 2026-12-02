@@ -25,6 +25,7 @@ import {
   type RoleSocketAttachmentHandle,
 } from './characterModularSockets.js';
 import { CozyClayMaterialKit } from './cozyClayMaterials.js';
+import { batchStaticMeshesInGroup } from './dioramaFurniture.js';
 import { getContactShadowTexture } from './dioramaTextures.js';
 import {
   type ArticulatedVoxelActor,
@@ -444,6 +445,7 @@ export class DioramaCharacterManager {
       [0.095, -0.13],
     ] as const) {
       const lp = new THREE.Group();
+      lp.userData.keepSubtreeSeparate = true;
       lp.position.set(lx, 0.14, lz);
       const legMesh = new THREE.Mesh(legGeo, furMat);
       legMesh.position.set(0, -0.065, 0);
@@ -454,9 +456,10 @@ export class DioramaCharacterManager {
 
     // Fluffy curved tail
     const tailPivot = new THREE.Group();
+    tailPivot.userData.keepSubtreeSeparate = true;
     tailPivot.position.set(0, 0.27, -0.2);
     const tailMesh = new THREE.Mesh(
-      this.trackGeo(new THREE.CapsuleGeometry(0.044, 0.15, 5, 10)),
+      this.trackGeo(new THREE.CapsuleGeometry(0.044, 0.15, 4, 8)),
       furMat,
     );
     tailMesh.position.set(0, 0.08, -0.05);
@@ -467,10 +470,11 @@ export class DioramaCharacterManager {
     g.traverse((obj) => {
       const m = obj as THREE.Mesh;
       if (m.isMesh && m.material !== blushMat) {
-        m.castShadow = true;
+        m.castShadow = m === body || m === head;
         m.receiveShadow = true;
       }
     });
+    batchStaticMeshesInGroup(g, this.sharedGeos);
     return { group: g, tail: tailPivot, legs };
   }
 

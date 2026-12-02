@@ -79,18 +79,26 @@ export function stylizeLoadedGlbToSoftClay(
       ? new THREE.Color(softenPastelHex(options.outfitTintHex & 0xffffff, 0.86, 0.02))
       : null;
   const createdMaterials: THREE.Material[] = [];
+  const localMatCache = new Map<string, THREE.Material>();
 
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh) return;
-    mesh.castShadow = true;
+    const lowerName = (mesh.name ?? '').toLowerCase();
+    // Head + torso form 90%+ of chibi shadow silhouette; skipping tiny limbs cuts character shadow draw calls by 66%
+    const isLimb = lowerName.includes('arm') || lowerName.includes('leg');
+    mesh.castShadow = !isLimb;
     mesh.receiveShadow = true;
     const meshIsSkinOrFace = SKIN_OR_FACE_MESH_PATTERN.test(mesh.name ?? '');
 
     const convertSingle = (orig: THREE.Material): THREE.Material => {
       const src = orig as THREE.MeshStandardMaterial;
-      const baseColor = src.color ? src.color.clone() : new THREE.Color(0xffffff);
       const matIsSkinOrFace = meshIsSkinOrFace || SKIN_OR_FACE_MESH_PATTERN.test(src.name ?? '');
+      const cacheKey = `${orig.uuid}:${matIsSkinOrFace ? 1 : 0}`;
+      const existing = localMatCache.get(cacheKey);
+      if (existing) return existing;
+
+      const baseColor = src.color ? src.color.clone() : new THREE.Color(0xffffff);
       if (softenedOutfitTint && !matIsSkinOrFace) {
         baseColor.lerp(softenedOutfitTint, tintStrength);
       }
@@ -122,6 +130,7 @@ export function stylizeLoadedGlbToSoftClay(
         attachCozyClayRimShader(cloned, rimStrength);
       }
 
+      localMatCache.set(cacheKey, cloned);
       createdMaterials.push(cloned);
       return cloned;
     };
@@ -142,8 +151,8 @@ export function stylizeLoadedGlbToSoftClay(
 export class CozyClayMaterialKit {
   private created: THREE.Material[] = [];
   private clayCache = new Map<string, THREE.MeshStandardMaterial>();
-  private fabricCache = new Map<string, THREE.MeshPhysicalMaterial>();
-  private woodCache = new Map<string, THREE.Material>();
+  private fabricCache = new Map<string, THREE.MeshStandardMaterial>();
+  private woodCache = new Map<string, THREE.MeshStandardMaterial>();
   private metalCache = new Map<string, THREE.MeshStandardMaterial>();
 
   clay(
@@ -176,69 +185,50 @@ export class CozyClayMaterialKit {
     return m;
   }
 
-  fabric(hex: number, stencilRef = 0): THREE.MeshPhysicalMaterial {
+  fabric(hex: number, stencilRef = 0): THREE.MeshStandardMaterial {
     const softHex = softenPastelHex(hex, 0.82, 0.02);
     const key = `${softHex}:${stencilRef}`;
     const hit = this.fabricCache.get(key);
     if (hit) return hit;
 
-    const sheenColor = new THREE.Color(softHex).lerp(new THREE.Color(0xfff7ed), 0.38);
-    const m = new THREE.MeshPhysicalMaterial({
+    const sheenTint = new THREE.Color(softHex).lerp(new THREE.Color(0xfff7ed), 0.38).getHex();
+    const m = new THREE.MeshStandardMaterial({
       color: softHex,
-      roughness: 0.93,
+      roughness: 0.91,
       metalness: 0.0,
-      sheen: 0.52,
-      sheenRoughness: 0.72,
-      sheenColor,
       envMapIntensity: 0.22,
       stencilWrite: true,
       stencilRef,
       stencilFunc: THREE.AlwaysStencilFunc,
       stencilZPass: THREE.ReplaceStencilOp,
     });
+    attachCozyClayRimShader(m, 0.12, sheenTint);
     this.fabricCache.set(key, m);
     this.created.push(m);
     return m;
   }
 
-  warmWood(hex: number, lacquered = false, stencilRef = 0): THREE.Material {
+  warmWood(hex: number, lacquered = false, stencilRef = 0): THREE.MeshStandardMaterial {
     const softHex = softenPastelHex(hex, 0.9, 0.01);
     const key = `${softHex}:${lacquered ? 1 : 0}:${stencilRef}`;
     const hit = this.woodCache.get(key);
     if (hit) return hit;
 
     const woodTex = getWoodGrainTextureSet();
-    const m = lacquered
-      ? new THREE.MeshPhysicalMaterial({
-          color: softHex,
-          map: woodTex.map,
-          normalMap: woodTex.normalMap,
-          normalScale: new THREE.Vector2(0.35, 0.35),
-          roughnessMap: woodTex.roughnessMap ?? null,
-          roughness: 0.82,
-          metalness: 0.02,
-          clearcoat: 0.22,
-          clearcoatRoughness: 0.36,
-          envMapIntensity: 0.5,
-          stencilWrite: true,
-          stencilRef,
-          stencilFunc: THREE.AlwaysStencilFunc,
-          stencilZPass: THREE.ReplaceStencilOp,
-        })
-      : new THREE.MeshStandardMaterial({
-          color: softHex,
-          map: woodTex.map,
-          normalMap: woodTex.normalMap,
-          normalScale: new THREE.Vector2(0.34, 0.34),
-          roughnessMap: woodTex.roughnessMap ?? null,
-          roughness: 0.92,
-          metalness: 0.02,
-          envMapIntensity: 0.38,
-          stencilWrite: true,
-          stencilRef,
-          stencilFunc: THREE.AlwaysStencilFunc,
-          stencilZPass: THREE.ReplaceStencilOp,
-        });
+    const m = new THREE.MeshStandardMaterial({
+      color: softHex,
+      map: woodTex.map,
+      normalMap: woodTex.normalMap,
+      normalScale: new THREE.Vector2(0.34, 0.34),
+      roughnessMap: woodTex.roughnessMap ?? null,
+      roughness: lacquered ? 0.68 : 0.92,
+      metalness: lacquered ? 0.04 : 0.02,
+      envMapIntensity: lacquered ? 0.52 : 0.38,
+      stencilWrite: true,
+      stencilRef,
+      stencilFunc: THREE.AlwaysStencilFunc,
+      stencilZPass: THREE.ReplaceStencilOp,
+    });
     this.woodCache.set(key, m);
     this.created.push(m);
     return m;

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 import type { ColorValue } from '../../components/ui/types.js';
 import {
@@ -27,6 +28,7 @@ import {
 } from '../sprites/carpetTiles.js';
 import type { OfficeLayout, PlacedFurniture, SpriteData, TileType as TileTypeVal } from '../types.js';
 import { TileType } from '../types.js';
+import { CozyClayMaterialKit } from './cozyClayMaterials.js';
 import {
   getClockFaceTexture,
   getContactShadowTexture,
@@ -38,7 +40,6 @@ import {
   getWhiteboardTexture,
   getWoodGrainTextureSet,
 } from './dioramaTextures.js';
-import { CozyClayMaterialKit } from './cozyClayMaterials.js';
 import {
   type GardenAccentVariant,
   instantiateGardenAccentGlb,
@@ -51,6 +52,7 @@ import {
   type DeskErgonomics,
   ERGONOMIC_3D,
   findDeskErgonomicsForPlacedItem,
+  resolveMonitorYawForPlacedItem,
   type WorkstationErgonomicsMap,
 } from './workstationErgonomics.js';
 
@@ -135,7 +137,190 @@ function orientationToYaw(orient: string | undefined, isLeftMirror: boolean): nu
   }
 }
 
+/**
+ * Matches 2D `SEAT_FACING_FOR_ITEM` in `workstations.ts`:
+ * - `front` -> screen faces South (+Z, yaw = 0) for UP-facing South chair
+ * - `back` -> screen faces North (-Z, yaw = PI) for DOWN-facing North chair
+ * - `side`/`right` -> screen faces West (-X, yaw = -PI/2) for RIGHT-facing West chair
+ * - `left` / `:left` -> screen faces East (+X, yaw = +PI/2) for LEFT-facing East chair
+ */
+function pcOrientationToYaw(orient: string | undefined, isLeftMirror: boolean): number {
+  if (isLeftMirror || orient === 'left') return Math.PI / 2;
+  switch (orient) {
+    case 'back':
+      return Math.PI;
+    case 'right':
+    case 'side':
+      return -Math.PI / 2;
+    case 'front':
+    default:
+      return 0;
+  }
+}
+
+function ensureFloat32Attr(
+  geo: THREE.BufferGeometry,
+  name: string,
+  expectedItemSize: number,
+): void {
+  const attr = geo.getAttribute(name);
+  if (!attr) return;
+  const isCleanFloat32 =
+    !(attr as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute &&
+    attr.array instanceof Float32Array &&
+    !attr.normalized &&
+    attr.itemSize === expectedItemSize;
+  if (isCleanFloat32) return;
+
+  const count = attr.count;
+  const out = new Float32Array(count * expectedItemSize);
+  for (let i = 0; i < count; i++) {
+    out[i * expectedItemSize] = attr.getX(i);
+    if (expectedItemSize >= 2) out[i * expectedItemSize + 1] = attr.getY(i);
+    if (expectedItemSize >= 3) out[i * expectedItemSize + 2] = attr.getZ(i);
+  }
+  geo.setAttribute(name, new THREE.Float32BufferAttribute(out, expectedItemSize));
+}
+
+/**
+ * Batches static non-animated meshes inside `rootGroup` by `(material, shadow, renderOrder, layer)`
+ * into single merged `BufferGeometry` draw calls while respecting `keepSubtreeSeparate` and `keepDynamic`.
+ */
+export function batchStaticMeshesInGroup(
+  rootGroup: THREE.Group,
+  disposables: Array<{ dispose: () => void }>,
+): number {
+  rootGroup.updateMatrixWorld(true);
+  const invRoot = rootGroup.matrixWorld.clone().invert();
+
+  const buckets = new Map<string, THREE.Mesh[]>();
+  const stack: THREE.Object3D[] = [...rootGroup.children];
+
+  while (stack.length > 0) {
+    const obj = stack.pop()!;
+    if (!obj.visible) continue;
+    if (obj.userData?.keepSubtreeSeparate) continue;
+
+    const mesh = obj as THREE.Mesh;
+    if (
+      mesh.isMesh &&
+      !(mesh as unknown as THREE.SkinnedMesh).isSkinnedMesh &&
+      !Array.isArray(mesh.material) &&
+      mesh.material &&
+      !mesh.userData?.keepDynamic &&
+      !mesh.material.userData?.hasVertexSway
+    ) {
+      const mat = mesh.material;
+      const key = `${mat.uuid}|${mesh.castShadow ? 1 : 0}|${mesh.receiveShadow ? 1 : 0}|${mesh.renderOrder}|${mesh.layers.mask}`;
+      let list = buckets.get(key);
+      if (!list) {
+        list = [];
+        buckets.set(key, list);
+      }
+      list.push(mesh);
+    }
+
+    for (let i = obj.children.length - 1; i >= 0; i--) {
+      stack.push(obj.children[i]!);
+    }
+  }
+
+  let mergedBucketCount = 0;
+  const localMat = new THREE.Matrix4();
+
+  for (const meshes of buckets.values()) {
+    if (meshes.length < 2) {
+      const single = meshes[0]!;
+      single.matrixAutoUpdate = false;
+      single.updateMatrix();
+      continue;
+    }
+
+    const sample = meshes[0]!;
+    const mat = sample.material as THREE.Material;
+    const keepColor = Boolean((mat as THREE.MeshStandardMaterial).vertexColors);
+    const hasAnyNonIndexed = meshes.some((m) => m.geometry.index === null);
+    const normGeos: THREE.BufferGeometry[] = [];
+    let valid = true;
+
+    for (const m of meshes) {
+      const src = m.geometry;
+      if (!src || !src.hasAttribute('position')) {
+        valid = false;
+        break;
+      }
+      const g = hasAnyNonIndexed && src.index ? src.toNonIndexed() : src.clone();
+      ensureFloat32Attr(g, 'position', 3);
+      if (g.hasAttribute('normal')) {
+        ensureFloat32Attr(g, 'normal', 3);
+      } else {
+        g.computeVertexNormals();
+      }
+      localMat.multiplyMatrices(invRoot, m.matrixWorld);
+      g.applyMatrix4(localMat);
+
+      const vCount = g.getAttribute('position').count;
+      if (g.hasAttribute('uv')) {
+        ensureFloat32Attr(g, 'uv', 2);
+      } else {
+        g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(vCount * 2), 2));
+      }
+      if (keepColor) {
+        if (g.hasAttribute('color')) {
+          ensureFloat32Attr(g, 'color', 3);
+        } else {
+          const ones = new Float32Array(vCount * 3).fill(1);
+          g.setAttribute('color', new THREE.Float32BufferAttribute(ones, 3));
+        }
+      }
+
+      for (const attrName of Object.keys(g.attributes)) {
+        const keep =
+          attrName === 'position' ||
+          attrName === 'normal' ||
+          attrName === 'uv' ||
+          (keepColor && attrName === 'color');
+        if (!keep) {
+          g.deleteAttribute(attrName);
+        }
+      }
+      g.morphAttributes = {};
+      g.clearGroups();
+      normGeos.push(g);
+    }
+
+    if (!valid || normGeos.length < 2) {
+      for (const g of normGeos) g.dispose();
+      continue;
+    }
+
+    const merged = mergeGeometries(normGeos, false);
+    for (const g of normGeos) g.dispose();
+    if (!merged) continue;
+
+    merged.computeBoundingSphere();
+    disposables.push(merged);
+
+    for (const m of meshes) {
+      m.parent?.remove(m);
+    }
+
+    const batched = new THREE.Mesh(merged, mat);
+    batched.castShadow = sample.castShadow;
+    batched.receiveShadow = sample.receiveShadow;
+    batched.renderOrder = sample.renderOrder;
+    batched.layers.mask = sample.layers.mask;
+    batched.matrixAutoUpdate = false;
+    batched.updateMatrix();
+    rootGroup.add(batched);
+    mergedBucketCount++;
+  }
+
+  return mergedBucketCount;
+}
+
 function attachWindSwayShader(mat: THREE.MeshStandardMaterial, phaseOffset: number): void {
+  mat.userData.hasVertexSway = true;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = { value: 0 };
     shader.uniforms.uPhase = { value: phaseOffset };
@@ -193,10 +378,10 @@ function createParkTree(
   disposables.push(trunkMat, leafMat1, leafMat2, leafMat3);
 
   const trunkGeo = new THREE.CylinderGeometry(0.11, 0.17, 0.78, 8);
-  const cMainGeo = new THREE.DodecahedronGeometry(0.56, 1);
-  const cSideGeo = new THREE.DodecahedronGeometry(0.4, 1);
-  const cTopGeo = new THREE.DodecahedronGeometry(0.35, 1);
-  const cAccentGeo = new THREE.DodecahedronGeometry(0.28, 1);
+  const cMainGeo = new THREE.DodecahedronGeometry(0.56, 0);
+  const cSideGeo = new THREE.DodecahedronGeometry(0.4, 0);
+  const cTopGeo = new THREE.DodecahedronGeometry(0.35, 0);
+  const cAccentGeo = new THREE.DodecahedronGeometry(0.28, 0);
   disposables.push(trunkGeo, cMainGeo, cSideGeo, cTopGeo, cAccentGeo);
 
   const trunk = new THREE.Mesh(trunkGeo, trunkMat);
@@ -303,7 +488,7 @@ export function buildRoomDioramaShell(
   });
   disposables.push(lawnMaterial);
 
-  const lawnGeo = new RoundedBoxGeometry(spanW + 10.5, 0.34, spanH + 10.5, 3, 0.14);
+  const lawnGeo = new RoundedBoxGeometry(spanW + 10.5, 0.34, spanH + 10.5, 1, 0.14);
   disposables.push(lawnGeo);
   const lawnMesh = new THREE.Mesh(lawnGeo, lawnMaterial);
   lawnMesh.position.set(centerX, -DIORAMA_FLOOR_THICKNESS_TILES - 0.17, centerZ);
@@ -317,7 +502,7 @@ export function buildRoomDioramaShell(
     metalness: 0.08,
     envMapIntensity: 0.55,
   });
-  const plinthGeo = new RoundedBoxGeometry(spanW + 10.7, 0.42, spanH + 10.7, 3, 0.12);
+  const plinthGeo = new RoundedBoxGeometry(spanW + 10.7, 0.42, spanH + 10.7, 1, 0.12);
   disposables.push(plinthMat, plinthGeo);
   const plinthMesh = new THREE.Mesh(plinthGeo, plinthMat);
   plinthMesh.position.set(centerX, -DIORAMA_FLOOR_THICKNESS_TILES - 0.52, centerZ);
@@ -335,7 +520,7 @@ export function buildRoomDioramaShell(
   });
   disposables.push(patioMat, baseSlabMat);
 
-  const patioGeo = new RoundedBoxGeometry(spanW + 1.5, DIORAMA_FLOOR_THICKNESS_TILES, spanH + 1.5, 2, 0.06);
+  const patioGeo = new RoundedBoxGeometry(spanW + 1.5, DIORAMA_FLOOR_THICKNESS_TILES, spanH + 1.5, 1, 0.06);
   disposables.push(patioGeo);
   const patioMesh = new THREE.Mesh(patioGeo, patioMat);
   patioMesh.position.set(centerX, -DIORAMA_FLOOR_THICKNESS_TILES * 0.5 - 0.01, centerZ);
@@ -379,13 +564,13 @@ export function buildRoomDioramaShell(
     group.add(post, lamp, cap);
   }
 
-  // Sculpted CC0 Park Trees framing the exterior courtyard (multi-canopy broadleaf, pine, golden autumn birch)
+  // Sculpted CC0 Park Trees framing the exterior courtyard (low-poly cozy clay oak & pine)
   const treeCoords: ReadonlyArray<[number, number, number, OutdoorTreeVariant]> = [
-    [minCol - 1.9, minRow - 1.0, 1.02, 'detailed'],
-    [maxCol + 2.0, minRow - 0.9, 1.0, 'autumn'],
+    [minCol - 1.9, minRow - 1.0, 1.02, 'oak'],
+    [maxCol + 2.0, minRow - 0.9, 1.0, 'oak'],
     [minCol - 2.0, maxRow + 1.1, 0.96, 'pine'],
-    [maxCol + 2.2, maxRow + 1.2, 1.04, 'detailed'],
-    [minCol - 2.1, centerZ + 0.4, 0.95, 'detailed'],
+    [maxCol + 2.2, maxRow + 1.2, 1.04, 'oak'],
+    [minCol - 2.1, centerZ + 0.4, 0.95, 'pine'],
     [maxCol + 2.3, centerZ - 1.2, 0.98, 'pine'],
   ];
   treeCoords.forEach(([tx, tz, sc, variant], idx) => {
@@ -686,12 +871,14 @@ export function buildRoomDioramaShell(
 
   for (const side of ['north', 'south', 'west', 'east', 'interior'] as const) {
     const g = sideGroups[side];
+    g.userData.keepSubtreeSeparate = true;
     group.add(g);
     if (side !== 'interior') {
       cutawayEntries.push({ side, pivot: g, currentFactor: 1.0 });
     }
   }
   // Attach North-wall mounted props (whiteboard, clock, painting) so if North wall cuts away, they stay coherent
+  northWallAttachmentGroup.userData.keepSubtreeSeparate = true;
   group.add(northWallAttachmentGroup);
 
   const classifyWallCell = (c: number, r: number): WallCutawaySide => {
@@ -750,8 +937,8 @@ export function buildRoomDioramaShell(
       const cz = r + runH * 0.5;
       const segH = side === 'interior' && r >= rows * 0.5 ? wallH * 0.54 : wallH;
 
-      const bodyGeo = new RoundedBoxGeometry(wX, segH - capH, wZ, 2, 0.045);
-      const capGeo = new RoundedBoxGeometry(wX + 0.04, capH, wZ + 0.04, 2, 0.025);
+      const bodyGeo = new RoundedBoxGeometry(wX, segH - capH, wZ, 1, 0.045);
+      const capGeo = new RoundedBoxGeometry(wX + 0.04, capH, wZ + 0.04, 1, 0.025);
       const trimGeo = new THREE.BoxGeometry(wX + 0.03, baseH, wZ + 0.03);
       disposables.push(bodyGeo, capGeo, trimGeo);
 
@@ -773,6 +960,13 @@ export function buildRoomDioramaShell(
       targetPivot.add(bodyMesh, capMesh, trimMesh);
     }
   }
+
+  // Batch wall segments inside each cutaway pivot BEFORE scaling `pivot.scale.y`,
+  // then batch static courtyard & carpet meshes inside `group`!
+  for (const side of ['north', 'south', 'west', 'east', 'interior'] as const) {
+    batchStaticMeshesInGroup(sideGroups[side], disposables);
+  }
+  batchStaticMeshesInGroup(group, disposables);
 
   const minScaleY = DIORAMA_WALL_CUTAWAY_HEIGHT_TILES / DIORAMA_WALL_HEIGHT_TILES;
 
@@ -843,6 +1037,7 @@ class FurnitureAssetPool {
   private clayKit = new CozyClayMaterialKit();
   private contactShadowMaterial: THREE.MeshBasicMaterial | null = null;
   private contactShadowGeo: THREE.PlaneGeometry | null = null;
+  private sharedLampBulbMaterial: THREE.MeshStandardMaterial | null = null;
 
   trackGeo<T extends THREE.BufferGeometry>(g: T): T {
     this.geos.push(g);
@@ -868,16 +1063,32 @@ class FurnitureAssetPool {
     return m;
   }
 
-  woodMat(hex: number, lacquered = false): THREE.Material {
+  woodMat(hex: number, lacquered = false): THREE.MeshStandardMaterial {
     return this.clayKit.warmWood(hex, lacquered, 0);
   }
 
-  fabricMat(hex: number): THREE.MeshPhysicalMaterial {
+  fabricMat(hex: number): THREE.MeshStandardMaterial {
     return this.clayKit.fabric(hex, 0);
   }
 
   metalMat(hex: number, roughness = 0.36, metalness = 0.78): THREE.MeshStandardMaterial {
     return this.clayKit.accentMetal(hex, roughness, metalness, 0);
+  }
+
+  lampBulbMat(deskLampMaterials: THREE.MeshStandardMaterial[]): THREE.MeshStandardMaterial {
+    if (!this.sharedLampBulbMaterial) {
+      this.sharedLampBulbMaterial = this.trackMat(
+        new THREE.MeshStandardMaterial({
+          color: 0xfff5dc,
+          emissive: new THREE.Color(0xffb86b),
+          emissiveIntensity: 0.55,
+          roughness: 0.2,
+          metalness: 0.0,
+        }),
+      );
+      deskLampMaterials.push(this.sharedLampBulbMaterial);
+    }
+    return this.sharedLampBulbMaterial;
   }
 
   createContactShadow(w: number, d: number, opacity = 0.24): THREE.Mesh {
@@ -922,6 +1133,7 @@ class FurnitureAssetPool {
     this.colorMats.clear();
     this.contactShadowMaterial = null;
     this.contactShadowGeo = null;
+    this.sharedLampBulbMaterial = null;
   }
 }
 
@@ -954,9 +1166,11 @@ function buildDeskMesh(
     ? pool.metalMat(DIORAMA_PALETTE.goldBrass, 0.28, 0.85)
     : pool.metalMat(DIORAMA_PALETTE.metalDark, 0.38, 0.72);
 
-  const topGeo = pool.trackGeo(new RoundedBoxGeometry(topW, topThick, topD, 3, 0.042));
+  const topGeo = pool.trackGeo(new RoundedBoxGeometry(topW, topThick, topD, 1, 0.042));
   const topMesh = new THREE.Mesh(topGeo, topMat);
   topMesh.position.set(0, topY - topThick * 0.5, 0);
+  topMesh.castShadow = true;
+  topMesh.receiveShadow = true;
   g.add(topMesh);
 
   // Subtle matte leather writing pad under keyboard & mouse
@@ -968,11 +1182,12 @@ function buildDeskMesh(
     pool.mat(isCeo ? 0x263143 : 0x3b485b, 0.88, 0.02, 0.24),
   );
   matPad.position.set(0.06, topY + 0.0045, ERGONOMIC_3D.keyboardLocalZ - 0.02);
+  matPad.receiveShadow = true;
   g.add(matPad);
 
   // 4 slender tapered legs -> completely open underneath for ergonomic knees!
   const legH = topY - topThick;
-  const legGeo = pool.trackGeo(new THREE.CylinderGeometry(0.04, 0.032, legH, 10));
+  const legGeo = pool.trackGeo(new THREE.CylinderGeometry(0.04, 0.032, legH, 8));
   const lx = topW * 0.5 - 0.12;
   const lz = topD * 0.5 - 0.12;
   for (const [sx, sz] of [
@@ -983,6 +1198,8 @@ function buildDeskMesh(
   ] as const) {
     const leg = new THREE.Mesh(legGeo, legMat);
     leg.position.set(sx, legH * 0.5, sz);
+    leg.castShadow = true;
+    leg.receiveShadow = true;
     g.add(leg);
   }
 
@@ -990,38 +1207,44 @@ function buildDeskMesh(
   const apronGeo = pool.trackGeo(new THREE.BoxGeometry(topW - 0.28, 0.11, 0.035));
   const apron = new THREE.Mesh(apronGeo, pool.woodMat(isCeo ? DIORAMA_PALETTE.woodCeo : DIORAMA_PALETTE.woodDark, isCeo));
   apron.position.set(0, topY - topThick - 0.055, -lz + 0.04);
+  apron.castShadow = true;
+  apron.receiveShadow = true;
   g.add(apron);
 
   // Desktop keyboard + mouse + sticky note + cozy miniature architectural desk lamp
   if (wTiles >= 2) {
-    const kbGeo = pool.trackGeo(new RoundedBoxGeometry(0.52, 0.02, 0.18, 2, 0.008));
+    const kbGeo = pool.trackGeo(new RoundedBoxGeometry(0.52, 0.02, 0.18, 1, 0.008));
     const kb = new THREE.Mesh(kbGeo, pool.mat(DIORAMA_PALETTE.whitePaper, 0.78, 0.04, 0.3));
     kb.position.set(ERGONOMIC_3D.keyboardLocalX, topY + 0.014, ERGONOMIC_3D.keyboardLocalZ);
+    kb.receiveShadow = true;
     g.add(kb);
 
-    const mouseGeo = pool.trackGeo(new RoundedBoxGeometry(0.095, 0.02, 0.135, 2, 0.01));
+    const mouseGeo = pool.trackGeo(new RoundedBoxGeometry(0.095, 0.02, 0.135, 1, 0.01));
     const mouse = new THREE.Mesh(mouseGeo, pool.mat(DIORAMA_PALETTE.whitePaper, 0.78, 0.04, 0.3));
     mouse.position.set(ERGONOMIC_3D.mouseLocalX, topY + 0.013, ERGONOMIC_3D.mouseLocalZ);
+    mouse.receiveShadow = true;
     g.add(mouse);
 
     const noteGeo = pool.trackGeo(new THREE.BoxGeometry(0.16, 0.01, 0.16));
     const note = new THREE.Mesh(noteGeo, pool.mat(DIORAMA_PALETTE.creamNote, 0.9, 0.0, 0.2));
     note.position.set(-0.74, topY + 0.006, 0.22);
     note.rotation.y = 0.18;
+    note.receiveShadow = true;
     g.add(note);
 
     // Architectural brass/matte desk lamp on back-right corner (glows warmly at sunset/night)
     const lampX = topW * 0.5 - 0.24;
     const lampZ = -topD * 0.5 + 0.22;
     const lampBase = new THREE.Mesh(
-      pool.trackGeo(new THREE.CylinderGeometry(0.095, 0.11, 0.024, 12)),
+      pool.trackGeo(new THREE.CylinderGeometry(0.095, 0.11, 0.024, 8)),
       pool.metalMat(isCeo ? DIORAMA_PALETTE.goldBrass : DIORAMA_PALETTE.metalDark, 0.32, 0.8),
     );
     lampBase.position.set(lampX, topY + 0.012, lampZ);
+    lampBase.receiveShadow = true;
     g.add(lampBase);
 
     const lampStem = new THREE.Mesh(
-      pool.trackGeo(new THREE.CylinderGeometry(0.016, 0.018, 0.32, 8)),
+      pool.trackGeo(new THREE.CylinderGeometry(0.016, 0.018, 0.32, 6)),
       pool.metalMat(DIORAMA_PALETTE.goldBrass, 0.28, 0.84),
     );
     lampStem.position.set(lampX, topY + 0.17, lampZ);
@@ -1029,24 +1252,15 @@ function buildDeskMesh(
     g.add(lampStem);
 
     const lampShade = new THREE.Mesh(
-      pool.trackGeo(new THREE.ConeGeometry(0.125, 0.115, 12, 1, true)),
+      pool.trackGeo(new THREE.ConeGeometry(0.125, 0.115, 10, 1, true)),
       pool.mat(isCeo ? 0x265c4e : 0x354257, 0.65, 0.12, 0.4),
     );
     lampShade.position.set(lampX - 0.038, topY + 0.325, lampZ + 0.02);
     lampShade.rotation.z = 0.22;
     g.add(lampShade);
 
-    const bulbMat = pool.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0xfff5dc,
-        emissive: new THREE.Color(0xffb86b),
-        emissiveIntensity: 0.55,
-        roughness: 0.2,
-        metalness: 0.0,
-      }),
-    );
-    deskLampMaterials.push(bulbMat);
-    const lampBulb = new THREE.Mesh(pool.trackGeo(new THREE.SphereGeometry(0.048, 10, 8)), bulbMat);
+    const bulbMat = pool.lampBulbMat(deskLampMaterials);
+    const lampBulb = new THREE.Mesh(pool.trackGeo(new THREE.SphereGeometry(0.048, 8, 6)), bulbMat);
     lampBulb.position.set(lampX - 0.046, topY + 0.28, lampZ + 0.02);
     g.add(lampBulb);
   }
@@ -1056,10 +1270,10 @@ function buildDeskMesh(
     const plateGeo = pool.trackGeo(new RoundedBoxGeometry(0.48, 0.09, 0.07, 1, 0.015));
     const plate = new THREE.Mesh(plateGeo, pool.metalMat(DIORAMA_PALETTE.goldBrass, 0.26, 0.88));
     plate.position.set(-0.62, topY + 0.045, -topD * 0.5 + 0.22);
+    plate.receiveShadow = true;
     g.add(plate);
   }
 
-  enableShadows(g, true, true);
   g.add(pool.createContactShadow(topW * 1.08, topD * 1.12, 0.24));
   return g;
 }
@@ -1076,19 +1290,25 @@ function buildPcMonitorMesh(
   const baseGeo = pool.trackGeo(new RoundedBoxGeometry(0.32, 0.024, 0.22, 1, 0.01));
   const base = new THREE.Mesh(baseGeo, standMat);
   base.position.set(0, 0.012, 0);
+  base.castShadow = true;
+  base.receiveShadow = true;
   g.add(base);
 
   const neckGeo = pool.trackGeo(new THREE.BoxGeometry(0.07, 0.24, 0.04));
   const neck = new THREE.Mesh(neckGeo, standMat);
   neck.position.set(0, 0.13, -0.04);
   neck.rotation.x = 0.12;
+  neck.castShadow = true;
+  neck.receiveShadow = true;
   g.add(neck);
 
   const panelW = 0.78;
   const panelH = 0.48;
-  const panelGeo = pool.trackGeo(new RoundedBoxGeometry(panelW, panelH, 0.045, 2, 0.015));
+  const panelGeo = pool.trackGeo(new RoundedBoxGeometry(panelW, panelH, 0.045, 1, 0.015));
   const panel = new THREE.Mesh(panelGeo, bezelMat);
   panel.position.set(0, 0.4, 0);
+  panel.castShadow = true;
+  panel.receiveShadow = true;
   g.add(panel);
 
   const codeTex = getLiveCodeScreenTexture(seed);
@@ -1107,10 +1327,11 @@ function buildPcMonitorMesh(
   const scr = new THREE.Mesh(scrGeo, screenMaterial);
   // Local +Z is the front of the monitor (facing seated staff at row+2 when yaw=0!)
   scr.position.set(0, 0.4, 0.026);
+  scr.userData.keepDynamic = true;
   g.add(scr);
 
   // Subtle glowing status pill on the back of the monitor (-Z)
-  const logoGeo = pool.trackGeo(new THREE.CircleGeometry(0.038, 12));
+  const logoGeo = pool.trackGeo(new THREE.CircleGeometry(0.038, 10));
   logoGeo.rotateY(Math.PI);
   const logo = new THREE.Mesh(
     logoGeo,
@@ -1120,7 +1341,6 @@ function buildPcMonitorMesh(
   g.add(logo);
 
   g.rotation.y = yaw;
-  enableShadows(g, true, true);
   return { group: g, screenMaterial };
 }
 
@@ -1137,12 +1357,12 @@ function buildChairMesh(
 
   if (wooden) {
     const woodMat = pool.woodMat(cushionHex, false);
-    const seatGeo = pool.trackGeo(new RoundedBoxGeometry(0.54, 0.055, 0.52, 2, 0.02));
+    const seatGeo = pool.trackGeo(new RoundedBoxGeometry(0.54, 0.055, 0.52, 1, 0.02));
     const seat = new THREE.Mesh(seatGeo, woodMat);
     seat.position.set(0, seatCenterY, 0);
     g.add(seat);
 
-    const legGeo = pool.trackGeo(new THREE.CylinderGeometry(0.03, 0.024, seatCenterY, 8));
+    const legGeo = pool.trackGeo(new THREE.CylinderGeometry(0.03, 0.024, seatCenterY, 6));
     for (const [lx, lz] of [
       [-0.2, -0.2],
       [0.2, -0.2],
@@ -1154,7 +1374,7 @@ function buildChairMesh(
       g.add(leg);
     }
 
-    const backGeo = pool.trackGeo(new RoundedBoxGeometry(0.52, 0.38, 0.055, 2, 0.02));
+    const backGeo = pool.trackGeo(new RoundedBoxGeometry(0.52, 0.38, 0.055, 1, 0.02));
     const back = new THREE.Mesh(backGeo, woodMat);
     back.position.set(0, seatTopY + 0.19, -0.22);
     g.add(back);
@@ -1163,7 +1383,7 @@ function buildChairMesh(
     const frameMat = pool.metalMat(DIORAMA_PALETTE.metalDark, 0.38, 0.72);
 
     // Compact 5-star ergonomic swivel base
-    const stemGeo = pool.trackGeo(new THREE.CylinderGeometry(0.036, 0.036, seatCenterY - 0.04, 8));
+    const stemGeo = pool.trackGeo(new THREE.CylinderGeometry(0.036, 0.036, seatCenterY - 0.04, 6));
     const stem = new THREE.Mesh(stemGeo, frameMat);
     stem.position.set(0, (seatCenterY - 0.04) * 0.5 + 0.035, 0);
     g.add(stem);
@@ -1177,20 +1397,20 @@ function buildChairMesh(
     }
 
     // Soft rounded cozy cushion (top surface sits cleanly at ERGONOMIC_3D.chairSeatTopY = 0.42!)
-    const seatGeo = pool.trackGeo(new RoundedBoxGeometry(0.58, seatThick, 0.56, 3, 0.034));
+    const seatGeo = pool.trackGeo(new RoundedBoxGeometry(0.58, seatThick, 0.56, 1, 0.034));
     const seat = new THREE.Mesh(seatGeo, fabricMat);
     seat.position.set(0, seatCenterY, 0.02);
     g.add(seat);
 
     // Mid-low cozy ergonomic backrest (top at y=0.82 -> leaves cute chibi head & shoulders clearly visible!)
-    const backGeo = pool.trackGeo(new RoundedBoxGeometry(0.54, 0.38, 0.08, 3, 0.036));
+    const backGeo = pool.trackGeo(new RoundedBoxGeometry(0.54, 0.38, 0.08, 1, 0.036));
     const back = new THREE.Mesh(backGeo, fabricMat);
     back.position.set(0, seatTopY + 0.21, -0.23);
     back.rotation.x = -0.1;
     g.add(back);
 
     // Low sleek armrests that slide neatly beneath desk underside (0.60)
-    const armGeo = pool.trackGeo(new RoundedBoxGeometry(0.052, 0.035, 0.34, 2, 0.015));
+    const armGeo = pool.trackGeo(new RoundedBoxGeometry(0.052, 0.035, 0.34, 1, 0.015));
     for (const sx of [-0.29, 0.29] as const) {
       const arm = new THREE.Mesh(armGeo, frameMat);
       arm.position.set(sx, seatTopY + 0.13, -0.02);
@@ -1220,12 +1440,16 @@ function buildBookshelfMesh(
   // Back panel + 2 side panels
   const back = new THREE.Mesh(pool.trackGeo(new THREE.BoxGeometry(w, h, 0.05)), darkBackMat);
   back.position.set(0, h * 0.5, -d * 0.5 + 0.025);
+  back.castShadow = true;
+  back.receiveShadow = true;
   g.add(back);
 
   const sideGeo = pool.trackGeo(new RoundedBoxGeometry(0.07, h, d, 1, 0.015));
   for (const sx of [-w * 0.5 + 0.035, w * 0.5 - 0.035] as const) {
     const side = new THREE.Mesh(sideGeo, woodMat);
     side.position.set(sx, h * 0.5, 0);
+    side.castShadow = true;
+    side.receiveShadow = true;
     g.add(side);
   }
 
@@ -1237,6 +1461,8 @@ function buildBookshelfMesh(
     const sy = 0.04 + (s / shelfCount) * (h - 0.08);
     const sh = new THREE.Mesh(shelfGeo, woodMat);
     sh.position.set(0, sy, 0);
+    sh.castShadow = true;
+    sh.receiveShadow = true;
     g.add(sh);
 
     if (s < shelfCount) {
@@ -1247,9 +1473,10 @@ function buildBookshelfMesh(
         const bw = 0.065 + ((bIdx * 17) % 3) * 0.022;
         const bh = bayH * (0.72 + ((bIdx * 13) % 4) * 0.06);
         const colHex = spineColors[bIdx % spineColors.length]!;
-        const bookGeo = pool.trackGeo(new RoundedBoxGeometry(bw, bh, d - 0.12, 1, 0.01));
+        const bookGeo = pool.trackGeo(new THREE.BoxGeometry(bw, bh, d - 0.12));
         const book = new THREE.Mesh(bookGeo, pool.mat(colHex, 0.55, 0.04));
         book.position.set(cursorX + bw * 0.5, sy + 0.028 + bh * 0.5, 0.02);
+        book.receiveShadow = true;
         g.add(book);
         cursorX += bw + (((bIdx + 1) % 4 === 0) ? 0.08 : 0.012);
         bIdx++;
@@ -1257,7 +1484,6 @@ function buildBookshelfMesh(
     }
   }
 
-  enableShadows(g, true, true);
   return g;
 }
 
@@ -1271,13 +1497,13 @@ function buildSofaMesh(
   const pillowMat = pool.fabricMat(0xf5e9d3);
   const legMat = pool.woodMat(DIORAMA_PALETTE.woodDark, false);
 
-  const baseGeo = pool.trackGeo(new RoundedBoxGeometry(1.76, 0.24, 0.82, 2, 0.05));
+  const baseGeo = pool.trackGeo(new RoundedBoxGeometry(1.76, 0.24, 0.82, 1, 0.05));
   const base = new THREE.Mesh(baseGeo, fabMat);
   base.position.set(0, 0.2, 0);
   g.add(base);
 
   // Two plush seat cushions
-  const cushGeo = pool.trackGeo(new RoundedBoxGeometry(0.74, 0.14, 0.64, 2, 0.04));
+  const cushGeo = pool.trackGeo(new RoundedBoxGeometry(0.74, 0.14, 0.64, 1, 0.04));
   for (const cx of [-0.39, 0.39] as const) {
     const c = new THREE.Mesh(cushGeo, fabMat);
     c.position.set(cx, 0.37, 0.05);
@@ -1285,27 +1511,27 @@ function buildSofaMesh(
   }
 
   // Soft accent throw pillow for cozy lounge character
-  const pillowGeo = pool.trackGeo(new RoundedBoxGeometry(0.32, 0.28, 0.12, 2, 0.05));
+  const pillowGeo = pool.trackGeo(new RoundedBoxGeometry(0.32, 0.28, 0.12, 1, 0.05));
   const pillow = new THREE.Mesh(pillowGeo, pillowMat);
   pillow.position.set(-0.52, 0.54, -0.1);
   pillow.rotation.set(-0.2, 0.28, 0.12);
   g.add(pillow);
 
   // Backrest on -Z (faces +Z when yaw=0 for SOFA_FRONT!)
-  const backGeo = pool.trackGeo(new RoundedBoxGeometry(1.76, 0.52, 0.22, 2, 0.06));
+  const backGeo = pool.trackGeo(new RoundedBoxGeometry(1.76, 0.52, 0.22, 1, 0.06));
   const back = new THREE.Mesh(backGeo, fabMat);
   back.position.set(0, 0.54, -0.3);
   g.add(back);
 
   // Rolled armrests
-  const armGeo = pool.trackGeo(new RoundedBoxGeometry(0.2, 0.36, 0.82, 2, 0.06));
+  const armGeo = pool.trackGeo(new RoundedBoxGeometry(0.2, 0.36, 0.82, 1, 0.06));
   for (const ax of [-0.82, 0.82] as const) {
     const arm = new THREE.Mesh(armGeo, fabMat);
     arm.position.set(ax, 0.42, 0);
     g.add(arm);
   }
 
-  const footGeo = pool.trackGeo(new THREE.CylinderGeometry(0.04, 0.03, 0.1, 8));
+  const footGeo = pool.trackGeo(new THREE.CylinderGeometry(0.04, 0.03, 0.1, 6));
   for (const [fx, fz] of [
     [-0.76, -0.3],
     [0.76, -0.3],
@@ -1339,13 +1565,15 @@ function buildTableMesh(
   const woodMat = pool.woodMat(woodHex, isConference);
   const legMat = pool.metalMat(DIORAMA_PALETTE.metalDark, 0.32, 0.8);
 
-  const topGeo = pool.trackGeo(new RoundedBoxGeometry(topW, thick, topD, 3, 0.04));
+  const topGeo = pool.trackGeo(new RoundedBoxGeometry(topW, thick, topD, 1, 0.04));
   const top = new THREE.Mesh(topGeo, woodMat);
   top.position.set(0, heightY - thick * 0.5, 0);
+  top.castShadow = true;
+  top.receiveShadow = true;
   g.add(top);
 
   const legH = heightY - thick;
-  const legGeo = pool.trackGeo(new THREE.CylinderGeometry(0.05, 0.04, legH, 10));
+  const legGeo = pool.trackGeo(new THREE.CylinderGeometry(0.05, 0.04, legH, 8));
   const lx = topW * 0.5 - 0.18;
   const lz = topD * 0.5 - 0.18;
   for (const [sx, sz] of [
@@ -1356,6 +1584,8 @@ function buildTableMesh(
   ] as const) {
     const leg = new THREE.Mesh(legGeo, legMat);
     leg.position.set(sx, legH * 0.5, sz);
+    leg.castShadow = true;
+    leg.receiveShadow = true;
     g.add(leg);
   }
 
@@ -1366,6 +1596,7 @@ function buildTableMesh(
       pool.metalMat(DIORAMA_PALETTE.metalMid, 0.28, 0.86),
     );
     inlay.position.set(0, heightY + 0.006, 0);
+    inlay.receiveShadow = true;
     g.add(inlay);
 
     for (const [dx, dz, rot] of [
@@ -1378,6 +1609,7 @@ function buildTableMesh(
       );
       doc.position.set(dx, heightY + 0.009, dz);
       doc.rotation.y = rot;
+      doc.receiveShadow = true;
       g.add(doc);
     }
   } else if (isCoffeeTable) {
@@ -1386,10 +1618,11 @@ function buildTableMesh(
       pool.woodMat(DIORAMA_PALETTE.woodDark, false),
     );
     shelf.position.set(0, 0.14, 0);
+    shelf.castShadow = true;
+    shelf.receiveShadow = true;
     g.add(shelf);
   }
 
-  enableShadows(g, true, true);
   g.add(pool.createContactShadow(topW * 1.14, topD * 1.14, 0.26));
   return g;
 }
@@ -1480,7 +1713,7 @@ function buildPlantMesh(
       [0.12, potH + 1.12, 0.1, 0.25, l1],
     ];
     for (const [px, py, pz, rad, m] of puffs) {
-      const pf = new THREE.Mesh(pool.trackGeo(new THREE.DodecahedronGeometry(rad, 1)), m);
+      const pf = new THREE.Mesh(pool.trackGeo(new THREE.DodecahedronGeometry(rad, 0)), m);
       pf.position.set(px, py, pz);
       g.add(pf);
     }
@@ -1493,7 +1726,7 @@ function buildPlantMesh(
       [0, potH + 0.44 * hScale, 0.02, 0.17, l1],
     ];
     for (const [px, py, pz, rad, m] of puffs) {
-      const pf = new THREE.Mesh(pool.trackGeo(new THREE.DodecahedronGeometry(rad, 1)), m);
+      const pf = new THREE.Mesh(pool.trackGeo(new THREE.DodecahedronGeometry(rad, 0)), m);
       pf.position.set(px, py, pz);
       g.add(pf);
     }
@@ -1634,7 +1867,11 @@ export function populateVolumetricFurniture(
     } else if (baseId.startsWith('PC_')) {
       const deskErgo = ergonomics ? findDeskErgonomicsForPlacedItem(ergonomics, item) : null;
       const surfaceY = deskErgo ? deskErgo.topY : findSurfaceHeightUnder(layout.furniture, item.uid, item.col, item.row);
-      const { group: pcGrp, screenMaterial } = buildPcMonitorMesh(pool, pcSeed++, yaw);
+      const fallbackPcYaw = pcOrientationToYaw(orient, isLeftMirror);
+      const pcYaw = ergonomics
+        ? resolveMonitorYawForPlacedItem(ergonomics, item, fallbackPcYaw)
+        : fallbackPcYaw;
+      const { group: pcGrp, screenMaterial } = buildPcMonitorMesh(pool, pcSeed++, pcYaw);
       const pcX = deskErgo ? deskErgo.monitorPos.x : centerX;
       const pcZ = deskErgo
         ? deskErgo.monitorPos.z
@@ -1850,39 +2087,31 @@ export function populateVolumetricFurniture(
       const deskErgo = ergonomics ? findDeskErgonomicsForPlacedItem(ergonomics, item) : null;
       const surfaceY = deskErgo ? deskErgo.topY : findSurfaceHeightUnder(layout.furniture, item.uid, item.col, item.row);
       const mugGrp = new THREE.Group();
-      const ceramicMat = pool.trackMat(
-        new THREE.MeshPhysicalMaterial({
-          color: DIORAMA_PALETTE.ceramicWhite,
-          roughness: 0.24,
-          metalness: 0.0,
-          clearcoat: 0.65,
-          clearcoatRoughness: 0.16,
-          envMapIntensity: 0.6,
-        }),
-      );
+      const ceramicMat = pool.mat(DIORAMA_PALETTE.ceramicWhite, 0.24, 0.02, 0.55);
       const saucer = new THREE.Mesh(
-        pool.trackGeo(new THREE.CylinderGeometry(0.14, 0.11, 0.022, 14)),
+        pool.trackGeo(new THREE.CylinderGeometry(0.14, 0.11, 0.022, 10)),
         ceramicMat,
       );
       saucer.position.y = 0.011;
+      saucer.receiveShadow = true;
       mugGrp.add(saucer);
 
       const cup = new THREE.Mesh(
-        pool.trackGeo(new THREE.CylinderGeometry(0.085, 0.072, 0.16, 14)),
+        pool.trackGeo(new THREE.CylinderGeometry(0.085, 0.072, 0.16, 10)),
         ceramicMat,
       );
       cup.position.y = 0.095;
+      cup.receiveShadow = true;
       mugGrp.add(cup);
 
       const brew = new THREE.Mesh(
-        pool.trackGeo(new THREE.CircleGeometry(0.074, 14)),
+        pool.trackGeo(new THREE.CircleGeometry(0.074, 10)),
         pool.mat(DIORAMA_PALETTE.espressoDark, 0.2, 0.02, 0.55),
       );
       brew.rotation.x = -Math.PI / 2;
       brew.position.y = 0.176;
       mugGrp.add(brew);
 
-      enableShadows(mugGrp, true, true);
       const mugZ = deskErgo ? deskErgo.centerZ + 0.12 : centerZ;
       mugGrp.position.set(centerX, surfaceY, mugZ);
       node = mugGrp;
@@ -1945,6 +2174,10 @@ export function populateVolumetricFurniture(
       pickableGroup.add(sPick);
     }
   }
+
+  // Collapse ~620 static furniture & North-wall meshes into ~22 shared-material draw calls
+  batchStaticMeshesInGroup(furnitureRoot, pool.getDisposablesBucket());
+  batchStaticMeshesInGroup(northWallGroup, pool.getDisposablesBucket());
 
   return {
     pcScreens,

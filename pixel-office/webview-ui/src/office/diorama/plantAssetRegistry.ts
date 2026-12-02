@@ -178,31 +178,69 @@ export function mapBotanicalMaterialColor(
   return { hex: 0xeee6d8, roughness: 0.88, isFoliage: false };
 }
 
+const staticBotanicalMatCache = new Map<string, THREE.MeshStandardMaterial>();
+const swayBotanicalMatCache = new Map<string, THREE.MeshStandardMaterial>();
+
+function getOrCreateStaticBotanicalMaterial(hex: number, roughness: number): THREE.MeshStandardMaterial {
+  const key = `${hex}:${roughness}`;
+  const cached = staticBotanicalMatCache.get(key);
+  if (cached) return cached;
+  const clayMat = new THREE.MeshStandardMaterial({
+    color: hex,
+    roughness,
+    metalness: 0.0,
+    envMapIntensity: 0.24,
+    side: THREE.DoubleSide,
+  });
+  attachCozyClayRimShader(clayMat, 0.14);
+  staticBotanicalMatCache.set(key, clayMat);
+  return clayMat;
+}
+
 function attachBotanicalWindSway(
   mat: THREE.MeshStandardMaterial,
-  phaseOffset: number,
   amplitude = 0.026,
 ): void {
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = { value: 0 };
-    shader.uniforms.uPhase = { value: phaseOffset };
     mat.userData.swayShader = shader;
     shader.vertexShader =
-      'uniform float uTime;\nuniform float uPhase;\n' +
+      'uniform float uTime;\n' +
       shader.vertexShader.replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
-         float swayH = max(position.y, 0.0);
-         transformed.x += sin(uTime * 1.25 + uPhase) * ${amplitude.toFixed(4)} * swayH;
-         transformed.z += cos(uTime * 0.98 + uPhase * 1.3) * ${(amplitude * 0.78).toFixed(4)} * swayH;`,
+         float worldPhase = position.x * 0.73 + position.z * 0.51;
+         float swayH = clamp((position.y + 0.16) * 0.42, 0.0, 1.15);
+         transformed.x += sin(uTime * 1.25 + worldPhase) * ${amplitude.toFixed(4)} * swayH;
+         transformed.z += cos(uTime * 0.98 + worldPhase * 1.3) * ${(amplitude * 0.78).toFixed(4)} * swayH;`,
       );
   };
-  mat.customProgramCacheKey = () => `cozy-botanical-sway-${amplitude.toFixed(4)}`;
+  mat.customProgramCacheKey = () => `cozy-botanical-sway-world-${amplitude.toFixed(4)}`;
+}
+
+function getOrCreateSwayBotanicalMaterial(
+  hex: number,
+  roughness: number,
+  amplitude: number,
+): THREE.MeshStandardMaterial {
+  const key = `${hex}:${roughness}:${amplitude.toFixed(4)}`;
+  const cached = swayBotanicalMatCache.get(key);
+  if (cached) return cached;
+  const clayMat = new THREE.MeshStandardMaterial({
+    color: hex,
+    roughness,
+    metalness: 0.0,
+    envMapIntensity: 0.24,
+    side: THREE.DoubleSide,
+  });
+  attachBotanicalWindSway(clayMat, amplitude);
+  swayBotanicalMatCache.set(key, clayMat);
+  return clayMat;
 }
 
 function cloneAndStylizePlantGlb(
   fileName: PlantGlbFile,
-  disposables: Array<{ dispose: () => void }>,
+  _disposables: Array<{ dispose: () => void }>,
   options?: {
     leafHex?: number;
     potHex?: number;
@@ -210,37 +248,35 @@ function cloneAndStylizePlantGlb(
     swayPhase?: number;
     swayAmplitude?: number;
     swayMaterials?: THREE.MeshStandardMaterial[];
+    castShadow?: boolean;
   },
 ): THREE.Group | null {
   const gltf = templateCache.get(fileName);
   if (!gltf) return null;
 
+  const shouldCast = options?.castShadow ?? true;
   const clone = gltf.scene.clone(true);
   clone.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh) return;
-    mesh.castShadow = true;
+    mesh.castShadow = shouldCast;
     mesh.receiveShadow = true;
 
     const remapOne = (src: THREE.Material): THREE.MeshStandardMaterial => {
       const spec = mapBotanicalMaterialColor(src.name || '', options);
-      const clayMat = new THREE.MeshStandardMaterial({
-        color: spec.hex,
-        roughness: spec.roughness,
-        metalness: 0.0,
-        envMapIntensity: 0.24,
-        side: THREE.DoubleSide,
-      });
-
       if (spec.isFoliage && options?.swayPhase !== undefined && options.swayMaterials) {
-        attachBotanicalWindSway(clayMat, options.swayPhase, options.swayAmplitude ?? 0.026);
-        options.swayMaterials.push(clayMat);
-      } else {
-        attachCozyClayRimShader(clayMat, 0.14);
+        const swayMat = getOrCreateSwayBotanicalMaterial(
+          spec.hex,
+          spec.roughness,
+          options.swayAmplitude ?? 0.026,
+        );
+        if (!options.swayMaterials.includes(swayMat)) {
+          options.swayMaterials.push(swayMat);
+        }
+        return swayMat;
       }
 
-      disposables.push(clayMat);
-      return clayMat;
+      return getOrCreateStaticBotanicalMaterial(spec.hex, spec.roughness);
     };
 
     if (Array.isArray(mesh.material)) {
@@ -402,6 +438,7 @@ export function instantiateGardenAccentGlb(
     swayPhase: phaseOffset,
     swayAmplitude: 0.016,
     swayMaterials,
+    castShadow: variant === 'bush',
   });
   if (!model) return null;
 

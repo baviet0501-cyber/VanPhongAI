@@ -1,12 +1,15 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 
+import { dirToWorldYaw } from '../src/office/diorama/dioramaCharacters.js';
+import { batchStaticMeshesInGroup } from '../src/office/diorama/dioramaFurniture.js';
 import {
   computeSeatedTypingArmAngles,
   computeWorkstationErgonomics,
   ERGONOMIC_3D,
+  resolveMonitorYawForPlacedItem,
+  seatFacingToMonitorYaw,
 } from '../src/office/diorama/workstationErgonomics.js';
-import { dirToWorldYaw } from '../src/office/diorama/dioramaCharacters.js';
 import type { OfficeLayout, Seat } from '../src/office/types.js';
 import { Direction, TileType } from '../src/office/types.js';
 
@@ -104,5 +107,112 @@ describe('Workstation Ergonomics 3D Coupling', () => {
     expect(s.chairX).toBe(2.5);
     expect(s.chairZ).toBe(2.5);
     expect(new THREE.Vector3(s.characterX, 0, s.characterZ).length()).toBeGreaterThan(0);
+  });
+
+  it('orients paired workstation monitors directly toward the seated person (including CEO pc-staff-01 even if saved as PC_BACK)', () => {
+    const cols = 24;
+    const rows = 22;
+    const layout: OfficeLayout = {
+      version: 1,
+      cols,
+      rows,
+      tiles: new Array(cols * rows).fill(TileType.FLOOR_1),
+      furniture: [
+        { uid: 'desk-staff-01', type: 'DESK_FRONT', col: 10, row: 5 },
+        { uid: 'pc-staff-01', type: 'PC_BACK', col: 11, row: 5 },
+        { uid: 'seat-staff-01', type: 'CUSHIONED_CHAIR_BACK', col: 11, row: 7 },
+      ],
+    };
+    const seats = new Map<string, Seat>([
+      [
+        'seat-staff-01',
+        {
+          uid: 'seat-staff-01',
+          seatCol: 11,
+          seatRow: 7,
+          facingDir: Direction.UP,
+          assigned: true,
+        },
+      ],
+    ]);
+
+    const ergo = computeWorkstationErgonomics(layout, seats);
+    const desk = ergo.desks.get('desk-staff-01')!;
+    expect(desk.monitorYaw).toBeCloseTo(0, 5);
+
+    const resolvedYaw = resolveMonitorYawForPlacedItem(
+      ergo,
+      layout.furniture[1]!,
+      Math.PI, // raw PC_BACK fallback yaw would have been backwards!
+    );
+    expect(resolvedYaw).toBeCloseTo(0, 5);
+
+    // Verify local +Z screen normal points opposite to gaze vector across all 4 cardinal directions
+    const cases: Array<[Direction, THREE.Vector3]> = [
+      [Direction.UP, new THREE.Vector3(0, 0, -1)],
+      [Direction.DOWN, new THREE.Vector3(0, 0, 1)],
+      [Direction.LEFT, new THREE.Vector3(-1, 0, 0)],
+      [Direction.RIGHT, new THREE.Vector3(1, 0, 0)],
+    ];
+    for (const [dir, gaze] of cases) {
+      const mYaw = seatFacingToMonitorYaw(dir);
+      const screenNormal = new THREE.Vector3(0, 0, 1).applyAxisAngle(
+        new THREE.Vector3(0, 1, 0),
+        mYaw,
+      );
+      expect(screenNormal.dot(gaze)).toBeCloseTo(-1, 5);
+    }
+  });
+
+  it('batches mixed indexed and non-indexed static meshes per material while preserving keepDynamic & keepSubtreeSeparate', () => {
+    const root = new THREE.Group();
+    const disposables: Array<{ dispose: () => void }> = [];
+    const sharedMat = new THREE.MeshStandardMaterial({ color: 0x88aa66 });
+    const dynamicMat = new THREE.MeshStandardMaterial({ color: 0x3388ff });
+
+    // 10 indexed BoxGeometry meshes + 10 non-indexed DodecahedronGeometry meshes sharing `sharedMat`
+    const boxGeo = new THREE.BoxGeometry(0.4, 0.4, 0.4); // indexed
+    const dodecGeo = new THREE.DodecahedronGeometry(0.25, 0); // non-indexed
+    for (let i = 0; i < 10; i++) {
+      const a = new THREE.Mesh(boxGeo, sharedMat);
+      a.position.set(i, 0, 0);
+      a.castShadow = true;
+      const b = new THREE.Mesh(dodecGeo, sharedMat);
+      b.position.set(i, 1, 0);
+      b.castShadow = true;
+      root.add(a, b);
+    }
+
+    // 1 dynamic screen mesh that must NOT be merged
+    const dynMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.3), dynamicMat);
+    dynMesh.userData.keepDynamic = true;
+    root.add(dynMesh);
+
+    // 1 cutaway pivot group whose children must stay separate
+    const cutawayPivot = new THREE.Group();
+    cutawayPivot.userData.keepSubtreeSeparate = true;
+    const wallPart = new THREE.Mesh(boxGeo, sharedMat);
+    wallPart.castShadow = true;
+    cutawayPivot.add(wallPart);
+    root.add(cutawayPivot);
+
+    const mergedBuckets = batchStaticMeshesInGroup(root, disposables);
+    expect(mergedBuckets).toBe(1);
+
+    // 20 static meshes collapsed into 1 merged mesh + dynMesh + cutawayPivot = 3 children on root
+    let meshCount = 0;
+    root.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) meshCount++;
+    });
+    expect(meshCount).toBe(3); // 1 batched + 1 dynMesh + 1 wallPart inside cutawayPivot
+    expect(cutawayPivot.children.includes(wallPart)).toBe(true);
+    expect(root.children.includes(dynMesh)).toBe(true);
+
+    for (const d of disposables) d.dispose();
+    boxGeo.dispose();
+    dodecGeo.dispose();
+    dynMesh.geometry.dispose();
+    sharedMat.dispose();
+    dynamicMat.dispose();
   });
 });

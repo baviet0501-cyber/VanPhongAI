@@ -143,9 +143,23 @@ export function ToolOverlay({
   dioramaProjectionRef,
 }: ToolOverlayProps) {
   const [, setTick] = useState(0);
+  const cachedRectRef = useRef<DOMRect | null>(null);
+
+  useEffect(() => {
+    const elNode = containerRef.current;
+    if (!elNode || typeof ResizeObserver === 'undefined') return;
+    cachedRectRef.current = elNode.getBoundingClientRect();
+    const ro = new ResizeObserver(() => {
+      cachedRectRef.current = elNode.getBoundingClientRect();
+    });
+    ro.observe(elNode);
+    return () => ro.disconnect();
+  }, [containerRef]);
+
   useEffect(() => {
     let rafId = 0;
     let lastTickMs = 0;
+    let lastSig = '';
     const tick = (nowMs: number) => {
       if (!document.hidden) {
         let fast = officeState.cameraFollowId !== null;
@@ -157,25 +171,40 @@ export function ToolOverlay({
             }
           }
         }
-        const minIntervalMs = fast ? (viewMode === 'diorama' ? 32 : 50) : viewMode === 'diorama' ? 64 : 110;
+        const minIntervalMs = fast ? (viewMode === 'diorama' ? 32 : 50) : viewMode === 'diorama' ? 96 : 120;
         if (nowMs - lastTickMs >= minIntervalMs) {
           lastTickMs = nowMs;
-          setTick((n) => n + 1);
+          const projFn = viewMode === 'diorama' ? dioramaProjectionRef?.current : null;
+          const camProbe = projFn ? projFn(192, 160, 25) : null;
+          let sig = `${officeState.selectedAgentId ?? ''}|${officeState.hoveredAgentId ?? ''}|${
+            camProbe ? `${camProbe.x.toFixed(1)},${camProbe.y.toFixed(1)}` : `${panRef.current.x.toFixed(1)},${panRef.current.y.toFixed(1)}`
+          }`;
+          for (const ch of officeState.characters.values()) {
+            const bFade = ch.bubbleType === 'waiting' && ch.bubbleTimer < BUBBLE_FADE_DURATION_SEC
+              ? Math.round(ch.bubbleTimer * 10)
+              : 0;
+            sig += `;${ch.id}:${Math.round(ch.x)},${Math.round(ch.y)},${ch.state},${ch.isActive ? 1 : 0},${ch.bubbleType ?? ''},${bFade},${ch.choreography?.bubbleText ?? ''}`;
+          }
+          if (sig !== lastSig) {
+            lastSig = sig;
+            setTick((n) => n + 1);
+          }
         }
       }
       rafId = requestAnimationFrame(tick);
     };
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [officeState, viewMode]);
+  }, [officeState, viewMode, dioramaProjectionRef, panRef]);
 
   const el = containerRef.current;
   if (!el) return null;
   // dpr is also needed to size the bubble canvases in CSS px (OverlayBubble).
   const dpr = window.devicePixelRatio || 1;
+  const containerRect = cachedRectRef.current ?? el.getBoundingClientRect();
   const project = overlayProjection(
     officeState.getLayout(),
-    el.getBoundingClientRect(),
+    containerRect,
     zoom,
     panRef.current,
     dpr,
@@ -447,8 +476,9 @@ export function ToolOverlay({
                   top: labelBottom,
                   transform: `translate(-50%, -100%) scale(${depthScale})`,
                   transformOrigin: '50% 100%',
+                  willChange: 'transform',
                   pointerEvents: isSelected ? 'auto' : 'none',
-                  opacity: expanded ? 1 : 0.94,
+                  opacity: expanded ? 1 : 0.96,
                   zIndex: labelZIndex,
                   transition: 'opacity 140ms ease-out',
                 }}
@@ -461,8 +491,6 @@ export function ToolOverlay({
                     className="flex flex-col overflow-hidden"
                     style={{
                       background: cozyTheme.cardBg,
-                      backdropFilter: 'blur(10px)',
-                      WebkitBackdropFilter: 'blur(10px)',
                       border: `1px solid ${isSelected ? cozyTheme.selectedBorder : cozyTheme.border}`,
                       borderRadius: '11px',
                       boxShadow: cozyTheme.shadow,
@@ -591,8 +619,6 @@ export function ToolOverlay({
                     className="flex flex-col overflow-hidden"
                     style={{
                       background: cozyTheme.pillBg,
-                      backdropFilter: 'blur(8px)',
-                      WebkitBackdropFilter: 'blur(8px)',
                       border: `1px solid ${cozyTheme.border}`,
                       borderRadius: '13px',
                       boxShadow: cozyTheme.shadow,

@@ -157,12 +157,12 @@ export function getTrustBadgeStyle(
 export function getCozy3DLabelTheme(mood: DioramaMoodId): Cozy3DLabelTheme {
   if (mood === 'sunny_afternoon') {
     return {
-      pillBg: 'rgba(255, 250, 242, 0.88)',
-      cardBg: 'rgba(255, 251, 245, 0.94)',
-      border: 'rgba(176, 147, 118, 0.46)',
-      selectedBorder: 'rgba(180, 106, 48, 0.82)',
+      pillBg: 'rgba(255, 250, 242, 0.95)',
+      cardBg: 'rgba(255, 251, 245, 0.97)',
+      border: 'rgba(176, 147, 118, 0.48)',
+      selectedBorder: 'rgba(180, 106, 48, 0.85)',
       shadow: '0 4px 12px rgba(74, 52, 34, 0.16), 0 1px 2px rgba(74, 52, 34, 0.08)',
-      caretColor: 'rgba(255, 250, 242, 0.92)',
+      caretColor: 'rgba(255, 250, 242, 0.95)',
       primaryText: '#35271e',
       secondaryText: '#624f41',
       mutedText: '#877262',
@@ -176,12 +176,12 @@ export function getCozy3DLabelTheme(mood: DioramaMoodId): Cozy3DLabelTheme {
 
   if (mood === 'golden_sunset') {
     return {
-      pillBg: 'rgba(43, 29, 48, 0.84)',
-      cardBg: 'rgba(40, 26, 46, 0.92)',
-      border: 'rgba(255, 190, 142, 0.32)',
-      selectedBorder: 'rgba(255, 184, 108, 0.85)',
+      pillBg: 'rgba(43, 29, 48, 0.93)',
+      cardBg: 'rgba(40, 26, 46, 0.96)',
+      border: 'rgba(255, 190, 142, 0.34)',
+      selectedBorder: 'rgba(255, 184, 108, 0.86)',
       shadow: '0 5px 16px rgba(18, 10, 24, 0.36)',
-      caretColor: 'rgba(43, 29, 48, 0.9)',
+      caretColor: 'rgba(43, 29, 48, 0.93)',
       primaryText: '#fff5eb',
       secondaryText: '#e6c8b6',
       mutedText: '#b8968b',
@@ -194,12 +194,12 @@ export function getCozy3DLabelTheme(mood: DioramaMoodId): Cozy3DLabelTheme {
   }
 
   return {
-    pillBg: 'rgba(18, 25, 42, 0.84)',
-    cardBg: 'rgba(16, 22, 38, 0.92)',
-    border: 'rgba(148, 184, 236, 0.28)',
-    selectedBorder: 'rgba(125, 211, 252, 0.82)',
+    pillBg: 'rgba(18, 25, 42, 0.93)',
+    cardBg: 'rgba(16, 22, 38, 0.96)',
+    border: 'rgba(148, 184, 236, 0.3)',
+    selectedBorder: 'rgba(125, 211, 252, 0.84)',
     shadow: '0 6px 18px rgba(4, 8, 18, 0.44)',
-    caretColor: 'rgba(18, 25, 42, 0.9)',
+    caretColor: 'rgba(18, 25, 42, 0.93)',
     primaryText: '#f1f5f9',
     secondaryText: '#cbd5e1',
     mutedText: '#94a3b8',

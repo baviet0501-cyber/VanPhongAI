@@ -60,6 +60,12 @@ export const ERGONOMIC_3D = {
   glbShoulderHalfX: 0.162,
 } as const;
 
+export interface DeskPairedSeatRef {
+  seatCol: number;
+  seatRow: number;
+  facingDir: DirectionVal;
+}
+
 export interface DeskErgonomics {
   uid: string;
   centerX: number;
@@ -71,6 +77,9 @@ export interface DeskErgonomics {
   keyboardPos: THREE.Vector3;
   mousePos: THREE.Vector3;
   monitorPos: THREE.Vector3;
+  /** World Y rotation so monitor's +Z screen faces the paired chair directly (null if unpaired) */
+  monitorYaw: number | null;
+  pairedSeats: DeskPairedSeatRef[];
   isCeo: boolean;
 }
 
@@ -106,6 +115,24 @@ function facingUnitVector(dir: DirectionVal): { dx: number; dz: number } {
       return { dx: -1, dz: 0 };
     case Direction.RIGHT:
       return { dx: 1, dz: 0 };
+  }
+}
+
+/**
+ * Converts a seated character's facing direction into the world Y-axis yaw
+ * for `buildPcMonitorMesh` (where local +Z is the glowing screen normal)
+ * so the screen always points opposite to the character's gaze (straight into their eyes).
+ */
+export function seatFacingToMonitorYaw(dir: DirectionVal): number {
+  switch (dir) {
+    case Direction.UP:
+      return 0; // Character looks North (-Z) -> Screen faces South (+Z)
+    case Direction.DOWN:
+      return Math.PI; // Character looks South (+Z) -> Screen faces North (-Z)
+    case Direction.RIGHT:
+      return -Math.PI / 2; // Character looks East (+X) -> Screen faces West (-X)
+    case Direction.LEFT:
+      return Math.PI / 2; // Character looks West (-X) -> Screen faces East (+X)
   }
 }
 
@@ -177,6 +204,8 @@ export function computeWorkstationErgonomics(
       keyboardPos,
       mousePos,
       monitorPos,
+      monitorYaw: null,
+      pairedSeats: [],
       isCeo,
     };
 
@@ -200,6 +229,15 @@ export function computeWorkstationErgonomics(
       const chairZ = baseChairZ + dz * ERGONOMIC_3D.chairPullTowardDesk;
       const characterX = baseChairX + dx * ERGONOMIC_3D.characterSeatTuck;
       const characterZ = baseChairZ + dz * ERGONOMIC_3D.characterSeatTuck;
+      const pairedYaw = seatFacingToMonitorYaw(seat.facingDir);
+      if (frontDesk.monitorYaw === null) {
+        frontDesk.monitorYaw = pairedYaw;
+      }
+      frontDesk.pairedSeats.push({
+        seatCol: seat.seatCol,
+        seatRow: seat.seatRow,
+        facingDir: seat.facingDir,
+      });
 
       seatMap.set(seatUid, {
         seatUid,
@@ -238,6 +276,31 @@ export function findDeskErgonomicsForPlacedItem(
   item: PlacedFurniture,
 ): DeskErgonomics | null {
   return ergo.deskByTile.get(`${item.col},${item.row}`) ?? null;
+}
+
+/**
+ * Resolves the world Y-axis rotation for a placed PC monitor so it always faces
+ * the closest chair paired with its desk, falling back to `fallbackYaw` for unpaired desks.
+ */
+export function resolveMonitorYawForPlacedItem(
+  ergo: WorkstationErgonomicsMap,
+  item: PlacedFurniture,
+  fallbackYaw: number,
+): number {
+  const desk = findDeskErgonomicsForPlacedItem(ergo, item);
+  if (!desk || desk.pairedSeats.length === 0) {
+    return fallbackYaw;
+  }
+  let bestSeat = desk.pairedSeats[0]!;
+  let bestDistSq = Infinity;
+  for (const s of desk.pairedSeats) {
+    const dSq = (s.seatCol - item.col) ** 2 + (s.seatRow - item.row) ** 2;
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      bestSeat = s;
+    }
+  }
+  return seatFacingToMonitorYaw(bestSeat.facingDir);
 }
 
 /**

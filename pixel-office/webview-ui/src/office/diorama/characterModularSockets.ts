@@ -3,6 +3,7 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 
 import { DIORAMA_PALETTE } from '../../constants.js';
 import type { CozyClayMaterialKit } from './cozyClayMaterials.js';
+import { batchStaticMeshesInGroup } from './dioramaFurniture.js';
 
 export interface RoleSocketAttachmentHandle {
   dispose: () => void;
@@ -112,10 +113,13 @@ export function attachRoleAccessoriesByPreset(
     child.traverse((o) => {
       const m = o as THREE.Mesh;
       if (m.isMesh) {
-        m.castShadow = true;
+        m.castShadow = false;
         m.receiveShadow = true;
       }
     });
+    if ((child as THREE.Group).isGroup) {
+      batchStaticMeshesInGroup(child as THREE.Group, disposables);
+    }
     parent.add(child);
     attached.push({ parent, child });
   };
