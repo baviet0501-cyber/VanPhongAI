@@ -1,3 +1,4 @@
+import { SpatialWorkspaceHost } from '@v2/components/spatial/SpatialWorkspaceHost.js';
 import { PortalV2App, resolvePortalVersion } from '@v2/PortalV2App.js';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
@@ -814,9 +815,53 @@ function App() {
     const portalVersion = resolvePortalVersion(
       typeof window !== 'undefined' ? window.location.search : '',
     );
-    return (
-      <div className="w-full h-full relative overflow-hidden">
-        {portalVersion === 'v1' ? (
+
+    const sharedSpatialStage = !layoutReady ? (
+      <LoadingScene />
+    ) : viewMode === 'diorama' ? (
+      <DioramaCanvas
+        officeState={officeState}
+        mood={dioramaMood}
+        characterStyle={dioramaCharStyle}
+        showAreas={false}
+        pendingRedLaneCount={pipPendingCount}
+        resetCameraSeq={resetCameraSeq}
+        projectionRef={dioramaProjectionRef}
+        onCharacterClick={handleClick}
+        onStationClick={handleSpatialStationClick}
+        tapSelectsFirst={false}
+        leftDragMode={pipDragMode3D}
+        initialDistance={34.5}
+      />
+    ) : (
+      <div className="pixel-2d-stage w-full h-full">
+        <OfficeCanvas
+          officeState={officeState}
+          onClick={handleClick}
+          onStationClick={handleSpatialStationClick}
+          isEditMode={false}
+          editorState={editorState}
+          onEditorTileAction={editor.handleEditorTileAction}
+          onEditorEraseAction={editor.handleEditorEraseAction}
+          onEditorSelectionChange={editor.handleEditorSelectionChange}
+          onDeleteSelected={editor.handleDeleteSelected}
+          onRotateSelected={editor.handleRotateSelected}
+          onDrop={editor.handleDrop}
+          editorTick={editor.editorTick}
+          zoom={pipZoom}
+          onZoomChange={setPipZoom}
+          panRef={pipPanRef}
+          showAreas={pipZoom >= 2}
+          activeAreaLabel={null}
+          tapSelectsFirst={false}
+          wheelZooms
+        />
+      </div>
+    );
+
+    if (portalVersion === 'v1') {
+      return (
+        <div className="w-full h-full relative overflow-hidden">
           <CrmAppShell
             activeSection={crmSection}
             onSectionChange={setCrmSection}
@@ -826,74 +871,53 @@ function App() {
             wsResolvedQuestionIds={resolvedQuestionIds}
             onJumpToAgentDesk={handleJumpToAgentDesk}
           />
-        ) : (
-          <PortalV2App
-            activeSection={crmSection}
-            onSectionChange={setCrmSection}
-            viewLayout={workspaceLayout}
-            onViewLayoutChange={handleChangeWorkspaceLayout}
-            wsPendingQuestions={pendingQuestions}
-            wsResolvedQuestionIds={resolvedQuestionIds}
-            onJumpToAgentDesk={handleJumpToAgentDesk}
-          />
-        )}
-        {workspaceLayout === 'crm_pip' ? (
-          <SpatialPipOverlay
-            visible
-            viewMode={viewMode}
-            onToggleViewMode={handleSwitchViewMode}
-            onExpandFull={() => handleChangeWorkspaceLayout('spatial')}
-            onClose={() => handleChangeWorkspaceLayout('crm')}
-            pipZoom={pipZoom}
-            onChangePipZoom={setPipZoom}
-            dragMode3D={pipDragMode3D}
-            onChangeDragMode3D={setPipDragMode3D}
-            onResetOverview={handleResetPipOverview}
-          >
-            {!layoutReady ? (
-              <LoadingScene />
-            ) : viewMode === 'diorama' ? (
-              <DioramaCanvas
-                officeState={officeState}
-                mood={dioramaMood}
-                characterStyle={dioramaCharStyle}
-                showAreas={false}
-                pendingRedLaneCount={pipPendingCount}
-                resetCameraSeq={resetCameraSeq}
-                projectionRef={dioramaProjectionRef}
-                onCharacterClick={handleClick}
-                onStationClick={handleSpatialStationClick}
-                tapSelectsFirst={false}
-                leftDragMode={pipDragMode3D}
-                initialDistance={34.5}
-              />
-            ) : (
-              <div className="pixel-2d-stage w-full h-full">
-                <OfficeCanvas
-                  officeState={officeState}
-                  onClick={handleClick}
-                  onStationClick={handleSpatialStationClick}
-                  isEditMode={false}
-                  editorState={editorState}
-                  onEditorTileAction={editor.handleEditorTileAction}
-                  onEditorEraseAction={editor.handleEditorEraseAction}
-                  onEditorSelectionChange={editor.handleEditorSelectionChange}
-                  onDeleteSelected={editor.handleDeleteSelected}
-                  onRotateSelected={editor.handleRotateSelected}
-                  onDrop={editor.handleDrop}
-                  editorTick={editor.editorTick}
-                  zoom={pipZoom}
-                  onZoomChange={setPipZoom}
-                  panRef={pipPanRef}
-                  showAreas={pipZoom >= 2}
-                  activeAreaLabel={null}
-                  tapSelectsFirst={false}
-                  wheelZooms
-                />
-              </div>
-            )}
-          </SpatialPipOverlay>
-        ) : null}
+          {workspaceLayout === 'crm_pip' ? (
+            <SpatialPipOverlay
+              visible
+              viewMode={viewMode}
+              onToggleViewMode={handleSwitchViewMode}
+              onExpandFull={() => handleChangeWorkspaceLayout('spatial')}
+              onClose={() => handleChangeWorkspaceLayout('crm')}
+              pipZoom={pipZoom}
+              onChangePipZoom={setPipZoom}
+              dragMode3D={pipDragMode3D}
+              onChangeDragMode3D={setPipDragMode3D}
+              onResetOverview={handleResetPipOverview}
+            >
+              {sharedSpatialStage}
+            </SpatialPipOverlay>
+          ) : null}
+        </div>
+      );
+    }
+
+    return (
+      <div className="w-full h-full relative overflow-hidden">
+        <SpatialWorkspaceHost
+          viewLayout={workspaceLayout}
+          viewMode={viewMode}
+          onToggleViewMode={handleSwitchViewMode}
+          onExpandFull={() => handleChangeWorkspaceLayout('spatial')}
+          onCloseSpatial={() => handleChangeWorkspaceLayout('crm')}
+          pipZoom={pipZoom}
+          onChangePipZoom={setPipZoom}
+          dragMode3D={pipDragMode3D}
+          onChangeDragMode3D={setPipDragMode3D}
+          onResetOverview={handleResetPipOverview}
+          activeAgentsCount={agents.length}
+          crmContent={
+            <PortalV2App
+              activeSection={crmSection}
+              onSectionChange={setCrmSection}
+              viewLayout={workspaceLayout}
+              onViewLayoutChange={handleChangeWorkspaceLayout}
+              wsPendingQuestions={pendingQuestions}
+              wsResolvedQuestionIds={resolvedQuestionIds}
+              onJumpToAgentDesk={handleJumpToAgentDesk}
+            />
+          }
+          spatialStage={sharedSpatialStage}
+        />
       </div>
     );
   }
