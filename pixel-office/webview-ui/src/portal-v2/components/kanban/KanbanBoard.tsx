@@ -241,6 +241,7 @@ function DroppableKanbanColumn({
 
   return (
     <div
+      id={`kanban-col-dom-${column.id}`}
       ref={setNodeRef}
       data-testid={`kanban-col-${column.id}`}
       className={cn(
@@ -337,15 +338,44 @@ export function KanbanBoard({ tasks, onSelectTask, onMoveTaskStatus }: KanbanBoa
   };
 
   return (
-    <DndContext sensors={sensors} collisionDetection={closestCorners} onDragEnd={handleDragEnd}>
+    <div className="space-y-2.5">
+      {/* Quick-Jump Column Pills for Mobile & Split Windows (< 5 columns visible) */}
       <div
-        className="flex snap-x snap-mandatory gap-3 overflow-x-auto pb-3 md:snap-none"
-        data-testid="v2-kanban-board"
+        className="flex items-center gap-1.5 overflow-x-auto pb-1 @7xl/main:hidden"
+        data-testid="kanban-column-jump-bar"
       >
         {columns.map((col) => (
-          <DroppableKanbanColumn key={col.id} column={col} onSelectTask={onSelectTask} />
+          <Button
+            key={col.id}
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7 shrink-0 gap-1.5 rounded-full px-2.5 text-xs"
+            onClick={() => {
+              if (typeof document === 'undefined') return;
+              const target = document.getElementById(`kanban-col-dom-${col.id}`);
+              target?.scrollIntoView({ behavior: 'smooth', inline: 'start', block: 'nearest' });
+            }}
+          >
+            <span className={cn('size-2 rounded-full', col.accentClass)} />
+            <span>{col.title}</span>
+            <Badge variant="secondary" className="px-1 py-0 font-mono text-[10px]">
+              {col.tasks.length}
+            </Badge>
+          </Button>
         ))}
       </div>
-    </DndContext>
+
+      <DndContext sensors={sensors} collisionDetection={closestCorners} onDragEnd={handleDragEnd}>
+        <div
+          className="flex snap-x snap-mandatory gap-3 overflow-x-auto pb-3 md:snap-none"
+          data-testid="v2-kanban-board"
+        >
+          {columns.map((col) => (
+            <DroppableKanbanColumn key={col.id} column={col} onSelectTask={onSelectTask} />
+          ))}
+        </div>
+      </DndContext>
+    </div>
   );
 }

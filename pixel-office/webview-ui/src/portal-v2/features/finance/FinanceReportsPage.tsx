@@ -107,60 +107,60 @@ export function FinanceReportsPage({ ctx }: { ctx: PortalV2Context }) {
 
   return (
     <div className="space-y-5" data-testid="v2-finance-page">
-      {/* Summary KPI Row */}
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <Card className="py-4">
-          <CardHeader className="flex flex-row items-center justify-between pb-1">
+      {/* Summary KPI Row (@container/main responsive 2x2 -> 4-col) */}
+      <div className="grid grid-cols-2 gap-3 @3xl/main:grid-cols-4 @3xl/main:gap-4">
+        <Card className="py-3.5 @xl/main:py-4">
+          <CardHeader className="flex flex-row items-center justify-between px-3.5 pb-1 @xl/main:px-6">
             <CardTitle className="text-xs font-medium text-muted-foreground">
               Tổng Doanh Thu Tiền Thật (SePay)
             </CardTitle>
-            <Wallet className="size-4 text-emerald-600" />
+            <Wallet className="size-4 shrink-0 text-emerald-600" />
           </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{formatVnd(revenue)}</div>
+          <CardContent className="px-3.5 @xl/main:px-6">
+            <div className="text-lg font-bold @xl/main:text-2xl">{formatVnd(revenue)}</div>
           </CardContent>
         </Card>
 
-        <Card className="py-4">
-          <CardHeader className="flex flex-row items-center justify-between pb-1">
+        <Card className="py-3.5 @xl/main:py-4">
+          <CardHeader className="flex flex-row items-center justify-between px-3.5 pb-1 @xl/main:px-6">
             <CardTitle className="text-xs font-medium text-muted-foreground">
               Tổng Chi Phí (Bộ Não AI + Ads)
             </CardTitle>
-            <Receipt className="size-4 text-amber-500" />
+            <Receipt className="size-4 shrink-0 text-amber-500" />
           </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{formatVnd(cost)}</div>
+          <CardContent className="px-3.5 @xl/main:px-6">
+            <div className="text-lg font-bold @xl/main:text-2xl">{formatVnd(cost)}</div>
           </CardContent>
         </Card>
 
-        <Card className="py-4">
-          <CardHeader className="flex flex-row items-center justify-between pb-1">
+        <Card className="py-3.5 @xl/main:py-4">
+          <CardHeader className="flex flex-row items-center justify-between px-3.5 pb-1 @xl/main:px-6">
             <CardTitle className="text-xs font-medium text-muted-foreground">
               Lợi Nhuận Ròng Ước Tính
             </CardTitle>
-            <QrCode className="size-4 text-primary" />
+            <QrCode className="size-4 shrink-0 text-primary" />
           </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{formatVnd(profit)}</div>
+          <CardContent className="px-3.5 @xl/main:px-6">
+            <div className="text-lg font-bold @xl/main:text-2xl">{formatVnd(profit)}</div>
           </CardContent>
         </Card>
 
-        <Card className="py-4">
-          <CardHeader className="flex flex-row items-center justify-between pb-1">
+        <Card className="py-3.5 @xl/main:py-4">
+          <CardHeader className="flex flex-row items-center justify-between px-3.5 pb-1 @xl/main:px-6">
             <CardTitle className="text-xs font-medium text-muted-foreground">
               Hệ Số Sinh Lời Đội Ngũ AI
             </CardTitle>
-            <Cpu className="size-4 text-primary" />
+            <Cpu className="size-4 shrink-0 text-primary" />
           </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{formatRoiPct(roiPct)}</div>
+          <CardContent className="px-3.5 @xl/main:px-6">
+            <div className="text-lg font-bold @xl/main:text-2xl">{formatRoiPct(roiPct)}</div>
           </CardContent>
         </Card>
       </div>
 
       {/* Chart + Order/Cost Actions */}
-      <div className="grid gap-4 lg:grid-cols-7">
-        <Card className="py-4 lg:col-span-4">
+      <div className="grid gap-4 @4xl/main:grid-cols-7">
+        <Card className="py-4 @4xl/main:col-span-4">
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-semibold">
               Đối Soát Dòng Tiền 22:00 (Không Bảng Lương / Không Chấm Công)
@@ -188,7 +188,7 @@ export function FinanceReportsPage({ ctx }: { ctx: PortalV2Context }) {
           </CardContent>
         </Card>
 
-        <div className="space-y-4 lg:col-span-3">
+        <div className="space-y-4 @4xl/main:col-span-3">
           <Card className="py-4">
             <CardHeader className="pb-2">
               <CardTitle className="text-sm font-semibold">
@@ -276,7 +276,7 @@ export function FinanceReportsPage({ ctx }: { ctx: PortalV2Context }) {
       </div>
 
       {/* Model Routing & Safety Audit */}
-      <div className="grid gap-4 md:grid-cols-2">
+      <div className="grid gap-4 @2xl/main:grid-cols-2">
         <Card className="py-4">
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-semibold">

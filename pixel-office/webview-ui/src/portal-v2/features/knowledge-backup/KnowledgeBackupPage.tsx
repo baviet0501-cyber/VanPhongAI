@@ -19,6 +19,14 @@ import {
   CardHeader,
   CardTitle,
 } from '@v2/components/ui/card.js';
+import {
+  Credenza,
+  CredenzaBody,
+  CredenzaContent,
+  CredenzaDescription,
+  CredenzaHeader,
+  CredenzaTitle,
+} from '@v2/components/ui/credenza.js';
 import { Input } from '@v2/components/ui/input.js';
 import { Label } from '@v2/components/ui/label.js';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@v2/components/ui/tabs.js';
@@ -54,6 +62,7 @@ export function KnowledgeBackupPage({
   );
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set(['wiki']));
   const [wikiContent, setWikiContent] = useState<string>('');
+  const [filePickerOpen, setFilePickerOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
   // Bi-temporal memory recall
@@ -237,71 +246,120 @@ export function KnowledgeBackupPage({
           </TabsTrigger>
         </TabsList>
 
-        {/* Tab 1: Paperclip FileTree + Markdown Inspector */}
-        <TabsContent value="wiki_tree" className="grid gap-4 lg:grid-cols-12">
-          <Card className="py-3 lg:col-span-4">
-            <CardHeader className="px-4 pb-2">
-              <CardTitle className="flex items-center gap-1.5 text-sm font-semibold">
-                <BookOpenCheck className="size-4 text-primary" />
-                Cây Tri Thức Doanh Nghiệp
-              </CardTitle>
-              <CardDescription className="text-xs">
-                Chọn trang Wiki hoặc Hồ sơ cải tiến luồng để đọc & duyệt VERIFIED.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="max-h-116 overflow-y-auto px-2">
-              <WorkspaceFileTree
-                nodes={treeNodes}
-                selectedFile={selectedPath}
-                expandedDirs={expandedDirs}
-                onToggleDir={toggleDir}
-                onSelectFile={setSelectedPath}
-                fileBadges={treeBadges}
-              />
-            </CardContent>
-          </Card>
+        {/* Tab 1: Paperclip FileTree + Markdown Inspector (@container/main responsive!) */}
+        <TabsContent value="wiki_tree" className="space-y-3 @3xl/main:space-y-0">
+          {/* Narrow Container (< 768px): 1-Tap File Picker Bar freeing 100% reading width */}
+          <div className="flex items-center justify-between gap-2 rounded-xl border bg-card p-2.5 @3xl/main:hidden">
+            <div className="flex min-w-0 flex-1 items-center gap-2 text-xs">
+              <BookOpenCheck className="size-4 shrink-0 text-primary" />
+              <span className="font-mono font-medium wrap-break-word text-foreground">
+                {selectedPath}
+              </span>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-8 shrink-0 gap-1.5 text-xs"
+              data-testid="wiki-mobile-picker-btn"
+              onClick={() => setFilePickerOpen(true)}
+            >
+              <FolderTree className="size-3.5" />
+              <span>Đổi trang</span>
+            </Button>
+          </div>
 
-          <Card className="py-4 lg:col-span-8">
-            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 pb-2">
-              <div>
-                <CardTitle className="font-mono text-sm text-primary">{selectedPath}</CardTitle>
+          <div className="grid gap-4 @3xl/main:grid-cols-12">
+            <Card className="hidden py-3 @3xl/main:col-span-4 @3xl/main:flex">
+              <CardHeader className="px-4 pb-2">
+                <CardTitle className="flex items-center gap-1.5 text-sm font-semibold">
+                  <BookOpenCheck className="size-4 text-primary" />
+                  Cây Tri Thức Doanh Nghiệp
+                </CardTitle>
                 <CardDescription className="text-xs">
-                  {selectedPath === 'HO-SO-CAI-TIEN-LUONG.md'
-                    ? 'Hồ sơ chẩn đoán điểm nghẽn kỹ năng & bài học huấn luyện của riêng doanh nghiệp'
-                    : selectedSkill
-                      ? `Kỹ năng nghiệp vụ · ${selectedSkill.customized ? 'Đã tùy biến riêng' : 'Khuôn gốc'}`
-                      : 'Trang tri thức chuẩn trong wiki/ của doanh nghiệp'}
+                  Chọn trang Wiki hoặc Hồ sơ cải tiến luồng để đọc & duyệt VERIFIED.
                 </CardDescription>
-              </div>
-              {selectedPath.startsWith('wiki/') ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={busy}
-                  onClick={() => void handleApproveWiki()}
-                  className="gap-1.5"
-                >
-                  <CheckCircle2 className="size-3.5" />
-                  Duyệt VERIFIED nạp vào SQLite
-                </Button>
-              ) : null}
-            </CardHeader>
-            <CardContent>
-              <pre className="max-h-104 overflow-auto rounded-lg border bg-muted/30 p-3.5 text-xs leading-relaxed whitespace-pre-wrap text-foreground">
-                {selectedPath === 'HO-SO-CAI-TIEN-LUONG.md'
-                  ? ctx.retrospective?.report_markdown ||
-                    '# Hồ sơ cải tiến luồng sẽ tự tổng hợp khi doanh nghiệp vận hành.'
-                  : selectedSkill
-                    ? `# ${selectedSkill.name}\n\n${selectedSkill.description}`
-                    : wikiContent || 'Chọn một trang Wiki ở cây bên trái để xem nội dung chi tiết.'}
-              </pre>
-            </CardContent>
-          </Card>
+              </CardHeader>
+              <CardContent className="max-h-116 overflow-y-auto px-2">
+                <WorkspaceFileTree
+                  nodes={treeNodes}
+                  selectedFile={selectedPath}
+                  expandedDirs={expandedDirs}
+                  onToggleDir={toggleDir}
+                  onSelectFile={setSelectedPath}
+                  fileBadges={treeBadges}
+                />
+              </CardContent>
+            </Card>
+
+            <Card className="py-4 @3xl/main:col-span-8">
+              <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 pb-2">
+                <div>
+                  <CardTitle className="font-mono text-sm wrap-break-word text-primary">
+                    {selectedPath}
+                  </CardTitle>
+                  <CardDescription className="text-xs">
+                    {selectedPath === 'HO-SO-CAI-TIEN-LUONG.md'
+                      ? 'Hồ sơ chẩn đoán điểm nghẽn kỹ năng & bài học huấn luyện của riêng doanh nghiệp'
+                      : selectedSkill
+                        ? `Kỹ năng nghiệp vụ · ${selectedSkill.customized ? 'Đã tùy biến riêng' : 'Khuôn gốc'}`
+                        : 'Trang tri thức chuẩn trong wiki/ của doanh nghiệp'}
+                  </CardDescription>
+                </div>
+                {selectedPath.startsWith('wiki/') ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void handleApproveWiki()}
+                    className="gap-1.5"
+                  >
+                    <CheckCircle2 className="size-3.5" />
+                    Duyệt VERIFIED nạp vào SQLite
+                  </Button>
+                ) : null}
+              </CardHeader>
+              <CardContent>
+                <pre className="max-h-104 overflow-auto rounded-lg border bg-muted/30 p-3.5 text-xs leading-relaxed whitespace-pre-wrap text-foreground">
+                  {selectedPath === 'HO-SO-CAI-TIEN-LUONG.md'
+                    ? ctx.retrospective?.report_markdown ||
+                      '# Hồ sơ cải tiến luồng sẽ tự tổng hợp khi doanh nghiệp vận hành.'
+                    : selectedSkill
+                      ? `# ${selectedSkill.name}\n\n${selectedSkill.description}`
+                      : wikiContent || 'Chọn một trang Wiki ở cây bên trái để xem nội dung chi tiết.'}
+                </pre>
+              </CardContent>
+            </Card>
+          </div>
+
+          <Credenza open={filePickerOpen} onOpenChange={setFilePickerOpen}>
+            <CredenzaContent className="sm:max-w-md">
+              <CredenzaHeader>
+                <CredenzaTitle>Chọn trang Wiki / Hồ sơ</CredenzaTitle>
+                <CredenzaDescription>
+                  Chạm vào tệp bất kỳ để đọc toàn màn hình nội dung Markdown.
+                </CredenzaDescription>
+              </CredenzaHeader>
+              <CredenzaBody className="max-h-[65dvh] overflow-y-auto px-2">
+                <WorkspaceFileTree
+                  nodes={treeNodes}
+                  selectedFile={selectedPath}
+                  expandedDirs={expandedDirs}
+                  onToggleDir={toggleDir}
+                  onSelectFile={(path) => {
+                    setSelectedPath(path);
+                    setFilePickerOpen(false);
+                  }}
+                  fileBadges={treeBadges}
+                />
+              </CredenzaBody>
+            </CredenzaContent>
+          </Credenza>
         </TabsContent>
 
         {/* Tab 2: Hot Backup .zip + Upstream Backup Hub */}
-        <TabsContent value="backup_hub" className="grid gap-4 lg:grid-cols-12">
-          <Card className="py-4 lg:col-span-5">
+        <TabsContent value="backup_hub" className="grid gap-4 @3xl/main:grid-cols-12">
+          <Card className="py-4 @3xl/main:col-span-5">
             <CardHeader className="pb-2">
               <CardTitle className="text-sm font-semibold">
                 Cổng Đẩy Gói Sao Lưu Về Backup Hub Công Ty Mẹ
@@ -362,7 +420,7 @@ export function KnowledgeBackupPage({
             </CardContent>
           </Card>
 
-          <Card className="py-4 lg:col-span-7">
+          <Card className="py-4 @3xl/main:col-span-7">
             <CardHeader className="pb-2">
               <CardTitle className="text-sm font-semibold">
                 Danh Sách Bản Sao Lưu Bộ Nhớ Doanh Nghiệp ({snapshots.length})
@@ -409,7 +467,7 @@ export function KnowledgeBackupPage({
         </TabsContent>
 
         {/* Tab 3: Bi-temporal VN-FTS5 Recall + Sales BANT */}
-        <TabsContent value="memory_sales" className="grid gap-4 lg:grid-cols-2">
+        <TabsContent value="memory_sales" className="grid gap-4 @3xl/main:grid-cols-2">
           <Card className="py-4">
             <CardHeader className="pb-2">
               <CardTitle className="flex items-center gap-1.5 text-sm font-semibold">

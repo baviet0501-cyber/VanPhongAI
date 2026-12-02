@@ -96,32 +96,32 @@ export function OverviewPage({ ctx }: { ctx: PortalV2Context }) {
 
   return (
     <div className="space-y-5" data-testid="v2-overview-page">
-      {/* 4 Executive KPI Cards */}
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <Card className="py-4">
-          <CardHeader className="flex flex-row items-center justify-between pb-1">
+      {/* 4 Executive KPI Cards (@container/main responsive 2x2 <-> 4-col) */}
+      <div className="grid grid-cols-2 gap-3 @3xl/main:grid-cols-4 @3xl/main:gap-4">
+        <Card className="py-3.5 @xl/main:py-4">
+          <CardHeader className="flex flex-row items-center justify-between px-4 pb-1 @xl/main:px-6">
             <CardTitle className="text-xs font-medium text-muted-foreground">
               Đội hình Nhân sự AI Active
             </CardTitle>
-            <Bot className="size-4 text-primary" />
+            <Bot className="size-4 shrink-0 text-primary" />
           </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{activeRoles.length} vai</div>
+          <CardContent className="px-4 @xl/main:px-6">
+            <div className="text-lg font-bold @xl/main:text-2xl">{activeRoles.length} vai</div>
             <p className="mt-1 text-xs text-muted-foreground">
               6 phòng ban chuẩn · {ctx.skillsCatalog.length} kỹ năng SKILL.md
             </p>
           </CardContent>
         </Card>
 
-        <Card className="py-4">
-          <CardHeader className="flex flex-row items-center justify-between pb-1">
+        <Card className="py-3.5 @xl/main:py-4">
+          <CardHeader className="flex flex-row items-center justify-between px-4 pb-1 @xl/main:px-6">
             <CardTitle className="text-xs font-medium text-muted-foreground">
               Tiến độ Bảng việc AI
             </CardTitle>
-            <CheckCircle2 className="size-4 text-emerald-600" />
+            <CheckCircle2 className="size-4 shrink-0 text-emerald-600" />
           </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">
+          <CardContent className="px-4 @xl/main:px-6">
+            <div className="text-lg font-bold @xl/main:text-2xl">
               {openTasks.length} đang chạy / {doneTasks.length} xong
             </div>
             <p className="mt-1 text-xs text-muted-foreground">
@@ -130,30 +130,30 @@ export function OverviewPage({ ctx }: { ctx: PortalV2Context }) {
           </CardContent>
         </Card>
 
-        <Card className="py-4">
-          <CardHeader className="flex flex-row items-center justify-between pb-1">
+        <Card className="py-3.5 @xl/main:py-4">
+          <CardHeader className="flex flex-row items-center justify-between px-4 pb-1 @xl/main:px-6">
             <CardTitle className="text-xs font-medium text-muted-foreground">
               Việc Cần Chủ Quyết Định Ngay
             </CardTitle>
-            <ShieldAlert className="size-4 text-destructive" />
+            <ShieldAlert className="size-4 shrink-0 text-destructive" />
           </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{attentionTotal} mục</div>
+          <CardContent className="px-4 @xl/main:px-6">
+            <div className="text-lg font-bold @xl/main:text-2xl">{attentionTotal} mục</div>
             <p className="mt-1 text-xs text-muted-foreground">
               {pendingQuestions} câu hỏi Cowork · {pendingDecisions} tờ trình Làn Đỏ
             </p>
           </CardContent>
         </Card>
 
-        <Card className="py-4">
-          <CardHeader className="flex flex-row items-center justify-between pb-1">
+        <Card className="py-3.5 @xl/main:py-4">
+          <CardHeader className="flex flex-row items-center justify-between px-4 pb-1 @xl/main:px-6">
             <CardTitle className="text-xs font-medium text-muted-foreground">
               Doanh thu SePay & Hiệu suất ROI
             </CardTitle>
-            <TrendingUp className="size-4 text-emerald-600" />
+            <TrendingUp className="size-4 shrink-0 text-emerald-600" />
           </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{formatVnd(totalRevenue)}</div>
+          <CardContent className="px-4 @xl/main:px-6">
+            <div className="text-lg font-bold @xl/main:text-2xl">{formatVnd(totalRevenue)}</div>
             <p className="mt-1 text-xs text-muted-foreground">
               Chi phí: {formatVnd(totalCost)} · ROI tháng: {formatRoiPct(roiPct)}
             </p>
@@ -190,8 +190,8 @@ export function OverviewPage({ ctx }: { ctx: PortalV2Context }) {
       </Card>
 
       {/* Main Analytics + Blackboard Grid */}
-      <div className="grid gap-4 lg:grid-cols-7">
-        <Card className="py-4 lg:col-span-4">
+      <div className="grid gap-4 @4xl/main:grid-cols-7">
+        <Card className="py-4 @4xl/main:col-span-4">
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-semibold">
               Phân bổ Nhân sự AI & Khối lượng Phiếu việc theo 6 Phòng ban
@@ -230,7 +230,7 @@ export function OverviewPage({ ctx }: { ctx: PortalV2Context }) {
           </CardContent>
         </Card>
 
-        <Card className="py-4 lg:col-span-3">
+        <Card className="py-4 @4xl/main:col-span-3">
           <CardHeader className="flex flex-row items-center justify-between pb-2">
             <div>
               <CardTitle className="text-sm font-semibold">
@@ -280,7 +280,7 @@ export function OverviewPage({ ctx }: { ctx: PortalV2Context }) {
 
       {/* 21:00 Executive Digest & Campaign Assets */}
       {(reportLines.length > 0 || assets.length > 0) && (
-        <div className="grid gap-4 md:grid-cols-2">
+        <div className="grid gap-4 @3xl/main:grid-cols-2">
           <Card className="py-4">
             <CardHeader className="pb-2">
               <CardTitle className="text-sm font-semibold">Bản tin Điều hành 21:00</CardTitle>
