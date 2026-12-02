@@ -407,3 +407,162 @@ export function buildOrgTreeFromRoster(
     },
   ];
 }
+
+// ── Structured Executive Command Tree (Zero Truncation, Zero Crossing Lines) ──
+
+export interface StructuredRoleMember {
+  slug: string;
+  code: string | null;
+  title: string;
+  rawDisplayName: string;
+  departmentName: string;
+  isDepartmentHead: boolean;
+  tier: string;
+  model: string;
+  active: boolean;
+  trustLevel: number;
+  trustLabel: string;
+  activeTaskCount: number;
+  skillsCount: number;
+  seatUid?: string;
+}
+
+export type DepartmentAccentKey = 'blue' | 'rose' | 'amber' | 'emerald' | 'cyan' | 'violet';
+
+export interface StructuredDepartmentBranch {
+  name: string;
+  accent: DepartmentAccentKey;
+  activeCount: number;
+  standbyCount: number;
+  activeTaskCount: number;
+  members: StructuredRoleMember[];
+}
+
+export interface StructuredOrgTree {
+  ceo: StructuredRoleMember | null;
+  executivePeers: StructuredRoleMember[];
+  departments: StructuredDepartmentBranch[];
+  totalActiveCount: number;
+  totalStandbyCount: number;
+}
+
+const DEPT_ACCENTS: Record<string, DepartmentAccentKey> = {
+  'Chiến lược & Nội dung': 'blue',
+  'Hình ảnh & Video': 'rose',
+  'Quảng cáo & Số liệu': 'amber',
+  'Kinh doanh': 'emerald',
+  'Kỹ thuật': 'cyan',
+};
+
+export function splitRoleNumberAndTitle(rawName: string): { code: string | null; title: string } {
+  const clean = (rawName || '').trim();
+  const m = clean.match(/^(\d{1,2})\.\s*(.+)$/);
+  if (m) {
+    return { code: m[1].padStart(2, '0'), title: m[2].trim() };
+  }
+  return { code: null, title: clean };
+}
+
+export function buildStructuredOrgTree(
+  roster: readonly RosterRoleItem[],
+  trustRoster: readonly TrustRosterItem[],
+  tasks: readonly OfficeTaskItem[],
+): StructuredOrgTree {
+  const trustBySlug = new Map<string, TrustRosterItem>();
+  for (const t of trustRoster) {
+    trustBySlug.set(t.agent_slug.toLowerCase(), t);
+  }
+
+  const openTaskCountBySlug = new Map<string, number>();
+  for (const task of tasks) {
+    if (task.status === 'done') continue;
+    const slug = (task.assignee_slug ?? '').toLowerCase();
+    if (slug) {
+      openTaskCountBySlug.set(slug, (openTaskCountBySlug.get(slug) ?? 0) + 1);
+    }
+  }
+
+  const toMember = (r: RosterRoleItem): StructuredRoleMember => {
+    const tr = trustBySlug.get(r.slug.toLowerCase());
+    const { code, title } = splitRoleNumberAndTitle(r.display_name || r.slug);
+    return {
+      slug: r.slug,
+      code,
+      title: title || r.slug,
+      rawDisplayName: r.display_name || r.slug,
+      departmentName: (r.department_name || 'Chuyên môn').trim(),
+      isDepartmentHead: Boolean(r.is_department_head),
+      tier: r.tier || 'core',
+      model: (r.model || 'sonnet').toLowerCase(),
+      active: r.active !== false,
+      trustLevel: tr?.trust_level ?? 1,
+      trustLabel: tr?.trust_label ?? 'Lv.1',
+      activeTaskCount: openTaskCountBySlug.get(r.slug.toLowerCase()) ?? 0,
+      skillsCount: Array.isArray(r.default_skills) ? r.default_skills.length : 0,
+      seatUid: extractSeatUid(r.visual_profile),
+    };
+  };
+
+  const allMembers = roster.map(toMember);
+  const ceo =
+    allMembers.find((m) => m.slug === 'ceo' || m.slug === 'chief-of-staff') ??
+    allMembers.find((m) => m.departmentName === 'Ban Điều Hành') ??
+    allMembers[0] ??
+    null;
+
+  const executivePeers = allMembers.filter(
+    (m) => ceo && m.slug !== ceo.slug && m.departmentName === 'Ban Điều Hành',
+  );
+
+  const deptOrder: string[] = [
+    ...CANONICAL_SIX_DEPARTMENTS.filter((d) => d !== 'Ban Điều Hành'),
+  ];
+  for (const m of allMembers) {
+    if (
+      ceo &&
+      m.slug !== ceo.slug &&
+      m.departmentName !== 'Ban Điều Hành' &&
+      !deptOrder.includes(m.departmentName)
+    ) {
+      deptOrder.push(m.departmentName);
+    }
+  }
+
+  const sortMembers = (list: StructuredRoleMember[]): StructuredRoleMember[] => {
+    return [...list].sort((a, b) => {
+      if (a.active !== b.active) return a.active ? -1 : 1;
+      if (a.isDepartmentHead !== b.isDepartmentHead) return a.isDepartmentHead ? -1 : 1;
+      const numA = a.code ? Number(a.code) : 999;
+      const numB = b.code ? Number(b.code) : 999;
+      if (numA !== numB) return numA - numB;
+      return a.title.localeCompare(b.title, 'vi');
+    });
+  };
+
+  const departments: StructuredDepartmentBranch[] = deptOrder.map((deptName) => {
+    const rawMembers = allMembers.filter(
+      (m) => (!ceo || m.slug !== ceo.slug) && m.departmentName === deptName,
+    );
+    const members = sortMembers(rawMembers);
+    const activeCount = members.filter((m) => m.active).length;
+    const standbyCount = members.filter((m) => !m.active).length;
+    const activeTaskCount = members.reduce((sum, m) => sum + m.activeTaskCount, 0);
+
+    return {
+      name: deptName,
+      accent: DEPT_ACCENTS[deptName] ?? 'violet',
+      activeCount,
+      standbyCount,
+      activeTaskCount,
+      members,
+    };
+  });
+
+  return {
+    ceo,
+    executivePeers: sortMembers(executivePeers),
+    departments,
+    totalActiveCount: allMembers.filter((m) => m.active).length,
+    totalStandbyCount: allMembers.filter((m) => !m.active).length,
+  };
+}

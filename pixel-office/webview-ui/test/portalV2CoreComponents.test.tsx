@@ -15,9 +15,11 @@ import { CompanySwitcher } from '@v2/components/layout/CompanySwitcher.js';
 import { OrgChartCanvas } from '@v2/components/org-chart/OrgChartCanvas.js';
 import {
   buildOrgTreeFromRoster,
+  buildStructuredOrgTree,
   DEFAULT_ORG_GEOMETRY,
   layoutOrganization,
   routeReportingEdges,
+  splitRoleNumberAndTitle,
 } from '@v2/components/org-chart/orgChartLayout.js';
 import { SidebarProvider } from '@v2/components/ui/sidebar.js';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -82,14 +84,60 @@ describe('Portal v2 extracted MIT components (shadcn-admin + paperclip + kaneo)'
 
     const html = renderToStaticMarkup(
       <OrgChartCanvas
-        roster={roster}
+        roster={[
+          ...roster,
+          {
+            slug: 'facebook-ads',
+            display_name: '09. Quảng Cáo Facebook',
+            department_name: 'Quảng cáo & Số liệu',
+            is_department_head: true,
+            tier: 'module',
+            model: 'sonnet',
+            active: false,
+            visual_profile: { seat_uid: 'seat-module-12' },
+          },
+        ]}
         trustRoster={trust}
         tasks={[]}
+        defaultShowStandby
         onJumpToDesk={vi.fn()}
+        onToggleRole={vi.fn()}
       />,
     );
-    expect(html).toContain('01. CEO / Điều Hành');
-    expect(html).toContain('04. Content &amp; Đa Kênh');
+    const parsedCode = splitRoleNumberAndTitle('02. Trưởng Phòng Chiến Lược');
+    expect(parsedCode).toEqual({ code: '02', title: 'Trưởng Phòng Chiến Lược' });
+
+    const structured = buildStructuredOrgTree(
+      [
+        ...roster,
+        {
+          slug: 'facebook-ads',
+          display_name: '09. Quảng Cáo Facebook',
+          department_name: 'Quảng cáo & Số liệu',
+          is_department_head: true,
+          tier: 'module',
+          model: 'sonnet',
+          active: false,
+        },
+      ],
+      trust,
+      [],
+    );
+    expect(structured.departments.map((d) => d.name)).toEqual([
+      'Chiến lược & Nội dung',
+      'Hình ảnh & Video',
+      'Quảng cáo & Số liệu',
+      'Kinh doanh',
+      'Kỹ thuật',
+    ]);
+    expect(structured.departments.find((d) => d.name === 'Quảng cáo & Số liệu')?.standbyCount).toBe(
+      1,
+    );
+
+    expect(html).toContain('CEO / Điều Hành');
+    expect(html).toContain('Content &amp; Đa Kênh');
+    expect(html).toContain('Quảng Cáo Facebook');
+    expect(html).toContain('Quảng cáo &amp; Số liệu');
     expect(html).not.toContain('Chấm công');
     expect(html).not.toContain('Bảng lương');
   });

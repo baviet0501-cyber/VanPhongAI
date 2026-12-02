@@ -248,7 +248,7 @@ export function WorkforcePage({ ctx }: { ctx: PortalV2Context }) {
             </TabsTrigger>
           </TabsList>
 
-          <Badge variant="outline" className="text-xs">
+          <Badge variant="outline" className="hidden text-xs 2xl:inline-flex">
             Chế độ Quản trị Nhân sự AI · Không chấm công người thật
           </Badge>
         </div>
@@ -258,7 +258,12 @@ export function WorkforcePage({ ctx }: { ctx: PortalV2Context }) {
             roster={ctx.fullRoster}
             trustRoster={ctx.v4State?.trust_roster ?? []}
             tasks={ctx.v4State?.tasks ?? []}
+            busySlug={busySlug}
             onJumpToDesk={ctx.onJumpToAgentDesk}
+            onToggleRole={(slug, nextActive) => {
+              const found = ctx.fullRoster.find((r) => r.slug === slug);
+              if (found) void handleToggleModuleRole(found, nextActive);
+            }}
           />
         </TabsContent>
 

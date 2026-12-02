@@ -251,7 +251,8 @@ describe('PortalV2App & 6 Enterprise AI-Workforce Modules', () => {
     expect(overviewHtml).toContain('24.500.000');
 
     const workforceHtml = renderToStaticMarkup(<WorkforcePage ctx={ctx} />);
-    expect(workforceHtml).toContain('01. CEO / Điều Hành');
+    expect(workforceHtml).toContain('CEO / Điều Hành');
+    expect(workforceHtml).toContain('BAN ĐIỀU HÀNH');
     expect(workforceHtml).not.toContain('Chấm công');
 
     const tasksHtml = renderToStaticMarkup(<TasksPage ctx={ctx} />);
