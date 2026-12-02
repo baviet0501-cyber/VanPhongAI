@@ -19,14 +19,15 @@ import type { WorkspaceSummaryItem } from '@v2/components/layout/CompanySwitcher
 import { MobileBottomNav } from '@v2/components/layout/MobileBottomNav.js';
 import { PortalHeader } from '@v2/components/layout/PortalHeader.js';
 import { PortalSidebar } from '@v2/components/layout/PortalSidebar.js';
+import { OnboardingModalV2 } from '@v2/components/onboarding/OnboardingModalV2.js';
 import { Button } from '@v2/components/ui/button.js';
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@v2/components/ui/dialog.js';
+  Credenza,
+  CredenzaContent,
+  CredenzaDescription,
+  CredenzaHeader,
+  CredenzaTitle,
+} from '@v2/components/ui/credenza.js';
 import { SidebarInset, SidebarProvider } from '@v2/components/ui/sidebar.js';
 import { ApprovalsPage } from '@v2/features/approvals/ApprovalsPage.js';
 import { FinanceReportsPage } from '@v2/features/finance/FinanceReportsPage.js';
@@ -34,9 +35,14 @@ import { KnowledgeBackupPage } from '@v2/features/knowledge-backup/KnowledgeBack
 import { OverviewPage } from '@v2/features/overview/OverviewPage.js';
 import { TasksPage } from '@v2/features/tasks/TasksPage.js';
 import { WorkforcePage } from '@v2/features/workforce/WorkforcePage.js';
+import {
+  resolveAutoSidebarOpen,
+  useAdaptiveViewport,
+  type ViewportTier,
+} from '@v2/hooks/useAdaptiveViewport.js';
 import { cn } from '@v2/lib/utils.js';
 import { Copy, X } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { mergeActivePendingQuestions } from '../crm/CrmAppShell.js';
 import type {
@@ -49,7 +55,6 @@ import type {
   RosterRoleItem,
   WorkflowRetrospectivePayload,
 } from '../crm/crmTypes.js';
-import { OnboardingWizard } from '../crm/questions/OnboardingWizard.js';
 import type { VnPendingQuestionBatch } from '../hooks/useExtensionMessages.js';
 
 export function resolvePortalVersion(search: string): 'v1' | 'v2' {
@@ -118,6 +123,17 @@ export function PortalV2App({
 
   const [theme, setTheme] = useState<CrmThemeMode>('light');
   const [commandOpen, setCommandOpen] = useState(false);
+
+  const viewport = useAdaptiveViewport();
+  const [sidebarManualOverride, setSidebarManualOverride] = useState<boolean | null>(null);
+  const prevTierRef = useRef<ViewportTier>(viewport.tier);
+  useEffect(() => {
+    if (prevTierRef.current !== viewport.tier) {
+      prevTierRef.current = viewport.tier;
+      setSidebarManualOverride(null);
+    }
+  }, [viewport.tier]);
+  const sidebarOpen = resolveAutoSidebarOpen(viewport.tier, sidebarManualOverride);
 
   const [v4State, setV4State] = useState<ExtendedV4State | null>(null);
   const [overview, setOverview] = useState<OverviewApiPayload | null>(null);
@@ -331,7 +347,11 @@ export function PortalV2App({
       )}
       data-testid="crm-app-shell"
     >
-      <SidebarProvider className="h-full min-h-0 w-full">
+      <SidebarProvider
+        open={sidebarOpen}
+        onOpenChange={(nextOpen) => setSidebarManualOverride(nextOpen)}
+        className="h-full min-h-0 w-full"
+      >
         <PortalSidebar
           activeSection={activeSection}
           onSelectSection={setActiveSection}
@@ -370,7 +390,7 @@ export function PortalV2App({
             onJumpToAgentDesk={onJumpToAgentDesk}
           />
 
-          <main className="flex-1 overflow-y-auto p-3 sm:p-5">
+          <main className="@container/main flex-1 overflow-y-auto p-3 pb-20 sm:p-5 md:pb-5">
             {ceoCommandNotice ? (
               <div
                 className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/30 bg-primary/8 px-4 py-3 text-sm"
@@ -433,20 +453,20 @@ export function PortalV2App({
         </SidebarInset>
       </SidebarProvider>
 
-      {/* Auto-popup Claude Cowork Question Modal */}
-      <Dialog
+      {/* Auto-popup Claude Cowork Question Modal (Dialog on Desktop <-> Vaul Drawer on Mobile/Compact) */}
+      <Credenza
         open={Boolean(activeHeadQuestion)}
         onOpenChange={(open) => {
           if (!open) setQuestionModalMinimized(true);
         }}
       >
-        <DialogContent className="max-h-[90vh] overflow-y-auto p-0 sm:max-w-xl" showCloseButton={false}>
-          <DialogHeader className="sr-only">
-            <DialogTitle>Câu hỏi từ Nhân sự AI trên Claude Cowork</DialogTitle>
-            <DialogDescription>
+        <CredenzaContent className="p-0 sm:max-w-xl" showCloseButton={false}>
+          <CredenzaHeader className="sr-only">
+            <CredenzaTitle>Câu hỏi từ Nhân sự AI trên Claude Cowork</CredenzaTitle>
+            <CredenzaDescription>
               Chọn phương án trả lời để nhân sự AI tiếp tục thực thi công việc.
-            </DialogDescription>
-          </DialogHeader>
+            </CredenzaDescription>
+          </CredenzaHeader>
           {activeHeadQuestion ? (
             <DecisionResolverCard
               batch={activeHeadQuestion}
@@ -458,23 +478,20 @@ export function PortalV2App({
               onMinimize={() => setQuestionModalMinimized(true)}
             />
           ) : null}
-        </DialogContent>
-      </Dialog>
+        </CredenzaContent>
+      </Credenza>
 
-      {showOnboarding ? (
-        <div className="vn-crm-root" data-crm-theme={theme}>
-          <OnboardingWizard
-            onComplete={(cmd) => {
-              setShowOnboarding(false);
-              if (cmd) {
-                notifyCeoCommand(cmd, 'Đã lưu Hồ sơ Thương hiệu & Khởi tạo Đội hình AI');
-              }
-              void refreshAll();
-            }}
-            onSkip={() => setShowOnboarding(false)}
-          />
-        </div>
-      ) : null}
+      <OnboardingModalV2
+        open={showOnboarding}
+        onComplete={(cmd) => {
+          setShowOnboarding(false);
+          if (cmd) {
+            notifyCeoCommand(cmd, 'Đã lưu Hồ sơ Thương hiệu & Khởi tạo Đội hình AI');
+          }
+          void refreshAll();
+        }}
+        onSkip={() => setShowOnboarding(false)}
+      />
     </div>
   );
 }

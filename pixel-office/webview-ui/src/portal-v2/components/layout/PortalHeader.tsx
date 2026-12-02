@@ -132,12 +132,12 @@ export function PortalHeader({
             <Button
               type="button"
               size="sm"
-              className="h-7 gap-1 px-1.5 text-[11px] sm:h-8 sm:gap-1.5 sm:px-3 sm:text-xs"
+              className="h-7 gap-1 px-2 text-[11px] sm:h-8 sm:gap-1.5 sm:px-2.5 sm:text-xs"
               data-testid="crm-pending-questions-btn"
               onClick={onOpenQuestionModal}
             >
               <BellRing className="size-3.5 shrink-0" />
-              <span className="hidden sm:inline">Câu hỏi AI</span>
+              <span className="hidden lg:inline">Câu hỏi AI</span>
               <span>{pendingQuestionsCount}</span>
             </Button>
           ) : null}
@@ -147,65 +147,68 @@ export function PortalHeader({
               type="button"
               variant="destructive"
               size="sm"
-              className="h-7 gap-1 px-1.5 text-[11px] sm:h-8 sm:gap-1.5 sm:px-3 sm:text-xs"
+              className="h-7 gap-1 px-2 text-[11px] sm:h-8 sm:gap-1.5 sm:px-2.5 sm:text-xs"
               onClick={onOpenApprovals}
             >
               <ShieldAlert className="size-3.5 shrink-0" />
-              <span className="hidden sm:inline">Làn Đỏ</span>
+              <span className="hidden lg:inline">Làn Đỏ</span>
               <span>{pendingDecisionsCount}</span>
             </Button>
           ) : null}
 
-          {/* Mobile Compact Mini 2D/3D Toggle (< md) */}
+          {/* Mobile Compact Mini 2D/3D Toggle (< sm) */}
           <Button
             type="button"
             variant={viewLayout === 'crm_pip' ? 'default' : 'outline'}
             size="sm"
-            className="h-7 gap-1 px-2 text-[11px] md:hidden"
+            className="h-7 gap-1 px-2 text-[11px] sm:hidden"
             data-testid="crm-mobile-pip-toggle"
             onClick={() => onViewLayoutChange(viewLayout === 'crm_pip' ? 'crm' : 'crm_pip')}
           >
             <PictureInPicture2 className="size-3.5" />
-            <span>Mini</span>
+            <span>2D/3D</span>
           </Button>
 
-          {/* Desktop / Tablet Segmented Layout Switcher (md+) */}
+          {/* Compact & Desktop Segmented Layout Switcher (sm+) */}
           <div
             role="group"
             aria-label="Chế độ không gian"
-            className="hidden items-center rounded-lg border bg-muted/50 p-0.5 md:inline-flex"
+            className="hidden items-center rounded-lg border bg-muted/50 p-0.5 sm:inline-flex"
           >
             <Button
               type="button"
               variant={viewLayout === 'crm' ? 'default' : 'ghost'}
               size="sm"
-              className="h-7 px-2.5 text-xs"
+              className="h-7 px-2 text-xs lg:px-2.5"
               data-testid="crm-layout-pure-btn"
               onClick={() => onViewLayoutChange('crm')}
             >
-              CRM thuần
+              <span className="lg:hidden">CRM</span>
+              <span className="hidden lg:inline">CRM thuần</span>
             </Button>
             <Button
               type="button"
               variant={viewLayout === 'crm_pip' ? 'default' : 'ghost'}
               size="sm"
-              className="h-7 gap-1 px-2.5 text-xs"
+              className="h-7 gap-1 px-2 text-xs lg:px-2.5"
               data-testid="crm-layout-pip-btn"
               onClick={() => onViewLayoutChange('crm_pip')}
             >
-              <PictureInPicture2 className="size-3.5" />
-              Mini 2D/3D
+              <PictureInPicture2 className="size-3.5 shrink-0" />
+              <span className="lg:hidden">Chia 2D/3D</span>
+              <span className="hidden lg:inline">Mini 2D/3D</span>
             </Button>
             <Button
               type="button"
               variant={viewLayout === 'spatial' ? 'default' : 'ghost'}
               size="sm"
-              className="h-7 gap-1 px-2.5 text-xs"
+              className="h-7 gap-1 px-2 text-xs lg:px-2.5"
               data-testid="crm-layout-spatial-btn"
               onClick={() => onViewLayoutChange('spatial')}
             >
-              <Boxes className="size-3.5" />
-              2D/3D Full
+              <Boxes className="size-3.5 shrink-0" />
+              <span className="lg:hidden">Full</span>
+              <span className="hidden lg:inline">2D/3D Full</span>
             </Button>
           </div>
 

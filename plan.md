@@ -1,191 +1,181 @@
-# Kế Hoạch Triển Khai Bản `v2` — Phương Án A (`satnaing/shadcn-admin` + `paperclip/ui` + `usekaneo/kaneo` + Văn Phòng `2D/3D`)
+# Kế Hoạch Triển Khai Thiết Kế Thống Nhất Giao Diện Điện Thoại & Cửa Sổ Thu Nhỏ — Phương Án A (`Adaptive Shell @container` + `Resizable Split-Pane` + `OS Document PiP` + `Vaul 3-Snap` + `Credenza`)
 
-> **Phạm vi & Nguyên tắc bất biến:**
-> 1. Bảo toàn nguyên vẹn bản **`v1`** tại mốc `4670ffd` (gắn tag `v1.0-crm-spatial` và giữ công tắc dự phòng `?ui=v1` để đối chiếu trực tiếp bất cứ lúc nào).
-> 2. Làm việc trên nhánh mới `feat/v2-shadcn-crm-portal`.
-> 3. **100% giấy phép `MIT` sạch thương mại** (`satnaing/shadcn-admin`, `paperclipai/paperclip/ui`, `usekaneo/kaneo`, `pixel-agents`), ghi nhận đầy đủ vào `THIRD-PARTY-NOTICES.md`.
-> 4. **0% tính năng chấm công / ca kíp / bảng lương người thật** — toàn bộ giao diện xoay quanh điều hành **Đội ngũ Nhân sự AI trên Claude Desktop App (Cowork)**, Bộ nhớ Doanh nghiệp, Sao lưu Backup Hub và Không gian sống `2D Pixel / 3D Diorama`.
-> 5. **Bảo toàn 100% chữ Pixel gốc (`FS Pixel Sans`)** cho tên các phòng ban và nhân vật trên mặt sàn 2D (`renderer.ts:280`).
+> **Căn cứ nghiên cứu:** Báo cáo kiểm toán mã nguồn [docs/17-nghien-cuu-repo-mit-mobile-va-cua-so-thu-nho-v2-2026.md](./docs/17-nghien-cuu-repo-mit-mobile-va-cua-so-thu-nho-v2-2026.md) (`commit 4e43b86`).
+>
+> **Nguyên tắc bất biến:**
+> 1. **Bảo toàn 100% mốc `v1`** (`tag v1.0-crm-spatial`, tham số dự phòng `?ui=v1` giữ nguyên `<CrmAppShell />` và bộ test cũ).
+> 2. **100% thư viện & mã nguồn tham chiếu chuẩn `MIT` thương mại sạch** (`bvaughn/react-resizable-panels`, `emilkowalski/vaul`, `redpangilinan/credenza`, `paperclipai/paperclip/ui`, `ln-dev7/circle`, `sadmann7/tablecn`), ghi nhận đầy đủ vào `THIRD-PARTY-NOTICES.md`. Tuyệt đối không dùng `dockview` hay `square-ui` (`NOASSERTION`).
+> 3. **0% chấm công / ca kíp / bảng lương người thật** — toàn bộ giao diện phục vụ điều hành Đội ngũ Nhân sự AI trên Claude Desktop App (Cowork), Bộ nhớ Doanh nghiệp, Sao lưu Backup Hub và Không gian sống `2D Pixel / 3D Diorama`.
+> 4. **Bảo toàn 100% font chữ Pixel gốc (`FS Pixel Sans`)** cho tên phòng ban và nhân vật trên mặt sàn 2D (`.pixel-2d-stage`), đồng thời giữ nguyên quy tắc chuyển chế độ `2D` mặc định và bảo toàn trạng thái `2D`/`3D` khi nhảy qua các nhân vật khác nhau.
 
 ---
 
-## Kiến Trúc Tổng Thể Ghép Nối Bản `v2`
+## 1. Kiến Trúc Đích 4 Nấc Khung Nhìn & Không Gian 2D/3D Không Che Khuất
 
 ```mermaid
 flowchart TB
-  subgraph Browser["1 SPA Duy Nhất Tại :3100 (React 19.2 + Vite 8 + Tailwind CSS v4)"]
+  subgraph AdaptiveShell["PortalV2App — Vỏ Tự Thích Ứng 4 Nấc + Tailwind v4 @container"]
     direction TB
-    Shell["Khung Vỏ PortalV2Shell (từ satnaing/shadcn-admin MIT)<br/>AppSidebar thu phóng · TeamSwitcher đổi Công ty · Cmd+K CommandMenu · Light/Dark"]
-    
-    subgraph Modules["7 Phân Hệ Quản Trị Doanh Nghiệp Nhân Sự AI (0% Chấm Công)"]
-      M1["01. Tổng quan & Handoffs<br/>(shadcn-admin Dashboard + Recharts)"]
-      M2["02. Phòng ban, Cây OrgChart & Kho Module/Skill<br/>(paperclip OrgChart + shadcn-admin Users/Apps)"]
-      M3["03. Giao Mục Tiêu 6 Dòng & Kanban / Bảng Việc<br/>(kaneo @dnd-kit Kanban + shadcn-admin Tasks Drawer)"]
-      M4["04. Hộp Câu Hỏi Cowork & Duyệt Làn Đỏ<br/>(paperclip DecisionResolver + ApprovalCard + Copy QA)"]
-      M5["05. Báo Cáo 21:00, SePay 22:00 & ROI Model<br/>(shadcn-admin Analytics + Recharts + Safety Audit)"]
-      M6["06. 13 Wiki, Bộ Nhớ VN-FTS5 & Cổng Backup Hub<br/>(paperclip FileTree + Markdown + Lead BANT)"]
-      M7["07. Không Gian Văn Phòng Sống 2D Pixel / 3D Diorama<br/>(.pixel-2d-stage giữ font FS Pixel Sans + DioramaCanvas Three.js)"]
-    end
-
-    Shell --> M1 & M2 & M3 & M4 & M5 & M6 & M7
+    Hook["useAdaptiveViewport()<br/>mobile (<640px) · compact (640-1079px) · desktop (1080-1439px) · wide (>=1440px)"]
+    Sidebar["PortalSidebar<br/>Tự thu về Thanh Icon 48px ở dải 640-1079px (+208px diện tích!)<br/>Có nút mở tay SidebarTrigger & Ctrl+B"]
+    MainContainer["Vùng Nội Dung Chính (@container/main)<br/>Tự co lưới KPI, Bảng, Cây Tổ chức & Wiki theo chiều rộng THỰC TẾ còn lại"]
+    Modals["Hợp Nhất 100% Hộp Thoại Bằng <Credenza /> (MIT)<br/>Desktop (>=768px): Dialog / Sheet | Mobile & Cửa sổ hẹp (<768px): Vaul Bottom Drawer"]
   end
 
-  subgraph Bridge["Fastify Standalone Server (:3100 — vnOfficeBridge.ts)"]
-    WS["WebSocket /ws (vnRosterSynced · vnQuestionSync · Choreography)"]
-    Proxy["Reverse Proxy /api/v4/* · /api/* · /media/*"]
+  subgraph SpatialHost["SpatialWorkspaceHost — 0% Hộp Nổi Đè Chữ CRM"]
+    DesktopSplit["Máy tính (>=1024px):<br/>react-resizable-panels Chia Ngang (CRM 62% | 2D/3D 38%) + Nút thu gọn 36px"]
+    CompactSplit["Cửa sổ thu nhỏ cạnh Claude (640-1023px):<br/>react-resizable-panels Tự xoay Chia Dọc (CRM 60% / 2D/3D 40%) + Nút thu gọn 36px"]
+    OsPip["Vũ khí Đặt cạnh Claude Desktop:<br/>[⧉ Tách cửa sổ nổi Always-on-Top] (window.documentPictureInPicture)<br/>Di chuyển trực tiếp DOM <canvas> không mất ngữ cảnh WebGL Three.js"]
+    MobileSnap["Điện thoại (<640px):<br/>Vaul Bottom Sheet 3 Nấc Dừng (56px Thanh trạng thái · 48% Xem nửa màn modal=false · 92% Toàn màn)"]
   end
 
-  subgraph Core["Python FastAPI Core (:8080 — SQLite WAL + Claude Cowork Hooks)"]
-    DB[("office_brain.db<br/>VN-FTS5 + Tasks + Trust + Questions + Backups")]
-    WSReg[("workspaces.json<br/>Đa doanh nghiệp & Secrets tách rời")]
-    Hub["Upstream Backup Hub<br/>(Đẩy gói .zip + HO-SO-CAI-TIEN-LUONG.md)"]
-  end
-
-  Browser <--> WS
-  Browser <--> Proxy
-  Proxy <--> Core
-  Core --> DB & WSReg & Hub
+  AdaptiveShell --> SpatialHost
 ```
 
 ---
 
-## Giai Đoạn 1 — Đóng Băng Mốc `v1`, Tạo Nhánh `v2` & Bổ Sung 3 Endpoint Nhẹ Cho `TeamSwitcher` / `Kho Skill`
+## 2. Chặng 1 — Hạ Tầng Dependency `MIT`, Vỏ Tự Thích Ứng 4 Nấc (`@container`) & Hợp Nhất Hộp Thoại `<Credenza />`
 
-### 1.1. Chốt mốc Git an toàn cho `v1`
-- Commit tài liệu nghiên cứu `docs/16-nghien-cuu-repo-mit-crm-quan-tri-nhan-su-ai-v2-2026.md`, gắn tag `v1.0-crm-spatial`, và chuyển sang nhánh mới `feat/v2-shadcn-crm-portal`.
-- Giữ nguyên thư mục `pixel-office/webview-ui/src/crm/*` của `v1` (có thể mở lại bằng tham số `?ui=v1`) để toàn bộ `517` unit test hiện hữu tiếp tục xanh `100%`.
-
-### 1.2. Mở rộng nhẹ `src/ai_office/webapp/server.py` (Nối `TeamSwitcher` & Kho `SKILL.md`)
-Các hàm quản lý đa công ty đã có sẵn trong `src/ai_office/workspace_manager.py` (`list_registered_companies`, `switch_active_company`, `init_company_workspace`), chỉ cần mở thêm 3 route REST mỏng dưới `/api/v4/*` (tự động đi qua proxy sẵn có của `vnOfficeBridge.ts`):
-- **[MODIFY] `src/ai_office/webapp/server.py`**:
-  1. `GET /api/v4/workspaces`: Trả danh sách các doanh nghiệp đã đăng ký trong `workspaces.json` kèm doanh nghiệp đang mở hiện tại (`active_company`, `company_slug`, `display_name`, `industry_template`, `enabled_modules`).
-  2. `POST /api/v4/workspaces/switch`: Chốt WAL của doanh nghiệp cũ (`switch_active_company(slug)`), trỏ nóng `app.state.office_root` / `app.state.store` / `app.state.ops` sang doanh nghiệp mới và gọi `_push_roster_sync` sang `:3100` để mặt sàn 2D/3D đổi đội hình ngay lập tức.
-  3. `GET /api/v4/skills`: Liệt kê danh sách kỹ năng `.claude/skills/*/SKILL.md` của doanh nghiệp hiện tại (tên skill, mô tả tóm tắt từ YAML frontmatter, trạng thái `customized` so với `luu-tru/khuon-goc`) để hiển thị trong lưới **Kho Vai & Kỹ Năng AI**.
-- **[MODIFY] `tests/test_webapp.py`**:
-  - Viết test kiểm chứng `GET /api/v4/workspaces`, `POST /api/v4/workspaces/switch` và `GET /api/v4/skills` với tiếng Việt NFC.
-
----
-
-## Giai Đoạn 2 — Hạ Tầng Dependency, Cách Ly CSS Pixel/Shadcn & Cấu Hình Lint/TS
-
-### 2.1. Cài đặt gói UI nhẹ chuẩn `MIT` trong `pixel-office/webview-ui/package.json`
+### 2.1. Cài đặt gói chuẩn `MIT` & ghi nhận bản quyền
 - **[MODIFY] `pixel-office/webview-ui/package.json`**:
-  - Thêm các gói thuần client tương thích React 19 + Vite 8 (không cài Next.js, không cài Supabase, không cài gói C++ `node-gyp`):
-    - Giao diện `shadcn/ui` & biểu tượng: `lucide-react`, `clsx`, `tailwind-merge`, `class-variance-authority`, `cmdk`, `@radix-ui/react-avatar`, `@radix-ui/react-checkbox`, `@radix-ui/react-collapsible`, `@radix-ui/react-dialog`, `@radix-ui/react-dropdown-menu`, `@radix-ui/react-label`, `@radix-ui/react-popover`, `@radix-ui/react-radio-group`, `@radix-ui/react-scroll-area`, `@radix-ui/react-select`, `@radix-ui/react-separator`, `@radix-ui/react-slot`, `@radix-ui/react-switch`, `@radix-ui/react-tabs`, `@radix-ui/react-tooltip`.
-    - Bảng lọc đa chiều, Kéo-thả Kanban & Biểu đồ điều hành: `@tanstack/react-table`, `@dnd-kit/core`, `@dnd-kit/sortable`, `@dnd-kit/utilities`, `recharts`.
-  - *Lưu ý thiết kế:* Không dùng `@tanstack/react-router` codegen để giữ nguyên cơ chế đóng gói 1 bundle tĩnh (`base: './'`) chạy đồng thời cho cả `:3100` Standalone, `?token=...` và VS Code Webview.
+  - Cài đặt đúng 2 gói siêu nhẹ chuẩn `MIT` tương thích React 19:
+    - `react-resizable-panels` (`^4.27.0` hoặc bản ổn định mới nhất cho React 19, `~14 kB` gzip, `MIT`).
+    - `vaul` (`^1.1.2`, `~7 kB` gzip, `MIT`).
+- **[MODIFY] `THIRD-PARTY-NOTICES.md`**:
+  - Bổ sung ghi nhận giấy phép `MIT` của `bvaughn/react-resizable-panels`, `emilkowalski/vaul`, `redpangilinan/credenza` và `ln-dev7/circle`.
 
-### 2.2. Cách ly CSS tuyệt đối giữa `shadcn/ui` (`4px` / `rem`) và Mặt sàn 2D Pixel (`1px` / `FS Pixel Sans`)
-Qua kiểm tra thực tế `pixel-office/webview-ui/src/index.css` (dòng `72–90`), `@theme inline { --spacing: 1px; }` hiện biên dịch cứng `1px` vào mọi class Tailwind, làm các component `shadcn/ui` bị co nhỏ 4 lần nếu không tách biến động.
-- **[MODIFY] `pixel-office/webview-ui/src/index.css`**:
-  - Chuyển `--spacing` và `--text-*` từ `@theme inline` sang `@theme` động (mặc định `:root` vẫn giữ nguyên `--spacing: 1px`, `--text-base: 22px` và `font-pixel` nên toàn bộ `EditorToolbar`, `SettingsModal`, `BottomToolbar` và mặt sàn 2D không thay đổi dù chỉ 1 pixel!).
-- **[NEW] `pixel-office/webview-ui/src/portal-v2/styles/portal-v2.css`**:
-  - Định nghĩa vùng `.vn-v2-portal` và các portal nổi của Radix (`[data-slot="dialog-portal"]`, `[data-slot="sheet-portal"]`, `[data-radix-popper-content-wrapper]`) với `--spacing: 0.25rem` (`4px`), thang chữ `rem` chuẩn SaaS, font `'Be Vietnam Pro', 'Inter', system-ui, sans-serif` và bộ biến màu OKLCH Sáng/Tối của `satnaing/shadcn-admin` (`--background`, `--foreground`, `--card`, `--primary`, `--muted`, `--border`, `--sidebar-*`).
-  - Định nghĩa vùng `.pixel-2d-stage` bọc quanh `<OfficeCanvas />` và `<ToolOverlay />` bên trong cửa sổ `Mini PiP` để khôi phục `--spacing: 1px` và font `'FS Pixel Sans'` cho sàn 2D.
+### 2.2. Hook đo khung nhìn 4 nấc, chiều rộng khung chứa & bàn phím ảo
+- **[NEW] `pixel-office/webview-ui/src/portal-v2/hooks/useAdaptiveViewport.ts`**:
+  - `useAdaptiveViewport()`: trả về `{ tier: 'mobile' | 'compact' | 'desktop' | 'wide', width, isMobile, isCompactWindow, isNarrowModal }` (`isNarrowModal = width < 768`).
+  - `useContainerWidth(ref)`: dùng `ResizeObserver` đo chiều rộng thực tế (tính bằng `px`) của khung chứa sau khi đã trừ Sidebar và khung chia đôi `2D/3D` (khuôn mẫu từ `paperclip/ui/src/components/Layout.tsx`).
+  - `useVisualViewportOffset()`: lắng nghe `window.visualViewport` trên iOS/Android để đẩy chân `Drawer` lên trên bàn phím ảo khi gõ câu trả lời `AskUserQuestion` hoặc form 6 dòng.
 
-### 2.3. Path Alias `@v2/*` & Quy tắc ESLint
-- **[MODIFY] `pixel-office/webview-ui/tsconfig.app.json` & `vite.config.ts`**:
-  - Khai báo alias `@v2/*` $\rightarrow$ `./src/portal-v2/*`.
-- **[MODIFY] `pixel-office/webview-ui/eslint.config.js`**:
-  - Tắt 3 rule đặc thù game pixel (`pixel-agents/no-inline-colors`, `pixel-agents/pixel-shadow`, `pixel-agents/pixel-font`) riêng cho thư mục `src/portal-v2/**/*.{ts,tsx}`, giữ nguyên kiểm tra chặt TypeScript, React Hooks và `simple-import-sort`.
+### 2.3. Bộ linh kiện `<Drawer />` (`Vaul`) & `<Credenza />` (`Dialog` $\leftrightarrow$ `Bottom Sheet`)
+- **[NEW] `pixel-office/webview-ui/src/portal-v2/components/ui/drawer.tsx`**:
+  - Bọc `vaul` (`Drawer.Root`, `Drawer.Portal`, `Drawer.Overlay`, `Drawer.Content`, `Drawer.Handle`, `Drawer.Header`, `Drawer.Footer`, `Drawer.Title`, `Drawer.Description`), gắn `data-slot="drawer-overlay"` & `data-slot="drawer-content"`, hỗ trợ đầy đủ `snapPoints`, `activeSnapPoint`, `setActiveSnapPoint` và `modal={false}`.
+- **[NEW] `pixel-office/webview-ui/src/portal-v2/components/ui/credenza.tsx`**:
+  - Chuyển thể từ `redpangilinan/credenza` (`MIT`):
+    - Khi cửa sổ `>= 768px`: hiển thị `<Dialog />` (hoặc `<Sheet side="right" />` nếu truyền `desktopVariant="sheet"`).
+    - Khi cửa sổ `< 768px` (điện thoại hoặc cửa sổ thu hẹp): tự động hiển thị `<Drawer />` trượt từ đáy lên có thanh nắm vuốt tay, giới hạn `max-h-[90dvh]` và cuộn mượt phần thân.
+- **[MODIFY] `pixel-office/webview-ui/src/portal-v2/styles/portal-v2.css`**:
+  - Thêm selector `[data-slot='drawer-overlay']`, `[data-slot='drawer-content']` vào hệ token OKLCH Sáng/Tối của `.vn-v2-portal` để mọi ngăn kéo `Vaul` render qua Portal nhận đúng thang `--spacing: 0.25rem`, màu nền và font `Be Vietnam Pro`.
+  - Thêm quy tắc hỗ trợ cửa sổ con `Document Picture-in-Picture` và vùng an toàn `env(safe-area-inset-bottom)`.
 
----
-
-## Giai Đoạn 3 — Kéo Source Chuẩn `MIT` & Cập Nhật Bản Quyền `THIRD-PARTY-NOTICES.md`
-
-Clone nông (`git clone --depth 1`) 3 kho nguồn vào thư mục tạm ngoài workspace (xóa sạch thư mục tạm sau khi trích xuất, không tạo submodule rác), rút đúng các cụm mã nguồn tinh hoa vào `pixel-office/webview-ui/src/portal-v2/`:
-
-1. **Từ `satnaing/shadcn-admin` (`MIT`):**
-   - **[NEW] `src/portal-v2/lib/utils.ts`**: Hàm `cn(...)` (`clsx` + `tailwind-merge`).
-   - **[NEW] `src/portal-v2/components/ui/*`**: Bộ 20 component gốc chuẩn `shadcn/ui` Tailwind v4 (`button`, `badge`, `card`, `dialog`, `sheet`, `dropdown-menu`, `command`, `popover`, `select`, `tabs`, `table`, `input`, `textarea`, `checkbox`, `radio-group`, `switch`, `scroll-area`, `separator`, `tooltip`, `avatar`, `sidebar`).
-   - **[NEW] `src/portal-v2/components/layout/*`**: `PortalSidebar.tsx` (thu gọn ra thanh icon / mở rộng đầy đủ), `CompanySwitcher.tsx` (chuyển thể từ `team-switcher.tsx`), `PortalHeader.tsx`, `CommandPalette.tsx` (chuyển thể từ `command-menu.tsx`, bấm `Ctrl+K` / `Cmd+K` tìm tức thì nhân sự AI, phiếu việc, trang Wiki, tờ trình Làn Đỏ hoặc nhảy tới bàn 2D/3D).
-   - **[NEW] `src/portal-v2/components/data-table/*`**: `DataTableToolbar.tsx`, `DataTableFacetedFilter.tsx`, `DataTableColumnHeader.tsx`, `DataTablePagination.tsx`, `DataTableViewOptions.tsx`.
-2. **Từ `paperclipai/paperclip/ui` (`MIT`):**
-   - **[NEW] `src/portal-v2/components/org-chart/orgChartLayout.ts` & `OrgChartCanvas.tsx`**: Thuật toán dàn trang cây phân cấp tự động + khung vẽ pan/zoom mượt mà (`Ban Điều Hành` $\rightarrow$ `6 Phòng ban` $\rightarrow$ `16+ Vai AI`), gỡ bỏ phụ thuộc `@paperclipai/shared` và nối thẳng vào `RosterRoleItem` + `TrustRosterItem` + nút `[Xem bàn 2D/3D]`.
-   - **[NEW] `src/portal-v2/components/decisions/DecisionResolverCard.tsx` & `NeedsYouModal.tsx`**: Chuyển thể từ `DecisionResolver.tsx` + `NeedsYouCardKit.tsx` để hiển thị cực đẹp hộp chọn phương án mỗi khi Claude Desktop App gọi `AskUserQuestion` (hỗ trợ chọn 1, chọn nhiều, ghi chú riêng, giao quyền Claude tự quyết).
-   - **[NEW] `src/portal-v2/components/decisions/RedLaneApprovalCard.tsx`**: Chuyển thể từ `ApprovalCard.tsx` cho tờ trình Làn Đỏ (`DEC-*`).
-   - **[NEW] `src/portal-v2/components/file-tree/WorkspaceFileTree.tsx`**: Chuyển thể từ `FileTree.tsx` để duyệt trực quan 13 trang `wiki/*.md`, `.claude/skills/*/SKILL.md` và nội dung gói sao lưu `.zip`.
-3. **Từ `usekaneo/kaneo/apps/web` (`MIT`):**
-   - **[NEW] `src/portal-v2/components/kanban/KanbanBoard.tsx` & `KanbanColumn.tsx` & `KanbanTaskCard.tsx`**: Chuyển thể từ `kanban-board/*` (`@dnd-kit/core` + `@dnd-kit/sortable`), hỗ trợ kéo-thả phiếu việc mượt mà qua 5 cột nghiệp vụ của `VanPhongAI`.
-4. **Ghi nhận giấy phép:**
-   - **[MODIFY] `THIRD-PARTY-NOTICES.md`**: Bổ sung mục bản quyền và toàn văn giấy phép `MIT` của `satnaing/shadcn-admin`, `paperclipai/paperclip` và `usekaneo/kaneo`.
+### 2.4. Tự thu gọn `Sidebar` ở dải `640px – 1079px` & Hợp nhất 5 hộp thoại về `<Credenza />`
+- **[NEW] `pixel-office/webview-ui/src/portal-v2/components/onboarding/OnboardingModalV2.tsx`**:
+  - Chuyển hộp `Bộ câu hỏi Khởi tạo Doanh nghiệp` sang giao diện `shadcn/ui` bọc trong `<Credenza />` cho `v2` (loại bỏ hoàn toàn lớp `.crm-modal` cũ của `v1` khỏi `PortalV2App.tsx`, trong khi vẫn giữ nguyên `OnboardingWizard.tsx` cho `?ui=v1`).
+- **[MODIFY] `pixel-office/webview-ui/src/portal-v2/PortalV2App.tsx` & `PortalHeader.tsx`**:
+  - Tự động điều khiển trạng thái `open` của `SidebarProvider` theo nấc khung nhìn: khi cửa sổ thu vào dải `640px – 1079px` (`compact` — chia đôi màn hình đặt cạnh Claude Desktop App), `Sidebar` **tự động thu về chế độ `icon` (`48px`)**, trả lại ngay `+208px` chiều ngang cho bảng biểu (người dùng vẫn có thể bấm nút `SidebarTrigger` hoặc `Ctrl+B` nếu muốn mở tạm).
+  - Gắn lớp `@container/main` vào `<main>` để toàn bộ 6 phân hệ con co giãn theo chiều rộng thực của vùng nội dung.
+  - Chuyển hộp thoại tự bật `AskUserQuestion` (`DecisionResolverCard`) từ `<Dialog>` cứng sang `<Credenza>` để trên điện thoại mở dạng ngăn kéo đáy vừa tầm ngón cái.
+  - Tinh chỉnh `PortalHeader.tsx`: ở dải cửa sổ hẹp, tự rút gọn nhãn phụ mà không bao giờ cắt cụt nút `Câu hỏi AI`, `Làn Đỏ` và bộ chuyển chế độ `2D/3D`.
 
 ---
 
-## Giai Đoạn 4 — Lắp Ráp 7 Phân Hệ Nghiệp Vụ `VanPhongAI v2` & Đấu Nối `2D/3D` + `:8080`
+## 3. Chặng 2 — Không Gian `2D/3D` Không Che Khuất: `Docked Resizable Split` + `OS Document PiP` + `Vaul 3-Snap Sheet`
 
-Tái sử dụng và mở rộng tầng gọi API đã kiểm chứng tại `src/crm/crmApi.ts` sang `src/portal-v2/api/portalApi.ts`:
+### 3.1. Hook tách cửa sổ nổi hệ điều hành `Always-on-Top` (`Document Picture-in-Picture`)
+- **[NEW] `pixel-office/webview-ui/src/portal-v2/components/spatial/useDocumentPip.ts`**:
+  - Kiểm tra hỗ trợ `'documentPictureInPicture' in window`.
+  - Khi người dùng bấm **`[⧉ Tách cửa sổ nổi]`**:
+    1. Gọi `window.documentPictureInPicture.requestWindow({ width: 520, height: 420 })`.
+    2. Sao chép toàn bộ `<link rel="stylesheet">` và `<style>` từ `document.head` sang `pipWindow.document.head` để bảo toàn `100%` font `'FS Pixel Sans'` và CSS điều khiển.
+    3. **Di chuyển trực tiếp phần tử DOM gốc chứa `<OfficeCanvas />` / `<DioramaCanvas />`** sang `pipWindow.document.body` (tuyệt đối không unmount/remount React `<canvas>` để **không làm mất ngữ cảnh WebGL Three.js**!).
+    4. Lắng nghe sự kiện `pagehide` của `pipWindow` để tự động gắn trả phần tử DOM về khung chính an toàn ngay khi người dùng bấm nút `X` của cửa sổ nổi.
 
-### 4.1. Khung Vỏ Chính (`src/portal-v2/PortalV2App.tsx`)
-- Tích hợp `PortalSidebar` + `CompanySwitcher` (`/api/v4/workspaces`) + `PortalHeader` + `CommandPalette` (`Ctrl+K` / `Cmd+K`).
-- Thanh chuyển chế độ không gian ngay trên Header:
-  - **`Quản trị CRM`** (`crm`) — toàn màn hình quản trị.
-  - **`Kèm Mini 2D/3D`** (`crm_pip`) — vừa làm việc trên bảng biểu vừa mở cửa sổ nổi `<SpatialPipOverlay />` góc dưới phải (đổi nhanh `2D Pixel` $\leftrightarrow$ `3D Diorama`).
-  - **`Không gian 2D/3D`** (`spatial`) — phóng toàn màn hình Văn phòng sống 2D/3D.
-- Tự động bật `NeedsYouModal` (`DecisionResolverCard`) ngay khi có câu hỏi `AskUserQuestion` từ Claude Desktop App qua WebSocket `vnQuestionSync` (giữ nguyên cơ chế chống nháy câu hỏi cũ `combinedResolvedIds` đã sửa ở `v1`) và tích hợp `OnboardingWizard` cho doanh nghiệp mới.
-
-### 4.2. Phân Hệ 01 — Tổng Quan Điều Hành (`src/portal-v2/features/overview/OverviewPage.tsx`)
-- 4 thẻ KPI chuẩn `shadcn-admin` (Nhân sự AI Active & Bậc tin cậy trung bình, Tiến độ Phiếu việc, Hàng đợi Cần Chủ Quyết Định, Lãi ròng / ROI ước tính).
-- Biểu đồ `Recharts` (Phân bổ công việc theo 6 phòng ban & Đối chiếu Chi phí AI/Ads so với Doanh thu SePay).
-- Bảng Bàn giao Liên phòng ban (`ops/STATE.md` handoffs), Thư viện Ấn phẩm Chiến dịch (`/media/*`) và Hộp Lệnh Nhanh báo `＠[CEO]` qua `claude/channel`.
-
-### 4.3. Phân Hệ 02 — Phòng Ban, Cây Nhân Sự AI & Kho Module/Skill (`src/portal-v2/features/workforce/WorkforcePage.tsx`)
-- **0% chấm công / nghỉ phép / bảng lương.** Gồm 3 tab chuyên sâu:
-  1. **Sơ đồ Cây Tổ Chức (`OrgChartCanvas` từ `paperclip`):** Nhìn toàn cảnh `Ban Điều Hành` $\rightarrow$ `6 Phòng ban` $\rightarrow$ `16+ Nhân sự AI`, hiển thị model (`Opus`/`Sonnet`/`Haiku`), bậc tin cậy `Lv.1..Lv.5`, số việc đang chạy; bấm vào thẻ nhân sự nhảy thẳng camera tới bàn làm việc `2D/3D` (`onJumpToAgentDesk`).
-  2. **Danh Bạ & Thang Tin Cậy (`DataTable` từ `shadcn-admin/users`):** Lọc đa chiều theo Phòng ban, Nhóm (`Lõi 6 vai` / `Module mở rộng`), Model, Bậc `Lv.1..Lv.5`; nút nâng bậc tin cậy (`/api/v4/trust/promote`) và cầu chì hạ bậc khi vi phạm (`/api/v4/trust/incident`).
-  3. **Kho Module Nhân Sự & `SKILL.md` (`Apps Grid` từ `shadcn-admin/apps`):** Bật/tắt trực tiếp các vai mở rộng `#7..#16+` (`/api/v4/roster/enable` & `/disable` — tự động thêm/bớt nhân vật trên sàn 2D/3D!) kèm bộ lọc tra cứu toàn bộ kỹ năng `SKILL.md` của doanh nghiệp (`/api/v4/skills`).
-
-### 4.4. Phân Hệ 03 — Giao Mục Tiêu 6 Dòng & Bảng Việc Kanban / Table (`src/portal-v2/features/tasks/TasksPage.tsx`)
-- Chuyển đổi 1 chạm giữa **Bảng Kéo-Thả Kanban 5 Cột (`kaneo` `@dnd-kit`)** và **Bảng Dữ Liệu Lọc Đa Chiều (`shadcn-admin` `DataTable`)**:
-  - 5 cột Kanban: `Mới giao` $\rightarrow$ `Đang làm / Có nháp` $\rightarrow$ `Đã chấm chéo 5×2` $\rightarrow$ `Chờ CEO / Chờ URL Live` $\rightarrow$ `Hoàn tất`.
-- Ngăn kéo trượt `Sheet` (`shadcn-admin` `tasks-mutate-drawer`):
-  - Form **Giao Mục Tiêu 6 Dòng** (`/api/v4/goals/submit` tạo chuỗi phiếu việc tự động).
-  - Form **Nộp nháp / Chấm chéo ngược `5×2=10`** (`/api/v4/tasks/peer-review`) và **Dán URL nghiệm thu thật** (`/api/v4/tasks/{code}/complete-ops`), kèm nút quét việc nghẽn quá 3 giờ (`/api/v4/tasks/scan-3h`).
-
-### 4.5. Phân Hệ 04 — Trung Tâm Quyết Định `AskUserQuestion` & Phê Duyệt Làn Đỏ (`src/portal-v2/features/approvals/ApprovalsPage.tsx`)
-- **Khu vực 1 — Câu hỏi AI đang chờ trả lời (`DecisionResolverCard` từ `paperclip`):** Xử lý toàn bộ các câu hỏi do Claude Desktop App đẩy sang khi nhân sự AI cần hỏi ý kiến chủ doanh nghiệp.
-- **Khu vực 2 — Tờ trình Làn Đỏ (`RedLaneApprovalCard` từ `paperclip`):** Duyệt chi tiêu, xuất bản bài, bật ngân sách Ads (`/api/decisions/verdict`).
-- **Khu vực 3 — Trạm Kiểm Duyệt Giọng Văn `Copy QA` & Dạy Sửa Bài `Diff-Coaching`:** Chấm điểm chống văn mẫu tiếng Việt (`/api/qa/verify-copy`) và lưu quy tắc sửa bài tái diễn `N >= 2` (`/api/coaching/learn`).
-
-### 4.6. Phân Hệ 05 — Báo Cáo Điều Hành, Đối Soát SePay & Tối Ưu Model (`src/portal-v2/features/finance/FinanceReportsPage.tsx`)
-- Biểu đồ `Recharts` + bảng `DataTable` theo dõi Chi phí Bộ não AI / Quảng cáo / Công cụ (`/api/v4/finance/cost`), Tạo mã đơn hàng VietQR & Đối soát SePay (`/api/v4/orders/create`, `/api/v4/health-checkout`).
-- Bảng **Định tuyến Model Thông minh** (`Opus` / `Sonnet` / `Haiku` — `/api/v4/model-eval` & `/apply`) và bảng **Kiểm toán An toàn Không gian làm việc** (`/api/v4/audit/safety`).
-
-### 4.7. Phân Hệ 06 — Kho Tri Thức `13 Wiki`, Bộ Nhớ Doanh Nghiệp, Cổng Backup Hub & Phễu Sale (`src/portal-v2/features/knowledge-backup/KnowledgeBackupPage.tsx`)
-- **Cây Hồ Sơ & 13 Trang Wiki (`WorkspaceFileTree` từ `paperclip`):** Chọn từng trang `wiki/*.md` bên cây trái, đọc nội dung Markdown bên phải và bấm `Duyệt VERIFIED` (`/api/v4/wiki/approve`).
-- **Tra cứu Bộ nhớ Đa thời gian (`VN-FTS5`):** Tìm kiếm sự thật theo phòng ban và mốc thời gian `as_of` (`/api/memory/recall`).
-- **Sao lưu Bộ nhớ Doanh nghiệp & Đẩy về Backup Hub Công ty mẹ:**
-  - Xem trực tiếp báo cáo `HO-SO-CAI-TIEN-LUONG.md` (các skill hay trượt chấm chéo, lỗi lặp nhiều nhất, bài học huấn luyện của riêng doanh nghiệp — `/api/v4/backup/retrospective`).
-  - Bấm chụp gói sao lưu nóng `.zip` (SQLite `sqlite3.backup()` an toàn + `wiki/` + `ops/` + `.claude/skills/`), tải `.zip` về máy hoặc cấu hình URL + Token đẩy tự động về **Backup Hub trung tâm** (`/api/v4/backup/create`, `/config`, `/sync`).
-- **Trợ lực Chốt Sale (`VN-CHAMP-BANT` & Kịch bản Phản đối):** Chấm điểm khách hàng tiềm năng (`/api/sales/score-lead`) và tạo nháp trả lời chống lộ PII (`/api/v4/sales/draft-reply`).
-
-### 4.8. Nối `PortalV2App` vào `pixel-office/webview-ui/src/App.tsx`
+### 3.2. Khung chứa không gian hợp nhất `<SpatialWorkspaceHost />`
+- **[NEW] `pixel-office/webview-ui/src/portal-v2/components/spatial/SpatialWorkspaceHost.tsx`**:
+  - Nhận `crmContent` (toàn bộ `PortalV2App`) và `spatialStage` (`OfficeCanvas` 2D bọc `.pixel-2d-stage` hoặc `DioramaCanvas` 3D) cùng các điều khiển đã kiểm chứng (`2D` / `3D`, zoom `1x..6x`, `Chuột trái: Kéo / Xoay`, `Toàn phòng`, `Toàn khung`, `[⧉ Tách cửa sổ nổi]`, `Thu gọn 36px`, `Đóng`):
+  - **Kịch bản 1 — `viewLayout === 'crm'`:** Chỉ hiển thị `crmContent` `100%` diện tích.
+  - **Kịch bản 2 — `viewLayout === 'crm_pip'` trên Máy tính rộng (`>= 1024px`):**
+    - Bố cục `ResizablePanelGroup` chiều **Ngang (`direction="horizontal"`)**:
+      - Panel trái: `crmContent` (`defaultSize={62}`, `minSize={38}`).
+      - Thanh kéo `ResizableHandle` có nút nắm trực quan.
+      - Panel phải: Khung `2D/3D` (`defaultSize={38}`, `minSize={24}`, `collapsible`, hỗ trợ thu gọn về dải trạng thái mảnh hoặc bật sang cửa sổ nổi OS `Always-on-Top`).
+  - **Kịch bản 3 — `viewLayout === 'crm_pip'` khi Thu nhỏ cửa sổ / Chia đôi cạnh Claude (`640px – 1023px`):**
+    - Tự động đổi `ResizablePanelGroup` sang chiều **Dọc (`direction="vertical"`)** (hoặc cho phép người dùng bấm nút xoay Ngang $\leftrightarrow$ Dọc):
+      - Nửa trên (hoặc dưới, mặc định `crmContent 60%` ở trên — `2D/3D 40%` ở dưới để không đẩy lệch thanh Header): cả hai khung đều hiển thị trọn vẹn **0% đè che nhau**, có nút `Thu gọn thanh 36px` và nút **`[⧉ Tách cửa sổ nổi]`** để nhấc hẳn văn phòng 2D/3D sang góc màn hình cạnh Claude Desktop!
+  - **Kịch bản 4 — `viewLayout === 'crm_pip'` trên Điện thoại (`< 640px`):**
+    - Mở **Ngăn kéo đáy `Vaul` 3 nấc dừng (`snapPoints={['56px', 0.48, 0.92]}`)**:
+      - **Nấc `56px` (Thu gọn trên thanh đáy, `modal={false}`):** Hiện thanh trạng thái gọn: *`Văn phòng 2D/3D · Bấm hoặc kéo lên để xem`* — người dùng đọc và cuộn CRM toàn màn hình không vướng.
+      - **Nấc `48%` (Chia nửa màn hình, `modal={false}`):** Nửa dưới tương tác trực tiếp với sàn 2D/3D (kéo 1 ngón, chụm 2 ngón), nửa trên vẫn cuộn và bấm duyệt việc CRM bình thường!
+      - **Nấc `92%` (Gần toàn màn hình):** Kéo lên đỉnh để soi chi tiết từng bàn nhân sự AI.
 - **[MODIFY] `pixel-office/webview-ui/src/App.tsx`**:
-  - Khi ở chế độ `crm` hoặc `crm_pip`, mặc định hiển thị `<PortalV2App />` (nếu URL có `?ui=v1` thì hiển thị `<CrmAppShell />` của `v1`).
-  - Bọc `<OfficeCanvas />` bên trong `<SpatialPipOverlay />` bằng `<div className="pixel-2d-stage w-full h-full">` để bảo toàn tuyệt đối khoảng cách `1px` và chữ pixel `FS Pixel Sans` trên mặt sàn 2D.
+  - Khi `portalVersion === 'v2'` và `workspaceLayout` là `'crm'` hoặc `'crm_pip'`, bọc `<PortalV2App />` và `spatialStage` trong `<SpatialWorkspaceHost />` thay vì thả `<SpatialPipOverlay />` đè nổi `position: fixed`.
+  - Giữ nguyên `<CrmAppShell />` + `<SpatialPipOverlay />` khi `?ui=v1` để tương thích ngược tuyệt đối.
 
 ---
 
-## Kế Hoạch Kiểm Thử & Nghiệm Thu (`Verification Plan`)
+## 4. Chặng 3 — Bảng Chuyển Pha Tự Động (`DataTable` $\leftrightarrow$ `Thẻ Dòng Linear`) & Thanh Lọc Gọn 1 Nút
 
-### 1. Kiểm thử Tự động (Backend Python + Frontend Unit + Build + Lint)
-Chạy tuần tự và đảm bảo xanh `100%`:
+- **[MODIFY] `pixel-office/webview-ui/src/portal-v2/components/data-table/EnterpriseDataTable.tsx`**:
+  - Bọc khung ngoài bằng `@container/table`.
+  - **Gom bộ lọc thông minh (`sadmann7/tablecn` pattern):**
+    - Trên khung rộng (`@2xl/table:` `>= 672px`): hiện các nút lọc nhanh trên thanh công cụ như hiện tại.
+    - Trên khung hẹp (`< 672px` — điện thoại hoặc cửa sổ thu nhỏ): ẩn dải nút lọc rườm rà, thay bằng **1 nút gọn `[Lọc (N)]`** nằm cùng hàng với ô tìm kiếm, bấm vào mở `<Credenza>` chọn tiêu chí lọc rõ ràng.
+  - **Tự động chuyển pha Bảng $\leftrightarrow$ Thẻ Dòng Gọn (`ln-dev7/circle` & `marmelab/shadcn-admin-kit` pattern):**
+    - Bổ sung prop tùy chọn `renderCompactRow?: (row: TData) => ReactNode` (kèm bộ dựng thẻ 2 dòng mặc định tự động nếu không truyền prop riêng).
+    - Khi chiều rộng thực của `@container/table` `< 672px` (`@2xl/table:hidden` cho danh sách thẻ và `hidden @2xl/table:block` cho `<Table>`): hiển thị **Thẻ Dòng Gọn 2 Hàng (`0px` cuộn ngang)** — hiện trọn vẹn tên tiếng Việt không cắt chữ, huy hiệu trạng thái/model và nút thao tác chính vừa tầm ngón cái (`min-h-9`).
+- **[MODIFY] `WorkforcePage.tsx`, `TasksPage.tsx`, `FinanceReportsPage.tsx`**:
+  - Truyền `renderCompactRow` chuyên biệt cho bảng **Danh bạ Nhân sự & Thang Tin cậy** (hiện đủ tên vai, phòng ban, `OPUS/SONNET/HAIKU`, `Lv.1..5`, nút nâng/hạ bậc và `[Bàn 2D/3D]`), bảng **Phiếu việc** (mã phiếu, đầu việc đầy đủ, người làm $\rightarrow$ người chấm, điểm `5×2`, nút mở chi tiết) và bảng **Định tuyến Model / Chi phí**.
+  - Đổi 2 `<Sheet>` cứng trong `TasksPage.tsx` (`Giao Mục Tiêu 6 Dòng` & `Chi tiết / Chấm chéo phiếu việc`) sang `<Credenza desktopVariant="sheet">` để trên máy tính mở ngăn cạnh phải lịch sự, còn trên điện thoại/cửa sổ hẹp tự mở ngăn kéo đáy không chạm tràn viền.
+
+---
+
+## 5. Chặng 4 — Sơ Đồ Cây Tổ Chức Chế Độ Kép (`Outline Tree` $\leftrightarrow$ `2D Canvas + MiniMap`) & Tinh Chỉnh 6 Trang Theo `@container`
+
+### 5.1. Cây Tổ chức Chế độ Kép & Bản đồ thu nhỏ `MiniMap`
+- **[NEW] `pixel-office/webview-ui/src/portal-v2/components/org-chart/OrgOutlineTree.tsx`**:
+  - Chuyển thể từ `OrgTreeNode` của `paperclip/ui/src/pages/Agents.tsx` (`MIT`):
+    - Hiển thị phân cấp rõ ràng bằng 1 tay trên màn dọc: Thẻ `Ban Điều Hành (CEO)` ở trên cùng, tiếp theo là `6 Khối Phòng Ban` dạng Accordion đóng/mở (`Collapsible`), bên trong liệt kê từng nhân sự AI với tên đầy đủ 100%, huy hiệu `Model`, bậc `Lv.1..Lv.5`, số việc đang chạy và nút bấm ngay **`[Bàn 2D/3D]`**.
+- **[MODIFY] `pixel-office/webview-ui/src/portal-v2/components/org-chart/OrgChartCanvas.tsx` & `WorkforcePage.tsx`**:
+  - Giữ nguyên thiết kế thẻ cây cổ điển (`cây cũ` đã căn chuẩn không đè hộp, không cắt chữ ở `commit 4cca1f1`), bổ sung thêm:
+    1. **Chụm 2 ngón phóng to/thu nhỏ (`pinch-to-zoom`)** trên màn cảm ứng + đúp chuột/chạm đúp căn vừa khung.
+    2. **Ô Bản đồ con `MiniMap`** gọn ở góc dưới phải của khung vẽ (có thể ẩn/hiện) giúp định vị nhanh vị trí đang nhìn trên cây 17 nhân sự.
+  - Tự động chọn chế độ mặc định thông minh theo chiều rộng khung chứa (`useContainerWidth`):
+    - Khung chứa `< 720px` (điện thoại & cửa sổ chia đôi hẹp): mặc định mở **`Danh sách Cây Phân Cấp (1 chạm)`**, có công tắc chuyển ngay sang **`Sơ đồ Cây 2D`** trên góc phải nếu muốn xem bản đồ nhánh.
+    - Khung chứa `>= 720px` (máy tính): mặc định mở **`Sơ đồ Cây 2D`**, có thể đổi sang **`Danh sách gọn`** bất kỳ lúc nào.
+
+### 5.2. Tinh chỉnh bố cục `@container` cho các trang còn lại
+- **[MODIFY] `OverviewPage.tsx`**:
+  - Đổi lưới KPI sang `@container` (`grid-cols-2 @3xl/main:grid-cols-4` với cỡ số linh hoạt `text-lg @xl/main:text-2xl`) để ở cả điện thoại `360px` lẫn cửa sổ chia đôi `820px`, 4 ô chỉ số xếp thành lưới `2×2` cân đối, không tốn hết chiều cao màn hình và không bao giờ rớt chữ lẻ từng từ.
+  - Đổi lưới Biểu đồ & Bàn giao sang `@4xl/main:grid-cols-7`.
+- **[MODIFY] `TasksPage.tsx` & `KanbanBoard.tsx`**:
+  - Thêm dải **Pill chọn nhanh cột Kanban** (`Mới giao · Đang làm · Chấm chéo · Chờ duyệt · Hoàn tất`) trên màn hẹp để bấm 1 chạm cuộn trượt (`scrollIntoView`) tới đúng cột cần xem mà không phải vuốt tìm qua 5 cột.
+- **[MODIFY] `ApprovalsPage.tsx`**:
+  - Tối ưu các nút `PHÊ DUYỆT` / `TỪ CHỐI` / `Gửi câu trả lời` rộng cân đối (`min-h-10`) và không tràn ngang ở khung `< 640px`.
+- **[MODIFY] `KnowledgeBackupPage.tsx`**:
+  - Khi chiều rộng vùng chứa `< 768px` (`@max-3xl/main`), thu cột cây tệp `280px` bên trái thành thanh chọn nhanh **`[📂 Đang mở: wiki/... · Đổi trang]`** bật ngăn kéo `<Credenza>` chứa `WorkspaceFileTree`, nhường trọn `100%` chiều ngang cho nội dung trang Wiki, tra cứu Bộ nhớ và bảng Sao lưu `.zip`.
+
+---
+
+## 6. Kế Hoạch Kiểm Thử & Nghiệm Thu (`Verification Plan`)
+
+### 6.1. Kiểm thử Tự động (Unit, Integration, Lint, Build & Python Core)
+Chạy đầy đủ và đảm bảo xanh `100%`:
 ```powershell
-# 1. Kiểm thử Python Backend (bao gồm /api/v4/workspaces, /api/v4/skills, backup & question hook)
-.\.venv\Scripts\python.exe -m pytest tests/test_webapp.py tests/test_company_backup.py tests/test_office_questions_and_channel.py -q
-
-# 2. Kiểm tra TypeScript, ESLint và bộ Vitest (517 test cũ + bộ test mới cho PortalV2App, OrgChart, Kanban, DecisionResolver)
-cd pixel-office/webview-ui
+# 1. Bổ sung & chạy toàn bộ Vitest (kiểm thử Credenza, SpatialWorkspaceHost split/snap/DocumentPiP, EnterpriseDataTable compact cards, OrgOutlineTree + OrgChartCanvas pinch/minimap, auto-collapse Sidebar)
+Set-Location "d:\Viet\VanPhongAI\pixel-office\webview-ui"
 npm run lint
 npm test
-cd ..
+npm run build
+
+# 2. Build gói server standalone (:3100)
+Set-Location "d:\Viet\VanPhongAI\pixel-office"
 npm run compile
+
+# 3. Kiểm thử hồi quy Python Core (:8080)
+Set-Location "d:\Viet\VanPhongAI"
+.\.venv\Scripts\python.exe -m pytest tests/test_webapp.py tests/test_company_backup.py tests/test_office_questions_and_channel.py -q
 ```
 
-### 2. Kiểm thử Trực quan Trên Trình Duyệt Thật (`:8080` + `:3100`)
-Khởi chạy lại máy chủ `:8080` + `:3100` trên dữ liệu doanh nghiệp mẫu và xác nhận trực quan bằng ảnh chụp màn hình:
-1. **Giao diện `PortalV2App` (Sáng & Tối):** Sidebar `shadcn-admin` đóng/mở mượt, `CompanySwitcher` hiển thị đúng công ty active, `Ctrl+K` mở bảng lệnh nhanh, không bị co chữ `1px`.
-2. **Phân hệ Nhân sự AI (`OrgChart` + `DataTable` + `Kho Module`):** Sơ đồ cây 6 phòng ban vẽ đúng đường nối, không có bất kỳ mục chấm công/lương người thật nào; bấm `[Xem bàn 2D/3D]` mở cửa sổ nổi và zoom đúng vào nhân sự đó.
-3. **Phân hệ Bảng Việc (`Kanban` `@dnd-kit` + `Drawer`):** Kéo thả phiếu việc giữa các cột hoạt động trơn tru, mở Drawer tạo mục tiêu 6 dòng thành công.
-4. **Hộp câu hỏi `AskUserQuestion` (`DecisionResolverCard`) & Sao lưu `Backup Hub` (`WorkspaceFileTree`):** Hiển thị và trả lời câu hỏi từ Claude Cowork không bị nháy lặp; duyệt cây Wiki và tạo gói sao lưu `.zip` thành công.
-5. **Mặt sàn `2D Pixel` & `3D Diorama`:** Chữ **Phòng Họp & Tủ Hồ Sơ**, **Khối Tăng Trưởng**, **Khối Vận Hành & Tech** và bảng tên nhân vật trên sàn 2D giữ nguyên `100%` font chữ Pixel cũ sắc nét.
+### 6.2. Kiểm thử Thực nghiệm Bằng Trình Duyệt Thật Trên `:3100` Ở 4 Kích Cỡ Chuẩn
+Chạy Playwright đối chứng trực tiếp trên máy chủ `:8080` + `:3100` đang hoạt động và kiểm tra từng tiêu chí:
+1. **`820×860` (Cửa sổ chia đôi màn hình đặt cạnh Claude Desktop App):**
+   - `Sidebar` tự động thu gọn về thanh icon `48px` có huy hiệu số; bật `Mini 2D/3D` mở khung chia đôi thật (`ResizablePanel`) **0% che khuất nút hay chữ CRM**; lưới KPI xếp `2×2` sạch sẽ; nút `[⧉ Tách cửa sổ nổi]` sẵn sàng trên thanh công cụ không gian.
+2. **`620×820` (Cửa sổ PC thu hẹp sâu):**
+   - Bảng `Danh bạ Nhân sự` và `Phiếu việc` tự chuyển sang **Thẻ Dòng Gọn 2 hàng** (`0px` cuộn ngang); bộ lọc gom vào 1 nút `Lọc`; trang `Wiki` gom cây thư mục vào thanh chọn gọn.
+3. **`390×844` & `360×800` (Điện thoại cầm dọc 1 tay):**
+   - Thanh điều hướng đáy 5 mục mượt mà; ngăn `2D/3D` kéo 3 nấc (`56px` / `48%` không khóa cuộn trang trên / `92%`); Sơ đồ cây mở mặc định dạng **Danh sách Cây Phân Cấp Đóng/Mở 1 chạm** (và đổi qua lại được với Sơ đồ 2D); mọi hộp thoại (`Câu hỏi AI`, `Giao mục tiêu 6 dòng`, `Khởi tạo`) mở bằng ngăn kéo đáy `<Credenza />`.
+4. **`1440×900` (Màn hình rộng tiêu chuẩn) & Đối chứng `?ui=v1`:**
+   - Chia khung ngang `CRM 62% | 2D/3D 38%` kéo co giãn mượt; Sơ đồ cây 2D hiển thị `cây cũ` sắc nét kèm `MiniMap`; mặt sàn 2D bảo toàn `100%` chữ pixel `FS Pixel Sans` (**Phòng Họp & Tủ Hồ Sơ**, **Khối Vận Hành & Tech**); giữ trạng thái `2D`/`3D` nhất quán khi chuyển nhân vật; `?ui=v1` vẫn hoạt động nguyên vẹn.
