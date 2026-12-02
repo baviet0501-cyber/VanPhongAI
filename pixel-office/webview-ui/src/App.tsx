@@ -29,6 +29,15 @@ import type { ConversationSearchScope } from './conversations/ConversationList.j
 import { ConversationSearch } from './conversations/ConversationSearch.js';
 import { ConversationSidebar } from './conversations/ConversationSidebar.js';
 import { useConversationSidebar } from './conversations/useConversationSidebar.js';
+import { answerPendingQuestionApi } from './crm/crmApi.js';
+import { CrmAppShell } from './crm/CrmAppShell.js';
+import type { CrmSectionId, CrmViewLayout } from './crm/crmTypes.js';
+import { QuestionPickerModal } from './crm/questions/QuestionPickerModal.js';
+import {
+  resolveInitialWorkspaceLayout,
+  resolveStationToCrmSection,
+  SpatialPipOverlay,
+} from './crm/spatial/SpatialPipOverlay.js';
 import { useDirectoryEditor } from './hooks/useDirectoryEditor.js';
 import { useEditorActions } from './hooks/useEditorActions.js';
 import { useEditorKeyboard } from './hooks/useEditorKeyboard.js';
@@ -114,6 +123,8 @@ function App() {
     agentSeenActivity,
     agentRoleMeta,
     rosterSyncSeq,
+    pendingQuestions,
+    setPendingQuestions,
     subagentTools,
     subagentCharacters,
     layoutReady,
@@ -179,6 +190,14 @@ function App() {
   const [alwaysShowOverlay, setAlwaysShowOverlay] = useState(false);
 
   // ── VN AI Office v4.1: 2D/3D Cozy Diorama, Stations & Trust Sync ──
+  const [workspaceLayout, setWorkspaceLayout] = useState<CrmViewLayout>(() =>
+    resolveInitialWorkspaceLayout({
+      isBrowserRuntime,
+      isE2E,
+      search: typeof window !== 'undefined' ? window.location.search : '',
+    }),
+  );
+  const [crmSection, setCrmSection] = useState<CrmSectionId>('overview');
   const [viewMode, setViewMode] = useState<OfficeViewMode>('flat');
   const [dioramaMood, setDioramaMood] = useState<DioramaMoodId>('sunny_afternoon');
   const [dioramaCharStyle, setDioramaCharStyle] = useState<DioramaCharacterStyle>('chibi');
@@ -564,13 +583,18 @@ function App() {
     (agentId: number) => {
       // If clicked agent is a sub-agent, focus the parent's terminal instead
       const os = getOfficeState();
+      const clickedChar = os.characters.get(agentId);
+      const clickedSlug = clickedChar?.roleSlug?.trim().toLowerCase();
+      if (
+        clickedSlug &&
+        pendingQuestions.some((q) => q.role_slug.trim().toLowerCase() === clickedSlug)
+      ) {
+        if (isBrowserRuntime && !isE2E) {
+          setWorkspaceLayout((prev) => (prev === 'spatial' ? 'crm_pip' : prev));
+        }
+      }
       const focusId = os.terminalOwnerOf(agentId);
       transport.send({ type: 'focusAgent', id: focusId });
-      // Standalone: focusAgent is a no-op server-side (there's no editor to
-      // raise a panel in), so focus is resolved here — reveal the agent's tab
-      // (desktop drawer) and slide to the terminal page (mobile). A Teammate
-      // without a terminal of its own runs in its Lead's, so it reveals that
-      // one (VS Code resolves the same way server-side).
       const leadId = os.characters.get(focusId)?.leadAgentId;
       const terminalId =
         leadId !== undefined && !terminalAgentIds.includes(focusId) ? leadId : focusId;
@@ -579,7 +603,41 @@ function App() {
         if (isMobile) showMobileTerminal();
       }
     },
-    [terminalAgentIds, isMobile, revealTerminal, showMobileTerminal],
+    [terminalAgentIds, isMobile, pendingQuestions, revealTerminal, showMobileTerminal],
+  );
+
+  const handleJumpToAgentDesk = useCallback((roleSlug: string, seatUid?: string) => {
+    const os = getOfficeState();
+    let targetId = os.findAgentIdBySlug(roleSlug);
+    if (targetId === null && seatUid) {
+      for (const [id, ch] of os.characters.entries()) {
+        if (ch.seatId === seatUid) {
+          targetId = id;
+          break;
+        }
+      }
+    }
+    setWorkspaceLayout((prev) => (prev === 'crm' ? 'crm_pip' : prev));
+    setViewMode('diorama');
+    if (targetId !== null) {
+      os.selectAndFollow(targetId);
+    }
+  }, []);
+
+  const handleSpatialStationClick = useCallback(
+    (tab: StationDrawerTab) => {
+      if (workspaceLayout === 'crm_pip') {
+        setCrmSection(resolveStationToCrmSection(tab));
+        return;
+      }
+      if (isBrowserRuntime && !isE2E && tab === 'ceo') {
+        setCrmSection('approvals');
+        setWorkspaceLayout('crm');
+        return;
+      }
+      setActiveDrawerTab(tab);
+    },
+    [workspaceLayout],
   );
 
   // Desktop card click. A card with a terminal pane is its tab: show that
@@ -710,6 +768,80 @@ function App() {
       return false;
     })();
 
+  if (workspaceLayout === 'crm') {
+    return (
+      <CrmAppShell
+        activeSection={crmSection}
+        onSectionChange={setCrmSection}
+        viewLayout={workspaceLayout}
+        onViewLayoutChange={setWorkspaceLayout}
+        wsPendingQuestions={pendingQuestions}
+        onJumpToAgentDesk={handleJumpToAgentDesk}
+      />
+    );
+  }
+
+  if (workspaceLayout === 'crm_pip') {
+    const pipPendingCount = v4State?.pending_decisions_count ?? 0;
+    return (
+      <div className="w-full h-full relative overflow-hidden">
+        <CrmAppShell
+          activeSection={crmSection}
+          onSectionChange={setCrmSection}
+          viewLayout={workspaceLayout}
+          onViewLayoutChange={setWorkspaceLayout}
+          wsPendingQuestions={pendingQuestions}
+          onJumpToAgentDesk={handleJumpToAgentDesk}
+        />
+        <SpatialPipOverlay
+          visible
+          viewMode={viewMode}
+          onToggleViewMode={handleSwitchViewMode}
+          onExpandFull={() => setWorkspaceLayout('spatial')}
+          onClose={() => setWorkspaceLayout('crm')}
+        >
+          {!layoutReady ? (
+            <LoadingScene />
+          ) : viewMode === 'diorama' ? (
+            <DioramaCanvas
+              officeState={officeState}
+              mood={dioramaMood}
+              characterStyle={dioramaCharStyle}
+              showAreas={false}
+              pendingRedLaneCount={pipPendingCount}
+              resetCameraSeq={resetCameraSeq}
+              projectionRef={dioramaProjectionRef}
+              onCharacterClick={handleClick}
+              onStationClick={handleSpatialStationClick}
+              tapSelectsFirst={false}
+            />
+          ) : (
+            <OfficeCanvas
+              officeState={officeState}
+              onClick={handleClick}
+              onStationClick={handleSpatialStationClick}
+              isEditMode={false}
+              editorState={editorState}
+              onEditorTileAction={editor.handleEditorTileAction}
+              onEditorEraseAction={editor.handleEditorEraseAction}
+              onEditorSelectionChange={editor.handleEditorSelectionChange}
+              onDeleteSelected={editor.handleDeleteSelected}
+              onRotateSelected={editor.handleRotateSelected}
+              onDrop={editor.handleDrop}
+              editorTick={editor.editorTick}
+              zoom={editor.zoom}
+              onZoomChange={editor.handleZoomChange}
+              panRef={editor.panRef}
+              showAreas={false}
+              activeAreaLabel={null}
+              tapSelectsFirst={false}
+            />
+          )}
+        </SpatialPipOverlay>
+      </div>
+    );
+  }
+
   if (!layoutReady) {
     return <LoadingScene />;
   }
@@ -737,14 +869,14 @@ function App() {
           resetCameraSeq={resetCameraSeq}
           projectionRef={dioramaProjectionRef}
           onCharacterClick={handleClick}
-          onStationClick={setActiveDrawerTab}
+          onStationClick={handleSpatialStationClick}
           tapSelectsFirst={isMobile}
         />
       ) : (
         <OfficeCanvas
           officeState={officeState}
           onClick={handleClick}
-          onStationClick={setActiveDrawerTab}
+          onStationClick={handleSpatialStationClick}
           isEditMode={editor.isEditMode}
           editorState={editorState}
           onEditorTileAction={editor.handleEditorTileAction}
@@ -780,6 +912,7 @@ function App() {
           onTriggerDemoChoreo={() => {
             void handleTriggerDemoChoreo();
           }}
+          onBackToCrm={isBrowserRuntime && !isE2E ? () => setWorkspaceLayout('crm') : undefined}
           isMobile={isMobile}
         />
       )}
@@ -1267,6 +1400,24 @@ function App() {
           onRefreshState={refreshV4State}
           rosterSyncSeq={rosterSyncSeq}
         />
+      )}
+
+      {isBrowserRuntime && !isE2E && pendingQuestions.length > 0 && (
+        <div className="vn-crm-root" style={{ position: 'static', width: 0, height: 0 }}>
+          <QuestionPickerModal
+            questionBatch={pendingQuestions[0]}
+            onSubmitAnswer={(qid, act, ans) => {
+              void answerPendingQuestionApi(qid, act, ans).then(() => {
+                setPendingQuestions((prev) => prev.filter((item) => item.question_id !== qid));
+              });
+            }}
+            onDelegateToClaude={(qid) => {
+              void answerPendingQuestionApi(qid, 'delegate_to_claude', {}).then(() => {
+                setPendingQuestions((prev) => prev.filter((item) => item.question_id !== qid));
+              });
+            }}
+          />
+        </div>
       )}
     </div>
   );

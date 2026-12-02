@@ -16,6 +16,7 @@ export interface VnTopControlBarProps {
   onOpenStation: (tab: StationDrawerTab) => void;
   pendingRedLaneCount: number;
   onTriggerDemoChoreo: () => void;
+  onBackToCrm?: () => void;
   isMobile?: boolean;
 }
 
@@ -33,6 +34,7 @@ export function VnTopControlBar({
   onOpenStation,
   pendingRedLaneCount,
   onTriggerDemoChoreo,
+  onBackToCrm,
   isMobile = false,
 }: VnTopControlBarProps) {
   return (
@@ -40,6 +42,17 @@ export function VnTopControlBar({
       className="absolute top-8 left-1/2 -translate-x-1/2 z-20 flex flex-wrap items-center justify-center gap-4 px-6 py-4 pixel-panel border-2 border-border select-none"
       data-testid="vn-top-control-bar"
     >
+      {onBackToCrm && (
+        <button
+          type="button"
+          data-testid="btn-back-to-crm"
+          onClick={onBackToCrm}
+          className="px-5 py-2 text-xs font-bold border border-accent bg-accent text-white cursor-pointer"
+        >
+          ← Quản Trị CRM
+        </button>
+      )}
+
       {/* 2D Pixel <-> 3D Cozy Diorama Toggle */}
       <div className="flex items-center border border-border bg-bg p-1 gap-1">
         <button
