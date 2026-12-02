@@ -35,6 +35,7 @@ import { CrmAppShell } from './crm/CrmAppShell.js';
 import type { CrmSectionId, CrmViewLayout } from './crm/crmTypes.js';
 import { QuestionPickerModal } from './crm/questions/QuestionPickerModal.js';
 import {
+  resolveDeskJumpViewMode,
   resolveInitialWorkspaceLayout,
   resolveStationToCrmSection,
   SpatialPipOverlay,
@@ -608,23 +609,36 @@ function App() {
     [terminalAgentIds, isMobile, pendingQuestions, revealTerminal, showMobileTerminal],
   );
 
-  const handleJumpToAgentDesk = useCallback((roleSlug: string, seatUid?: string) => {
-    const os = getOfficeState();
-    let targetId = os.findAgentIdBySlug(roleSlug);
-    if (targetId === null && seatUid) {
-      for (const [id, ch] of os.characters.entries()) {
-        if (ch.seatId === seatUid) {
-          targetId = id;
-          break;
+  const handleChangeWorkspaceLayout = useCallback(
+    (next: CrmViewLayout) => {
+      if (workspaceLayout === 'crm' && next !== 'crm') {
+        setViewMode('flat');
+      }
+      setWorkspaceLayout(next);
+    },
+    [workspaceLayout],
+  );
+
+  const handleJumpToAgentDesk = useCallback(
+    (roleSlug: string, seatUid?: string) => {
+      const os = getOfficeState();
+      let targetId = os.findAgentIdBySlug(roleSlug);
+      if (targetId === null && seatUid) {
+        for (const [id, ch] of os.characters.entries()) {
+          if (ch.seatId === seatUid) {
+            targetId = id;
+            break;
+          }
         }
       }
-    }
-    setWorkspaceLayout((prev) => (prev === 'crm' ? 'crm_pip' : prev));
-    setViewMode('diorama');
-    if (targetId !== null) {
-      os.selectAndFollow(targetId);
-    }
-  }, []);
+      setViewMode((prevMode) => resolveDeskJumpViewMode(workspaceLayout, prevMode));
+      setWorkspaceLayout((prev) => (prev === 'crm' ? 'crm_pip' : prev));
+      if (targetId !== null) {
+        os.selectAndFollow(targetId);
+      }
+    },
+    [workspaceLayout],
+  );
 
   const handleSpatialStationClick = useCallback(
     (tab: StationDrawerTab) => {
@@ -782,7 +796,7 @@ function App() {
             activeSection={crmSection}
             onSectionChange={setCrmSection}
             viewLayout={workspaceLayout}
-            onViewLayoutChange={setWorkspaceLayout}
+            onViewLayoutChange={handleChangeWorkspaceLayout}
             wsPendingQuestions={pendingQuestions}
             wsResolvedQuestionIds={resolvedQuestionIds}
             onJumpToAgentDesk={handleJumpToAgentDesk}
@@ -792,7 +806,7 @@ function App() {
             activeSection={crmSection}
             onSectionChange={setCrmSection}
             viewLayout={workspaceLayout}
-            onViewLayoutChange={setWorkspaceLayout}
+            onViewLayoutChange={handleChangeWorkspaceLayout}
             wsPendingQuestions={pendingQuestions}
             wsResolvedQuestionIds={resolvedQuestionIds}
             onJumpToAgentDesk={handleJumpToAgentDesk}
@@ -803,8 +817,8 @@ function App() {
             visible
             viewMode={viewMode}
             onToggleViewMode={handleSwitchViewMode}
-            onExpandFull={() => setWorkspaceLayout('spatial')}
-            onClose={() => setWorkspaceLayout('crm')}
+            onExpandFull={() => handleChangeWorkspaceLayout('spatial')}
+            onClose={() => handleChangeWorkspaceLayout('crm')}
           >
             {!layoutReady ? (
               <LoadingScene />

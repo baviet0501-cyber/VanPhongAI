@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  resolveDeskJumpViewMode,
   resolveInitialWorkspaceLayout,
   resolveStationToCrmSection,
   SpatialPipOverlay,
@@ -67,5 +68,21 @@ describe('CRM <-> 2D/3D Living Office Spatial Integration', () => {
       />,
     );
     expect(topBarHtml).toContain('Quản Trị CRM');
+  });
+
+  it('defaults to 2D (flat) when opening 2D/3D from pure CRM, and preserves active 2D or 3D mode when switching characters in PiP/spatial', () => {
+    // Opening from pure CRM always defaults to 2D ('flat')
+    expect(resolveDeskJumpViewMode('crm', 'flat')).toBe('flat');
+    expect(resolveDeskJumpViewMode('crm', 'diorama')).toBe('flat');
+
+    // Switching characters while mini PiP is already set to 3D keeps 3D ('diorama')
+    expect(resolveDeskJumpViewMode('crm_pip', 'diorama')).toBe('diorama');
+
+    // Switching characters while mini PiP is set to 2D keeps 2D ('flat')
+    expect(resolveDeskJumpViewMode('crm_pip', 'flat')).toBe('flat');
+
+    // Full spatial mode also preserves user's chosen 2D/3D mode
+    expect(resolveDeskJumpViewMode('spatial', 'diorama')).toBe('diorama');
+    expect(resolveDeskJumpViewMode('spatial', 'flat')).toBe('flat');
   });
 });

@@ -32,6 +32,16 @@ export function resolveStationToCrmSection(tab: StationDrawerTab): CrmSectionId 
   return 'reports';
 }
 
+export function resolveDeskJumpViewMode(
+  currentLayout: CrmViewLayout,
+  currentViewMode: OfficeViewMode,
+): OfficeViewMode {
+  if (currentLayout === 'crm') {
+    return 'flat';
+  }
+  return currentViewMode;
+}
+
 export interface SpatialPipOverlayProps {
   visible: boolean;
   viewMode: OfficeViewMode;
