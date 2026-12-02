@@ -23,6 +23,7 @@ import logging
 import os
 import re
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -639,6 +640,18 @@ class OfficeOperationsEngine:
                 is_red_lane INTEGER NOT NULL DEFAULT 0,
                 escalated_once INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS office_questions (
+                question_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                role_slug TEXT NOT NULL,
+                role_title TEXT NOT NULL,
+                questions_json TEXT NOT NULL,
+                answers_json TEXT,
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at TEXT NOT NULL,
+                resolved_at TEXT
             );
             """
         )
@@ -4119,6 +4132,168 @@ class OfficeOperationsEngine:
             "source_id": top["id"],
             "reply_draft": f"Chào bạn! {top['content']} Bạn đang ưu tiên triển khai cho mảng nào nhất để mình gửi đúng thông tin nhé?",
         }
+
+    # ── Interactive AskUserQuestion Store (Claude Desktop App <-> Web CRM) ──
+
+    @staticmethod
+    def _normalize_question_items(questions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not isinstance(questions, list) or not questions or len(questions) > 4:
+            raise ValueError("AskUserQuestion requires between 1 and 4 question items.")
+        normalized: list[dict[str, Any]] = []
+        for raw_q in questions:
+            if not isinstance(raw_q, dict):
+                raise ValueError("Each question item must be a dict.")
+            q_text = nfc(str(raw_q.get("question") or "")).strip()
+            if not q_text:
+                raise ValueError("Question text must not be empty.")
+            header = nfc(str(raw_q.get("header") or "")).strip()[:24]
+            raw_opts = raw_q.get("options")
+            if not isinstance(raw_opts, list) or len(raw_opts) < 2:
+                raise ValueError("Each question requires at least 2 options.")
+            opts: list[dict[str, str]] = []
+            for raw_opt in raw_opts[:4]:
+                if not isinstance(raw_opt, dict):
+                    continue
+                label = nfc(str(raw_opt.get("label") or "")).strip()
+                if not label:
+                    continue
+                opt_entry: dict[str, str] = {"label": label}
+                desc = nfc(str(raw_opt.get("description") or "")).strip()
+                if desc:
+                    opt_entry["description"] = desc
+                opts.append(opt_entry)
+            if len(opts) < 2:
+                raise ValueError("Each question requires at least 2 valid option labels.")
+            normalized.append(
+                {
+                    "question": q_text,
+                    "header": header,
+                    "options": opts,
+                    "multiSelect": bool(raw_q.get("multiSelect", False)),
+                }
+            )
+        return normalized
+
+    @staticmethod
+    def _row_to_question_dict(row: Any) -> dict[str, Any]:
+        raw_answers = row["answers_json"]
+        answers: dict[str, str] = json.loads(raw_answers) if raw_answers else {}
+        return {
+            "question_id": str(row["question_id"]),
+            "session_id": str(row["session_id"]),
+            "role_slug": str(row["role_slug"]),
+            "role_title": str(row["role_title"]),
+            "questions": json.loads(str(row["questions_json"])),
+            "answers": answers,
+            "status": str(row["status"]),
+            "created_at": str(row["created_at"]),
+            "resolved_at": str(row["resolved_at"]) if row["resolved_at"] else None,
+        }
+
+    def enqueue_question(
+        self,
+        *,
+        session_id: str,
+        role_slug: str,
+        role_title: str,
+        questions: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        clean_sid = nfc(str(session_id or "default")).strip() or "default"
+        clean_slug = resolve_canonical_slug(nfc(str(role_slug or "ceo")).strip() or "ceo")
+        clean_title = nfc(str(role_title or "CEO")).strip() or "CEO"
+        clean_questions = self._normalize_question_items(questions)
+        qid = f"q-{uuid.uuid4().hex[:12]}"
+        now = now_iso()
+        self.conn.execute(
+            """
+            INSERT INTO office_questions (
+                question_id, session_id, role_slug, role_title,
+                questions_json, answers_json, status, created_at, resolved_at
+            ) VALUES (?, ?, ?, ?, ?, NULL, 'pending', ?, NULL)
+            """,
+            (
+                qid,
+                clean_sid,
+                clean_slug,
+                clean_title,
+                json.dumps(clean_questions, ensure_ascii=False),
+                now,
+            ),
+        )
+        self.conn.commit()
+        row = self.conn.execute(
+            "SELECT * FROM office_questions WHERE question_id = ?",
+            (qid,),
+        ).fetchone()
+        return self._row_to_question_dict(row)
+
+    def list_questions(self, *, status: str | None = "pending") -> list[dict[str, Any]]:
+        if status:
+            rows = self.conn.execute(
+                "SELECT * FROM office_questions WHERE status = ? ORDER BY created_at ASC",
+                (nfc(status).strip(),),
+            ).fetchall()
+        else:
+            rows = self.conn.execute(
+                "SELECT * FROM office_questions ORDER BY created_at DESC LIMIT 50"
+            ).fetchall()
+        return [self._row_to_question_dict(r) for r in rows]
+
+    def get_question(self, question_id: str) -> dict[str, Any] | None:
+        clean_id = nfc(str(question_id or "")).strip()
+        if not clean_id:
+            return None
+        row = self.conn.execute(
+            "SELECT * FROM office_questions WHERE question_id = ?",
+            (clean_id,),
+        ).fetchone()
+        return self._row_to_question_dict(row) if row is not None else None
+
+    def resolve_question(
+        self,
+        question_id: str,
+        *,
+        action: str,
+        answers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        clean_id = nfc(str(question_id or "")).strip()
+        row = self.conn.execute(
+            "SELECT * FROM office_questions WHERE question_id = ?",
+            (clean_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(f"Question not found: {clean_id}")
+        clean_action = nfc(str(action or "")).strip().lower()
+        if clean_action not in {"answer", "delegate_to_claude", "skip"}:
+            raise ValueError(f"Unsupported question action: {action!r}")
+
+        now = now_iso()
+        if clean_action == "answer":
+            norm_answers = {
+                nfc(str(k)).strip(): nfc(str(v)).strip()
+                for k, v in (answers or {}).items()
+                if nfc(str(k)).strip()
+            }
+            new_status = "answered"
+            answers_json: str | None = json.dumps(norm_answers, ensure_ascii=False)
+        else:
+            new_status = clean_action
+            answers_json = None
+
+        self.conn.execute(
+            """
+            UPDATE office_questions
+               SET status = ?, answers_json = ?, resolved_at = ?
+             WHERE question_id = ?
+            """,
+            (new_status, answers_json, now, clean_id),
+        )
+        self.conn.commit()
+        updated = self.conn.execute(
+            "SELECT * FROM office_questions WHERE question_id = ?",
+            (clean_id,),
+        ).fetchone()
+        return self._row_to_question_dict(updated)
 
 
 def run_three_team_acceptance_tests() -> dict[str, Any]:

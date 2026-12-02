@@ -634,7 +634,11 @@ def _build_claude_settings(engine_root: Path, workspace_root: Path) -> dict[str,
                 {
                     "matcher": "Agent|Task",
                     "hooks": [{"type": "command", "command": hook_cmd, "timeout": 10}],
-                }
+                },
+                {
+                    "matcher": "AskUserQuestion",
+                    "hooks": [{"type": "command", "command": hook_cmd, "timeout": 600}],
+                },
             ],
             "PostToolUse": [
                 {

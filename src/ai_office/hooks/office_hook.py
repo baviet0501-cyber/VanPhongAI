@@ -59,6 +59,7 @@ from ai_office.wiki_sync import ingest_canonical_wiki_page, is_canonical_wiki_pa
 
 MAX_INJECT_CHARS = 8500
 DEFAULT_PIXEL_URL = "http://127.0.0.1:3100"
+DEFAULT_CORE_URL = "http://127.0.0.1:8080"
 DEFAULT_HTTP_TIMEOUT = 0.3
 
 _LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -171,6 +172,38 @@ def _resolve_pixel_url(pixel_url: str | None) -> str:
     if pixel_url is not None:
         return pixel_url
     return os.environ.get("AI_OFFICE_PIXEL_URL", DEFAULT_PIXEL_URL)
+
+
+def _resolve_core_url(core_url: str | None) -> str:
+    if core_url is not None:
+        return core_url
+    return os.environ.get("AI_OFFICE_CORE_URL", DEFAULT_CORE_URL)
+
+
+def _normalize_loopback_origin(raw_url: str) -> str | None:
+    cleaned = (raw_url or "").strip()
+    if not cleaned:
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(cleaned)
+        scheme = parsed.scheme.lower()
+        if scheme not in ("http", "https"):
+            return None
+        if parsed.username is not None or parsed.password is not None:
+            return None
+        if parsed.query or parsed.fragment:
+            return None
+        host = (parsed.hostname or "").strip().lower()
+        if host not in _LOOPBACK_HOSTS:
+            return None
+        if parsed.path.rstrip("/") != "":
+            return None
+        port = parsed.port
+    except ValueError:
+        return None
+    effective_host = "127.0.0.1" if host == "localhost" else (f"[{host}]" if ":" in host else host)
+    netloc = f"{effective_host}:{port}" if port is not None else effective_host
+    return urllib.parse.urlunsplit((scheme, netloc, "", "", ""))
 
 
 def _extract_ticket_code(*values: Any) -> str | None:
@@ -867,14 +900,136 @@ def handle_user_prompt_submit(
     }
 
 
+def handle_ask_user_question_pre_tool(
+    data: dict[str, Any],
+    project_root: Path,
+    state_dir: Path,
+    *,
+    core_url: str | None = None,
+    poll_interval_sec: float = 0.35,
+    max_wait_sec: float = 580.0,
+) -> dict[str, Any] | None:
+    """
+    Intercept `AskUserQuestion` in Claude Desktop App (`PreToolUse`), forward to Web CRM (`:8080`),
+    wait for the owner's answer on Web, and return `hookSpecificOutput.updatedInput.answers`.
+    Fails open (`return None` in < 350ms) when `:8080` is offline or when owner clicks Delegate/Skip.
+    """
+    if core_url is None and os.environ.get("AI_OFFICE_DISABLE_HTTP_PUSH") == "1":
+        return None
+
+    origin = _normalize_loopback_origin(_resolve_core_url(core_url))
+    if not origin:
+        return None
+
+    tool_input = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+    original_questions = tool_input.get("questions")
+    if not isinstance(original_questions, list) or not original_questions:
+        return None
+
+    safe_sid = sanitize_session_id(data.get("session_id"))
+    saved_role = _get_session_role(state_dir, safe_sid)
+    role_slug = (saved_role or {}).get("role_slug", "ceo")
+    role_title = (saved_role or {}).get("title", "CEO")
+
+    enqueue_payload = {
+        "session_id": safe_sid,
+        "role_slug": role_slug,
+        "role_title": role_title,
+        "questions": original_questions,
+    }
+    try:
+        req = urllib.request.Request(
+            f"{origin}/api/v4/questions/enqueue",
+            data=json.dumps(enqueue_payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json; charset=utf-8"},
+            method="POST",
+        )
+        with _NO_PROXY_OPENER.open(req, timeout=0.25) as resp:
+            if not (200 <= int(getattr(resp, "status", 200)) < 300):
+                return None
+            enq_body = json.loads(resp.read().decode("utf-8"))
+    except Exception:  # noqa: BLE001
+        return None
+
+    q_obj = enq_body.get("question") if isinstance(enq_body, dict) else None
+    question_id = str((q_obj or {}).get("question_id") or "").strip()
+    if not question_id:
+        return None
+
+    _append_session_audit(
+        project_root,
+        {
+            "ts": now_iso(),
+            "event": "ask_user_question_enqueued",
+            "session_id": safe_sid,
+            "role": role_slug,
+            "question_id": question_id,
+        },
+    )
+
+    deadline = time.monotonic() + max(0.2, float(max_wait_sec))
+    interval = max(0.02, float(poll_interval_sec))
+    poll_url = f"{origin}/api/v4/questions/{urllib.parse.quote(question_id, safe='')}"
+
+    while time.monotonic() < deadline:
+        try:
+            poll_req = urllib.request.Request(poll_url, method="GET")
+            with _NO_PROXY_OPENER.open(poll_req, timeout=0.5) as resp:
+                if not (200 <= int(getattr(resp, "status", 200)) < 300):
+                    return None
+                poll_body = json.loads(resp.read().decode("utf-8"))
+        except Exception:  # noqa: BLE001
+            return None
+
+        current = poll_body.get("question") if isinstance(poll_body, dict) else None
+        if not isinstance(current, dict):
+            return None
+        status = str(current.get("status") or "pending")
+        if status == "pending":
+            time.sleep(interval)
+            continue
+        if status == "answered":
+            raw_answers = current.get("answers")
+            norm_answers = {
+                nfc(str(k)): nfc(str(v))
+                for k, v in (raw_answers.items() if isinstance(raw_answers, dict) else [])
+            }
+            return {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "allow",
+                    "permissionDecisionReason": nfc(
+                        "Chủ doanh nghiệp đã trả lời trên Trang Quản Trị Web CRM"
+                    ),
+                    "updatedInput": {
+                        "questions": original_questions,
+                        "answers": norm_answers,
+                    },
+                }
+            }
+        # status in ("delegate_to_claude", "skip", "expired", ...) -> fail open to native dialog
+        return None
+
+    return None
+
+
 def handle_pre_tool_use(
     data: dict[str, Any],
     project_root: Path,
     state_dir: Path,
     *,
     pixel_url: str,
+    core_url: str | None = None,
 ) -> dict[str, Any] | None:
-    if data.get("tool_name") not in ("Agent", "Task"):
+    tool_name = data.get("tool_name")
+    if tool_name == "AskUserQuestion":
+        return handle_ask_user_question_pre_tool(
+            data,
+            project_root,
+            state_dir,
+            core_url=core_url,
+        )
+    if tool_name not in ("Agent", "Task"):
         return None
 
     safe_sid = sanitize_session_id(data.get("session_id"))
@@ -1042,6 +1197,7 @@ def process_hook_event(
     project_root: Path,
     *,
     pixel_url: str | None = None,
+    core_url: str | None = None,
 ) -> dict[str, Any] | None:
     """Dispatch any of the 9 Claude Code lifecycle hook events cleanly across platforms."""
     if not isinstance(data, dict):
@@ -1057,7 +1213,13 @@ def process_hook_event(
     if ev == "UserPromptSubmit":
         return handle_user_prompt_submit(data, root, state_dir, pixel_url=resolved_pixel_url)
     if ev == "PreToolUse":
-        return handle_pre_tool_use(data, root, state_dir, pixel_url=resolved_pixel_url)
+        return handle_pre_tool_use(
+            data,
+            root,
+            state_dir,
+            pixel_url=resolved_pixel_url,
+            core_url=core_url,
+        )
     if ev == "PostToolUse":
         return handle_post_tool_use(data, state_dir, project_root=root)
     if ev == "SubagentStart":
