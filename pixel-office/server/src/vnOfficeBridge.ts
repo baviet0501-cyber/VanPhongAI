@@ -1275,6 +1275,52 @@ export function registerVnOfficeBridgeRoutes(
     });
   });
 
+  // 3b. Loopback-only AskUserQuestion Sync Receiver (Claude Desktop App -> Web CRM)
+  app.post('/api/internal/questions-sync', async (request: FastifyRequest, reply: FastifyReply) => {
+    if (!isDirectLoopbackRequest(request)) {
+      reply.code(403).send({ ok: false, error: 'Loopback only' });
+      return;
+    }
+    const body = (request.body ?? {}) as {
+      event?: unknown;
+      question?: Record<string, unknown>;
+    };
+    const eventKind = body.event === 'resolved' ? 'resolved' : 'pending';
+    const questionObj =
+      body.question && typeof body.question === 'object' ? body.question : {};
+    const liveAgentId = resolveLiveAgentIdBySlug(store, questionObj['role_slug']);
+    store.broadcast({
+      type: 'vnQuestionSync',
+      event: eventKind,
+      question: questionObj,
+      agentId: liveAgentId,
+    });
+    reply.send({ ok: true, agentId: liveAgentId });
+  });
+
+  const proxyAssetGet = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const rawUrl = request.raw.url ?? request.url;
+    if (rawUrl.includes('..')) {
+      reply.code(400).send({ ok: false, error: 'Invalid asset path' });
+      return;
+    }
+    try {
+      const upstream = await fetch(`${pythonBaseUrl}${rawUrl}`, { method: 'GET' });
+      const rawBuf = Buffer.from(await upstream.arrayBuffer());
+      const upstreamCt = upstream.headers.get('content-type') ?? 'application/octet-stream';
+      reply.code(upstream.status).header('content-type', upstreamCt).send(rawBuf);
+    } catch (err) {
+      reply.code(502).send({
+        ok: false,
+        error: 'Python AI Office Core (:8080) asset unavailable',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  app.get('/fonts/*', proxyAssetGet);
+  app.get('/media/*', proxyAssetGet);
+
   // 4. Seamless Reverse Proxy for `/api/v4/*` and `/api/*` Python Core routes
   app.route({
     method: ['GET', 'POST', 'PUT', 'DELETE'],
@@ -1314,9 +1360,14 @@ export function registerVnOfficeBridgeRoutes(
           headers,
           body: bodyPayload,
         });
-        const respText = await upstream.text();
+        const respBuf = Buffer.from(await upstream.arrayBuffer());
         const upstreamCt = upstream.headers.get('content-type') ?? 'application/json; charset=utf-8';
-        reply.code(upstream.status).header('content-type', upstreamCt).send(respText);
+        const disp = upstream.headers.get('content-disposition');
+        let rep = reply.code(upstream.status).header('content-type', upstreamCt);
+        if (disp) {
+          rep = rep.header('content-disposition', disp);
+        }
+        rep.send(respBuf);
       } catch (err) {
         reply.code(502).send({
           ok: false,

@@ -99,6 +99,29 @@ export interface AgentRoleMeta {
   visualProfile?: AgentVisualProfile;
 }
 
+export interface VnQuestionOption {
+  label: string;
+  description?: string;
+}
+
+export interface VnQuestionItem {
+  question: string;
+  header?: string;
+  options: VnQuestionOption[];
+  multiSelect?: boolean;
+}
+
+export interface VnPendingQuestionBatch {
+  question_id: string;
+  session_id: string;
+  role_slug: string;
+  role_title: string;
+  questions: VnQuestionItem[];
+  answers?: Record<string, string>;
+  status: string;
+  created_at?: string;
+}
+
 function isAgentVisualProfile(value: unknown): value is AgentVisualProfile {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const v = value as Record<string, unknown>;
@@ -132,6 +155,9 @@ interface ExtensionMessageState {
   agentRoleMeta: Record<number, AgentRoleMeta>;
   /** Monotonic counter bumped on every `vnRosterSynced` event (company swap / role toggle). */
   rosterSyncSeq: number;
+  /** Live AskUserQuestion batches forwarded from Claude Desktop App via WebSocket. */
+  pendingQuestions: VnPendingQuestionBatch[];
+  setPendingQuestions: React.Dispatch<React.SetStateAction<VnPendingQuestionBatch[]>>;
   subagentTools: Record<number, Record<string, ToolActivity[]>>;
   subagentCharacters: SubagentCharacter[];
   layoutReady: boolean;
@@ -226,6 +252,7 @@ export function useExtensionMessages(
   const [agentSeenActivity, setAgentSeenActivity] = useState<Record<number, boolean>>({});
   const [agentRoleMeta, setAgentRoleMeta] = useState<Record<number, AgentRoleMeta>>({});
   const [rosterSyncSeq, setRosterSyncSeq] = useState(0);
+  const [pendingQuestions, setPendingQuestions] = useState<VnPendingQuestionBatch[]>([]);
   const markSeenActivity = (id: number) =>
     setAgentSeenActivity((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
   const [subagentTools, setSubagentTools] = useState<
@@ -1102,6 +1129,29 @@ export function useExtensionMessages(
           applyRoleMetaState(id, roleSlug, visualProfile);
         }
         setRosterSyncSeq((seq) => seq + 1);
+      } else if (msg.type === 'vnQuestionSync') {
+        const evKind = msg.event === 'resolved' ? 'resolved' : 'pending';
+        const rawQ = msg.question as VnPendingQuestionBatch | undefined;
+        const qid = typeof rawQ?.question_id === 'string' ? rawQ.question_id : '';
+        const targetAgentId = typeof msg.agentId === 'number' ? msg.agentId : null;
+        if (qid) {
+          if (evKind === 'pending' && Array.isArray(rawQ?.questions)) {
+            setPendingQuestions((prev) => {
+              const filtered = prev.filter((item) => item.question_id !== qid);
+              return [...filtered, rawQ];
+            });
+            playPermissionSound();
+            if (targetAgentId !== null) {
+              setAgentStatuses((prev) => ({ ...prev, [targetAgentId]: 'waiting' }));
+              os.showWaitingBubble(targetAgentId, true);
+            }
+          } else if (evKind === 'resolved') {
+            setPendingQuestions((prev) => prev.filter((item) => item.question_id !== qid));
+            if (targetAgentId !== null) {
+              setAgentStatuses((prev) => omitKey(prev, targetAgentId));
+            }
+          }
+        }
       }
     };
     const unsubscribe = transport.onMessage(handler);
@@ -1144,6 +1194,8 @@ export function useExtensionMessages(
     agentSeenActivity,
     agentRoleMeta,
     rosterSyncSeq,
+    pendingQuestions,
+    setPendingQuestions,
     subagentTools,
     subagentCharacters,
     layoutReady,
