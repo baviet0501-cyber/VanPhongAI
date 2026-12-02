@@ -176,15 +176,16 @@
 }
 
 .crm-header {
-  height: 60px;
+  min-height: 58px;
   flex-shrink: 0;
   background: var(--crm-surface);
   border-bottom: 1px solid var(--crm-border);
-  padding: 0 20px;
+  padding: 10px 20px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 10px 14px;
 }
 
 .crm-header-actions {
@@ -294,6 +295,8 @@
   border-radius: 999px;
   font-size: 11.5px;
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
   background: var(--crm-surface-muted);
   color: var(--crm-text-secondary);
 }
@@ -451,8 +454,20 @@
   background: var(--crm-surface);
   border: 1px solid var(--crm-border);
   border-radius: 16px;
-  padding: 22px 24px;
+  padding: 22px 24px 0;
   box-shadow: var(--crm-shadow-lg);
+}
+
+.crm-picker-footer {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 0 18px;
+  background: var(--crm-surface);
+  border-top: 1px solid var(--crm-border);
 }
 
 .crm-option-row {

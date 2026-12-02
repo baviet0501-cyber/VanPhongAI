@@ -111,7 +111,13 @@ export function CrmAppShell({
   const [submittingQuestion, setSubmittingQuestion] = useState(false);
   const [localResolvedIds, setLocalResolvedIds] = useState<ReadonlySet<string>>(new Set());
   const [showOnboarding, setShowOnboarding] = useState(false);
-  const [onboardingAutoChecked, setOnboardingAutoChecked] = useState(false);
+  const [onboardingAutoChecked, setOnboardingAutoChecked] = useState(() => {
+    try {
+      return typeof sessionStorage !== 'undefined' && sessionStorage.getItem('vn_crm_onboarding_checked') === '1';
+    } catch {
+      return false;
+    }
+  });
 
   const [ceoCommandNotice, setCeoCommandNotice] = useState<{
     cmd: string;
@@ -144,6 +150,13 @@ export function CrmAppShell({
   useEffect(() => {
     if (onboardingAutoChecked || !v4State?.onboarding) return;
     setOnboardingAutoChecked(true);
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem('vn_crm_onboarding_checked', '1');
+      }
+    } catch {
+      // ignore storage errors
+    }
     const step1 = v4State.onboarding.find((s) => s.step_number === 1);
     if (step1 && step1.status === 'pending') {
       setShowOnboarding(true);
@@ -228,7 +241,7 @@ export function CrmAppShell({
   };
 
   const activeHeadQuestion =
-    !questionModalMinimized && mergedPendingQuestions.length > 0
+    !showOnboarding && !questionModalMinimized && mergedPendingQuestions.length > 0
       ? mergedPendingQuestions[0]
       : null;
 
@@ -285,10 +298,10 @@ export function CrmAppShell({
 
       <div className="crm-workspace">
         <header className="crm-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <strong>Hệ thống Quản trị Doanh nghiệp AI</strong>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, whiteSpace: 'nowrap' }}>
+            <strong>Quản trị Doanh nghiệp AI</strong>
             <span className="crm-badge" data-tone="success">
-              Claude Desktop Cowork
+              Claude Cowork
             </span>
             {loading ? <span className="crm-badge">Đang đồng bộ...</span> : null}
           </div>

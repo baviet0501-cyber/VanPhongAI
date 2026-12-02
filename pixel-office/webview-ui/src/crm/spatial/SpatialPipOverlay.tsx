@@ -55,7 +55,7 @@ export function SpatialPipOverlay({
     <div className="vn-crm-root" style={{ position: 'static', width: 0, height: 0 }}>
       <div className="crm-pip-overlay" data-testid="spatial-pip-overlay">
         <div className="crm-pip-header">
-          <span>Văn phòng Sống ({viewMode === 'diorama' ? '3D Diorama' : '2D Pixel'})</span>
+          <span>Không gian ({viewMode === 'diorama' ? '3D' : '2D'})</span>
           <div style={{ display: 'flex', gap: 4 }}>
             <button
               type="button"

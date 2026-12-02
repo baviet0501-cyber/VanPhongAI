@@ -769,21 +769,7 @@ function App() {
       return false;
     })();
 
-  if (workspaceLayout === 'crm') {
-    return (
-      <CrmAppShell
-        activeSection={crmSection}
-        onSectionChange={setCrmSection}
-        viewLayout={workspaceLayout}
-        onViewLayoutChange={setWorkspaceLayout}
-        wsPendingQuestions={pendingQuestions}
-        wsResolvedQuestionIds={resolvedQuestionIds}
-        onJumpToAgentDesk={handleJumpToAgentDesk}
-      />
-    );
-  }
-
-  if (workspaceLayout === 'crm_pip') {
+  if (workspaceLayout === 'crm' || workspaceLayout === 'crm_pip') {
     const pipPendingCount = v4State?.pending_decisions_count ?? 0;
     return (
       <div className="w-full h-full relative overflow-hidden">
@@ -796,51 +782,53 @@ function App() {
           wsResolvedQuestionIds={resolvedQuestionIds}
           onJumpToAgentDesk={handleJumpToAgentDesk}
         />
-        <SpatialPipOverlay
-          visible
-          viewMode={viewMode}
-          onToggleViewMode={handleSwitchViewMode}
-          onExpandFull={() => setWorkspaceLayout('spatial')}
-          onClose={() => setWorkspaceLayout('crm')}
-        >
-          {!layoutReady ? (
-            <LoadingScene />
-          ) : viewMode === 'diorama' ? (
-            <DioramaCanvas
-              officeState={officeState}
-              mood={dioramaMood}
-              characterStyle={dioramaCharStyle}
-              showAreas={false}
-              pendingRedLaneCount={pipPendingCount}
-              resetCameraSeq={resetCameraSeq}
-              projectionRef={dioramaProjectionRef}
-              onCharacterClick={handleClick}
-              onStationClick={handleSpatialStationClick}
-              tapSelectsFirst={false}
-            />
-          ) : (
-            <OfficeCanvas
-              officeState={officeState}
-              onClick={handleClick}
-              onStationClick={handleSpatialStationClick}
-              isEditMode={false}
-              editorState={editorState}
-              onEditorTileAction={editor.handleEditorTileAction}
-              onEditorEraseAction={editor.handleEditorEraseAction}
-              onEditorSelectionChange={editor.handleEditorSelectionChange}
-              onDeleteSelected={editor.handleDeleteSelected}
-              onRotateSelected={editor.handleRotateSelected}
-              onDrop={editor.handleDrop}
-              editorTick={editor.editorTick}
-              zoom={editor.zoom}
-              onZoomChange={editor.handleZoomChange}
-              panRef={editor.panRef}
-              showAreas={false}
-              activeAreaLabel={null}
-              tapSelectsFirst={false}
-            />
-          )}
-        </SpatialPipOverlay>
+        {workspaceLayout === 'crm_pip' ? (
+          <SpatialPipOverlay
+            visible
+            viewMode={viewMode}
+            onToggleViewMode={handleSwitchViewMode}
+            onExpandFull={() => setWorkspaceLayout('spatial')}
+            onClose={() => setWorkspaceLayout('crm')}
+          >
+            {!layoutReady ? (
+              <LoadingScene />
+            ) : viewMode === 'diorama' ? (
+              <DioramaCanvas
+                officeState={officeState}
+                mood={dioramaMood}
+                characterStyle={dioramaCharStyle}
+                showAreas={false}
+                pendingRedLaneCount={pipPendingCount}
+                resetCameraSeq={resetCameraSeq}
+                projectionRef={dioramaProjectionRef}
+                onCharacterClick={handleClick}
+                onStationClick={handleSpatialStationClick}
+                tapSelectsFirst={false}
+              />
+            ) : (
+              <OfficeCanvas
+                officeState={officeState}
+                onClick={handleClick}
+                onStationClick={handleSpatialStationClick}
+                isEditMode={false}
+                editorState={editorState}
+                onEditorTileAction={editor.handleEditorTileAction}
+                onEditorEraseAction={editor.handleEditorEraseAction}
+                onEditorSelectionChange={editor.handleEditorSelectionChange}
+                onDeleteSelected={editor.handleDeleteSelected}
+                onRotateSelected={editor.handleRotateSelected}
+                onDrop={editor.handleDrop}
+                editorTick={editor.editorTick}
+                zoom={editor.zoom}
+                onZoomChange={editor.handleZoomChange}
+                panRef={editor.panRef}
+                showAreas={false}
+                activeAreaLabel={null}
+                tapSelectsFirst={false}
+              />
+            )}
+          </SpatialPipOverlay>
+        ) : null}
       </div>
     );
   }

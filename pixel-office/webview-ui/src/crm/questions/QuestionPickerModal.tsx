@@ -252,16 +252,7 @@ export function QuestionPickerModal({
           );
         })}
 
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            gap: 10,
-            paddingTop: 12,
-            borderTop: '1px solid var(--crm-border)',
-          }}
-        >
+        <div className="crm-picker-footer">
           <button
             type="button"
             className="crm-btn"
