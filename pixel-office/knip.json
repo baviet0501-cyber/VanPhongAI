@@ -5,6 +5,7 @@
   ],
   "ignoreDependencies": [
     "tailwindcss",
+    "tw-animate-css",
     "fastify",
     "@fastify/cors",
     "@fastify/static",

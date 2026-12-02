@@ -1,0 +1,185 @@
+/* Portal v2 Theme & CSS Isolation (`satnaing/shadcn-admin` MIT + Vietnamese Typography) */
+@import 'tw-animate-css';
+
+@font-face {
+  font-family: 'Be Vietnam Pro';
+  src: url('/fonts/BeVietnamPro-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Be Vietnam Pro';
+  src: url('/fonts/BeVietnamPro-SemiBold.ttf') format('truetype');
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Be Vietnam Pro';
+  src: url('/fonts/BeVietnamPro-Bold.ttf') format('truetype');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* Standard SaaS 4px spacing, rem typography & Light theme tokens for Portal v2 AND Radix portals */
+.vn-v2-portal,
+body[data-vn-v2='true'] [data-radix-popper-content-wrapper],
+body[data-vn-v2='true'] [data-slot='dialog-overlay'],
+body[data-vn-v2='true'] [data-slot='dialog-content'],
+body[data-vn-v2='true'] [data-slot='sheet-overlay'],
+body[data-vn-v2='true'] [data-slot='sheet-content'],
+body[data-vn-v2='true'] [data-slot='dropdown-menu-content'],
+body[data-vn-v2='true'] [data-slot='select-content'],
+body[data-vn-v2='true'] [data-slot='popover-content'],
+body[data-vn-v2='true'] [data-slot='tooltip-content'] {
+  --spacing: 0.25rem;
+  --text-2xs: 0.6875rem;
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-base: 0.9375rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.25rem;
+  --text-2xl: 1.5rem;
+  --text-3xl: 1.875rem;
+  --text-4xl: 2.25rem;
+  --text-5xl: 3rem;
+
+  --radius: 0.625rem;
+  --background: oklch(0.99 0.002 247.858);
+  --foreground: oklch(0.145 0.035 264.695);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.145 0.035 264.695);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.145 0.035 264.695);
+  --primary: oklch(0.38 0.16 265.755);
+  --primary-foreground: oklch(0.985 0.003 247.858);
+  --secondary: oklch(0.962 0.008 247.896);
+  --secondary-foreground: oklch(0.208 0.042 265.755);
+  --muted: oklch(0.962 0.008 247.896);
+  --muted-foreground: oklch(0.51 0.04 257.417);
+  --accent: oklch(0.955 0.014 255);
+  --accent-foreground: oklch(0.208 0.042 265.755);
+  --destructive: oklch(0.577 0.245 27.325);
+  --border: oklch(0.915 0.013 255.508);
+  --input: oklch(0.915 0.013 255.508);
+  --ring: oklch(0.55 0.16 265);
+  --chart-1: oklch(0.55 0.19 264);
+  --chart-2: oklch(0.62 0.15 165);
+  --chart-3: oklch(0.68 0.17 55);
+  --chart-4: oklch(0.6 0.2 305);
+  --chart-5: oklch(0.63 0.21 20);
+
+  --sidebar: oklch(0.982 0.004 250);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: oklch(0.945 0.016 258);
+  --sidebar-accent-foreground: var(--accent-foreground);
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--ring);
+
+  /* Rebind shared Tailwind color aliases inside v2 portal so border-border & bg-accent match shadcn */
+  --color-border: var(--border);
+  --color-accent: var(--accent);
+
+  font-family:
+    'Be Vietnam Pro',
+    'Inter',
+    'Segoe UI',
+    system-ui,
+    -apple-system,
+    sans-serif;
+  color: var(--foreground);
+  -webkit-font-smoothing: antialiased;
+}
+
+.vn-v2-portal.dark,
+body[data-vn-v2='true'][data-vn-v2-theme='dark'] [data-radix-popper-content-wrapper],
+body[data-vn-v2='true'][data-vn-v2-theme='dark'] [data-slot='dialog-overlay'],
+body[data-vn-v2='true'][data-vn-v2-theme='dark'] [data-slot='dialog-content'],
+body[data-vn-v2='true'][data-vn-v2-theme='dark'] [data-slot='sheet-overlay'],
+body[data-vn-v2='true'][data-vn-v2-theme='dark'] [data-slot='sheet-content'],
+body[data-vn-v2='true'][data-vn-v2-theme='dark'] [data-slot='dropdown-menu-content'],
+body[data-vn-v2='true'][data-vn-v2-theme='dark'] [data-slot='select-content'],
+body[data-vn-v2='true'][data-vn-v2-theme='dark'] [data-slot='popover-content'],
+body[data-vn-v2='true'][data-vn-v2-theme='dark'] [data-slot='tooltip-content'] {
+  --background: oklch(0.145 0.032 264.695);
+  --foreground: oklch(0.975 0.005 247.858);
+  --card: oklch(0.18 0.034 261);
+  --card-foreground: oklch(0.975 0.005 247.858);
+  --popover: oklch(0.195 0.036 263);
+  --popover-foreground: oklch(0.975 0.005 247.858);
+  --primary: oklch(0.68 0.17 265);
+  --primary-foreground: oklch(0.99 0.002 247.858);
+  --secondary: oklch(0.255 0.036 260);
+  --secondary-foreground: oklch(0.975 0.005 247.858);
+  --muted: oklch(0.245 0.032 260);
+  --muted-foreground: oklch(0.71 0.035 256.788);
+  --accent: oklch(0.265 0.04 260);
+  --accent-foreground: oklch(0.975 0.005 247.858);
+  --destructive: oklch(0.66 0.2 22.216);
+  --border: oklch(1 0 0 / 12%);
+  --input: oklch(1 0 0 / 16%);
+  --ring: oklch(0.65 0.16 265);
+  --chart-1: oklch(0.64 0.21 264);
+  --chart-2: oklch(0.7 0.17 162.48);
+  --chart-3: oklch(0.77 0.188 70.08);
+  --chart-4: oklch(0.65 0.24 303.9);
+  --chart-5: oklch(0.66 0.23 16.439);
+
+  --sidebar: oklch(0.162 0.032 263);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: oklch(0.24 0.038 261);
+  --sidebar-accent-foreground: var(--accent-foreground);
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--ring);
+
+  --color-border: var(--border);
+  --color-accent: var(--accent);
+}
+
+/* Override global `* { @apply font-pixel; }` inside Portal v2 & Radix Portals */
+.vn-v2-portal *,
+body[data-vn-v2='true'] [data-radix-popper-content-wrapper] *,
+body[data-vn-v2='true'] [data-slot='dialog-content'] *,
+body[data-vn-v2='true'] [data-slot='sheet-content'] *,
+body[data-vn-v2='true'] [data-slot='dropdown-menu-content'] *,
+body[data-vn-v2='true'] [data-slot='select-content'] *,
+body[data-vn-v2='true'] [data-slot='popover-content'] *,
+body[data-vn-v2='true'] [data-slot='tooltip-content'] * {
+  font-family: inherit;
+  border-color: var(--border);
+}
+
+.vn-v2-portal code,
+.vn-v2-portal pre,
+.vn-v2-portal kbd {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+/* Strict 2D Pixel Stage Sanctuary: restores 1px spacing & FS Pixel Sans inside Mini PiP / 2D Stage */
+.pixel-2d-stage,
+.pixel-2d-stage * {
+  --spacing: 1px;
+  --text-2xs: 16px;
+  --text-xs: 18px;
+  --text-sm: 20px;
+  --text-base: 22px;
+  --text-lg: 26px;
+  --text-xl: 30px;
+  --text-2xl: 36px;
+  --color-border: #4a4a6a;
+  --color-accent: #6030ff;
+  font-family: 'FS Pixel Sans', sans-serif;
+}
+
+.pixel-2d-stage .cozy-label-3d,
+.pixel-2d-stage .cozy-label-3d * {
+  font-family: 'Be Vietnam Pro', 'Inter', 'Segoe UI', system-ui, sans-serif;
+}

@@ -11,6 +11,11 @@ const allureEnabled = Boolean(process.env['CI'] || process.env['ALLURE']);
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
+  resolve: {
+    alias: {
+      '@v2': path.resolve(rootDir, 'src/portal-v2'),
+    },
+  },
   test: {
     environment: 'node',
     include: ['test/*.test.{ts,tsx}'],

@@ -112,6 +112,11 @@ function browserMockAssetsPlugin(): Plugin {
 
 export default defineConfig({
   plugins: [tailwindcss(), react(), browserMockAssetsPlugin()],
+  resolve: {
+    alias: {
+      '@v2': path.resolve(__dirname, 'src/portal-v2'),
+    },
+  },
   server: {
     // Dev-only: allow reaching `vite --host` from another device on a
     // Tailscale network (Vite rejects non-localhost Host headers by default).
