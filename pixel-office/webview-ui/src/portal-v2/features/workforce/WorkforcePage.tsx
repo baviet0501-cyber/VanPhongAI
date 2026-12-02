@@ -272,6 +272,80 @@ export function WorkforcePage({ ctx }: { ctx: PortalV2Context }) {
             data={tableRows}
             columns={columns}
             searchPlaceholder="Tìm theo tên hoặc mã vai AI..."
+            renderCompactRow={(r) => {
+              const disabled = busySlug === r.slug;
+              return (
+                <div className="space-y-2.5" data-testid={`staff-compact-row-${r.slug}`}>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex min-w-0 flex-1 items-start gap-2">
+                      <Bot className="mt-0.5 size-4 shrink-0 text-primary" />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-sm font-semibold leading-snug text-foreground break-words">
+                          {r.displayName}
+                        </div>
+                        <div className="mt-0.5 text-xs text-muted-foreground">
+                          {r.departmentName} · <span className="font-mono">{r.slug}</span>
+                        </div>
+                      </div>
+                    </div>
+                    <Badge variant={r.tier === 'core' ? 'default' : 'secondary'} className="shrink-0 text-[10px]">
+                      {r.tier === 'core' ? 'Lõi' : 'Module'}
+                    </Badge>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] uppercase">
+                        {r.model}
+                      </span>
+                      <Badge variant="outline" className="gap-1 text-[11px]">
+                        <ShieldCheck className="size-3 text-primary" />
+                        Lv.{r.trustLevel} ({r.passStreak}/10)
+                      </Badge>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {r.trustLevel < 5 ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-8 gap-1 px-2 text-xs"
+                          disabled={disabled}
+                          onClick={() => void handlePromoteTrust(r.slug, r.trustLevel)}
+                        >
+                          <ArrowUpCircle className="size-3" />
+                          Lên Lv.{r.trustLevel + 1}
+                        </Button>
+                      ) : null}
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-8 px-2 text-xs text-destructive"
+                        disabled={disabled}
+                        onClick={() => void handleTriggerIncident(r.slug)}
+                      >
+                        <Flame className="size-3" />
+                        Hạ
+                      </Button>
+                      {r.active ? (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          className="h-8 gap-1 px-2.5 text-xs"
+                          onClick={() => ctx.onJumpToAgentDesk(r.slug, r.seatUid)}
+                        >
+                          <Compass className="size-3" />
+                          Bàn 2D/3D
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                </div>
+              );
+            }}
             facets={[
               {
                 columnId: 'departmentName',
