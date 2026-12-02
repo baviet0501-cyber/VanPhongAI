@@ -1,6 +1,7 @@
+import './vn-hud.css';
+
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { VN_BADGE_COLORS } from '../constants.js';
 import type { StationDrawerTab } from '../office/diorama/DioramaCanvas.js';
 import {
   type BotRoiRow,
@@ -44,19 +45,26 @@ export interface VnOfficeDrawerProps {
   rosterSyncSeq?: number;
 }
 
-function trustBadgeColor(level: number): string {
-  if (level <= 1) return VN_BADGE_COLORS.trustLv1;
-  if (level === 2) return VN_BADGE_COLORS.trustLv2;
-  if (level === 3) return VN_BADGE_COLORS.trustLv3;
-  if (level === 4) return VN_BADGE_COLORS.trustLv4;
-  return VN_BADGE_COLORS.trustLv5;
+function trustPillTone(level: number): 'success' | 'info' | 'warning' | 'neutral' {
+  if (level >= 4) return 'success';
+  if (level === 3) return 'info';
+  if (level === 2) return 'warning';
+  return 'neutral';
 }
 
-function onboardingToneColor(status: string): string {
+function onboardingPillTone(status: string): 'success' | 'warning' | 'neutral' {
   const clean = status.trim().toLowerCase();
-  if (clean === 'done') return VN_BADGE_COLORS.successBorder;
-  if (clean === 'in_progress') return VN_BADGE_COLORS.warningBorder;
-  return VN_BADGE_COLORS.trustLv1;
+  if (clean === 'done') return 'success';
+  if (clean === 'in_progress') return 'warning';
+  return 'neutral';
+}
+
+function decisionStateMeta(state: string): { label: string; tone: 'success' | 'danger' | 'warning' } {
+  const clean = state.trim().toLowerCase();
+  if (clean === 'approved') return { label: 'Đã duyệt', tone: 'success' };
+  if (clean === 'rejected') return { label: 'Đã bác bỏ', tone: 'danger' };
+  if (clean === 'changes_requested') return { label: 'Yêu cầu sửa', tone: 'warning' };
+  return { label: 'Chờ duyệt', tone: 'warning' };
 }
 
 function onboardingNextLabel(status: string): string {
@@ -608,181 +616,158 @@ export function VnOfficeDrawer({
   const approvedWikiCount = wikiPages.filter((w) => w.approval_status === 'ĐÃ DUYỆT').length;
 
   return (
-    <div
-      data-testid="vn-office-drawer"
-      className="absolute top-68 right-80 bottom-16 z-30 flex flex-col pixel-panel border-2 border-border bg-surface text-text overflow-hidden"
-      style={{ width: 'min(448px, 92vw)' }}
-    >
-      {/* Header & Tabs */}
-      <div className="flex items-center justify-between px-8 py-5 border-b-2 border-border bg-bg">
-        <div className="flex items-center gap-3 flex-wrap">
+    <div data-testid="vn-office-drawer" className="vn-drawer-shell">
+      {/* Header & Single-Row Segmented Tabs */}
+      <div className="vn-drawer-top">
+        <div className="vn-drawer-title-row">
+          <span className="vn-drawer-title">Bảng Điều Hành Không Gian</span>
+          <button
+            type="button"
+            data-testid="btn-close-vn-drawer"
+            onClick={onClose}
+            title="Đóng bảng điều hành"
+            className="vn-drawer-close"
+          >
+            ✕
+          </button>
+        </div>
+        <div className="vn-drawer-tabs" role="tablist">
           {(
             [
-              ['ceo', 'Bàn CEO & Lv.1-5'],
-              ['tasks', 'Trợ Lý & Tasks'],
-              ['memory', 'Tủ Hồ Sơ VN'],
-              ['finance', 'Kế Toán & ROI'],
+              ['ceo', 'Bàn CEO'],
+              ['tasks', 'Giao việc'],
+              ['memory', 'Tủ Hồ Sơ'],
+              ['finance', 'Tài chính'],
             ] as const
           ).map(([tId, label]) => (
             <button
               key={tId}
               type="button"
               data-testid={`drawer-tab-${tId}`}
+              data-active={tab === tId ? 'true' : 'false'}
               onClick={() => onTabChange(tId)}
-              className={`px-4 py-2 text-2xs border cursor-pointer ${
-                tab === tId
-                  ? 'bg-accent text-white border-accent font-bold'
-                  : 'border-border text-text-muted hover:text-text'
-              }`}
+              className="vn-drawer-tab"
             >
               {label}
             </button>
           ))}
         </div>
-        <button
-          type="button"
-          data-testid="btn-close-vn-drawer"
-          onClick={onClose}
-          className="px-4 py-1 text-sm border border-border hover:border-accent cursor-pointer"
-        >
-          ×
-        </button>
       </div>
 
-      {statusBanner && (
-        <div
-          className="px-8 py-3 text-2xs border-b border-border"
-          style={{ background: VN_BADGE_COLORS.infoBg, color: VN_BADGE_COLORS.infoBorder }}
-        >
-          {statusBanner}
-        </div>
-      )}
+      {statusBanner && <div className="vn-drawer-banner">{statusBanner}</div>}
 
       {/* Body */}
-      <div className="flex-1 overflow-y-auto p-8 flex flex-col gap-8 text-xs">
+      <div className="vn-drawer-body">
         {tab === 'ceo' && (
           <>
             <div>
-              <h3 className="font-bold text-sm mb-3">
-                1. Hàng Đợi Phê Duyệt Làn Đỏ (Bot đề xuất — CEO chốt tiền)
-              </h3>
-              <div className="flex flex-col gap-3">
+              <div className="vn-section-head">
+                <h3 className="vn-section-title">1. Hàng Đợi Phê Duyệt Làn Đỏ</h3>
+                <span className="vn-pill" data-tone="danger">
+                  {(v4State?.decisions ?? []).filter((d) => d.state === 'pending').length} chờ duyệt
+                </span>
+              </div>
+              <div className="vn-stack">
                 {(v4State?.decisions ?? []).length === 0 && (
-                  <p className="text-text-muted">Hiện không có tờ trình Làn Đỏ nào chờ duyệt.</p>
+                  <p className="vn-muted" style={{ margin: 0 }}>
+                    Hiện không có tờ trình Làn Đỏ nào chờ duyệt.
+                  </p>
                 )}
-                {(v4State?.decisions ?? []).map((d) => (
-                  <div key={d.id} className="p-5 border border-border bg-bg flex flex-col gap-3">
-                    <div className="flex justify-between items-center">
-                      <span className="font-bold">
-                        [{d.id}] · {d.department.toUpperCase()}
-                      </span>
-                      <span className="text-2xs uppercase px-3 py-0.5 border border-border">
-                        {d.state}
-                      </span>
-                    </div>
-                    <p>{d.proposal}</p>
-                    {d.state === 'pending' && (
-                      <div className="flex gap-3">
-                        <button
-                          type="button"
-                          data-testid={`approve-${d.id}`}
-                          onClick={() => void handleDecisionVerdict(d.id, 'approve')}
-                          className="px-5 py-2 text-2xs border cursor-pointer font-bold"
-                          style={{
-                            background: VN_BADGE_COLORS.successBg,
-                            borderColor: VN_BADGE_COLORS.successBorder,
-                          }}
-                        >
-                          DUYỆT NGAY
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleDecisionVerdict(d.id, 'reject')}
-                          className="px-5 py-2 text-2xs border cursor-pointer"
-                          style={{
-                            background: VN_BADGE_COLORS.dangerBg,
-                            borderColor: VN_BADGE_COLORS.dangerBorder,
-                          }}
-                        >
-                          BÁC BỎ
-                        </button>
+                {(v4State?.decisions ?? []).map((d) => {
+                  const stMeta = decisionStateMeta(d.state);
+                  return (
+                    <div key={d.id} className="vn-card">
+                      <div className="vn-card-row">
+                        <span className="vn-card-title">
+                          {d.id} · {d.department.toUpperCase()}
+                        </span>
+                        <span className="vn-pill" data-tone={stMeta.tone}>
+                          {stMeta.label}
+                        </span>
                       </div>
-                    )}
-                  </div>
-                ))}
+                      <p style={{ margin: 0 }}>{d.proposal}</p>
+                      {d.state === 'pending' && (
+                        <div className="vn-btn-row">
+                          <button
+                            type="button"
+                            data-testid={`approve-${d.id}`}
+                            data-variant="success"
+                            onClick={() => void handleDecisionVerdict(d.id, 'approve')}
+                            className="vn-btn"
+                          >
+                            Duyệt ngay
+                          </button>
+                          <button
+                            type="button"
+                            data-variant="danger"
+                            onClick={() => void handleDecisionVerdict(d.id, 'reject')}
+                            className="vn-btn"
+                          >
+                            Bác bỏ
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
 
             <div>
-              <h3 className="font-bold text-sm mb-3">
-                2. Thang Tin Cậy 5 Nấc & Cầu Chì Tự Ngắt Ban Đêm (
-                {(v4State?.trust_roster ?? []).length || 9} Nhân Sự)
-              </h3>
-              <div className="flex flex-col gap-3">
+              <div className="vn-section-head">
+                <h3 className="vn-section-title">2. Thang Tin Cậy 5 Nấc &amp; Cầu Chì</h3>
+                <span className="vn-pill" data-tone="info">
+                  {(v4State?.trust_roster ?? []).length || 9} nhân sự
+                </span>
+              </div>
+              <div className="vn-stack">
                 {(v4State?.trust_roster ?? []).map((r) => (
                   <div
                     key={r.agent_slug}
                     data-testid={`trust-row-${r.agent_slug}`}
-                    className="p-5 border border-border bg-bg flex flex-col gap-2"
+                    className="vn-card"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold">{r.display_name}</span>
-                      <div className="flex items-center gap-2">
+                    <div className="vn-card-row">
+                      <span className="vn-card-title">{r.display_name}</span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                         {r.model && (
-                          <span className="px-2 py-0.5 text-2xs border border-border text-text-muted">
-                            {formatModelTierLabel(r.model)}
-                          </span>
+                          <span className="vn-pill">{formatModelTierLabel(r.model)}</span>
                         )}
-                        <span
-                          className="px-3 py-0.5 text-2xs font-bold border"
-                          style={{
-                            borderColor: trustBadgeColor(r.trust_level),
-                            color: trustBadgeColor(r.trust_level),
-                          }}
-                        >
+                        <span className="vn-pill" data-tone={trustPillTone(r.trust_level)}>
                           {r.trust_label}
                         </span>
                       </div>
                     </div>
-                    <div className="text-2xs text-text-muted flex justify-between">
-                      <span>Chuỗi &gt;=8/10: {r.consecutive_pass_streak}/10</span>
-                      <span>Chấm chéo bởi: {r.peer_reviewer}</span>
+                    <div className="vn-card-row vn-muted">
+                      <span>Chuỗi &gt;= 8/10: {r.consecutive_pass_streak}/10</span>
+                      <span>Chấm chéo: {r.peer_reviewer}</span>
                     </div>
                     {((r.skills && r.skills.length > 0) ||
                       (r.skills_in_training_count ?? 0) > 0) && (
-                      <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                      <div className="vn-chip-list">
                         {(r.skills ?? []).slice(0, 4).map((skill) => {
                           const skillName = getSkillChipName(skill);
                           const skillLevel = resolveSkillTrustLevel(r, skill);
                           return (
-                            <span
-                              key={skillName}
-                              className="px-2 py-0.5 text-2xs border border-border text-text-muted"
-                            >
+                            <span key={skillName} className="vn-chip">
                               {skillName} · Lv.{skillLevel}
                             </span>
                           );
                         })}
                         {(r.skills_in_training_count ?? 0) > 0 && (
-                          <span
-                            className="px-2 py-0.5 text-2xs border"
-                            style={{
-                              borderColor: VN_BADGE_COLORS.warningBorder,
-                              color: VN_BADGE_COLORS.warningBorder,
-                            }}
-                          >
+                          <span className="vn-pill" data-tone="warning">
                             {r.skills_in_training_count} kỹ năng luyện Lv.1–2
                           </span>
                         )}
                       </div>
                     )}
-                    <div className="flex gap-2 mt-1">
+                    <div className="vn-btn-row">
                       {r.trust_level < 5 && (
                         <button
                           type="button"
                           data-testid={`btn-promote-${r.agent_slug}`}
                           onClick={() => void handlePromoteTrust(r.agent_slug, r.trust_level + 1)}
-                          className="px-4 py-1 text-2xs border border-border hover:border-accent cursor-pointer"
+                          className="vn-btn"
                         >
                           Nâng lên Lv.{r.trust_level + 1}
                         </button>
@@ -791,9 +776,9 @@ export function VnOfficeDrawer({
                         <button
                           type="button"
                           data-testid={`btn-demote-${r.agent_slug}`}
+                          data-variant="danger"
                           onClick={() => void handleTriggerIncident(r.agent_slug)}
-                          className="px-4 py-1 text-2xs border cursor-pointer"
-                          style={{ borderColor: VN_BADGE_COLORS.dangerBorder }}
+                          className="vn-btn"
                         >
                           Test Cầu Chì Hạ Lv.3
                         </button>
@@ -806,55 +791,53 @@ export function VnOfficeDrawer({
 
             {onboardingSteps.length > 0 && (
               <div data-testid="v5-onboarding-panel">
-                <div className="flex items-center justify-between mb-2">
-                  <h3 className="font-bold text-sm">3. Tiến Độ Onboarding 10 Bước</h3>
-                  <span className="text-2xs font-bold text-accent">
-                    {onboardingSummary.done}/{onboardingSummary.total} ({onboardingSummary.percent}
-                    %)
+                <div className="vn-section-head">
+                  <h3 className="vn-section-title">3. Tiến Độ Triển Khai 10 Bước</h3>
+                  <span className="vn-pill" data-tone="info">
+                    {onboardingSummary.done}/{onboardingSummary.total} ({onboardingSummary.percent}%)
                   </span>
                 </div>
-                <div className="w-full h-2.5 bg-bg border border-border mb-3 overflow-hidden">
+                <div className="vn-progress-track">
                   <div
                     data-testid="v5-onboarding-progress-fill"
-                    className="h-full transition-all"
-                    style={{
-                      width: `${onboardingSummary.percent}%`,
-                      background: VN_BADGE_COLORS.successBorder,
-                    }}
+                    className="vn-progress-fill"
+                    style={{ width: `${onboardingSummary.percent}%` }}
                   />
                 </div>
-                <div className="flex flex-col gap-2">
+                <div className="vn-stack">
                   {onboardingSteps.map((step) => (
                     <div
                       key={step.step_number}
                       data-testid={`onboarding-step-${step.step_number}`}
-                      className="p-3 border border-border bg-bg flex items-center justify-between gap-2 text-2xs"
+                      className="vn-card"
                     >
-                      <div className="min-w-0 flex-1">
-                        <div className="font-bold truncate">
-                          B{step.step_number}. {step.title}
-                        </div>
-                        <div className="text-text-muted flex items-center gap-2">
-                          <span>Phụ trách: {step.owner_role}</span>
-                          <span
-                            className="px-1.5 py-0.25 border uppercase"
-                            style={{
-                              borderColor: onboardingToneColor(step.status),
-                              color: onboardingToneColor(step.status),
-                            }}
+                      <div className="vn-card-row">
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div className="vn-card-title">
+                            B{step.step_number}. {step.title}
+                          </div>
+                          <div
+                            className="vn-muted"
+                            style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 }}
                           >
-                            {step.status_label ?? step.status}
-                          </span>
+                            <span>Phụ trách: {step.owner_role}</span>
+                            <span
+                              className="vn-pill"
+                              data-tone={onboardingPillTone(step.status)}
+                            >
+                              {step.status_label ?? step.status}
+                            </span>
+                          </div>
                         </div>
+                        <button
+                          type="button"
+                          data-testid={`btn-onboarding-step-${step.step_number}`}
+                          onClick={() => void handleToggleOnboardingStep(step)}
+                          className="vn-btn"
+                        >
+                          {onboardingNextLabel(step.status)}
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        data-testid={`btn-onboarding-step-${step.step_number}`}
-                        onClick={() => void handleToggleOnboardingStep(step)}
-                        className="px-3 py-1 border border-border hover:border-accent cursor-pointer shrink-0"
-                      >
-                        {onboardingNextLabel(step.status)}
-                      </button>
                     </div>
                   ))}
                 </div>
@@ -863,17 +846,15 @@ export function VnOfficeDrawer({
 
             {effectiveRoster.length > 0 && (
               <div data-testid="v5-modular-roster-panel">
-                <div className="flex items-center justify-between mb-3 gap-2">
-                  <h3 className="font-bold text-sm">
-                    4. Đội Hình Modular ({activeRosterCount}/{effectiveRoster.length} Vai)
+                <div className="vn-section-head">
+                  <h3 className="vn-section-title">
+                    4. Đội Hình Mô-đun ({activeRosterCount}/{effectiveRoster.length} Vai)
                   </h3>
                   {v4State?.roster_preset && (
-                    <span className="px-2 py-0.5 text-2xs border border-border text-text-muted">
-                      {v4State.roster_preset}
-                    </span>
+                    <span className="vn-pill">{v4State.roster_preset}</span>
                   )}
                 </div>
-                <div className="flex flex-col gap-2">
+                <div className="vn-stack">
                   {effectiveRoster.map((role) => {
                     const matchedTrust =
                       trustBySlug.get(role.slug) ??
@@ -884,20 +865,23 @@ export function VnOfficeDrawer({
                       <div
                         key={role.slug}
                         data-testid={`roster-role-${role.slug}`}
-                        className="p-3 border border-border bg-bg flex flex-col gap-1.5 text-2xs"
+                        className="vn-card"
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            <span className="font-bold block truncate">{role.display_name}</span>
-                            <span className="text-text-muted">
+                        <div className="vn-card-row">
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div className="vn-card-title">{role.display_name}</div>
+                            <div className="vn-muted" style={{ marginTop: 2 }}>
                               {role.department_name} · {role.tier} ·{' '}
                               {formatModelTierLabel(role.model)}
-                            </span>
+                            </div>
                           </div>
                           <button
                             type="button"
                             data-testid={`btn-toggle-role-${role.slug}`}
                             disabled={isLockedCore}
+                            data-variant={
+                              isLockedCore ? undefined : role.active ? 'success' : 'primary'
+                            }
                             title={
                               isLockedCore
                                 ? 'Vai lõi mặc định luôn bật'
@@ -906,34 +890,15 @@ export function VnOfficeDrawer({
                                   : 'Bật vai vào đội hình'
                             }
                             onClick={() => void handleToggleRosterRole(role)}
-                            className={`px-3 py-1 border shrink-0 ${
-                              isLockedCore
-                                ? 'border-border text-text-muted cursor-not-allowed opacity-60'
-                                : 'cursor-pointer hover:border-accent'
-                            }`}
-                            style={
-                              !isLockedCore
-                                ? {
-                                    background: role.active
-                                      ? VN_BADGE_COLORS.successBg
-                                      : VN_BADGE_COLORS.infoBg,
-                                    borderColor: role.active
-                                      ? VN_BADGE_COLORS.successBorder
-                                      : VN_BADGE_COLORS.infoBorder,
-                                  }
-                                : undefined
-                            }
+                            className="vn-btn"
                           >
-                            {isLockedCore ? 'Lõi (BẬT)' : role.active ? 'ĐANG BẬT · Tắt' : 'Bật vai'}
+                            {isLockedCore ? 'Vai lõi' : role.active ? 'Đang bật · Tắt' : 'Bật vai'}
                           </button>
                         </div>
                         {(role.default_skills ?? []).length > 0 && (
-                          <div className="flex flex-wrap gap-1">
+                          <div className="vn-chip-list">
                             {(role.default_skills ?? []).slice(0, 4).map((skill) => (
-                              <span
-                                key={skill}
-                                className="px-2 py-0.5 border border-border text-text-muted"
-                              >
+                              <span key={skill} className="vn-chip">
                                 {skill} · Lv.{resolveSkillTrustLevel(matchedTrust, skill)}
                               </span>
                             ))}
@@ -951,78 +916,77 @@ export function VnOfficeDrawer({
         {tab === 'tasks' && (
           <>
             <div>
-              <h3 className="font-bold text-sm mb-3">1. Sáu Lệnh Nhanh Hằng Ngày (1 Chạm)</h3>
-              <div className="flex flex-wrap gap-2">
+              <div className="vn-section-head">
+                <h3 className="vn-section-title">1. Lệnh Nhanh Hằng Ngày (1 Chạm)</h3>
+              </div>
+              <div className="vn-btn-row">
                 {QUICK_COMMANDS.map((cmd) => (
                   <button
                     key={cmd}
                     type="button"
                     onClick={() => void handleRunQuickCmd(cmd)}
-                    className="px-4 py-2 text-2xs border border-border bg-bg hover:border-accent cursor-pointer"
+                    className="vn-btn"
                   >
                     {cmd}
                   </button>
                 ))}
               </div>
               {quickCmdResult && (
-                <pre className="mt-3 p-4 bg-bg border border-border text-2xs overflow-x-auto whitespace-pre-wrap">
+                <pre className="vn-pre" style={{ marginTop: 10 }}>
                   {quickCmdResult}
                 </pre>
               )}
             </div>
 
             <div>
-              <h3 className="font-bold text-sm mb-3">
-                2. Giao Mục Tiêu Chuẩn 6 Dòng (Trợ Lý Họp 1 Vòng & Chia Việc)
-              </h3>
-              <div className="flex flex-col gap-2 bg-bg p-5 border border-border">
+              <div className="vn-section-head">
+                <h3 className="vn-section-title">2. Giao Mục Tiêu Chuẩn 6 Dòng</h3>
+              </div>
+              <div className="vn-card">
                 <input
                   value={goalMucTieu}
                   onChange={(e) => setGoalMucTieu(e.target.value)}
                   placeholder="1. MỤC TIÊU"
-                  className="px-4 py-2 bg-surface border border-border text-text text-xs"
+                  className="vn-input"
                 />
-                <div className="flex gap-2">
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                   <input
                     value={goalHan}
                     onChange={(e) => setGoalHan(e.target.value)}
                     placeholder="2. HẠN"
-                    className="flex-1 px-4 py-2 bg-surface border border-border text-text text-xs"
+                    className="vn-input"
                   />
                   <input
                     value={goalBudget}
                     onChange={(e) => setGoalBudget(e.target.value)}
                     placeholder="3. NGÂN SÁCH (đ)"
-                    className="flex-1 px-4 py-2 bg-surface border border-border text-text text-xs"
+                    className="vn-input"
                   />
                 </div>
                 <input
                   value={goalRangBuoc}
                   onChange={(e) => setGoalRangBuoc(e.target.value)}
                   placeholder="4. RÀNG BUỘC"
-                  className="px-4 py-2 bg-surface border border-border text-text text-xs"
+                  className="vn-input"
                 />
                 <input
                   value={goalXongKhi}
                   onChange={(e) => setGoalXongKhi(e.target.value)}
                   placeholder="5. XONG KHI"
-                  className="px-4 py-2 bg-surface border border-border text-text text-xs"
+                  className="vn-input"
                 />
                 <input
                   value={goalCanDuyet}
                   onChange={(e) => setGoalCanDuyet(e.target.value)}
                   placeholder="6. CẦN TÔI DUYỆT"
-                  className="px-4 py-2 bg-surface border border-border text-text text-xs"
+                  className="vn-input"
                 />
                 {goalSubmitError && (
                   <div
                     data-testid="goal-submit-error"
-                    className="p-3 border text-2xs"
-                    style={{
-                      background: VN_BADGE_COLORS.dangerBg,
-                      borderColor: VN_BADGE_COLORS.dangerBorder,
-                      color: VN_BADGE_COLORS.dangerBorder,
-                    }}
+                    className="vn-pill"
+                    data-tone="danger"
+                    style={{ borderRadius: 8, padding: '8px 10px', whiteSpace: 'normal' }}
                   >
                     {goalSubmitError}
                   </div>
@@ -1030,43 +994,40 @@ export function VnOfficeDrawer({
                 <button
                   type="button"
                   data-testid="btn-submit-6line-goal"
+                  data-variant="primary"
                   onClick={() => void handleSubmitSixLineGoal()}
-                  className="mt-2 px-6 py-3 bg-accent text-white font-bold text-xs cursor-pointer"
+                  className="vn-btn"
                 >
-                  Họp 1 Vòng & Phân Việc Cho Phòng Ban
+                  Họp 1 Vòng &amp; Phân Việc Cho Phòng Ban
                 </button>
               </div>
             </div>
 
             <div>
-              <h3 className="font-bold text-sm mb-3">
-                3. Bảng Tasks Nội Bộ & Chấm Chéo Ngược Chiều (&gt;= 8/10)
-              </h3>
-              <div className="flex flex-col gap-3">
+              <div className="vn-section-head">
+                <h3 className="vn-section-title">3. Bảng Việc &amp; Chấm Chéo (&gt;= 8/10)</h3>
+              </div>
+              <div className="vn-stack">
                 {(v4State?.tasks ?? []).slice(0, 12).map((t) => (
-                  <div
-                    key={t.task_code}
-                    className="p-4 border border-border bg-bg flex flex-col gap-2"
-                  >
-                    <div className="flex justify-between gap-2">
-                      <span className="font-bold">
+                  <div key={t.task_code} className="vn-card">
+                    <div className="vn-card-row" style={{ alignItems: 'flex-start' }}>
+                      <span className="vn-card-title">
                         [{t.task_code}] {t.title}
                       </span>
                       <span
-                        className="text-2xs uppercase px-2 border shrink-0 self-start"
-                        style={
-                          t.status === 'awaiting_ops'
-                            ? {
-                                borderColor: VN_BADGE_COLORS.warningBorder,
-                                color: VN_BADGE_COLORS.warningBorder,
-                              }
-                            : undefined
+                        className="vn-pill"
+                        data-tone={
+                          t.status === 'done'
+                            ? 'success'
+                            : t.status === 'awaiting_ops' || t.status === 'awaiting_ceo'
+                              ? 'warning'
+                              : 'info'
                         }
                       >
                         {t.status}
                       </span>
                     </div>
-                    <div className="text-2xs text-text-muted flex justify-between flex-wrap gap-1">
+                    <div className="vn-card-row vn-muted" style={{ flexWrap: 'wrap' }}>
                       <span>
                         Làm: {t.assignee_name}
                         {t.skill_name ? ` · [${t.skill_name}]` : ''}
@@ -1076,27 +1037,17 @@ export function VnOfficeDrawer({
                       </span>
                     </div>
                     {t.ops_evidence_url && (
-                      <div
-                        className="text-2xs break-all"
-                        style={{ color: VN_BADGE_COLORS.successBorder }}
-                      >
+                      <div className="vn-muted" style={{ wordBreak: 'break-all' }}>
                         Bằng chứng Ops: {t.ops_evidence_url}
                       </div>
                     )}
                     {t.status === 'awaiting_ops' ? (
                       <div
                         data-testid={`ops-handoff-form-${t.task_code}`}
-                        className="mt-1 p-3 border flex flex-col gap-2"
-                        style={{
-                          background: VN_BADGE_COLORS.warningBg,
-                          borderColor: VN_BADGE_COLORS.warningBorder,
-                        }}
+                        className="vn-card"
                       >
-                        <span
-                          className="text-2xs font-bold"
-                          style={{ color: VN_BADGE_COLORS.warningBorder }}
-                        >
-                          Chờ vận hành xác nhận URL xuất bản thực tế (Bàn giao Ops)
+                        <span className="vn-pill" data-tone="warning">
+                          Chờ xác nhận URL xuất bản thực tế (Bàn giao Ops)
                         </span>
                         <input
                           data-testid={`input-ops-url-${t.task_code}`}
@@ -1108,7 +1059,7 @@ export function VnOfficeDrawer({
                             }))
                           }
                           placeholder="https://... (Link bài/video/trang đã lên sóng)"
-                          className="px-3 py-1.5 bg-surface border border-border text-text text-2xs"
+                          className="vn-input"
                         />
                         <input
                           data-testid={`input-ops-note-${t.task_code}`}
@@ -1120,19 +1071,17 @@ export function VnOfficeDrawer({
                             }))
                           }
                           placeholder="Ghi chú vận hành (tùy chọn)"
-                          className="px-3 py-1.5 bg-surface border border-border text-text text-2xs"
+                          className="vn-input"
                         />
                         <button
                           type="button"
                           data-testid={`btn-complete-ops-${t.task_code}`}
+                          data-variant="success"
                           onClick={() => void handleCompleteOpsHandoff(t.task_code)}
-                          className="self-start px-4 py-1.5 text-2xs font-bold border cursor-pointer"
-                          style={{
-                            background: VN_BADGE_COLORS.successBg,
-                            borderColor: VN_BADGE_COLORS.successBorder,
-                          }}
+                          className="vn-btn"
+                          style={{ alignSelf: 'flex-start' }}
                         >
-                          Xác nhận URL Live & Hoàn tất Ops
+                          Xác nhận URL Live &amp; Hoàn tất Ops
                         </button>
                       </div>
                     ) : (
@@ -1140,9 +1089,10 @@ export function VnOfficeDrawer({
                         <button
                           type="button"
                           onClick={() => void handleQuickPeerPass(t.task_code)}
-                          className="self-start px-4 py-1 text-2xs border border-border hover:border-accent cursor-pointer"
+                          className="vn-btn"
+                          style={{ alignSelf: 'flex-start' }}
                         >
-                          Nộp & Chấm Chéo (9/10)
+                          Nộp &amp; Chấm Chéo (9/10)
                         </button>
                       )
                     )}
@@ -1152,11 +1102,9 @@ export function VnOfficeDrawer({
             </div>
 
             {v4State?.daily_21h_report && (
-              <div className="p-5 bg-bg border border-border">
-                <h4 className="font-bold mb-2">Báo Cáo Tối 21:00 (Vừa 1 Màn Hình Điện Thoại)</h4>
-                <pre className="text-2xs whitespace-pre-wrap">
-                  {v4State.daily_21h_report.formatted_text}
-                </pre>
+              <div className="vn-card">
+                <div className="vn-card-title">Báo Cáo Tối 21:00</div>
+                <pre className="vn-pre">{v4State.daily_21h_report.formatted_text}</pre>
               </div>
             )}
           </>
@@ -1165,82 +1113,97 @@ export function VnOfficeDrawer({
         {tab === 'memory' && (
           <>
             {v4State?.knowledge_audit && (
-              <div className="p-4 bg-bg border border-border text-2xs">
-                <strong>Kiểm toán Dòng 6 (SOP 1):</strong>{' '}
-                {v4State.knowledge_audit.line_6_diagnosis} (Tổng ký ức đang hiệu lực:{' '}
-                {v4State.knowledge_audit.total_active_memories})
+              <div className="vn-card">
+                <div className="vn-card-title">Kiểm toán Tri thức</div>
+                <div className="vn-muted">
+                  {v4State.knowledge_audit.line_6_diagnosis} · Đang hiệu lực:{' '}
+                  <strong>{v4State.knowledge_audit.total_active_memories}</strong> bản ghi
+                </div>
               </div>
             )}
 
             <div>
-              <h3 className="font-bold text-sm mb-3">
-                1. Tra Cứu Bộ Nhớ Đa Thời Gian Tiếng Việt (Có dấu / Không dấu đ/Đ)
-              </h3>
-              <div className="flex gap-2 mb-2">
+              <div className="vn-section-head">
+                <h3 className="vn-section-title">1. Tra Cứu Bộ Nhớ Đa Thời Gian</h3>
+              </div>
+              <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
                 <input
                   data-testid="input-memory-query"
                   value={memQuery}
                   onChange={(e) => setMemQuery(e.target.value)}
-                  className="flex-1 px-4 py-2 bg-bg border border-border text-text text-xs"
-                  placeholder="Nhập từ khóa có dấu hoặc không dấu..."
+                  className="vn-input"
+                  placeholder="Nhập từ khóa có dấu hoặc không dấu đ/Đ..."
                 />
                 <button
                   type="button"
                   data-testid="btn-memory-search"
+                  data-variant="primary"
                   onClick={() => void runMemorySearch()}
-                  className="px-5 py-2 bg-accent text-white font-bold text-xs cursor-pointer"
+                  className="vn-btn"
                 >
                   Tìm
                 </button>
               </div>
-              <label className="flex items-center gap-2 text-2xs text-text-muted mb-4 cursor-pointer">
+              <label
+                className="vn-muted"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  marginBottom: 12,
+                  cursor: 'pointer',
+                }}
+              >
                 <input
                   type="checkbox"
                   checked={verifiedOnly}
                   onChange={(e) => setVerifiedOnly(e.target.checked)}
                 />
-                Chỉ lấy sự thật đã kiểm chứng (VERIFIED — chống bịa khuyến mãi/giá)
+                Chỉ lấy sự thật đã kiểm chứng (VERIFIED)
               </label>
 
-              <div className="flex flex-col gap-3">
+              <div className="vn-stack">
                 {memResults.map((m) => (
-                  <div key={m.id} className="p-4 bg-bg border border-border flex flex-col gap-1">
-                    <div className="flex justify-between font-bold">
-                      <span>
+                  <div key={m.id} className="vn-card">
+                    <div className="vn-card-row">
+                      <span className="vn-card-title">
                         #{m.id} {m.title}
                       </span>
-                      <span className="text-2xs text-accent">
+                      <span className="vn-pill" data-tone="success">
                         {m.confidence_tier ?? 'VERIFIED'}
                       </span>
                     </div>
-                    <p className="text-text-muted">{m.content}</p>
+                    <p className="vn-muted" style={{ margin: 0 }}>
+                      {m.content}
+                    </p>
                   </div>
                 ))}
               </div>
             </div>
 
             <div>
-              <h3 className="font-bold text-sm mb-3">
-                2. Ghi Nhớ Sự Thật Mới (Tự động xuất ra wiki/*.md)
-              </h3>
-              <div className="flex flex-col gap-2 bg-bg p-5 border border-border">
+              <div className="vn-section-head">
+                <h3 className="vn-section-title">2. Ghi Sự Thật Mới (Đồng bộ wiki/*.md)</h3>
+              </div>
+              <div className="vn-card">
                 <input
                   value={newFactTitle}
                   onChange={(e) => setNewFactTitle(e.target.value)}
                   placeholder="Tiêu đề sự thật / chính sách..."
-                  className="px-4 py-2 bg-surface border border-border text-text text-xs"
+                  className="vn-input"
                 />
                 <textarea
                   value={newFactContent}
                   onChange={(e) => setNewFactContent(e.target.value)}
                   rows={3}
                   placeholder="Nội dung chi tiết đã chốt..."
-                  className="px-4 py-2 bg-surface border border-border text-text text-xs"
+                  className="vn-textarea"
                 />
                 <button
                   type="button"
+                  data-variant="primary"
                   onClick={() => void handleSaveMemory()}
-                  className="px-5 py-2 bg-accent text-white font-bold text-xs cursor-pointer"
+                  className="vn-btn"
                 >
                   Lưu Vào Kho VERIFIED
                 </button>
@@ -1249,54 +1212,50 @@ export function VnOfficeDrawer({
 
             {wikiPages.length > 0 && (
               <div data-testid="v5-wiki-status-panel">
-                <div className="flex items-center justify-between mb-3">
-                  <h3 className="font-bold text-sm">3. 13 Trang Wiki Chuẩn (Single-Writer)</h3>
-                  <span className="text-2xs text-accent font-bold">
-                    {approvedWikiCount}/{wikiPages.length} ĐÃ DUYỆT
+                <div className="vn-section-head">
+                  <h3 className="vn-section-title">3. 13 Trang Wiki Chuẩn</h3>
+                  <span className="vn-pill" data-tone="info">
+                    {approvedWikiCount}/{wikiPages.length} đã duyệt
                   </span>
                 </div>
-                <div className="flex flex-col gap-2">
+                <div className="vn-stack">
                   {wikiPages.map((w) => {
                     const isApproved = w.approval_status === 'ĐÃ DUYỆT';
                     return (
                       <div
                         key={w.page_name}
                         data-testid={`wiki-status-row-${w.page_name}`}
-                        className="p-3 bg-bg border border-border flex items-center justify-between gap-2 text-2xs"
+                        className="vn-card"
                       >
-                        <div className="min-w-0">
-                          <span className="font-bold block truncate">wiki/{w.page_name}</span>
-                          <span className="text-text-muted">
-                            Chủ trang: {w.owner_role}
-                            {w.missing_data_count > 0
-                              ? ` · Thiếu ${w.missing_data_count} mục`
-                              : ''}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <span
-                            className="px-2 py-0.5 border"
-                            style={{
-                              borderColor: isApproved
-                                ? VN_BADGE_COLORS.successBorder
-                                : VN_BADGE_COLORS.warningBorder,
-                              color: isApproved
-                                ? VN_BADGE_COLORS.successBorder
-                                : VN_BADGE_COLORS.warningBorder,
-                            }}
-                          >
-                            {w.approval_status}
-                          </span>
-                          {w.exists && !isApproved && (
-                            <button
-                              type="button"
-                              data-testid={`btn-approve-wiki-${w.page_name}`}
-                              onClick={() => void handleApproveWikiPage(w.page_name)}
-                              className="px-2.5 py-0.5 border border-border hover:border-accent cursor-pointer"
+                        <div className="vn-card-row">
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div className="vn-card-title">wiki/{w.page_name}</div>
+                            <div className="vn-muted" style={{ marginTop: 2 }}>
+                              Chủ trang: {w.owner_role}
+                              {w.missing_data_count > 0
+                                ? ` · Thiếu ${w.missing_data_count} mục`
+                                : ''}
+                            </div>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <span
+                              className="vn-pill"
+                              data-tone={isApproved ? 'success' : 'warning'}
                             >
-                              Duyệt
-                            </button>
-                          )}
+                              {w.approval_status}
+                            </span>
+                            {w.exists && !isApproved && (
+                              <button
+                                type="button"
+                                data-testid={`btn-approve-wiki-${w.page_name}`}
+                                data-variant="success"
+                                onClick={() => void handleApproveWikiPage(w.page_name)}
+                                className="vn-btn"
+                              >
+                                Duyệt
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </div>
                     );
@@ -1310,86 +1269,93 @@ export function VnOfficeDrawer({
         {tab === 'finance' && (
           <>
             <div>
-              <h3 className="font-bold text-sm mb-3">
-                1. Đối Soát 22:00 Theo 3 Luật Thép Kế Toán (VietQR / SePay)
-              </h3>
-              <div className="grid grid-cols-2 gap-3 bg-bg p-5 border border-border">
-                <div>
-                  <span className="text-2xs text-text-muted block">Đơn Đã Vào Tiền Thật</span>
-                  <strong className="text-base">
+              <div className="vn-section-head">
+                <h3 className="vn-section-title">1. Đối Soát 22:00 (VietQR / SePay)</h3>
+              </div>
+              <div className="vn-kpi-grid">
+                <div className="vn-kpi-cell">
+                  <span className="vn-muted">Đơn Đã Vào Tiền Thật</span>
+                  <strong className="vn-kpi-val">
                     {v4State?.finance_roi?.verified_paid_orders ?? 0} đơn
                   </strong>
                 </div>
-                <div>
-                  <span className="text-2xs text-text-muted block">Doanh Thu Thuần</span>
-                  <strong className="text-base">
+                <div className="vn-kpi-cell">
+                  <span className="vn-muted">Doanh Thu Thuần</span>
+                  <strong className="vn-kpi-val">
                     {(v4State?.finance_roi?.net_revenue_vnd ?? 0).toLocaleString('vi-VN')} đ
                   </strong>
                 </div>
-                <div>
-                  <span className="text-2xs text-text-muted block">Tổng Chi Phí Tháng</span>
-                  <strong>
+                <div className="vn-kpi-cell">
+                  <span className="vn-muted">Tổng Chi Phí Tháng</span>
+                  <strong className="vn-kpi-val">
                     {(v4State?.finance_roi?.total_cost_vnd ?? 0).toLocaleString('vi-VN')} đ
                   </strong>
                 </div>
-                <div>
-                  <span className="text-2xs text-text-muted block">ROI Tháng (Luật Thép #3)</span>
-                  <strong>{String(v4State?.finance_roi?.monthly_roi_pct ?? '—')}</strong>
+                <div className="vn-kpi-cell">
+                  <span className="vn-muted">ROI Tháng (Luật Thép #3)</span>
+                  <strong className="vn-kpi-val">
+                    {String(v4State?.finance_roi?.monthly_roi_pct ?? '—')}
+                  </strong>
                 </div>
               </div>
             </div>
 
             <div>
-              <h3 className="font-bold text-sm mb-3">2. Tạo Mã Thanh Toán Tự Động VietQR 24/7</h3>
-              <div className="flex gap-2 bg-bg p-4 border border-border items-center">
-                <input
-                  value={orderCode}
-                  onChange={(e) => setOrderCode(e.target.value)}
-                  className="w-28 px-3 py-2 bg-surface border border-border text-xs"
-                  placeholder="Mã DH..."
-                />
-                <input
-                  value={orderAmount}
-                  onChange={(e) => setOrderAmount(e.target.value)}
-                  className="flex-1 px-3 py-2 bg-surface border border-border text-xs"
-                  placeholder="Số tiền (đ)"
-                />
-                <button
-                  type="button"
-                  onClick={() => void handleCreateVietQrOrder()}
-                  className="px-4 py-2 bg-accent text-white font-bold text-2xs cursor-pointer"
-                >
-                  Tạo QR
-                </button>
+              <div className="vn-section-head">
+                <h3 className="vn-section-title">2. Tạo Mã Thanh Toán VietQR 24/7</h3>
               </div>
-              {createdQrUrl && (
-                <p className="text-2xs text-text-muted mt-2 break-all">
-                  Link VietQR tự động: {createdQrUrl}
-                </p>
-              )}
+              <div className="vn-card">
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <input
+                    value={orderCode}
+                    onChange={(e) => setOrderCode(e.target.value)}
+                    className="vn-input"
+                    style={{ width: 120, flexShrink: 0 }}
+                    placeholder="Mã DH..."
+                  />
+                  <input
+                    value={orderAmount}
+                    onChange={(e) => setOrderAmount(e.target.value)}
+                    className="vn-input"
+                    placeholder="Số tiền (đ)"
+                  />
+                  <button
+                    type="button"
+                    data-variant="primary"
+                    onClick={() => void handleCreateVietQrOrder()}
+                    className="vn-btn"
+                  >
+                    Tạo QR
+                  </button>
+                </div>
+                {createdQrUrl && (
+                  <p className="vn-muted" style={{ margin: 0, wordBreak: 'break-all' }}>
+                    Link VietQR tự động: {createdQrUrl}
+                  </p>
+                )}
+              </div>
             </div>
 
             <div>
-              <h3 className="font-bold text-sm mb-3">
-                3. Bảng Chi Phí Phân Bổ & Giờ Tiết Kiệm Từng Nhân Sự AI
-              </h3>
-              <div className="flex flex-col gap-2">
+              <div className="vn-section-head">
+                <h3 className="vn-section-title">3. Chi Phí &amp; Giờ Tiết Kiệm Từng Nhân Sự AI</h3>
+              </div>
+              <div className="vn-stack">
                 {(v4State?.finance_roi?.per_bot_roi ?? []).map((b) => (
-                  <div
-                    key={b.agent_slug}
-                    className="p-3 bg-bg border border-border flex justify-between items-center text-2xs"
-                  >
-                    <div>
-                      <strong className="block">{b.display_name}</strong>
-                      <span className="text-text-muted">
-                        Xong: {b.done_tasks} việc · Tiết kiệm: {b.hours_saved}h
-                      </span>
-                    </div>
-                    <div className="text-right">
-                      <span className="block">
-                        Phân bổ: {b.allocated_cost_vnd.toLocaleString('vi-VN')} đ
-                      </span>
-                      <span className="text-text-muted">Chi phí/việc: {b.cost_per_task_vnd}</span>
+                  <div key={b.agent_slug} className="vn-card">
+                    <div className="vn-card-row">
+                      <div>
+                        <div className="vn-card-title">{b.display_name}</div>
+                        <div className="vn-muted">
+                          Xong: {b.done_tasks} việc · Tiết kiệm: {b.hours_saved}h
+                        </div>
+                      </div>
+                      <div style={{ textAlign: 'right' }}>
+                        <div className="vn-card-title">
+                          {b.allocated_cost_vnd.toLocaleString('vi-VN')} đ
+                        </div>
+                        <div className="vn-muted">Chi phí/việc: {b.cost_per_task_vnd}</div>
+                      </div>
                     </div>
                   </div>
                 ))}
@@ -1397,52 +1363,51 @@ export function VnOfficeDrawer({
             </div>
 
             <div data-testid="v5-model-eval-panel">
-              <div className="flex items-center justify-between mb-2 gap-2">
-                <h3 className="font-bold text-sm">
-                  4. Định Tuyến Model (Opus / Sonnet / Haiku) & Đề Xuất Chấm Mù
-                </h3>
+              <div className="vn-section-head">
+                <h3 className="vn-section-title">4. Định Tuyến Model (Opus / Sonnet / Haiku)</h3>
                 <button
                   type="button"
                   data-testid="btn-refresh-model-eval"
                   onClick={() => void fetchModelEval()}
-                  className="px-3 py-1 text-2xs border border-border hover:border-accent cursor-pointer shrink-0"
+                  className="vn-btn"
                 >
                   Cập nhật
                 </button>
               </div>
 
-              <div
-                className="p-3 mb-3 border text-2xs"
-                style={{
-                  background: VN_BADGE_COLORS.dangerBg,
-                  borderColor: VN_BADGE_COLORS.dangerBorder,
-                }}
-              >
-                <strong>Cổng Làn Đỏ CEO:</strong> Đổi model vai/kỹ năng chỉ được áp dụng khi có mã
-                phê duyệt đã DUYỆT trong <code>ops/DECISIONS.md</code>.
+              <div className="vn-card" style={{ marginBottom: 10 }}>
+                <div className="vn-muted">
+                  <strong>Cổng Làn Đỏ CEO:</strong> Đổi model vai/kỹ năng chỉ áp dụng khi có mã đã
+                  DUYỆT trong <code>ops/DECISIONS.md</code>.
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+                  <div className="vn-kpi-cell" style={{ textAlign: 'center', padding: 8 }}>
+                    <span className="vn-muted">Opus</span>
+                    <strong className="vn-kpi-val" style={{ fontSize: 14 }}>
+                      {modelDist.opus} vai
+                    </strong>
+                  </div>
+                  <div className="vn-kpi-cell" style={{ textAlign: 'center', padding: 8 }}>
+                    <span className="vn-muted">Sonnet</span>
+                    <strong className="vn-kpi-val" style={{ fontSize: 14 }}>
+                      {modelDist.sonnet} vai
+                    </strong>
+                  </div>
+                  <div className="vn-kpi-cell" style={{ textAlign: 'center', padding: 8 }}>
+                    <span className="vn-muted">Haiku</span>
+                    <strong className="vn-kpi-val" style={{ fontSize: 14 }}>
+                      {modelDist.haiku} vai
+                    </strong>
+                  </div>
+                </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-2 mb-3 text-2xs text-center">
-                <div className="p-2 bg-bg border border-border">
-                  <span className="text-text-muted block">Opus</span>
-                  <strong>{modelDist.opus} vai</strong>
-                </div>
-                <div className="p-2 bg-bg border border-border">
-                  <span className="text-text-muted block">Sonnet</span>
-                  <strong>{modelDist.sonnet} vai</strong>
-                </div>
-                <div className="p-2 bg-bg border border-border">
-                  <span className="text-text-muted block">Haiku</span>
-                  <strong>{modelDist.haiku} vai</strong>
-                </div>
-              </div>
-
-              <div data-testid="v5-model-eval-table" className="flex flex-col gap-2">
+              <div data-testid="v5-model-eval-table" className="vn-stack">
                 {effectiveModelRecs.length === 0 ? (
-                  <p className="text-2xs text-text-muted p-3 bg-bg border border-border">
+                  <div className="vn-card vn-muted">
                     Chưa có đề xuất điều chỉnh model (cần &gt;= 5 phiếu chấm mù/kỹ năng để đề xuất
                     nâng bậc hoặc &gt;= 10 phiếu đạt &gt;= 9/10 để chạy thử hạ bậc).
-                  </p>
+                  </div>
                 ) : (
                   effectiveModelRecs.map((rec) => {
                     const recKey = `${rec.agent_slug}:${rec.skill_name}`;
@@ -1451,27 +1416,17 @@ export function VnOfficeDrawer({
                       <div
                         key={recKey}
                         data-testid={`model-eval-row-${rec.agent_slug}-${rec.skill_name}`}
-                        className="p-3 bg-bg border border-border flex flex-col gap-1.5 text-2xs"
+                        className="vn-card"
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <strong className="truncate">
+                        <div className="vn-card-row">
+                          <span className="vn-card-title">
                             {rec.agent_slug} · {rec.skill_name}
-                          </strong>
-                          <span
-                            className="px-2 py-0.5 border font-bold shrink-0"
-                            style={{
-                              borderColor: isUpgrade
-                                ? VN_BADGE_COLORS.warningBorder
-                                : VN_BADGE_COLORS.successBorder,
-                              color: isUpgrade
-                                ? VN_BADGE_COLORS.warningBorder
-                                : VN_BADGE_COLORS.successBorder,
-                            }}
-                          >
+                          </span>
+                          <span className="vn-pill" data-tone={isUpgrade ? 'warning' : 'success'}>
                             {isUpgrade ? 'Nâng bậc' : 'Thử hạ bậc'}
                           </span>
                         </div>
-                        <div className="flex items-center justify-between text-text-muted">
+                        <div className="vn-card-row vn-muted">
                           <span>
                             {formatModelTierLabel(rec.current_model)} -&gt;{' '}
                             <strong>{formatModelTierLabel(rec.recommended_model)}</strong>
@@ -1483,8 +1438,10 @@ export function VnOfficeDrawer({
                               : ''}
                           </span>
                         </div>
-                        <p className="text-text-muted">{rec.reason}</p>
-                        <div className="flex gap-2 mt-1">
+                        <p className="vn-muted" style={{ margin: 0 }}>
+                          {rec.reason}
+                        </p>
+                        <div style={{ display: 'flex', gap: 8 }}>
                           <input
                             data-testid={`input-model-dec-${rec.agent_slug}-${rec.skill_name}`}
                             value={decisionIdByRec[recKey] ?? ''}
@@ -1495,18 +1452,15 @@ export function VnOfficeDrawer({
                               }))
                             }
                             placeholder="Mã DEC đã duyệt (VD: DEC-001)"
-                            className="flex-1 px-2.5 py-1 bg-surface border border-border text-text text-2xs"
+                            className="vn-input"
                           />
                           <button
                             type="button"
                             data-testid={`btn-apply-model-${rec.agent_slug}-${rec.skill_name}`}
+                            data-variant="primary"
                             disabled={busyModelRecKey === recKey}
                             onClick={() => void handleApplyModelEval(rec)}
-                            className={`px-3 py-1 border border-border shrink-0 ${
-                              busyModelRecKey === recKey
-                                ? 'opacity-60 cursor-not-allowed text-text-muted'
-                                : 'hover:border-accent cursor-pointer'
-                            }`}
+                            className="vn-btn"
                           >
                             {busyModelRecKey === recKey ? 'Đang áp dụng...' : 'Áp dụng'}
                           </button>
