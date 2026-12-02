@@ -54,9 +54,13 @@ Engine chuẩn hóa `\r\n` → `\n` và Unicode **NFC** trước khi băm SHA-25
 | `custom_modified` | Thương hiệu đã tự sửa | Nội dung workspace khác cả khuôn mới lẫn `luu-tru/khuon-goc/` | **Giữ nguyên** (chỉ ghi đè nếu chủ duyệt rõ từng đường dẫn qua `--approve`) |
 | `unknown` | Không rõ | Thiếu file đối chiếu trong `luu-tru/khuon-goc/` và nội dung khác khuôn mới | **Giữ nguyên**, hỏi chủ quyết định (chỉ ghi đè khi có `--approve`) |
 
+### Mã phiếu con (từ bản 0.13.0)
+
+Phiếu con tạo từ bản này mang mã phiếu phòng cha cộng một chữ thường, ví dụ `261130-09a`. Phiếu con cũ giữ nguyên mã, không đổi tên. Soát `tasks/`: hai file cùng ô `ma` thì đưa vào bảng duyệt ở dòng "Trùng mã phiếu", đề xuất đổi mã phiếu tạo sau sang mã kế tiếp còn trống và chuyển thư mục thành phẩm theo. Không tự đổi trước khi chủ duyệt.
+
 ## Bước 2: Trình chủ duyệt bảng thay đổi
 
-Lệnh dry-run thuộc Làn Đỏ `modify_rules_agents_skills`. Trình bảng tổng hợp từ JSON trả về và hỏi chủ: "Anh/chị duyệt nâng cấp theo bảng này chứ?"
+Lệnh dry-run thuộc Làn Đỏ `modify_rules_agents_skills`. Trình bảng tổng hợp từ JSON trả về, rồi hỏi duyệt bằng biểu mẫu theo mục 12 của `CLAUDE.md` (`AskUserQuestion`): câu chính có lựa chọn `Duyệt cả bảng` (Đề xuất), `Duyệt từng dòng`, `Chưa nâng cấp`. Có dòng `custom_modified`, `unknown` hay `Trùng mã phiếu` thì thêm một câu chọn nhiều cho các file hoặc phiếu đó. Chủ chọn `Duyệt từng dòng`: hỏi tiếp bằng câu chọn nhiều, mỗi lựa chọn một dòng của bảng.
 
 ```markdown
 ## Nâng cấp workspace lên Engine [SCHEMA_VERSION]
@@ -71,6 +75,7 @@ Lệnh dry-run thuộc Làn Đỏ `modify_rules_agents_skills`. Trình bảng t�
 | Thay được (`replaceable`) | | |
 | Giữ nguyên vì đã tự sửa (`custom_modified`) | | |
 | Không rõ / thiếu khuôn gốc (`unknown`) | | |
+| Trùng mã phiếu | | [mã trùng, file trong tasks/, đề xuất đổi] |
 ```
 
 Nếu chủ muốn ghi đè một file cụ thể thuộc nhóm `custom_modified` hoặc `unknown`, hỏi xác nhận đúng đường dẫn tương đối (`rel_path`) để truyền vào cờ `--approve`. Nếu chủ muốn tự ghép phần sửa tay với bản mới: chép bản mới sang `de-xuat/<YYMMDD>-nang-cap-<tên>/` và dùng skill `vong-doi-skill`, không ghi đè thẳng.

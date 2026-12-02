@@ -1,12 +1,12 @@
 # Phiên bản bộ skill (`ops/phien-ban.md`)
 
-Chủ trang: CEO. File này cho biết công ty được dựng từ bản nào của Engine **VanPhongAI** (`5.0.0`, nền tảng tương thích `all1-company 0.12.0`), và những gì thương hiệu đã tự sửa. Skill `/nang-cap` (`ai-office upgrade-company`) đọc file này trước khi nâng cấp.
+Chủ trang: CEO. File này cho biết công ty được dựng từ bản nào của Engine **VanPhongAI** (`5.0.0`, nền tảng tương thích `all1-company 0.14.0`), và những gì thương hiệu đã tự sửa. Skill `/nang-cap` (`ai-office upgrade-company`) đọc file này trước khi nâng cấp.
 
 ## Thông tin phiên bản
 
 | Mục | Giá trị |
 | :--- | :--- |
-| Phiên bản lúc dựng | `5.0.0` (nền tảng `all1-company 0.12.0`) |
+| Phiên bản lúc dựng | `5.0.0` (nền tảng `all1-company 0.14.0`) |
 | Ngày dựng | chưa có dữ liệu |
 | Phiên bản hiện tại | `5.0.0` |
 | Bản gốc khuôn mẫu | `luu-tru/khuon-goc/` |

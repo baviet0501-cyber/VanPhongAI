@@ -24,10 +24,12 @@ Kiểm tra thư mục workspace dự kiến theo đúng thứ tự:
 | Có `ops/tien-do-trien-khai.md`, và cả 3 bước đầu đã `XONG` | Dừng. Báo chủ: văn phòng đã dựng xong, các bước 4–10 do CEO dẫn; nhắn `Bắt đầu bước 4` trong phiên CEO |
 | Là thư mục gốc ổ đĩa, thư mục Engine `VanPhongAI`, Desktop, Documents hoặc Downloads | Dừng. Yêu cầu chủ chọn một thư mục riêng biệt cho thương hiệu ngoài thư mục Engine |
 | Đã có `CLAUDE.md` hoặc `.claude/agents/` mà không có `company.json` và `ops/tien-do-trien-khai.md` | Dừng. Thư mục này đang dùng cho dự án khác; yêu cầu chủ chọn thư mục trống |
-| Có tệp khác không thuộc các trường hợp trên | Liệt kê tối đa 5 tệp, hỏi chủ xác nhận trước khi tiếp tục |
+| Có tệp khác không thuộc các trường hợp trên | Liệt kê tối đa 5 tệp, hỏi chủ bằng biểu mẫu: `Dùng thư mục này`, `Chọn thư mục khác` (Đề xuất). Chủ đồng ý mới làm tiếp |
 | Trống | Làm tiếp |
 
 Sau đó báo chủ trong 4 dòng: sẽ thực hiện 3 bước (khảo sát → thiết kế đội → dựng workspace), mất khoảng 30–40 phút, chủ trả lời 6 lượt câu hỏi (mỗi lượt tối đa 3 câu) và duyệt 2 lần, có thể dừng giữa chừng và tiếp tục lại bất cứ lúc nào.
+
+Mọi câu hỏi và lần duyệt trong skill này hỏi bằng công cụ hỏi có lựa chọn của app (`AskUserQuestion`) nếu phiên có: mỗi lần tối đa 4 câu, mỗi câu 2 đến 4 lựa chọn, phương án đề xuất đứng đầu, app tự thêm ô "Khác". Không gửi dãy câu hỏi dài bằng chữ. Không có công cụ đó thì hỏi từng câu, lựa chọn đánh số.
 
 ## Bước 0: Khởi tạo khung workspace độc lập
 

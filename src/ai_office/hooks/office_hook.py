@@ -4,10 +4,12 @@ Unified Cross-Platform Python Hook (`ai_office.hooks.office_hook`)
 Single zero-bash Python hook engine for Windows, Linux, and macOS handling all
 9 Claude Code lifecycle events:
 1. `SessionStart`: Restores post-compaction handover or SQLite Office Brief,
-   assigns/restores `sessionTitle` ("CEO" on fresh startup), logs `session_start`.
+   assigns/restores `sessionTitle` ("CEO" on fresh startup), injects `Giờ hiện tại`,
+   logs `session_start`.
 2. `UserPromptSubmit`: Handles `/nhan-vai <tên>` role switching, updates
-   `sessionTitle`, persists role mapping, logs `nhan_vai`, pushes `agent_seat_active`.
-3. `PreToolUse` (`Agent` | `Task`): Extracts ticket code `YYMMDD-NN` without
+   `sessionTitle`, persists role mapping, logs `nhan_vai`, pushes `agent_seat_active`,
+   and injects `Giờ hiện tại` on every prompt turn (without logging private prompts).
+3. `PreToolUse` (`Agent` | `Task`): Extracts ticket code `YYMMDD-NN[a-z]?` without
    logging private prompt text, flags cross-role spawns by non-`ceo`/non-`leader`
    sessions, logs `sinh_tac_vu`, pushes `handoff_walk`.
 4. `PostToolUse` (`Edit` | `Write`): Normalizes `.md`/`.mdx`/`.txt` files to
@@ -60,7 +62,7 @@ DEFAULT_PIXEL_URL = "http://127.0.0.1:3100"
 DEFAULT_HTTP_TIMEOUT = 0.3
 
 _LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
-_TICKET_CODE_RE = re.compile(r"\b\d{6}-\d{2}\b")
+_TICKET_CODE_RE = re.compile(r"(?<![0-9a-zA-Z])\d{6}-\d{2}[a-z]?(?![0-9a-zA-Z])")
 _NHAN_VAI_RE = re.compile(r"^/nhan-vai(?:\s+(.*))?$", flags=re.IGNORECASE)
 _LEADING_ROLE_NUM_RE = re.compile(r"^\d+\.\s*")
 _SESSION_ID_UNSAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -121,6 +123,11 @@ _NO_PROXY_OPENER = urllib.request.build_opener(
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _now_local_hm() -> str:
+    """Return local machine clock formatted as `YYYY-MM-DD HH:MM` (matches `ghi-phien.sh`)."""
+    return datetime.now().strftime("%Y-%m-%d %H:%M")
 
 
 def sanitize_session_id(session_id: Any) -> str:
@@ -750,11 +757,6 @@ def handle_session_start(
     source = str(data.get("source") or "startup")
     handover_file = state_dir / f"handover_{safe_sid}.md"
 
-    if source in ("compact", "resume") and handover_file.is_file():
-        injected = handover_file.read_text(encoding="utf-8", errors="replace")[:MAX_INJECT_CHARS]
-    else:
-        injected = get_db_brief(project_root)[:MAX_INJECT_CHARS]
-
     saved_role = _get_session_role(state_dir, safe_sid)
     if saved_role:
         role_slug = saved_role.get("role_slug") or "ceo"
@@ -762,6 +764,28 @@ def handle_session_start(
     else:
         role_slug = "ceo"
         session_title = "CEO"
+
+    now_hm = _now_local_hm()
+    if source == "startup" and not saved_role:
+        session_meta = (
+            f"Mã phiên này: {safe_sid}. Tên phiên: {session_title}. "
+            f"Giờ hiện tại: {now_hm}. Sổ phiên: ops/so-phien.md."
+        )
+    else:
+        session_meta = (
+            f"Mã phiên này: {safe_sid}. Giờ hiện tại: {now_hm}. Sổ phiên: ops/so-phien.md."
+        )
+
+    if source in ("compact", "resume") and handover_file.is_file():
+        body = handover_file.read_text(encoding="utf-8", errors="replace").strip()
+    else:
+        body = get_db_brief(project_root).strip()
+
+    if body:
+        budget = max(0, MAX_INJECT_CHARS - len(session_meta) - 2)
+        injected = f"{session_meta}\n\n{body[:budget]}" if budget else session_meta[:MAX_INJECT_CHARS]
+    else:
+        injected = session_meta[:MAX_INJECT_CHARS]
 
     _append_session_audit(
         project_root,
@@ -778,9 +802,8 @@ def handle_session_start(
     hook_out: dict[str, Any] = {
         "hookEventName": "SessionStart",
         "sessionTitle": session_title,
+        "additionalContext": injected,
     }
-    if injected:
-        hook_out["additionalContext"] = injected
     return {"hookSpecificOutput": hook_out}
 
 
@@ -791,13 +814,17 @@ def handle_user_prompt_submit(
     *,
     pixel_url: str,
 ) -> dict[str, Any] | None:
+    now_hm = _now_local_hm()
     prompt = nfc(str(data.get("prompt") or "")).strip()
-    if not prompt:
-        return None
-    first_line = prompt.splitlines()[0].strip()
-    m = _NHAN_VAI_RE.match(first_line)
+    first_line = prompt.splitlines()[0].strip() if prompt else ""
+    m = _NHAN_VAI_RE.match(first_line) if first_line else None
     if not m:
-        return None
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": f"Giờ hiện tại: {now_hm}.",
+            }
+        }
 
     safe_sid = sanitize_session_id(data.get("session_id"))
     raw_label = (m.group(1) or "").strip()
@@ -825,10 +852,17 @@ def handle_user_prompt_submit(
             payload={"session_id": safe_sid, "title": role_title},
         ),
     )
+    if raw_label:
+        additional_context = (
+            f"Mã phiên này: {safe_sid}. Tên phiên đã đặt: {role_title}. Giờ hiện tại: {now_hm}."
+        )
+    else:
+        additional_context = f"Mã phiên này: {safe_sid}. Giờ hiện tại: {now_hm}."
     return {
         "hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit",
             "sessionTitle": role_title,
+            "additionalContext": additional_context,
         }
     }
 

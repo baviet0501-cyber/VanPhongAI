@@ -594,7 +594,9 @@ def test_unified_hook_session_title_and_nhan_vai_and_pretool_audit(tmp_path: Pat
     assert out_role["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
     assert out_role["hookSpecificOutput"]["sessionTitle"] == "Nghiên cứu"
 
-    # Regular private prompt MUST return None and NEVER be persisted to ops/phien-tu-dong.jsonl
+    # Regular private prompt injects local clock only and MUST NEVER be persisted to ops/phien-tu-dong.jsonl
+    import re
+
     out_private = process_hook_event(
         {
             "hook_event_name": "UserPromptSubmit",
@@ -604,7 +606,14 @@ def test_unified_hook_session_title_and_nhan_vai_and_pretool_audit(tmp_path: Pat
         tmp_path,
         pixel_url="",
     )
-    assert out_private is None
+    assert out_private is not None
+    assert out_private["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
+    assert "sessionTitle" not in out_private["hookSpecificOutput"]
+    assert re.fullmatch(
+        r"Giờ hiện tại: \d{4}-\d{2}-\d{2} \d{2}:\d{2}\.",
+        out_private["hookSpecificOutput"]["additionalContext"],
+    )
+    assert "PRIVATE_CEO_PROMPT_8842" not in json.dumps(out_private, ensure_ascii=False)
 
     # PreToolUse Agent extracts ticket code YYMMDD-NN without storing private prompt body
     process_hook_event(
@@ -2600,5 +2609,188 @@ def test_i5_cli_roster_sync_m1_doctor_engine_built_and_m14_secrets_guard(
     assert rc_offline == 0
     off_out = json.loads(capsys.readouterr().out)
     assert off_out["ok"] is True and off_out["pixel_sync_sent"] is False
+
+
+def test_unified_hook_child_ticket_codes_and_local_clock_injection(tmp_path: Path) -> None:
+    import re
+
+    from ai_office.hooks.office_hook import _extract_ticket_code, process_hook_event
+
+    clock_re = re.compile(r"Giờ hiện tại: \d{4}-\d{2}-\d{2} \d{2}:\d{2}\.")
+
+    # 1. Child ticket code extraction: valid parent/child codes match; malformed boundaries do NOT
+    assert _extract_ticket_code("Phiếu phòng 261130-09") == "261130-09"
+    assert _extract_ticket_code("Làm phiếu con 261130-09a cho nghiên cứu") == "261130-09a"
+    assert _extract_ticket_code("Đọc tasks/261130-09b-kich-ban.md") == "261130-09b"
+    assert _extract_ticket_code("Mã sai 261130-09ab không hợp lệ") is None
+    assert _extract_ticket_code("Mã sai 1261130-09 không hợp lệ") is None
+    assert _extract_ticket_code("Mã sai 261130-09A chữ hoa không hợp lệ") is None
+
+    # 2. SessionStart (startup CEO) injects Mã phiên + Tên phiên + Giờ hiện tại
+    out_start = process_hook_event(
+        {
+            "hook_event_name": "SessionStart",
+            "source": "startup",
+            "session_id": "s_clock",
+        },
+        tmp_path,
+        pixel_url="",
+    )
+    assert out_start is not None
+    start_ctx = out_start["hookSpecificOutput"]["additionalContext"]
+    assert "Mã phiên này: s_clock." in start_ctx
+    assert "Tên phiên: CEO." in start_ctx
+    assert clock_re.search(start_ctx)
+
+    # 3. UserPromptSubmit on `/nhan-vai ...` preserves sessionTitle + Mã phiên + Giờ hiện tại
+    out_role = process_hook_event(
+        {
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": "s_clock",
+            "prompt": "/nhan-vai Nghiên cứu",
+        },
+        tmp_path,
+        pixel_url="",
+    )
+    assert out_role is not None
+    assert out_role["hookSpecificOutput"]["sessionTitle"] == "Nghiên cứu"
+    role_ctx = out_role["hookSpecificOutput"]["additionalContext"]
+    assert "Mã phiên này: s_clock." in role_ctx
+    assert "Tên phiên đã đặt: Nghiên cứu." in role_ctx
+    assert clock_re.search(role_ctx)
+
+    # 4. SessionStart (resume) also injects Giờ hiện tại while keeping saved sessionTitle
+    out_resume = process_hook_event(
+        {
+            "hook_event_name": "SessionStart",
+            "source": "resume",
+            "session_id": "s_clock",
+        },
+        tmp_path,
+        pixel_url="",
+    )
+    assert out_resume is not None
+    assert out_resume["hookSpecificOutput"]["sessionTitle"] == "Nghiên cứu"
+    assert clock_re.search(out_resume["hookSpecificOutput"]["additionalContext"])
+
+    # 5. Regular non-/nhan-vai UserPromptSubmit injects Giờ hiện tại without logging prompt text
+    out_regular = process_hook_event(
+        {
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": "s_clock",
+            "prompt": "Kiểm tiến độ hôm nay SECRET_TURN_TEXT_9123",
+        },
+        tmp_path,
+        pixel_url="",
+    )
+    assert out_regular is not None
+    assert out_regular["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
+    assert clock_re.fullmatch(out_regular["hookSpecificOutput"]["additionalContext"])
+    assert "SECRET_TURN_TEXT_9123" not in json.dumps(out_regular, ensure_ascii=False)
+
+    # 6. PreToolUse extracts child ticket code `261130-09a` and ignores `261130-09ab`
+    process_hook_event(
+        {
+            "hook_event_name": "PreToolUse",
+            "session_id": "s_clock",
+            "tool_name": "Agent",
+            "tool_input": {
+                "subagent_type": "nghien-cuu",
+                "prompt": "Đọc tasks/261130-09a-quet-noi-dau.md và thực hiện",
+            },
+        },
+        tmp_path,
+        pixel_url="",
+    )
+    process_hook_event(
+        {
+            "hook_event_name": "PreToolUse",
+            "session_id": "s_clock",
+            "tool_name": "Agent",
+            "tool_input": {
+                "subagent_type": "nghien-cuu",
+                "prompt": "Đọc tasks/261130-09ab-malformed.md",
+            },
+        },
+        tmp_path,
+        pixel_url="",
+    )
+
+    log_text = (tmp_path / "ops" / "phien-tu-dong.jsonl").read_text(encoding="utf-8")
+    assert "SECRET_TURN_TEXT_9123" not in log_text
+    pretool_recs = [
+        json.loads(line)
+        for line in log_text.splitlines()
+        if line.strip() and json.loads(line).get("event") == "sinh_tac_vu"
+    ]
+    assert [r["ma_phieu"] for r in pretool_recs] == ["261130-09a", None]
+
+
+def test_safety_audit_duplicate_and_malformed_child_ticket_codes(tmp_path: Path) -> None:
+    from ai_office.safety_audit import run_workspace_safety_audit
+
+    # 1. Missing tasks/ directory is handled gracefully
+    empty_ws = tmp_path / "ws-no-tasks"
+    empty_ws.mkdir(parents=True, exist_ok=True)
+    res_empty = run_workspace_safety_audit(empty_ws, ops=None)
+    assert res_empty["ok"] is True
+    assert res_empty["findings"] == []
+
+    # 2. Valid parent + child tickets + README.md + placeholder template -> clean (ok: True)
+    ws = tmp_path / "ws-ticket-audit"
+    tasks_dir = ws / "tasks"
+    tasks_dir.mkdir(parents=True, exist_ok=True)
+
+    (tasks_dir / "README.md").write_text(
+        "---\nma: 261130-09\nloai_phieu: con\nphieu_phong: 261130-09\n---\n# README skipped\n",
+        encoding="utf-8",
+    )
+    (tasks_dir / "mau-phieu.md").write_text(
+        '---\nma: "[YYMMDD-NN cho phiếu phong và le]"\nloai_phieu: "[phong | con | le]"\nphieu_phong: ""\n---\n',
+        encoding="utf-8",
+    )
+    (tasks_dir / "261130-09-chien-dich.md").write_text(
+        "---\nma: 261130-09\nloai_phieu: phong\nphieu_phong: \"\"\n---\n# Phiếu phòng\n",
+        encoding="utf-8",
+    )
+    (tasks_dir / "261130-09a-quet-noi-dau.md").write_text(
+        "---\nma: \"261130-09a\"\nloai_phieu: con\nphieu_phong: \"261130-09\"\n---\n# Phiếu con A\n",
+        encoding="utf-8",
+    )
+    res_clean = run_workspace_safety_audit(ws, ops=None)
+    assert res_clean["ok"] is True
+    assert res_clean["findings"] == []
+
+    # 3. Malformed child ticket code (`loai_phieu: con`, `phieu_phong: 261130-09`, `ma: 261130-10`) -> warning (ok: True)
+    bad_child = tasks_dir / "261130-10-con-sai-dang.md"
+    bad_child.write_text(
+        "---\nma: 261130-10\nloai_phieu: con\nphieu_phong: 261130-09\n---\n# Phiếu con sai mã\n",
+        encoding="utf-8",
+    )
+    res_warn = run_workspace_safety_audit(ws, ops=None)
+    assert res_warn["ok"] is True
+    assert len(res_warn["findings"]) == 1
+    warn_f = res_warn["findings"][0]
+    assert warn_f["category"] == "invalid_child_ticket_code"
+    assert warn_f["severity"] == "warning"
+    assert warn_f["path"] == "tasks/261130-10-con-sai-dang.md"
+    assert "261130-10" in warn_f["detail"]
+    assert "261130-09" in warn_f["detail"]
+
+    # 4. Duplicate `ma: 261130-10` across two tasks/*.md files -> high (ok: False)
+    dup_file = tasks_dir / "261130-10-phieu-phong-trung.md"
+    dup_file.write_text(
+        "---\nma: \"261130-10\"\nloai_phieu: phong\nphieu_phong: \"\"\n---\n# Phiếu phòng trùng mã\n",
+        encoding="utf-8",
+    )
+    res_dup = run_workspace_safety_audit(ws, ops=None)
+    assert res_dup["ok"] is False
+    dup_findings = [f for f in res_dup["findings"] if f["category"] == "duplicate_ticket_code"]
+    assert len(dup_findings) == 1
+    assert dup_findings[0]["severity"] == "high"
+    assert "261130-10" in dup_findings[0]["detail"]
+    assert "tasks/261130-10-con-sai-dang.md" in dup_findings[0]["detail"]
+    assert "tasks/261130-10-phieu-phong-trung.md" in dup_findings[0]["detail"]
+
 
 

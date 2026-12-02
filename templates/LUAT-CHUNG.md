@@ -102,6 +102,8 @@ Có ba loại phiếu, ghi ở ô `loai_phieu`:
 
 CEO tạo phiếu `phong` và `le`, đổi hạn và người chấm. Trưởng phòng tạo phiếu `con` và chọn người làm trong phòng mình. Không ai khác tạo phiếu.
 
+Mã phiếu: phiếu `phong` và `le` do CEO cấp, dạng `YYMMDD-NN`, ví dụ `261130-09`. Phiếu `con` mang mã phiếu phòng cha cộng một chữ thường theo thứ tự, ví dụ `261130-09a`, `261130-09b`; chỉ trưởng phòng của phiếu cha cấp. Không ai khác lấy số trong dãy của CEO, nên hai đoạn chat tạo phiếu cùng lúc không trùng mã. Trước khi ghi phiếu mới, liệt kê lại `tasks/`; mã đã có thì lấy mã kế tiếp, không ghi đè.
+
 | Trạng thái | Mã hệ thống | Ai đặt | Nghĩa |
 |---|---|---|---|
 | `MỚI` | `new` | CEO | Đã tạo, chưa ai làm |
@@ -190,7 +192,7 @@ Tám nhóm hành động dưới đây **luôn dừng ở `CHỜ DUYỆT`**, kh�
 7. `modify_rules_agents_skills` — Sửa luật, hồ sơ nhân sự, skill, cấu hình, bậc mô hình lâu dài: `CLAUDE.md` và mọi thứ trong `.claude/` (`agents/`, `skills/`, `settings.json`, `hooks/`), trừ trí nhớ riêng của từng vai trong `.claude/agent-memory/`.
 8. `use_real_person_likeness_or_quote` — Dùng tên thật, hình ảnh, gương mặt, giọng nói hoặc lời chứng thực của một người thật (tách biệt với trích dẫn nỗi đau ẩn danh có link nguồn của `nghien-cuu`).
 
-Khi chủ ra lệnh nhanh trong chat một việc thuộc 8 Làn Đỏ (ví dụ "đăng luôn đi" hay "tăng ngân sách gấp đôi"), CEO vẫn phải lập phiếu `CHỜ DUYỆT` ghi rõ sẽ làm gì, ở kênh nào, bao nhiêu tiền, đường dẫn nội dung cuối cùng, rồi hỏi chủ duyệt đúng mã phiếu đó. Chỉ lời duyệt của chủ trong chat (hoặc qua hộp duyệt trên giao diện điều hành), trỏ đúng mã phiếu, mới mở cổng.
+Khi chủ ra lệnh nhanh trong chat một việc thuộc 8 Làn Đỏ (ví dụ "đăng luôn đi" hay "tăng ngân sách gấp đôi"), CEO vẫn phải lập phiếu `CHỜ DUYỆT` ghi rõ sẽ làm gì, ở kênh nào, bao nhiêu tiền, đường dẫn nội dung cuối cùng, rồi hỏi chủ duyệt đúng mã phiếu đó bằng biểu mẫu ở mục 12. Chỉ lời duyệt của chủ trong chat (hoặc qua hộp duyệt trên giao diện điều hành), trỏ đúng mã phiếu, mới mở cổng.
 
 | Lý do nghe hợp lý | Thực tế |
 |---|---|
@@ -226,9 +228,16 @@ Không bỏ bước trong im lặng. Không tự nghĩ ra dữ liệu để đi 
 ## 12. Cách viết
 
 - Tiếng Việt chuẩn Unicode **NFC**, câu ngắn, kết quả trước, giải thích sau; không dùng văn mẫu sáo rỗng kiểu AI.
-- Ngày giờ viết `YYYY-MM-DD HH:mm`, giờ Việt Nam (UTC+7).
+- Ngày giờ viết `YYYY-MM-DD HH:mm`, giờ Việt Nam (UTC+7). Giờ hiện tại lấy từ dòng "Giờ hiện tại" do hook in ra ở mỗi lượt nhắn; không có dòng đó thì ghi `chưa có dữ liệu`, không đoán. Đoạn chat giao tác vụ thì chép giờ hiện tại vào lời giao.
 - Tên file: chữ thường không dấu, nối bằng gạch ngang.
 - Trả lời chủ vừa một màn hình điện thoại, luôn kèm mã phiếu và đường dẫn file.
+- **Hỏi chủ bằng biểu mẫu.** Cần chủ trả lời hay duyệt thì dùng công cụ hỏi có lựa chọn của app (`AskUserQuestion`) nếu phiên có nó. Không gửi một dãy câu hỏi dài bằng chữ.
+  - Mỗi lần gọi tối đa 4 câu. Mỗi câu 2 đến 4 lựa chọn ngắn, phương án đề xuất đứng đầu và ghi "(Đề xuất)", mỗi lựa chọn kèm một dòng nói chọn thì sẽ ra sao. App tự thêm ô "Khác" để chủ gõ.
+  - Mỗi câu đứng riêng được: nêu đủ bối cảnh và mã phiếu ngay trong câu, vì lúc trả lời chủ có thể không thấy tin nhắn trước.
+  - Câu cần chủ gõ (giá, tên, con số): vẫn dùng biểu mẫu, lựa chọn là các gợi ý rút từ tài liệu đã có, cộng `Chưa có`; chủ gõ câu trả lời thật ở ô "Khác".
+  - Duyệt một việc: câu hỏi ghi mã phiếu và đúng nội dung sẽ làm; lựa chọn `Duyệt <mã>`, `Sửa`, `Huỷ` hoặc `Để sau`. Lựa chọn chủ bấm là lời của chủ trong chat; CEO ghi nguyên văn câu hỏi và lựa chọn vào phiếu.
+  - Phiên không có công cụ đó: hỏi bằng chữ, mỗi tin một câu, lựa chọn đánh số.
+  - Tác vụ (agent con) không hỏi chủ; ghi câu hỏi vào phiếu để đoạn chat sinh ra nó hỏi.
 - **Gọi tên khi điều phối:** Nhắc tới một nhân sự trong tin nhắn cho chủ, tin nhắn giữa các đoạn chat hay dòng nhật ký của phiếu, luôn viết ＠[tên đoạn chat]: ＠[CEO], ＠[Phòng Chiến lược và Nội dung], ＠[Nghiên cứu]. Tên lấy đúng cột "Đoạn chat của phòng" và cột "Đoạn chat" của `ops/bots.md`. Nhắc tới trưởng phòng là nhắc tới đoạn chat phòng. Dấu ＠ viết liền với ngoặc vuông. ＠[tên] chỉ để người đọc hiểu; công cụ nhắn luôn gửi tới ô "Địa chỉ nhắn" (mã `local_…`) trong `ops/so-phien.md` của chính thư mục công ty này, không gửi bằng tên.
 
 ## Dừng lại nếu bạn sắp

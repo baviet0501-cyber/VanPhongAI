@@ -1735,6 +1735,103 @@ def test_parity_fixes_bots_preservation_so_phien_wiki_sync_and_legacy_cli(
     assert "-Phan <phần1>,<phần2>" in cai_dat_txt
 
 
+def test_all1_v013_v014_child_ticket_clock_and_ask_user_form_parity() -> None:
+    expected_tokens: dict[str, tuple[str, ...]] = {
+        "LUAT-CHUNG.md": (
+            "261130-09a",
+            "261130-09b",
+            "liệt kê lại `tasks/`",
+            "bằng biểu mẫu ở mục 12",
+            "Giờ hiện tại",
+            "**Hỏi chủ bằng biểu mẫu.**",
+            "AskUserQuestion",
+        ),
+        "agents/ceo.md": (
+            "AskUserQuestion",
+            "`Duyệt <mã>`",
+            "tối đa 4 câu mỗi lần",
+        ),
+        "forms/phieu-viec.md": (
+            "<mã phiếu phòng><a-z>",
+            "261130-09a",
+        ),
+        "ops/phien-ban.md": (
+            "all1-company 0.14.0",
+        ),
+        "lifecycle-skills/khoi-tao/SKILL.md": (
+            "`Dùng thư mục này`",
+            "`Chọn thư mục khác`",
+            "AskUserQuestion",
+        ),
+        "lifecycle-skills/cai-dat/SKILL.md": (
+            "AskUserQuestion",
+            "`Có, cài mức [số]`",
+        ),
+        "lifecycle-skills/kiem-tra/SKILL.md": (
+            "Trùng mã phiếu",
+            "Mã phiếu con sai dạng",
+            "duplicate_ticket_code",
+            "invalid_child_ticket_code",
+        ),
+        "lifecycle-skills/nang-cap/SKILL.md": (
+            "### Mã phiếu con (từ bản 0.13.0)",
+            "AskUserQuestion",
+            "`Duyệt cả bảng`",
+            "Trùng mã phiếu",
+        ),
+        "lifecycle-skills/them-nhan-su/SKILL.md": (
+            "AskUserQuestion",
+            "một câu biểu mẫu",
+        ),
+        "skills/truong-phong/SKILL.md": (
+            "`261205-01a`",
+            "`261205-01b`",
+            "Mã phiếu con là mã phiếu phòng cộng một chữ",
+        ),
+        "skills/nhan-vai/SKILL.md": (
+            'dòng "Giờ hiện tại" của hook',
+            "261205-01a",
+        ),
+        "skills/phong-van-thuong-hieu/SKILL.md": (
+            "AskUserQuestion",
+            "`Duyệt hồ sơ`",
+            "mỗi lượt một biểu mẫu không quá 3 câu",
+        ),
+        "skills/de-xuat-doi-hinh/SKILL.md": (
+            "AskUserQuestion",
+            "`Duyệt đội hình`",
+        ),
+        "skills/dua-doi-vao-viec/SKILL.md": (
+            "AskUserQuestion",
+            "`Duyệt trang`",
+        ),
+        "skills/lap-ke-hoach-muc-tieu/SKILL.md": (
+            "AskUserQuestion",
+            "`Duyệt kế hoạch`",
+        ),
+        "skills/mo-doan-chat/SKILL.md": (
+            "AskUserQuestion",
+            "`Mở ngay`",
+            "`Để sau`",
+        ),
+    }
+
+    assert len(expected_tokens) == 16
+    for rel_path, tokens in expected_tokens.items():
+        file_path = TEMPLATES_ROOT / rel_path
+        assert file_path.is_file(), f"Missing updated template: {rel_path}"
+        raw = file_path.read_bytes()
+        assert not raw.startswith(b"\xef\xbb\xbf"), f"UTF-8 BOM found in {rel_path}"
+        text = raw.decode("utf-8")
+        assert "\r" not in text, f"CRLF found in {rel_path}"
+        assert unicodedata.is_normalized("NFC", text), f"NFD found in {rel_path}"
+        assert STALE_BRAIN_RE.search(text) is None, f"Stale brain/ ref in {rel_path}"
+        assert STALE_ALL1_CMD_RE.search(text) is None, f"Stale /all1-company: ref in {rel_path}"
+        for tok in tokens:
+            assert tok in text, f"Missing expected v0.13/v0.14 token {tok!r} in {rel_path}"
+
+
+
 
 
 

@@ -19,6 +19,10 @@ Checks:
    wrong `Thư mục:` workspace path inside `ops/so-phien.md`.
 7. `cross_role_violation` (high / warning): `cross_role_warning` (high) or
    `owner_warning` (warning) entries in `ops/phien-tu-dong.jsonl`.
+8. `duplicate_ticket_code` (high): Two or more `tasks/*.md` files sharing the
+   same non-empty frontmatter `ma`.
+9. `invalid_child_ticket_code` (warning): Child ticket (`loai_phieu: con`) with
+   a concrete `phieu_phong` (`YYMMDD-NN`) whose `ma` does not match `<phieu_phong>[a-z]`.
 """
 
 from __future__ import annotations
@@ -69,6 +73,8 @@ _PLACEHOLDER_ENV_RE = re.compile(
     r"^(?:<[^>]+>|your_[a-z0-9_]+|changeme|replace_me|placeholder|example|x{4,}|\*{4,})$",
     flags=re.IGNORECASE,
 )
+_FRONTMATTER_KV_RE = re.compile(r"^([a-zA-Z0-9_-]+)[ \t]*:[ \t]*(.*)$")
+_PARENT_TICKET_CODE_RE = re.compile(r"^\d{6}-\d{2}$")
 
 
 def _rel_posix(path: Path, root: Path) -> str:
@@ -481,6 +487,107 @@ def _check_cross_role_audit_log(
             )
 
 
+def _parse_top_level_frontmatter(text: str) -> dict[str, str]:
+    """Safely parse top-level scalar `key: value` pairs from a YAML frontmatter block."""
+    if not text.startswith("---\n"):
+        return {}
+    end_idx = text.find("\n---\n", 4)
+    if end_idx == -1:
+        if text.endswith("\n---"):
+            end_idx = len(text) - 4
+        else:
+            return {}
+    fm_block = text[4:end_idx]
+    parsed: dict[str, str] = {}
+    for raw_line in fm_block.splitlines():
+        if not raw_line or raw_line[0] in (" ", "\t", "#"):
+            continue
+        m = _FRONTMATTER_KV_RE.match(raw_line)
+        if not m:
+            continue
+        key = m.group(1).strip().lower()
+        val = m.group(2).strip()
+        if len(val) >= 2 and ((val[0] == '"' and val[-1] == '"') or (val[0] == "'" and val[-1] == "'")):
+            val = val[1:-1].strip()
+        elif " #" in val:
+            val = val.split(" #", 1)[0].strip()
+        parsed[key] = nfc(val)
+    return parsed
+
+
+def _is_ticket_placeholder(val: str) -> bool:
+    cleaned = val.strip()
+    if not cleaned:
+        return True
+    low = cleaned.lower()
+    if low in ("null", "~", "none", "chưa có dữ liệu", "n/a", "-"):
+        return True
+    if (cleaned.startswith("[") and cleaned.endswith("]")) or (cleaned.startswith("<") and cleaned.endswith(">")):
+        return True
+    if "yymmdd" in low:
+        return True
+    return False
+
+
+def _check_task_ticket_codes(
+    ws_root: Path,
+    findings: list[dict[str, str]],
+    scanned: set[Path],
+) -> None:
+    tasks_dir = ws_root / "tasks"
+    if not tasks_dir.is_dir():
+        return
+
+    code_to_files: dict[str, list[str]] = {}
+    for md_path in sorted(tasks_dir.glob("*.md")):
+        if not md_path.is_file() or md_path.name.lower() == "readme.md":
+            continue
+        text = _read_text_safe(md_path)
+        if text is None:
+            continue
+        resolved = md_path.resolve()
+        scanned.add(resolved)
+        rel = _rel_posix(resolved, ws_root)
+
+        fm = _parse_top_level_frontmatter(text)
+        if not fm:
+            continue
+
+        ma = fm.get("ma", "").strip()
+        loai_phieu = fm.get("loai_phieu", "").strip().lower()
+        phieu_phong = fm.get("phieu_phong", "").strip()
+
+        if not _is_ticket_placeholder(ma):
+            code_to_files.setdefault(ma, []).append(rel)
+
+        if loai_phieu == "con" and _PARENT_TICKET_CODE_RE.fullmatch(phieu_phong):
+            expected_re = re.compile(rf"^{re.escape(phieu_phong)}[a-z]$")
+            if _is_ticket_placeholder(ma) or not expected_re.fullmatch(ma):
+                _add_finding(
+                    findings,
+                    category="invalid_child_ticket_code",
+                    severity="warning",
+                    path=rel,
+                    detail=(
+                        f"Child ticket `{rel}` has `ma: {ma or '(empty)'}`, "
+                        f"expected `{phieu_phong}<a-z>` matching parent `phieu_phong: {phieu_phong}`."
+                    ),
+                )
+
+    for ma, rel_paths in sorted(code_to_files.items()):
+        if len(rel_paths) >= 2:
+            _add_finding(
+                findings,
+                category="duplicate_ticket_code",
+                severity="high",
+                path=rel_paths[0],
+                detail=(
+                    f"Duplicate ticket code `{ma}` shared across {len(rel_paths)} files: "
+                    f"{', '.join(rel_paths)}."
+                ),
+            )
+
+
 def run_workspace_safety_audit(
     root: Path | str,
     ops: OfficeOperationsEngine | None = None,
@@ -496,6 +603,7 @@ def run_workspace_safety_audit(
     _check_unapproved_handoffs(ws_root, findings, scanned)
     _check_session_registry(ws_root, findings, scanned)
     _check_cross_role_audit_log(ws_root, findings, scanned)
+    _check_task_ticket_codes(ws_root, findings, scanned)
 
     by_category: dict[str, int] = {}
     by_severity: dict[str, int] = {"critical": 0, "high": 0, "warning": 0}

@@ -51,6 +51,8 @@ ai-office --workspace "<Đường dẫn workspace>" doctor --audit-safety
 | Việc treo / chờ chủ | Phiếu `ĐANG LÀM` (`in_progress`) hoặc `CHỜ DUYỆT` (`awaiting_ceo`) quá 24 giờ | Mã phiếu |
 | Việc lạc | Thư mục trong `thanh-pham/` không có phiếu cùng mã trong `tasks/` / `office_tasks` | Tên thư mục |
 | Phiếu thiếu ô / lệch phòng | Phiếu thiếu `nguoi_lam`, `nguoi_cham`, `han`; phiếu `con` thiếu `parent_task_code` hoặc lệch phòng | Mã phiếu |
+| Trùng mã phiếu | Hai file trong `tasks/` có cùng ô `ma`, hoặc hai thư mục trong `thanh-pham/` cùng thuộc một mã của hai phiếu khác nhau (tự động gắn cờ `duplicate_ticket_code` ở `safety_audit.py`) | Mã phiếu, tên các file. Báo CEO đổi mã phiếu tạo sau và chuyển thư mục thành phẩm theo |
+| Mã phiếu con sai dạng | Phiếu `con` có `ma` không bắt đầu bằng `phieu_phong` cộng một chữ thường (tự động gắn cờ `invalid_child_ticket_code` ở `safety_audit.py`) | Mã phiếu |
 | Sổ phiên (`ops/so-phien.md`) | Kiểm tra cờ `session_registry_conflict` từ `safety_audit.py`: dòng `Thư mục:` phải khớp đúng workspace, không trùng mã `local_...` trong bảng `Phiên đang hoạt động`, mỗi phòng/thành viên `BẬT` có đúng 1 dòng | Đoạn chat thiếu, thừa, sai địa chỉ hoặc sai thư mục |
 | Hook & Tác vụ sai vai | Kiểm `ops/phien-tu-dong.jsonl` và cờ `cross_role_violation` từ `safety_audit.py`: có dòng `SessionStart` sau ngày dựng/nâng cấp, không có `cross_role_warning` / `owner_warning` | Mã phiên, đoạn chat, cảnh báo sai vai / sai `owner_role` |
 | Lịch chạy | Lịch ghi `BẬT` trong `ops/lich-chay.md` (hoặc lịch Task Scheduler) mà cột chạy thử lần cuối còn trống | Tên lịch |
@@ -68,6 +70,8 @@ Kiểm mục `safety_audit` trong output của `ai-office doctor --audit-safety`
 | `unapproved_handoff` | `high` | Trong `ban-giao/` còn nhãn `CHƯA DUYỆT`, `DRAFT`, `[GIẢ ĐỊNH]`, `[CẦN BỔ SUNG]`, `CẦN CHỦ CUNG CẤP` |
 | `session_registry_conflict` | `high` | Trùng địa chỉ `local_...` hoặc sai `Thư mục:` trong `ops/so-phien.md` |
 | `cross_role_violation` | `high` / `warning` | Có `cross_role_warning` hoặc `owner_warning` trong `ops/phien-tu-dong.jsonl` |
+| `duplicate_ticket_code` | `high` | Hai hay nhiều file trong `tasks/*.md` có cùng ô `ma` |
+| `invalid_child_ticket_code` | `warning` | Phiếu `loai_phieu: con` có `ma` không khớp `<phieu_phong><a-z>` |
 
 ## Bước 4: Các bài kiểm hành vi
 
