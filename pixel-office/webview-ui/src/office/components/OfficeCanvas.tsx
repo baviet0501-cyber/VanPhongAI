@@ -62,6 +62,8 @@ interface OfficeCanvasProps {
    *  focus with tap-again-to-deselect. */
   tapSelectsFirst?: boolean;
   onStationClick?: (tab: StationDrawerTab) => void;
+  /** When true (e.g. inside Mini PiP), plain mouse wheel zooms in/out without needing Ctrl. */
+  wheelZooms?: boolean;
 }
 
 export function OfficeCanvas({
@@ -83,12 +85,15 @@ export function OfficeCanvas({
   activeAreaLabel,
   tapSelectsFirst = false,
   onStationClick,
+  wheelZooms = false,
 }: OfficeCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const offsetRef = useRef({ x: 0, y: 0 });
-  // Middle-mouse pan state (imperative, no re-renders)
+  // Pan state (supports both left-mouse drag in normal mode & middle-mouse drag)
   const isPanningRef = useRef(false);
+  const leftPanCandidateRef = useRef(false);
+  const suppressNextClickRef = useRef(false);
   const panStartRef = useRef({ mouseX: 0, mouseY: 0, panX: 0, panY: 0 });
   // Delete/rotate button bounds (updated each frame by renderer)
   const deleteButtonBoundsRef = useRef<ButtonBounds | null>(null);
@@ -304,7 +309,22 @@ export function OfficeCanvas({
 
   const handleMouseMove = useCallback(
     (e: React.MouseEvent) => {
-      // Handle middle-mouse panning
+      // Promote left-click hold into smooth map pan once dragged >= 5px
+      if (leftPanCandidateRef.current && !isPanningRef.current) {
+        const dist = Math.hypot(
+          e.clientX - panStartRef.current.mouseX,
+          e.clientY - panStartRef.current.mouseY,
+        );
+        if (dist >= 5) {
+          isPanningRef.current = true;
+          suppressNextClickRef.current = true;
+          officeState.breakCameraFollow();
+          const canvas = canvasRef.current;
+          if (canvas) canvas.style.cursor = 'grabbing';
+        }
+      }
+
+      // Handle left-drag or middle-mouse panning
       if (isPanningRef.current) {
         const dpr = window.devicePixelRatio || 1;
         const dx = (e.clientX - panStartRef.current.mouseX) * dpr;
@@ -487,7 +507,18 @@ export function OfficeCanvas({
         return;
       }
 
-      if (!isEditMode) return;
+      if (!isEditMode) {
+        if (e.button === 0) {
+          leftPanCandidateRef.current = true;
+          panStartRef.current = {
+            mouseX: e.clientX,
+            mouseY: e.clientY,
+            panX: panRef.current.x,
+            panY: panRef.current.y,
+          };
+        }
+        return;
+      }
 
       // Rotate / delete buttons first. A press only sinks the button; it acts
       // on release over the same button (handleMouseUp), so sliding off cancels.
@@ -547,6 +578,15 @@ export function OfficeCanvas({
 
   const handleMouseUp = useCallback(
     (e: React.MouseEvent) => {
+      if (e.button === 0 && !isEditMode) {
+        leftPanCandidateRef.current = false;
+        if (isPanningRef.current) {
+          isPanningRef.current = false;
+          const canvas = canvasRef.current;
+          if (canvas) canvas.style.cursor = 'default';
+        }
+        return;
+      }
       if (e.button === 1) {
         isPanningRef.current = false;
         const canvas = canvasRef.current;
@@ -711,6 +751,10 @@ export function OfficeCanvas({
 
   const handleClick = useCallback(
     (e: React.MouseEvent) => {
+      if (suppressNextClickRef.current) {
+        suppressNextClickRef.current = false;
+        return;
+      }
       if (isEditMode) return; // handled by mouseDown/mouseUp
       performTap(e.clientX, e.clientY);
     },
@@ -718,6 +762,7 @@ export function OfficeCanvas({
   );
 
   const handleMouseLeave = useCallback(() => {
+    leftPanCandidateRef.current = false;
     isPanningRef.current = false;
     editorState.selectionButtonHover = null;
     editorState.selectionButtonPressed = null;
@@ -774,11 +819,11 @@ export function OfficeCanvas({
     [isEditMode, officeState, screenToTile],
   );
 
-  // Wheel: Ctrl+wheel to zoom, plain wheel/trackpad to pan
+  // Wheel: Ctrl+wheel (or plain wheel when wheelZooms=true) to zoom, otherwise pan
   const handleWheel = useCallback(
     (e: WheelEvent) => {
       e.preventDefault();
-      if (e.ctrlKey || e.metaKey) {
+      if (e.ctrlKey || e.metaKey || wheelZooms) {
         // Accumulate scroll delta, step zoom when threshold crossed
         zoomAccumulatorRef.current += e.deltaY;
         if (Math.abs(zoomAccumulatorRef.current) >= ZOOM_SCROLL_THRESHOLD) {
@@ -799,7 +844,7 @@ export function OfficeCanvas({
         );
       }
     },
-    [zoom, onZoomChange, officeState, panRef, clampPan],
+    [zoom, onZoomChange, officeState, panRef, clampPan, wheelZooms],
   );
 
   // Attach wheel listener with { passive: false } so preventDefault() works.

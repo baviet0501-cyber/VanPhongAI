@@ -52,6 +52,8 @@ describe('CRM <-> 2D/3D Living Office Spatial Integration', () => {
     expect(pipHtml).toContain('spatial-pip-overlay');
     expect(pipHtml).toContain('LiveCanvasSlot');
     expect(pipHtml).toContain('Toàn khung');
+    expect(pipHtml).toContain('Toàn phòng');
+    expect(pipHtml).toContain('Kéo chuột trái');
 
     const topBarHtml = renderToStaticMarkup(
       <VnTopControlBar

@@ -202,6 +202,9 @@ function App() {
   );
   const [crmSection, setCrmSection] = useState<CrmSectionId>('overview');
   const [viewMode, setViewMode] = useState<OfficeViewMode>('flat');
+  const [pipZoom, setPipZoom] = useState<number>(1);
+  const pipPanRef = useRef({ x: 0, y: 0 });
+  const [pipDragMode3D, setPipDragMode3D] = useState<'pan' | 'orbit'>('pan');
   const [dioramaMood, setDioramaMood] = useState<DioramaMoodId>('sunny_afternoon');
   const [dioramaCharStyle, setDioramaCharStyle] = useState<DioramaCharacterStyle>('chibi');
   const [resetCameraSeq, setResetCameraSeq] = useState(0);
@@ -613,11 +616,27 @@ function App() {
     (next: CrmViewLayout) => {
       if (workspaceLayout === 'crm' && next !== 'crm') {
         setViewMode('flat');
+        if (next === 'crm_pip') {
+          // Opening Mini PiP directly starts in whole-office overview (1x centered)
+          const os = getOfficeState();
+          os.breakCameraFollow();
+          setPipZoom(1);
+          pipPanRef.current = { x: 0, y: 0 };
+        }
       }
       setWorkspaceLayout(next);
     },
     [workspaceLayout],
   );
+
+  const handleResetPipOverview = useCallback(() => {
+    const os = getOfficeState();
+    os.breakCameraFollow();
+    os.selectedAgentId = null;
+    setPipZoom(1);
+    pipPanRef.current = { x: 0, y: 0 };
+    setResetCameraSeq((s) => s + 1);
+  }, []);
 
   const handleJumpToAgentDesk = useCallback(
     (roleSlug: string, seatUid?: string) => {
@@ -819,6 +838,11 @@ function App() {
             onToggleViewMode={handleSwitchViewMode}
             onExpandFull={() => handleChangeWorkspaceLayout('spatial')}
             onClose={() => handleChangeWorkspaceLayout('crm')}
+            pipZoom={pipZoom}
+            onChangePipZoom={setPipZoom}
+            dragMode3D={pipDragMode3D}
+            onChangeDragMode3D={setPipDragMode3D}
+            onResetOverview={handleResetPipOverview}
           >
             {!layoutReady ? (
               <LoadingScene />
@@ -834,6 +858,8 @@ function App() {
                 onCharacterClick={handleClick}
                 onStationClick={handleSpatialStationClick}
                 tapSelectsFirst={false}
+                leftDragMode={pipDragMode3D}
+                initialDistance={34.5}
               />
             ) : (
               <div className="pixel-2d-stage w-full h-full">
@@ -850,12 +876,13 @@ function App() {
                   onRotateSelected={editor.handleRotateSelected}
                   onDrop={editor.handleDrop}
                   editorTick={editor.editorTick}
-                  zoom={editor.zoom}
-                  onZoomChange={editor.handleZoomChange}
-                  panRef={editor.panRef}
-                  showAreas={false}
+                  zoom={pipZoom}
+                  onZoomChange={setPipZoom}
+                  panRef={pipPanRef}
+                  showAreas={pipZoom >= 2}
                   activeAreaLabel={null}
                   tapSelectsFirst={false}
+                  wheelZooms
                 />
               </div>
             )}

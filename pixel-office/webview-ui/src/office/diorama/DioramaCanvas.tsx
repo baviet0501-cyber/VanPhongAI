@@ -73,6 +73,10 @@ export interface DioramaCanvasProps {
   onCharacterClick: (agentId: number) => void;
   onStationClick: (tab: StationDrawerTab) => void;
   tapSelectsFirst?: boolean;
+  /** Default left-mouse drag behavior ('orbit' in full screen, 'pan' in Mini PiP). */
+  leftDragMode?: 'orbit' | 'pan';
+  /** Optional starting camera distance (e.g. wider bird's-eye view in Mini PiP). */
+  initialDistance?: number;
 }
 
 const LAYER_PICKABLE = 1;
@@ -89,6 +93,8 @@ export function DioramaCanvas({
   onCharacterClick,
   onStationClick,
   tapSelectsFirst = false,
+  leftDragMode = 'orbit',
+  initialDistance = 30.8,
 }: DioramaCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const moodRef = useRef<DioramaMoodId>(mood);
@@ -105,11 +111,13 @@ export function DioramaCanvas({
   onStationClickRef.current = onStationClick;
   const tapFirstRef = useRef(tapSelectsFirst);
   tapFirstRef.current = tapSelectsFirst;
+  const leftDragModeRef = useRef<'orbit' | 'pan'>(leftDragMode);
+  leftDragModeRef.current = leftDragMode;
 
   const orbitRef = useRef({
     azimuth: -0.56,
     polar: 0.82,
-    distance: 30.8,
+    distance: initialDistance,
     targetX: 12,
     targetZ: 9.3,
     isDragging: false,
@@ -123,10 +131,10 @@ export function DioramaCanvas({
     const layout = officeState.getLayout();
     orbitRef.current.azimuth = -0.56;
     orbitRef.current.polar = 0.82;
-    orbitRef.current.distance = 30.8;
+    orbitRef.current.distance = initialDistance;
     orbitRef.current.targetX = layout.cols * 0.5;
     orbitRef.current.targetZ = layout.rows * 0.5;
-  }, [officeState, resetCameraSeq]);
+  }, [officeState, resetCameraSeq, initialDistance]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -600,7 +608,11 @@ export function DioramaCanvas({
 
     const onPointerDown = (e: PointerEvent): void => {
       orbitRef.current.isDragging = true;
-      orbitRef.current.isPanning = e.button === 1 || e.button === 2 || e.shiftKey;
+      if (leftDragModeRef.current === 'pan') {
+        orbitRef.current.isPanning = (e.button === 0 && !e.shiftKey) || e.button === 1;
+      } else {
+        orbitRef.current.isPanning = e.button === 1 || e.button === 2 || e.shiftKey;
+      }
       orbitRef.current.startX = e.clientX;
       orbitRef.current.startY = e.clientY;
       orbitRef.current.movedPx = 0;
