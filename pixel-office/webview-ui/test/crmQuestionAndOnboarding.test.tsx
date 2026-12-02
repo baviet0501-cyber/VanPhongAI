@@ -2,6 +2,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 
+import { mergeActivePendingQuestions } from '../src/crm/CrmAppShell.js';
 import {
   BRAND_SURVEY_ROUNDS,
   buildBrandSurveySubmission,
@@ -101,5 +102,18 @@ describe('QuestionPickerModal and OnboardingWizard', () => {
     );
     expect(wizardHtml).toContain('Thiết lập');
     expect(wizardHtml).toContain('Ăn uống');
+  });
+
+  it('suppresses stale polled questions once resolved over WebSocket or local submit', () => {
+    const q2: VnPendingQuestionBatch = {
+      ...sampleBatch,
+      question_id: 'q-batch-2',
+    };
+    const merged = mergeActivePendingQuestions(
+      [sampleBatch, q2],
+      [q2],
+      new Set(['q-batch-1']),
+    );
+    expect(merged.map((item) => item.question_id)).toEqual(['q-batch-2']);
   });
 });

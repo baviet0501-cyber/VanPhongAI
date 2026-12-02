@@ -125,6 +125,7 @@ function App() {
     rosterSyncSeq,
     pendingQuestions,
     setPendingQuestions,
+    resolvedQuestionIds,
     subagentTools,
     subagentCharacters,
     layoutReady,
@@ -776,6 +777,7 @@ function App() {
         viewLayout={workspaceLayout}
         onViewLayoutChange={setWorkspaceLayout}
         wsPendingQuestions={pendingQuestions}
+        wsResolvedQuestionIds={resolvedQuestionIds}
         onJumpToAgentDesk={handleJumpToAgentDesk}
       />
     );
@@ -791,6 +793,7 @@ function App() {
           viewLayout={workspaceLayout}
           onViewLayoutChange={setWorkspaceLayout}
           wsPendingQuestions={pendingQuestions}
+          wsResolvedQuestionIds={resolvedQuestionIds}
           onJumpToAgentDesk={handleJumpToAgentDesk}
         />
         <SpatialPipOverlay

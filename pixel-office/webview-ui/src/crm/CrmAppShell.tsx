@@ -1,4 +1,5 @@
 // typescript ~5.9 / pixel-office/webview-ui/src/crm/CrmAppShell.tsx / Main Enterprise AI CRM Shell
+/* eslint-disable react-refresh/only-export-components */
 import './crm-theme.css';
 
 import type { ReactNode } from 'react';
@@ -47,8 +48,28 @@ export interface CrmAppShellProps {
   viewLayout: CrmViewLayout;
   onViewLayoutChange: (layout: CrmViewLayout) => void;
   wsPendingQuestions?: VnPendingQuestionBatch[];
+  wsResolvedQuestionIds?: ReadonlySet<string>;
   onJumpToAgentDesk: (roleSlug: string, seatUid?: string) => void;
   renderSection?: (section: CrmSectionId, ctx: CrmSectionRenderContext) => ReactNode;
+}
+
+export function mergeActivePendingQuestions(
+  polledQuestions: readonly VnPendingQuestionBatch[],
+  wsQuestions: readonly VnPendingQuestionBatch[],
+  resolvedIds: ReadonlySet<string>,
+): VnPendingQuestionBatch[] {
+  const map = new Map<string, VnPendingQuestionBatch>();
+  for (const item of polledQuestions) {
+    if (!resolvedIds.has(item.question_id)) {
+      map.set(item.question_id, item);
+    }
+  }
+  for (const item of wsQuestions) {
+    if (!resolvedIds.has(item.question_id)) {
+      map.set(item.question_id, item);
+    }
+  }
+  return [...map.values()];
 }
 
 const NAV_ITEMS: ReadonlyArray<{ id: CrmSectionId; label: string; shortCode: string }> = [
@@ -66,6 +87,7 @@ export function CrmAppShell({
   viewLayout,
   onViewLayoutChange,
   wsPendingQuestions = [],
+  wsResolvedQuestionIds,
   onJumpToAgentDesk,
   renderSection,
 }: CrmAppShellProps) {
@@ -87,6 +109,7 @@ export function CrmAppShell({
 
   const [questionModalMinimized, setQuestionModalMinimized] = useState(false);
   const [submittingQuestion, setSubmittingQuestion] = useState(false);
+  const [localResolvedIds, setLocalResolvedIds] = useState<ReadonlySet<string>>(new Set());
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [onboardingAutoChecked, setOnboardingAutoChecked] = useState(false);
 
@@ -127,16 +150,26 @@ export function CrmAppShell({
     }
   }, [onboardingAutoChecked, v4State]);
 
-  const mergedPendingQuestions = useMemo(() => {
-    const map = new Map<string, VnPendingQuestionBatch>();
-    for (const item of v4State?.pending_questions ?? []) {
-      map.set(item.question_id, item);
+  const combinedResolvedIds = useMemo(() => {
+    if (!wsResolvedQuestionIds || wsResolvedQuestionIds.size === 0) {
+      return localResolvedIds;
     }
-    for (const item of wsPendingQuestions) {
-      map.set(item.question_id, item);
+    const next = new Set(localResolvedIds);
+    for (const id of wsResolvedQuestionIds) {
+      next.add(id);
     }
-    return [...map.values()];
-  }, [v4State?.pending_questions, wsPendingQuestions]);
+    return next;
+  }, [localResolvedIds, wsResolvedQuestionIds]);
+
+  const mergedPendingQuestions = useMemo(
+    () =>
+      mergeActivePendingQuestions(
+        v4State?.pending_questions ?? [],
+        wsPendingQuestions,
+        combinedResolvedIds,
+      ),
+    [v4State?.pending_questions, wsPendingQuestions, combinedResolvedIds],
+  );
 
   // Un-minimize modal automatically when a brand-new question arrives
   const headQuestionId = mergedPendingQuestions[0]?.question_id ?? null;
@@ -152,9 +185,13 @@ export function CrmAppShell({
     answers: Record<string, string>,
   ) => {
     setSubmittingQuestion(true);
-    await answerPendingQuestionApi(questionId, action, answers);
-    setSubmittingQuestion(false);
-    await refreshAll();
+    try {
+      await answerPendingQuestionApi(questionId, action, answers);
+    } finally {
+      setLocalResolvedIds((prev) => (prev.has(questionId) ? prev : new Set(prev).add(questionId)));
+      setSubmittingQuestion(false);
+      await refreshAll();
+    }
   };
 
   const notifyCeoCommand = useCallback((cmd: string, message = 'Đã gửi thông báo qua kênh Claude Channel') => {

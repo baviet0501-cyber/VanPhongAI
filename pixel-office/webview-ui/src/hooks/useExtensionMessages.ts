@@ -158,6 +158,7 @@ interface ExtensionMessageState {
   /** Live AskUserQuestion batches forwarded from Claude Desktop App via WebSocket. */
   pendingQuestions: VnPendingQuestionBatch[];
   setPendingQuestions: React.Dispatch<React.SetStateAction<VnPendingQuestionBatch[]>>;
+  resolvedQuestionIds: ReadonlySet<string>;
   subagentTools: Record<number, Record<string, ToolActivity[]>>;
   subagentCharacters: SubagentCharacter[];
   layoutReady: boolean;
@@ -253,6 +254,7 @@ export function useExtensionMessages(
   const [agentRoleMeta, setAgentRoleMeta] = useState<Record<number, AgentRoleMeta>>({});
   const [rosterSyncSeq, setRosterSyncSeq] = useState(0);
   const [pendingQuestions, setPendingQuestions] = useState<VnPendingQuestionBatch[]>([]);
+  const [resolvedQuestionIds, setResolvedQuestionIds] = useState<ReadonlySet<string>>(new Set());
   const markSeenActivity = (id: number) =>
     setAgentSeenActivity((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
   const [subagentTools, setSubagentTools] = useState<
@@ -1136,6 +1138,12 @@ export function useExtensionMessages(
         const targetAgentId = typeof msg.agentId === 'number' ? msg.agentId : null;
         if (qid) {
           if (evKind === 'pending' && Array.isArray(rawQ?.questions)) {
+            setResolvedQuestionIds((prev) => {
+              if (!prev.has(qid)) return prev;
+              const next = new Set(prev);
+              next.delete(qid);
+              return next;
+            });
             setPendingQuestions((prev) => {
               const filtered = prev.filter((item) => item.question_id !== qid);
               return [...filtered, rawQ];
@@ -1146,6 +1154,7 @@ export function useExtensionMessages(
               os.showWaitingBubble(targetAgentId, true);
             }
           } else if (evKind === 'resolved') {
+            setResolvedQuestionIds((prev) => (prev.has(qid) ? prev : new Set(prev).add(qid)));
             setPendingQuestions((prev) => prev.filter((item) => item.question_id !== qid));
             if (targetAgentId !== null) {
               setAgentStatuses((prev) => omitKey(prev, targetAgentId));
@@ -1196,6 +1205,7 @@ export function useExtensionMessages(
     rosterSyncSeq,
     pendingQuestions,
     setPendingQuestions,
+    resolvedQuestionIds,
     subagentTools,
     subagentCharacters,
     layoutReady,
