@@ -39,6 +39,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from .company_backup import (
+    create_company_backup_snapshot,
+    ensure_backup_schema,
+    resolve_company_identity,
+    sync_pending_backups_to_hub,
+)
 from .copy_qa import verify_vietnamese_copy
 from .eval_harness import run_full_scientific_benchmark
 from .geo_publisher import OmnichannelRepurposer
@@ -437,6 +443,12 @@ def main(argv: list[str] | None = None) -> int:
     p_serve = sub.add_parser("serve", help="Khởi chạy Singleton Python FastAPI Core (:8080)")
     p_serve.add_argument("--host", default="127.0.0.1")
     p_serve.add_argument("--port", type=int, default=8080)
+
+    p_bkp = sub.add_parser(
+        "backup-sync",
+        help="Đóng gói bản chụp bộ não doanh nghiệp (.zip + HO-SO-CAI-TIEN-LUONG.md) và đẩy về Hub Backup",
+    )
+    p_bkp.add_argument("--create", action="store_true", help="Luôn chụp gói mới trước khi đồng bộ")
 
     args = parser.parse_args(argv)
     root = _resolve_root(args.workspace)
@@ -923,6 +935,30 @@ def main(argv: list[str] | None = None) -> int:
 
         uvicorn.run(create_app(office_root=root), host=args.host, port=args.port, log_level="info")
         return 0
+
+    if args.cmd == "backup-sync":
+        store = _open_store(root, enable_neural=False)
+        try:
+            ensure_backup_schema(store.conn)
+            ops = OfficeOperationsEngine(store)
+            slug = resolve_company_identity(root)["company_slug"]
+            pending_cnt = int(
+                store.conn.execute(
+                    "SELECT COUNT(*) FROM backup_snapshots WHERE company_slug = ? AND sync_status IN ('local_only', 'failed_retry')",
+                    (slug,),
+                ).fetchone()[0]
+            )
+            created_snap: dict[str, Any] | None = None
+            if args.create or pending_cnt == 0:
+                created_snap = create_company_backup_snapshot(store, ops)
+            sync_res = sync_pending_backups_to_hub(store, company_slug=slug)
+        except (ValueError, OSError) as exc:
+            _emit_json({"ok": False, "error": str(exc)})
+            return 1
+        finally:
+            store.close()
+        _emit_json({**sync_res, "created_snapshot": created_snap})
+        return 0 if sync_res.get("ok") else 1
 
     return 1
 

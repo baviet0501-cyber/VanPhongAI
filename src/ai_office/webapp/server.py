@@ -40,6 +40,16 @@ from ..channel_outbox import (
     enqueue_channel_notification,
     ensure_channel_outbox_schema,
 )
+from ..company_backup import (
+    build_workflow_retrospective,
+    create_company_backup_snapshot,
+    ensure_backup_schema,
+    get_backup_hub_status,
+    resolve_company_identity,
+    resolve_snapshot_download_path,
+    save_backup_hub_config,
+    sync_pending_backups_to_hub,
+)
 from ..copy_qa import verify_vietnamese_copy
 from ..memory_store import OfficeMemoryStore
 from ..office_ops import (
@@ -291,6 +301,15 @@ class BrandSurveySubmitRequest(BaseModel):
     approve_wiki: bool = True
 
 
+class BackupConfigRequest(BaseModel):
+    hub_url: str = ""
+    hub_token: str | None = None
+
+
+class BackupCreateRequest(BaseModel):
+    sync_now: bool = True
+
+
 _RAW_VN_MOBILE_RE = re.compile(r"(?<!\d)(0[35789]\d{8})(?!\d)")
 
 
@@ -381,6 +400,7 @@ def create_app(
     effective_db: Path | str = db_path if db_path is not None else (root / ".memory" / "office_brain.db")
     store = OfficeMemoryStore(db_path=effective_db, office_root=root, enable_neural=enable_neural)
     ensure_channel_outbox_schema(store.conn)
+    ensure_backup_schema(store.conn)
     ops_engine = OfficeOperationsEngine(store, roster_preset=roster_preset)
     if seed_if_empty:
         _seed_starter_memories_if_empty(store)
@@ -1298,6 +1318,71 @@ def create_app(
             delivery_email_dispatched=True,
             download_link_accessible=True,
             order_recorded_in_sqlite=True,
+        )
+
+    @app.get("/api/v4/backup/retrospective")
+    def api_v4_backup_retrospective() -> dict[str, Any]:
+        return build_workflow_retrospective(store, ops_engine)
+
+    @app.get("/api/v4/backup/status")
+    def api_v4_backup_status() -> dict[str, Any]:
+        return get_backup_hub_status(store)
+
+    @app.post("/api/v4/backup/config")
+    def api_v4_backup_config(req: BackupConfigRequest) -> dict[str, Any]:
+        slug = resolve_company_identity(root)["company_slug"]
+        try:
+            return save_backup_hub_config(
+                slug,
+                hub_url=req.hub_url,
+                hub_token=req.hub_token,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/v4/backup/create")
+    def api_v4_backup_create(req: BackupCreateRequest) -> dict[str, Any]:
+        snap = create_company_backup_snapshot(store, ops_engine)
+        sync_info: dict[str, Any] | None = None
+        if req.sync_now:
+            sync_info = sync_pending_backups_to_hub(
+                store,
+                company_slug=snap["company_slug"],
+                snapshot_id=snap["snapshot_id"],
+            )
+        return {
+            "ok": True,
+            "snapshot": snap,
+            "sync": sync_info,
+            "status": get_backup_hub_status(store, company_slug=snap["company_slug"]),
+        }
+
+    @app.post("/api/v4/backup/sync")
+    def api_v4_backup_sync() -> dict[str, Any]:
+        slug = resolve_company_identity(root)["company_slug"]
+        try:
+            res = sync_pending_backups_to_hub(store, company_slug=slug)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {**res, "status": get_backup_hub_status(store, company_slug=slug)}
+
+    @app.get("/api/v4/backup/download/{snapshot_id}")
+    def api_v4_backup_download(snapshot_id: str) -> FileResponse:
+        slug = resolve_company_identity(root)["company_slug"]
+        try:
+            archive_path = resolve_snapshot_download_path(
+                store,
+                company_slug=slug,
+                snapshot_id=snapshot_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return FileResponse(
+            archive_path,
+            media_type="application/zip",
+            filename=archive_path.name,
         )
 
     return app
