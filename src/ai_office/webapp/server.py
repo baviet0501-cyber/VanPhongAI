@@ -82,6 +82,10 @@ from ..wiki_sync import (
     ingest_canonical_wiki_page,
     list_canonical_wiki_status,
 )
+from ..workspace_manager import (
+    list_registered_companies,
+    switch_active_company,
+)
 
 __all__ = [
     "DEFAULT_PIXEL_ROSTER_SYNC_URL",
@@ -308,6 +312,80 @@ class BackupConfigRequest(BaseModel):
 
 class BackupCreateRequest(BaseModel):
     sync_now: bool = True
+
+
+class WorkspaceSwitchRequest(BaseModel):
+    slug: str
+
+
+def _parse_skill_frontmatter(raw_text: str, fallback_slug: str) -> tuple[str, str]:
+    text = nfc(raw_text).lstrip("\ufeff")
+    name = fallback_slug
+    description = ""
+    if text.startswith("---"):
+        parts = text.split("---", 2)
+        if len(parts) >= 3:
+            for line in parts[1].splitlines():
+                stripped = line.strip()
+                if stripped.startswith("name:"):
+                    val = stripped.split(":", 1)[1].strip().strip("\"'")
+                    if val:
+                        name = val
+                elif stripped.startswith("description:"):
+                    val = stripped.split(":", 1)[1].strip().strip("\"'")
+                    if val:
+                        description = val
+    if not description:
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped and not stripped.startswith(("---", "#")):
+                description = stripped[:180]
+                break
+    return name, description
+
+
+def _scan_workspace_skills(ws_root: Path, engine_root: Path) -> list[dict[str, Any]]:
+    ws_skills_dir = ws_root / ".claude" / "skills"
+    baseline_skills_dir = ws_root / "luu-tru" / "khuon-goc" / ".claude" / "skills"
+    fallback_dir = engine_root / "templates" / ".claude" / "skills"
+
+    source_dir = ws_skills_dir if ws_skills_dir.is_dir() else fallback_dir
+    if not source_dir.is_dir():
+        return []
+
+    items: list[dict[str, Any]] = []
+    for skill_md in sorted(source_dir.glob("*/SKILL.md")):
+        slug = skill_md.parent.name
+        try:
+            raw = nfc(skill_md.read_text(encoding="utf-8-sig")).replace("\r\n", "\n").replace("\r", "\n")
+        except OSError:
+            continue
+        name, description = _parse_skill_frontmatter(raw, slug)
+        customized = False
+        if source_dir == ws_skills_dir:
+            base_file = baseline_skills_dir / slug / "SKILL.md"
+            if base_file.is_file():
+                try:
+                    base_raw = (
+                        nfc(base_file.read_text(encoding="utf-8-sig"))
+                        .replace("\r\n", "\n")
+                        .replace("\r", "\n")
+                    )
+                    customized = raw != base_raw
+                except OSError:
+                    customized = False
+            else:
+                customized = True
+        items.append(
+            {
+                "slug": slug,
+                "name": name,
+                "description": description,
+                "customized": customized,
+                "source": "workspace" if source_dir == ws_skills_dir else "engine_template",
+            }
+        )
+    return items
 
 
 _RAW_VN_MOBILE_RE = re.compile(r"(?<!\d)(0[35789]\d{8})(?!\d)")
@@ -1386,5 +1464,132 @@ def create_app(
             media_type="application/zip",
             filename=archive_path.name,
         )
+
+    @app.get("/api/v4/workspaces")
+    def api_v4_workspaces() -> dict[str, Any]:
+        reg = list_registered_companies()
+        current_info = resolve_company_identity(root)
+        companies_map = reg.get("companies") or {}
+        workspaces: list[dict[str, Any]] = []
+        seen_slugs: set[str] = set()
+        for c_slug, entry in sorted(companies_map.items()):
+            if not isinstance(entry, dict):
+                continue
+            seen_slugs.add(c_slug)
+            workspaces.append(
+                {
+                    "slug": c_slug,
+                    "display_name": nfc(str(entry.get("display_name") or c_slug)),
+                    "workspace_path": nfc(str(entry.get("workspace_path") or "")),
+                    "industry_template": str(entry.get("industry_template") or "tong-hop"),
+                    "roster_preset": str(entry.get("roster_preset") or "modular_v5"),
+                    "enabled_modules": list(entry.get("enabled_modules") or []),
+                    "status": "active"
+                    if c_slug == current_info["company_slug"]
+                    else str(entry.get("status") or "paused"),
+                }
+            )
+        if current_info["company_slug"] not in seen_slugs:
+            workspaces.insert(
+                0,
+                {
+                    "slug": current_info["company_slug"],
+                    "display_name": current_info["display_name"],
+                    "workspace_path": nfc(str(root)),
+                    "industry_template": current_info["industry_template"],
+                    "roster_preset": ops_engine.roster_preset,
+                    "enabled_modules": [
+                        r["slug"]
+                        for r in ops_engine.get_roster(active_only=True)
+                        if r.get("tier") == "module"
+                    ],
+                    "status": "active",
+                },
+            )
+        return {
+            "ok": True,
+            "active_company": current_info["company_slug"],
+            "current": current_info,
+            "workspaces": workspaces,
+        }
+
+    @app.post("/api/v4/workspaces/switch")
+    def api_v4_workspaces_switch(req: WorkspaceSwitchRequest) -> dict[str, Any]:
+        nonlocal root, store, ops_engine, campaigns_dir, decisions_file
+        try:
+            sw = switch_active_company(req.slug)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        new_root = Path(sw["workspace_path"]).expanduser().resolve()
+        new_campaigns = new_root / "campaigns"
+        new_campaigns.mkdir(parents=True, exist_ok=True)
+        new_decisions = new_root / "ops" / "DECISIONS.md"
+        if not new_decisions.exists():
+            new_decisions.parent.mkdir(parents=True, exist_ok=True)
+            new_decisions.write_text("# Sổ quyết định Làn Đỏ\n", encoding="utf-8")
+
+        new_db = new_root / ".memory" / "office_brain.db"
+        new_store = OfficeMemoryStore(
+            db_path=new_db, office_root=new_root, enable_neural=enable_neural
+        )
+        ensure_channel_outbox_schema(new_store.conn)
+        ensure_backup_schema(new_store.conn)
+
+        company_meta_path = new_root / "company.json"
+        next_preset = roster_preset
+        if next_preset is None and company_meta_path.is_file():
+            try:
+                c_meta = json.loads(company_meta_path.read_text(encoding="utf-8-sig"))
+                next_preset = str(c_meta.get("roster_preset") or "modular_v5")
+            except (OSError, json.JSONDecodeError):
+                next_preset = "modular_v5"
+        new_ops = OfficeOperationsEngine(new_store, roster_preset=next_preset)
+        if seed_if_empty:
+            _seed_starter_memories_if_empty(new_store)
+
+        old_store = store
+        root = new_root
+        store = new_store
+        ops_engine = new_ops
+        campaigns_dir = new_campaigns
+        decisions_file = new_decisions
+        app.state.office_root = new_root
+        app.state.store = new_store
+        app.state.ops = new_ops
+        app.state.decisions_file = new_decisions
+
+        try:
+            old_store.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+        active_roster = new_ops.get_roster(active_only=True)
+        pixel_sync_sent = _push_roster_sync(
+            new_ops.roster_preset,
+            active_roster,
+            action="workspace_switch",
+            slug=sw["active_company"],
+        )
+        return {
+            **sw,
+            "current": resolve_company_identity(new_root),
+            "roster": active_roster,
+            "pixel_sync_sent": pixel_sync_sent,
+        }
+
+    @app.get("/api/v4/skills")
+    def api_v4_skills() -> dict[str, Any]:
+        engine_root_dir = Path(__file__).resolve().parents[3]
+        skills = _scan_workspace_skills(root, engine_root_dir)
+        return {
+            "ok": True,
+            "company_slug": resolve_company_identity(root)["company_slug"],
+            "total": len(skills),
+            "customized_count": sum(1 for item in skills if item.get("customized")),
+            "skills": skills,
+        }
 
     return app
