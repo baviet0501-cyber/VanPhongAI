@@ -24,6 +24,7 @@ import {
   Network,
   ShieldCheck,
   Sparkles,
+  X,
 } from 'lucide-react';
 import type { ElementType } from 'react';
 
@@ -92,6 +93,24 @@ export function PortalSidebar({
 
   return (
     <Sidebar collapsible="icon" variant="sidebar" data-testid="v2-portal-sidebar">
+      {/* Mobile Drawer Top Bar with Explicit Close Action (< md) */}
+      <div className="flex items-center justify-between border-b border-sidebar-border px-3 py-2.5 md:hidden">
+        <span className="text-xs font-semibold tracking-tight text-sidebar-foreground">
+          Danh mục Điều hành
+        </span>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          data-testid="mobile-sidebar-close-btn"
+          className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+          onClick={() => setOpenMobile(false)}
+        >
+          <span>Đóng</span>
+          <X className="size-3.5" />
+        </Button>
+      </div>
+
       <SidebarHeader>
         <CompanySwitcher
           workspaces={workspaces}
@@ -122,6 +141,7 @@ export function PortalSidebar({
                       isActive={activeSection === item.id}
                       tooltip={item.title}
                       data-testid={`crm-nav-${item.id}`}
+                      className="max-md:min-h-10 max-md:py-2"
                       onClick={() => {
                         onSelectSection(item.id);
                         setOpenMobile(false);

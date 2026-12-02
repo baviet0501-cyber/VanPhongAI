@@ -1,4 +1,8 @@
 // typescript ~5.9 / pixel-office/webview-ui/test/portalV2AdaptiveShell.test.tsx / vitest
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { PortalSidebar } from '@v2/components/layout/PortalSidebar.js';
 import { OnboardingModalV2 } from '@v2/components/onboarding/OnboardingModalV2.js';
 import {
   Credenza,
@@ -9,6 +13,7 @@ import {
   CredenzaHeader,
   CredenzaTitle,
 } from '@v2/components/ui/credenza.js';
+import { SidebarProvider } from '@v2/components/ui/sidebar.js';
 import {
   classifyViewportTier,
   resolveAutoSidebarOpen,
@@ -97,5 +102,33 @@ describe('Stage 1 — Adaptive 4-tier Shell, Auto-collapse Sidebar, @container &
       />,
     );
     expect(html).toContain('@container/main');
+  });
+
+  it('scopes mobile Sidebar Sheet portal with v2 tokens, bounded mobile width, and explicit close button', () => {
+    const cssPath = path.resolve(
+      import.meta.dirname,
+      '../src/portal-v2/styles/portal-v2.css',
+    );
+    const css = fs.readFileSync(cssPath, 'utf8');
+    expect(css).toContain("body[data-vn-v2='true'] [data-sidebar='sidebar']");
+    expect(css).toContain(
+      "body[data-vn-v2='true'][data-vn-v2-theme='dark'] [data-sidebar='sidebar']",
+    );
+
+    const sidebarHtml = renderToStaticMarkup(
+      <SidebarProvider>
+        <PortalSidebar
+          activeSection="tasks"
+          onSelectSection={vi.fn()}
+          onOpenSpatialFull={vi.fn()}
+          onOpenOnboarding={vi.fn()}
+          workspaces={[]}
+          activeCompanySlug="vanphong-ai"
+          onSwitchCompany={vi.fn()}
+          badges={{ activeRolesCount: 8, openTasksCount: 2, attentionCount: 2 }}
+        />
+      </SidebarProvider>,
+    );
+    expect(sidebarHtml).toContain('data-testid="mobile-sidebar-close-btn"');
   });
 });

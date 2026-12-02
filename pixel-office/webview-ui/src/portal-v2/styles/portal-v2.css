@@ -27,6 +27,10 @@
 /* Standard SaaS 4px spacing, rem typography & Light theme tokens for Portal v2 AND Radix portals */
 .vn-v2-portal,
 body[data-vn-v2='true'] [data-radix-popper-content-wrapper],
+body[data-vn-v2='true'] [data-sidebar='sidebar'],
+body[data-vn-v2='true'] [data-slot='sidebar'],
+body[data-vn-v2='true'] [data-slot='alert-dialog-overlay'],
+body[data-vn-v2='true'] [data-slot='alert-dialog-content'],
 body[data-vn-v2='true'] [data-slot='dialog-overlay'],
 body[data-vn-v2='true'] [data-slot='dialog-content'],
 body[data-vn-v2='true'] [data-slot='drawer-overlay'],
@@ -100,6 +104,10 @@ body[data-vn-v2='true'] [data-slot='tooltip-content'] {
 
 .vn-v2-portal.dark,
 body[data-vn-v2='true'][data-vn-v2-theme='dark'] [data-radix-popper-content-wrapper],
+body[data-vn-v2='true'][data-vn-v2-theme='dark'] [data-sidebar='sidebar'],
+body[data-vn-v2='true'][data-vn-v2-theme='dark'] [data-slot='sidebar'],
+body[data-vn-v2='true'][data-vn-v2-theme='dark'] [data-slot='alert-dialog-overlay'],
+body[data-vn-v2='true'][data-vn-v2-theme='dark'] [data-slot='alert-dialog-content'],
 body[data-vn-v2='true'][data-vn-v2-theme='dark'] [data-slot='dialog-overlay'],
 body[data-vn-v2='true'][data-vn-v2-theme='dark'] [data-slot='dialog-content'],
 body[data-vn-v2='true'][data-vn-v2-theme='dark'] [data-slot='drawer-overlay'],
@@ -150,6 +158,9 @@ body[data-vn-v2='true'][data-vn-v2-theme='dark'] [data-slot='tooltip-content'] {
 /* Override global `* { @apply font-pixel; }` inside Portal v2 & Radix Portals */
 .vn-v2-portal *,
 body[data-vn-v2='true'] [data-radix-popper-content-wrapper] *,
+body[data-vn-v2='true'] [data-sidebar='sidebar'] *,
+body[data-vn-v2='true'] [data-slot='sidebar'] *,
+body[data-vn-v2='true'] [data-slot='alert-dialog-content'] *,
 body[data-vn-v2='true'] [data-slot='dialog-content'] *,
 body[data-vn-v2='true'] [data-slot='drawer-content'] *,
 body[data-vn-v2='true'] [data-slot='sheet-content'] *,
