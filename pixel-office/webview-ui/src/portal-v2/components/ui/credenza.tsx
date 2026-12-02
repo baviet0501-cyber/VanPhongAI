@@ -190,10 +190,12 @@ export function CredenzaContent({
   className,
   children,
   showCloseButton = true,
+  'data-testid': dataTestId,
 }: {
   className?: string;
   children: ReactNode;
   showCloseButton?: boolean;
+  'data-testid'?: string;
 }) {
   const { mode, desktopVariant, renderInlineForSsr } = useContext(CredenzaContext);
   const keyboardOffset = useVisualViewportOffset();
@@ -201,6 +203,7 @@ export function CredenzaContent({
   if (renderInlineForSsr) {
     return (
       <div
+        data-testid={dataTestId}
         data-credenza-mode={mode}
         data-slot={mode === 'mobile' ? 'drawer-content' : 'dialog-content'}
         className={className}
@@ -214,6 +217,7 @@ export function CredenzaContent({
   if (mode === 'mobile') {
     return (
       <DrawerContent
+        data-testid={dataTestId}
         data-credenza-mode="mobile"
         className={cn('max-h-[90dvh]', className)}
         style={keyboardOffset > 0 ? { paddingBottom: keyboardOffset } : undefined}
@@ -227,6 +231,7 @@ export function CredenzaContent({
     return (
       <SheetContent
         side="right"
+        data-testid={dataTestId}
         data-credenza-mode="desktop"
         className={cn('flex flex-col overflow-y-auto sm:max-w-lg', className)}
       >
@@ -237,6 +242,7 @@ export function CredenzaContent({
 
   return (
     <DialogContent
+      data-testid={dataTestId}
       data-credenza-mode="desktop"
       showCloseButton={showCloseButton}
       className={cn('max-h-[90dvh] overflow-y-auto sm:max-w-xl', className)}

@@ -263,6 +263,12 @@ class TaskKanbanMoveRequest(BaseModel):
     note: str = ""
 
 
+class CeoTaskVerdictRequest(BaseModel):
+    verdict: str
+    note: str = ""
+    actor_name: str = "CEO"
+
+
 class WikiApproveRequest(BaseModel):
     page_name: str
     approver: str = "CEO"
@@ -964,6 +970,37 @@ def create_app(
             meta={"task_code": task_code, "status": res["status"]},
         )
         return res
+
+    @app.post("/api/v4/tasks/{task_code}/ceo-verdict")
+    def api_v4_ceo_task_verdict(
+        task_code: str,
+        req: CeoTaskVerdictRequest,
+    ) -> dict[str, Any]:
+        try:
+            res = ops_engine.apply_ceo_approval_to_task(
+                task_code,
+                verdict=req.verdict,
+                actor_name=req.actor_name,
+                note=req.note,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        clean_note = nfc(req.note).strip()
+        summary = f"Phán quyết CEO `{nfc(req.verdict)}` cho phiếu `{nfc(task_code)}`"
+        if clean_note:
+            summary = f"{summary}: {clean_note[:120]}"
+        enqueue_channel_notification(
+            store.conn,
+            event_kind="ceo_task_verdict",
+            content_text=f"[WEB-CRM] {summary}",
+            meta={"task_code": task_code, "status": res["status"], "verdict": req.verdict},
+        )
+        return {
+            **res,
+            "ceo_copy_command": build_ceo_copy_command(summary),
+        }
 
     @app.post("/api/v4/wiki/approve")
     def api_v4_wiki_approve(req: WikiApproveRequest) -> dict[str, Any]:

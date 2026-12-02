@@ -7,9 +7,9 @@ import {
   WorkspaceFileTree,
 } from '@v2/components/file-tree/WorkspaceFileTree.js';
 import {
+  classifyKanbanDropIntent,
   groupTasksIntoKanbanColumns,
   KanbanBoard,
-  moveKanbanTaskBetweenColumns,
   resolveTaskKanbanColumn,
 } from '@v2/components/kanban/KanbanBoard.js';
 import { CompanySwitcher } from '@v2/components/layout/CompanySwitcher.js';
@@ -185,14 +185,37 @@ describe('Portal v2 extracted MIT components (shadcn-admin + paperclip + kaneo)'
     expect(columns[0].tasks.map((t) => t.task_code)).toContain('TSK-01');
     expect(columns[3].tasks.map((t) => t.task_code)).toContain('TSK-02');
 
-    const moved = moveKanbanTaskBetweenColumns(columns, 'TSK-01', 'in_progress');
-    expect(moved).not.toBeNull();
-    expect(moved?.find((c) => c.id === 'in_progress')?.tasks.map((t) => t.task_code)).toContain(
-      'TSK-01',
+    // Guarded AI Pipeline drop intent checks:
+    const step2Locked = {
+      ...tasks[0],
+      task_code: 'TSK-03',
+      depends_on_code: 'TSK-01',
+    };
+    const allTasks = [...tasks, step2Locked];
+
+    // 1. Locked dependency cannot be forced into in_progress before prerequisite is done
+    expect(classifyKanbanDropIntent(step2Locked, 'pending', 'in_progress', allTasks).kind).toBe(
+      'blocked',
+    );
+    // 2. Unlocked task can be activated into in_progress
+    expect(classifyKanbanDropIntent(tasks[0], 'pending', 'in_progress', allTasks).kind).toBe(
+      'direct_move',
+    );
+    // 3. Skipping AI self-check into peer_reviewed without draft is blocked
+    expect(classifyKanbanDropIntent(tasks[0], 'in_progress', 'peer_reviewed', allTasks).kind).toBe(
+      'blocked',
+    );
+    // 4. Pulling back from awaiting_approval / peer_reviewed / done to in_progress triggers CEO revision request
+    expect(
+      classifyKanbanDropIntent(tasks[1], 'awaiting_approval', 'in_progress', allTasks).kind,
+    ).toBe('request_revision');
+    // 5. Dropping onto done opens the guarded verification gate modal instead of silent status flip
+    expect(classifyKanbanDropIntent(tasks[1], 'awaiting_approval', 'done', allTasks).kind).toBe(
+      'open_gate_modal',
     );
 
     const html = renderToStaticMarkup(
-      <KanbanBoard tasks={tasks} onSelectTask={vi.fn()} onMoveTaskStatus={vi.fn()} />,
+      <KanbanBoard tasks={tasks} onSelectTask={vi.fn()} onGuardedAction={vi.fn()} />,
     );
     expect(resolveTaskKanbanColumn('not_started')).toBe('pending');
     expect(resolveTaskKanbanColumn('needs_revision')).toBe('in_progress');
@@ -204,7 +227,6 @@ describe('Portal v2 extracted MIT components (shadcn-admin + paperclip + kaneo)'
     expect(html).toContain('Mới giao');
     expect(html).toContain('Chờ CEO / URL Live');
     expect(html).toContain('data-testid="kanban-card-TSK-01"');
-    expect(html).toContain('data-testid="kanban-quick-move-TSK-01"');
     expect(html).toContain('@[920px]/main:grid-cols-5');
   });
 

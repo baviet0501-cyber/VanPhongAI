@@ -3012,7 +3012,17 @@ class OfficeOperationsEngine:
         target_column: str,
         note: str = "",
     ) -> dict[str, Any]:
-        """Persist a direct Kanban column drag-and-drop or quick-move across the 5 canonical board columns."""
+        """
+        Guarded AI Pipeline transition across the 5 canonical Kanban columns:
+        - `pending`: parks an active/revision task back into `not_started`.
+        - `in_progress`:
+          * From `not_started`: enforces upstream `depends_on_code == 'done'` before unlocking.
+          * From `review` / `awaiting_ceo` / `awaiting_ops` / `blocked` / `done`: delegates to
+            `apply_ceo_approval_to_task(verdict='SỬA')` so CEO pullback records revision note cleanly.
+        - `peer_reviewed`: blocked unless AI has submitted a self-checked `draft_output`.
+        - `awaiting_approval`: blocked unless peer review passed (`review_score >= 8`) or already in review/blocked.
+        - `done`: blocked unless approved via `ceo-verdict` or `complete-ops` (no silent gate-skipping).
+        """
         clean_task_code = nfc(task_code).strip()
         row = self.conn.execute(
             "SELECT * FROM office_tasks WHERE task_code = ?",
@@ -3022,27 +3032,84 @@ class OfficeOperationsEngine:
             raise KeyError(f"Task not found: {task_code}")
 
         col_key = nfc(target_column).strip().lower()
+        cur_status = str(row["status"] or "").strip().lower()
+        clean_note = nfc(note).strip()
         requires_ceo = bool(row["requires_ceo_approval"])
         requires_ops = bool(row["requires_ops_handoff"]) if "requires_ops_handoff" in row.keys() else False
+        dep_code = (
+            nfc(str(row["depends_on_code"])).strip()
+            if ("depends_on_code" in row.keys() and row["depends_on_code"] and str(row["depends_on_code"]).strip())
+            else None
+        )
+        has_draft = bool(str(row["draft_output"] or "").strip()) if "draft_output" in row.keys() else False
+        rev_score = row["review_score"] if "review_score" in row.keys() else None
+        has_ops_url = bool(str(row["ops_evidence_url"] or "").strip()) if "ops_evidence_url" in row.keys() else False
 
         if col_key in {"pending", "not_started"}:
             next_status = "not_started"
         elif col_key in {"in_progress", "working", "needs_revision"}:
+            if cur_status in {"review", "peer_reviewed", "awaiting_ceo", "awaiting_ops", "blocked", "done"}:
+                rev_out = self.apply_ceo_approval_to_task(
+                    clean_task_code,
+                    verdict="SỬA",
+                    note=clean_note or "Chủ kéo lùi phiếu yêu cầu AI chỉnh sửa lại",
+                )
+                return {
+                    **rev_out,
+                    "target_column": "in_progress",
+                }
+            if dep_code:
+                dep_row = self.conn.execute(
+                    "SELECT status FROM office_tasks WHERE task_code = ?",
+                    (dep_code,),
+                ).fetchone()
+                if dep_row is not None and str(dep_row["status"]) != "done":
+                    raise ValueError(
+                        f"KHÓA THỨ TỰ DÂY CHUYỀN: Phiếu `{clean_task_code}` phụ thuộc vào `{dep_code}` "
+                        f"(đang `{dep_row['status']}`) — đội AI sẽ tự mở khóa ngay khi `{dep_code}` hoàn tất."
+                    )
             next_status = "in_progress"
         elif col_key in {"peer_reviewed", "review"}:
+            if not has_draft and cur_status not in {"review", "awaiting_ceo", "awaiting_ops", "done"}:
+                raise ValueError(
+                    f"CỔNG TỰ CHẤM AI: Phiếu `{clean_task_code}` chưa có bản nháp đạt Lớp 1 Tự chấm — "
+                    "không thể kéo tắt sang cột Chấm chéo 5×2."
+                )
             next_status = "review"
         elif col_key in {"awaiting_approval", "awaiting_ceo", "awaiting_ops"}:
+            passed_review = isinstance(rev_score, int) and rev_score >= 8
+            if not passed_review and cur_status not in {"awaiting_ceo", "awaiting_ops", "blocked"}:
+                raise ValueError(
+                    f"CỔNG CHẤM CHÉO 5×2: Phiếu `{clean_task_code}` phải đạt >= 8/10 điểm chấm chéo "
+                    "trước khi chuyển sang Chờ Chủ Duyệt / URL Live."
+                )
             next_status = "awaiting_ops" if (requires_ops and not requires_ceo) else "awaiting_ceo"
         elif col_key in {"done", "completed"}:
+            if requires_ops and not has_ops_url:
+                raise ValueError(
+                    f"CỔNG BẰNG CHỨNG THẬT: Phiếu `{clean_task_code}` bắt buộc dán URL bài/trang thật "
+                    "qua cổng Nghiệm thu trước khi đóng Hoàn tất."
+                )
+            if cur_status == "awaiting_ceo":
+                app_out = self.apply_ceo_approval_to_task(
+                    clean_task_code,
+                    verdict="DUYỆT",
+                    note=clean_note or "Chủ duyệt đóng phiếu trên Bảng Kanban",
+                )
+                return {
+                    **app_out,
+                    "target_column": "done",
+                }
+            if cur_status != "done":
+                raise ValueError(
+                    f"CỔNG KIỂM ĐỊNH AI: Không thể kéo tắt phiếu `{clean_task_code}` sang Hoàn tất "
+                    "khi chưa qua Chấm chéo 5×2 >= 8/10 hoặc Phê duyệt của Chủ."
+                )
             next_status = "done"
         else:
             raise ValueError(f"Unsupported Kanban target_column: {target_column!r}")
 
         now = now_iso()
-        unlocked = 0
-        if next_status == "done" and str(row["status"]) != "done":
-            unlocked = self._unlock_next_tasks(clean_task_code)
-
         self.conn.execute(
             """
             UPDATE office_tasks
@@ -3069,8 +3136,8 @@ class OfficeOperationsEngine:
             "task_code": clean_task_code,
             "target_column": col_key,
             "status": next_status,
-            "unlocked_next_tasks": unlocked,
-            "note": nfc(note).strip(),
+            "unlocked_next_tasks": 0,
+            "note": clean_note,
         }
 
     def _unlock_next_tasks(self, completed_code: str) -> int:

@@ -139,7 +139,7 @@ def test_v4_skills_catalog_parses_frontmatter_and_customized_flag(
         assert "riêng cho Trà Việt" in by_slug["kich-ban-tu-van-chot-don"]["description"]
 
 
-def test_v4_kanban_move_task_status_persists_across_all_5_columns(
+def test_v4_guarded_ai_kanban_pipeline_blocks_unverified_skips_and_supports_ceo_verdict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("AI_OFFICE_HOME", str(tmp_path / "registry"))
@@ -163,24 +163,77 @@ def test_v4_kanban_move_task_status_persists_across_all_5_columns(
         assert goal_res.status_code == 200
         tasks = goal_res.json()["tasks_created"]
         assert len(tasks) >= 2
-        t_code = tasks[0]["task_code"]
+        step1_code = tasks[0]["task_code"]
+        step2_code = tasks[1]["task_code"]
 
-        for col_id, expected_db_status in [
-            ("in_progress", "in_progress"),
-            ("peer_reviewed", "review"),
-            ("awaiting_approval", "awaiting_ceo"),
-            ("done", "done"),
-            ("pending", "not_started"),
-        ]:
-            mv = client.post(
-                f"/api/v4/tasks/{t_code}/move-status",
-                json={"target_column": col_id},
-            )
-            assert mv.status_code == 200, mv.text
-            mv_body = mv.json()
-            assert mv_body["ok"] is True
-            assert mv_body["status"] == expected_db_status
+        # 1. Step 2 depends on Step 1 -> premature activation to in_progress MUST be blocked
+        premature = client.post(
+            f"/api/v4/tasks/{step2_code}/move-status",
+            json={"target_column": "in_progress"},
+        )
+        assert premature.status_code == 400
+        assert step1_code in premature.json()["detail"]
 
-            state_tasks = {t["task_code"]: t for t in client.get("/api/v4/state").json()["tasks"]}
-            assert state_tasks[t_code]["status"] == expected_db_status
+        # 2. Step 1 has no prerequisite -> activating to in_progress succeeds
+        start_s1 = client.post(
+            f"/api/v4/tasks/{step1_code}/move-status",
+            json={"target_column": "in_progress"},
+        )
+        assert start_s1.status_code == 200
+        assert start_s1.json()["status"] == "in_progress"
+
+        # 3. Skipping AI Self-Check / Peer Review straight to peer_reviewed or done MUST be blocked
+        skip_review = client.post(
+            f"/api/v4/tasks/{step1_code}/move-status",
+            json={"target_column": "peer_reviewed"},
+        )
+        assert skip_review.status_code == 400
+
+        skip_done = client.post(
+            f"/api/v4/tasks/{step1_code}/move-status",
+            json={"target_column": "done"},
+        )
+        assert skip_done.status_code == 400
+
+        # 4. AI submits clean draft -> enters 'review' (column peer_reviewed)
+        draft_res = client.post(
+            "/api/v4/tasks/submit-draft",
+            json={
+                "task_code": step1_code,
+                "draft_text": (
+                    "Ba nỗi đau khách đặt quà Tết doanh nghiệp trích từ phản hồi thật ngày 01/12: "
+                    "sợ giao trễ sát 25 tháng Chạp, hộp dễ móp khi gửi tỉnh và thiếu hóa đơn VAT đúng hạn."
+                ),
+                "evidence_ref": "wiki/khach-hang.md",
+            },
+        )
+        assert draft_res.status_code == 200
+        assert draft_res.json()["ok"] is True
+
+        # 5. CEO drags card backward to request AI revision -> status becomes 'needs_revision' with note
+        rev_res = client.post(
+            f"/api/v4/tasks/{step1_code}/ceo-verdict",
+            json={"verdict": "SỬA", "note": "Bổ sung thêm số lượng mẫu khảo sát cụ thể"},
+        )
+        assert rev_res.status_code == 200
+        assert rev_res.json()["status"] == "needs_revision"
+        state_after_rev = {
+            t["task_code"]: t for t in client.get("/api/v4/state").json()["tasks"]
+        }
+        assert state_after_rev[step1_code]["status"] == "needs_revision"
+        assert "mẫu khảo sát" in (state_after_rev[step1_code]["blocked_reason"] or "")
+
+        # 6. CEO approves Step 1 via ceo-verdict -> Step 1 becomes 'done' AND Step 2 auto-unlocks to 'in_progress'!
+        app_res = client.post(
+            f"/api/v4/tasks/{step1_code}/ceo-verdict",
+            json={"verdict": "DUYỆT", "note": "Đã kiểm tra đủ dữ kiện thật"},
+        )
+        assert app_res.status_code == 200
+        assert app_res.json()["status"] == "done"
+        assert app_res.json()["unlocked_next_tasks"] >= 1
+
+        final_tasks = {t["task_code"]: t for t in client.get("/api/v4/state").json()["tasks"]}
+        assert final_tasks[step1_code]["status"] == "done"
+        assert final_tasks[step2_code]["status"] == "in_progress"
+
 

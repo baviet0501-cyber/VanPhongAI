@@ -1,5 +1,5 @@
 /* eslint-disable react-refresh/only-export-components */
-// typescript ~5.9 / src/portal-v2/components/kanban/KanbanBoard.tsx / Whole-Card DragOverlay + 5-Col Desktop Fit + 1-Tap Quick Move
+// typescript ~5.9 / src/portal-v2/components/kanban/KanbanBoard.tsx / Guarded AI Pipeline + Controlled CEO Intervention
 import {
   closestCenter,
   type CollisionDetection,
@@ -20,23 +20,19 @@ import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-
 import { CSS } from '@dnd-kit/utilities';
 import { Badge } from '@v2/components/ui/badge.js';
 import { Button } from '@v2/components/ui/button.js';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@v2/components/ui/dropdown-menu.js';
 import { cn } from '@v2/lib/utils.js';
 import {
-  ArrowRightLeft,
   Award,
-  Check,
+  Bot,
   CheckCircle2,
   Clock,
   ExternalLink,
+  FileCheck2,
   GripVertical,
+  Link2,
+  Lock,
+  RotateCcw,
+  ShieldCheck,
   UserCheck,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -53,6 +49,7 @@ export type KanbanColumnId =
 export interface KanbanColumnDef {
   id: KanbanColumnId;
   title: string;
+  actorHint: string;
   targetStatus: string;
   accentClass: string;
   tasks: OfficeTaskItem[];
@@ -60,41 +57,78 @@ export interface KanbanColumnDef {
 
 export const KANBAN_COLUMN_META: ReadonlyArray<{
   id: KanbanColumnId;
+  rank: number;
   title: string;
+  actorHint: string;
   targetStatus: string;
   accentClass: string;
 }> = [
   {
     id: 'pending',
+    rank: 0,
     title: 'Mới giao',
+    actorHint: '01. CEO tách chuỗi',
     targetStatus: 'not_started',
     accentClass: 'bg-slate-500',
   },
   {
     id: 'in_progress',
+    rank: 1,
     title: 'Đang làm & Nháp',
+    actorHint: 'AI thực thi & Tự chấm',
     targetStatus: 'in_progress',
     accentClass: 'bg-blue-500',
   },
   {
     id: 'peer_reviewed',
+    rank: 2,
     title: 'Đã chấm chéo 5×2',
+    actorHint: 'Trưởng phòng AI gác cổng',
     targetStatus: 'review',
     accentClass: 'bg-indigo-500',
   },
   {
     id: 'awaiting_approval',
+    rank: 3,
     title: 'Chờ CEO / URL Live',
+    actorHint: 'Cổng Làn Đỏ của Chủ',
     targetStatus: 'awaiting_ceo',
     accentClass: 'bg-amber-500',
   },
   {
     id: 'done',
+    rank: 4,
     title: 'Hoàn tất',
+    actorHint: 'Mở khóa bước kế & +Tin cậy',
     targetStatus: 'done',
     accentClass: 'bg-emerald-500',
   },
 ];
+
+const COLUMN_RANK: Record<KanbanColumnId, number> = {
+  pending: 0,
+  in_progress: 1,
+  peer_reviewed: 2,
+  awaiting_approval: 3,
+  done: 4,
+};
+
+export type KanbanDropIntent =
+  | { kind: 'noop' }
+  | { kind: 'blocked'; reason: string; dropHint: string }
+  | {
+      kind: 'direct_move';
+      taskCode: string;
+      targetColumn: 'pending' | 'in_progress';
+      dropHint: string;
+    }
+  | { kind: 'request_revision'; task: OfficeTaskItem; dropHint: string }
+  | {
+      kind: 'open_gate_modal';
+      task: OfficeTaskItem;
+      gateMode: 'ops_url' | 'ceo_verdict' | 'ceo_override';
+      dropHint: string;
+    };
 
 export function resolveTaskKanbanColumn(status: string): KanbanColumnId {
   const s = (status || '').trim().toLowerCase();
@@ -135,46 +169,140 @@ export function groupTasksIntoKanbanColumns(
     const colId = resolveTaskKanbanColumn(task.status);
     buckets.get(colId)?.push(task);
   }
-  return KANBAN_COLUMN_META.map((col) => ({
-    ...col,
-    tasks: buckets.get(col.id) ?? [],
-  }));
+  return KANBAN_COLUMN_META.map((col) => {
+    const colTasks = [...(buckets.get(col.id) ?? [])];
+    if (col.id === 'in_progress') {
+      colTasks.sort((a, b) => {
+        const aRev = a.status === 'needs_revision' ? 0 : 1;
+        const bRev = b.status === 'needs_revision' ? 0 : 1;
+        return aRev - bRev;
+      });
+    }
+    return {
+      id: col.id,
+      title: col.title,
+      actorHint: col.actorHint,
+      targetStatus: col.targetStatus,
+      accentClass: col.accentClass,
+      tasks: colTasks,
+    };
+  });
 }
 
-export function moveKanbanTaskBetweenColumns(
-  columns: readonly KanbanColumnDef[],
-  taskCode: string,
-  targetColumnId: KanbanColumnId,
-): KanbanColumnDef[] | null {
-  let movedTask: OfficeTaskItem | undefined;
-  let sourceColId: KanbanColumnId | undefined;
-  for (const col of columns) {
-    const found = col.tasks.find((t) => t.task_code === taskCode);
-    if (found) {
-      movedTask = found;
-      sourceColId = col.id;
-      break;
-    }
-  }
-  if (!movedTask || !sourceColId || sourceColId === targetColumnId) {
-    return null;
-  }
-  const targetCol = columns.find((c) => c.id === targetColumnId);
-  if (!targetCol) return null;
+export function isUpstreamDependencyLocked(
+  task: OfficeTaskItem,
+  allTasks: readonly OfficeTaskItem[],
+): boolean {
+  const dep = task.depends_on_code?.trim();
+  if (!dep) return false;
+  const upstream = allTasks.find((t) => t.task_code === dep);
+  return upstream ? upstream.status !== 'done' : false;
+}
 
-  const updatedTask: OfficeTaskItem = {
-    ...movedTask,
-    status: targetCol.targetStatus,
+/**
+ * Pure classifier enforcing VanPhongAI's Guarded AI Pipeline (Option A):
+ * - AI owns forward draft/review gates; CEO owns pullback-for-revision and final approval/URL gates.
+ */
+export function classifyKanbanDropIntent(
+  task: OfficeTaskItem,
+  sourceColumn: KanbanColumnId,
+  targetColumn: KanbanColumnId,
+  allTasks: readonly OfficeTaskItem[],
+): KanbanDropIntent {
+  if (sourceColumn === targetColumn) {
+    return { kind: 'noop' };
+  }
+
+  const srcRank = COLUMN_RANK[sourceColumn];
+  const hasDraft = Boolean(task.draft_output && task.draft_output.trim().length > 0);
+  const passedReview = typeof task.review_score === 'number' && task.review_score >= 8;
+  const requiresOps = Boolean(task.requires_ops_handoff);
+  const hasOpsUrl = Boolean(task.ops_evidence_url && task.ops_evidence_url.trim().length > 0);
+
+  // 1. Target = Mới giao (Queue)
+  if (targetColumn === 'pending') {
+    if (sourceColumn === 'in_progress') {
+      return {
+        kind: 'direct_move',
+        taskCode: task.task_code,
+        targetColumn: 'pending',
+        dropHint: '⏸ Thả để tạm đưa về hàng đợi Mới giao',
+      };
+    }
+    return {
+      kind: 'blocked',
+      dropHint: '↩ Kéo vào "Đang làm & Nháp" nếu muốn trả AI sửa bài',
+      reason:
+        'Phiếu đã qua giai đoạn nháp không trả thẳng về Mới giao — hãy kéo vào cột "Đang làm & Nháp" để yêu cầu AI chỉnh sửa lại.',
+    };
+  }
+
+  // 2. Target = Đang làm & Nháp (Activate from queue OR CEO Pullback for AI Revision)
+  if (targetColumn === 'in_progress') {
+    if (srcRank >= 2) {
+      return {
+        kind: 'request_revision',
+        task,
+        dropHint: '↩ Thả để Trả bài bắt AI sửa lại',
+      };
+    }
+    if (isUpstreamDependencyLocked(task, allTasks)) {
+      return {
+        kind: 'blocked',
+        dropHint: `⛓ Đang chờ ${task.depends_on_code} hoàn tất`,
+        reason: `Khóa thứ tự dây chuyền: Phiếu ${task.task_code} phụ thuộc vào ${task.depends_on_code} (chưa Hoàn tất). Đội AI sẽ tự mở khóa ngay khi bước trước xong.`,
+      };
+    }
+    return {
+      kind: 'direct_move',
+      taskCode: task.task_code,
+      targetColumn: 'in_progress',
+      dropHint: '▶ Thả để mở khóa cho AI bắt đầu làm ngay',
+    };
+  }
+
+  // 3. Target = Đã chấm chéo 5×2 (AI-owned Quality Gate)
+  if (targetColumn === 'peer_reviewed') {
+    if (!hasDraft && srcRank < 2) {
+      return {
+        kind: 'blocked',
+        dropHint: '🔒 Cổng AI tự đẩy khi nộp bản nháp',
+        reason: `Cổng Tự Chấm AI: Phiếu ${task.task_code} do Nhân sự AI (${task.assignee_slug}) tự đẩy sang cột này sau khi nộp bản nháp vượt kiểm định chống văn mẫu.`,
+      };
+    }
+    return {
+      kind: 'blocked',
+      dropHint: '🔒 Cổng chấm chéo do Trưởng phòng AI giữ',
+      reason:
+        'Cột "Đã chấm chéo 5×2" do Trưởng phòng AI chấm tự động — muốn trả bài sửa hãy kéo sang "Đang làm & Nháp".',
+    };
+  }
+
+  // 4. Target = Chờ CEO / URL Live OR Hoàn tất -> Opens Guarded CEO Gate Modal (never silent status jump!)
+  if (requiresOps && !hasOpsUrl) {
+    return {
+      kind: 'open_gate_modal',
+      task,
+      gateMode: 'ops_url',
+      dropHint: '🔗 Thả để Dán URL thật & Nghiệm thu đóng phiếu',
+    };
+  }
+
+  if (hasDraft || passedReview || sourceColumn === 'awaiting_approval' || sourceColumn === 'peer_reviewed') {
+    return {
+      kind: 'open_gate_modal',
+      task,
+      gateMode: 'ceo_verdict',
+      dropHint: '✓ Thả để Mở cổng Chủ Duyệt & Mở khóa bước kế',
+    };
+  }
+
+  return {
+    kind: 'open_gate_modal',
+    task,
+    gateMode: 'ceo_override',
+    dropHint: '⚡ Thả để Mở cổng Duyệt đặc cách của Chủ',
   };
-  return columns.map((col) => {
-    if (col.id === sourceColId) {
-      return { ...col, tasks: col.tasks.filter((t) => t.task_code !== taskCode) };
-    }
-    if (col.id === targetColumnId) {
-      return { ...col, tasks: [updatedTask, ...col.tasks] };
-    }
-    return col;
-  });
 }
 
 /** Pointer-first collision strategy so tall empty Kanban columns register drops reliably. */
@@ -190,18 +318,79 @@ const kanbanCollisionDetection: CollisionDetection = (args) => {
   return closestCenter(args);
 };
 
+function TaskPipelineBadges({
+  task,
+  lockedByDep,
+}: {
+  task: OfficeTaskItem;
+  lockedByDep: boolean;
+}) {
+  const isRevision = task.status === 'needs_revision';
+  const isAwaitingCeo = task.status === 'awaiting_ceo' || task.status === 'blocked';
+  const needsOpsUrl =
+    (task.status === 'awaiting_ops' || Boolean(task.requires_ops_handoff)) &&
+    !task.ops_evidence_url &&
+    task.status !== 'done';
+  const hasDraft = Boolean(task.draft_output && task.draft_output.trim().length > 0);
+
+  if (!lockedByDep && !isRevision && !isAwaitingCeo && !needsOpsUrl && !hasDraft) {
+    return null;
+  }
+
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-1">
+      {lockedByDep && task.depends_on_code ? (
+        <span className="inline-flex items-center gap-1 rounded bg-slate-500/12 px-1.5 py-0.5 text-[10px] font-medium text-slate-700 dark:text-slate-300">
+          <Lock className="size-2.5" />
+          Chờ {task.depends_on_code}
+        </span>
+      ) : null}
+
+      {isRevision ? (
+        <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300">
+          <RotateCcw className="size-2.5" />
+          Cần AI sửa lại
+        </span>
+      ) : null}
+
+      {isAwaitingCeo ? (
+        <span className="inline-flex items-center gap-1 rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
+          <ShieldCheck className="size-2.5" />
+          Chờ Chủ duyệt
+        </span>
+      ) : null}
+
+      {needsOpsUrl ? (
+        <span className="inline-flex items-center gap-1 rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:text-indigo-300">
+          <Link2 className="size-2.5" />
+          Cần URL thật
+        </span>
+      ) : null}
+
+      {hasDraft && task.status !== 'done' ? (
+        <span className="inline-flex items-center gap-1 rounded bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+          <FileCheck2 className="size-2.5" />
+          Có nháp AI
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 function TaskCardVisual({
   task,
   overlay = false,
+  dropIntent = null,
 }: {
   task: OfficeTaskItem;
   overlay?: boolean;
+  dropIntent?: KanbanDropIntent | null;
 }) {
   return (
     <div
       className={cn(
         'rounded-lg border bg-card p-3 shadow-xs',
-        overlay && 'w-56 rotate-1 border-primary shadow-2xl ring-2 ring-primary/40',
+        overlay && 'pointer-events-none w-58 rotate-1 border-primary shadow-2xl ring-2 ring-primary/40',
       )}
     >
       <div className="flex flex-wrap items-center justify-between gap-1">
@@ -229,6 +418,21 @@ function TaskCardVisual({
           {task.reviewer_slug ? ` → ${task.reviewer_slug}` : ''}
         </span>
       </div>
+      {overlay && dropIntent && dropIntent.kind !== 'noop' ? (
+        <div
+          className={cn(
+            'mt-2 rounded-md border px-2 py-1 text-center text-[11px] font-semibold',
+            dropIntent.kind === 'blocked' &&
+              'border-slate-400/60 bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200',
+            dropIntent.kind === 'request_revision' &&
+              'border-amber-500/60 bg-amber-50 text-amber-900 dark:bg-amber-950 dark:text-amber-200',
+            (dropIntent.kind === 'direct_move' || dropIntent.kind === 'open_gate_modal') &&
+              'border-primary/50 bg-primary text-primary-foreground',
+          )}
+        >
+          {dropIntent.dropHint}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -236,13 +440,15 @@ function TaskCardVisual({
 function SortableTaskCard({
   task,
   currentColumnId,
+  lockedByDep,
   onSelect,
-  onQuickMoveColumn,
+  onQuickAction,
 }: {
   task: OfficeTaskItem;
   currentColumnId: KanbanColumnId;
+  lockedByDep: boolean;
   onSelect: (task: OfficeTaskItem) => void;
-  onQuickMoveColumn: (taskCode: string, targetColId: KanbanColumnId) => void;
+  onQuickAction: (intent: KanbanDropIntent) => void;
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: task.task_code,
@@ -253,6 +459,11 @@ function SortableTaskCard({
     transform: CSS.Transform.toString(transform),
     transition,
   };
+
+  const revisionReason =
+    task.status === 'needs_revision'
+      ? task.blocked_reason || task.review_fixes?.[0] || null
+      : null;
 
   return (
     <div
@@ -268,6 +479,7 @@ function SortableTaskCard({
       }}
       className={cn(
         'group cursor-grab touch-manipulation rounded-lg border bg-card p-3 shadow-xs transition-all select-none hover:border-primary/50 hover:shadow-sm active:cursor-grabbing',
+        task.status === 'needs_revision' && 'border-amber-500/50 bg-amber-500/4',
         isDragging && 'opacity-35 ring-2 ring-dashed ring-primary/50',
       )}
     >
@@ -291,6 +503,14 @@ function SortableTaskCard({
         {task.title}
       </div>
 
+      <TaskPipelineBadges task={task} lockedByDep={lockedByDep} />
+
+      {revisionReason ? (
+        <div className="mt-1.5 rounded border border-amber-500/30 bg-amber-500/8 px-2 py-1 text-[11px] leading-snug text-amber-900 dark:text-amber-200">
+          Ghi chú sửa: {revisionReason}
+        </div>
+      ) : null}
+
       <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5 border-t pt-2 text-xs text-muted-foreground">
         <span className="inline-flex items-center gap-1">
           <UserCheck className="size-3" />
@@ -299,7 +519,7 @@ function SortableTaskCard({
         </span>
 
         <div
-          className="flex items-center gap-1.5"
+          className="flex items-center gap-1"
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
         >
@@ -318,40 +538,51 @@ function SortableTaskCard({
             <Clock className="size-3 text-muted-foreground" />
           )}
 
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                data-testid={`kanban-quick-move-${task.task_code}`}
-                title="Đổi nhanh cột trạng thái (không cần kéo)"
-                className="inline-flex h-6 items-center gap-1 rounded-md border bg-muted/40 px-1.5 text-[11px] font-medium text-foreground transition-colors hover:border-primary/40 hover:bg-primary/10 hover:text-primary"
-              >
-                <ArrowRightLeft className="size-3" />
-                <span>Đổi cột</span>
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-52">
-              <DropdownMenuLabel className="text-xs">
-                Chuyển phiếu {task.task_code} sang:
-              </DropdownMenuLabel>
-              <DropdownMenuSeparator />
-              {KANBAN_COLUMN_META.map((col) => {
-                const isCurrent = col.id === currentColumnId;
-                return (
-                  <DropdownMenuItem
-                    key={col.id}
-                    disabled={isCurrent}
-                    onSelect={() => onQuickMoveColumn(task.task_code, col.id)}
-                    className="gap-2 text-xs"
-                  >
-                    <span className={cn('size-2 rounded-full', col.accentClass)} />
-                    <span className="flex-1">{col.title}</span>
-                    {isCurrent ? <Check className="size-3.5 text-primary" /> : null}
-                  </DropdownMenuItem>
-                );
-              })}
-            </DropdownMenuContent>
-          </DropdownMenu>
+          {currentColumnId === 'awaiting_approval' ? (
+            <button
+              type="button"
+              data-testid={`kanban-action-approve-${task.task_code}`}
+              onClick={() =>
+                onQuickAction({
+                  kind: 'open_gate_modal',
+                  task,
+                  gateMode:
+                    task.requires_ops_handoff && !task.ops_evidence_url ? 'ops_url' : 'ceo_verdict',
+                  dropHint: '',
+                })
+              }
+              className="inline-flex h-6 items-center gap-1 rounded-md bg-primary px-2 text-[11px] font-semibold text-primary-foreground transition-opacity hover:opacity-90"
+            >
+              <ShieldCheck className="size-3" />
+              <span>{task.requires_ops_handoff && !task.ops_evidence_url ? 'Dán URL' : 'Duyệt'}</span>
+            </button>
+          ) : currentColumnId === 'peer_reviewed' || currentColumnId === 'done' ? (
+            <button
+              type="button"
+              data-testid={`kanban-action-revise-${task.task_code}`}
+              title="Trả bài bắt Nhân sự AI chỉnh sửa lại"
+              onClick={() =>
+                onQuickAction({
+                  kind: 'request_revision',
+                  task,
+                  dropHint: '',
+                })
+              }
+              className="inline-flex h-6 items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/10 px-1.5 text-[11px] font-medium text-amber-800 transition-colors hover:bg-amber-500/20 dark:text-amber-300"
+            >
+              <RotateCcw className="size-3" />
+              <span>Trả AI sửa</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              data-testid={`kanban-action-inspect-${task.task_code}`}
+              onClick={() => onSelect(task)}
+              className="inline-flex h-6 items-center rounded-md border bg-muted/40 px-1.5 text-[11px] font-medium text-foreground transition-colors hover:border-primary/40 hover:bg-primary/10 hover:text-primary"
+            >
+              Chi tiết
+            </button>
+          )}
         </div>
       </div>
     </div>
@@ -360,21 +591,30 @@ function SortableTaskCard({
 
 function DroppableKanbanColumn({
   column,
-  isDropTarget,
+  allTasks,
+  activeDropIntent,
+  isTargetColumn,
   onSelectTask,
-  onQuickMoveColumn,
+  onQuickAction,
 }: {
   column: KanbanColumnDef;
-  isDropTarget: boolean;
+  allTasks: readonly OfficeTaskItem[];
+  activeDropIntent: KanbanDropIntent | null;
+  isTargetColumn: boolean;
   onSelectTask: (task: OfficeTaskItem) => void;
-  onQuickMoveColumn: (taskCode: string, targetColId: KanbanColumnId) => void;
+  onQuickAction: (intent: KanbanDropIntent) => void;
 }) {
   const { setNodeRef, isOver } = useDroppable({
     id: column.id,
     data: { type: 'column', columnId: column.id },
   });
 
-  const highlighted = isOver || isDropTarget;
+  const hovered = Boolean(activeDropIntent && (isOver || isTargetColumn));
+  const isBlockedHover = hovered && activeDropIntent?.kind === 'blocked';
+  const isRevisionHover = hovered && activeDropIntent?.kind === 'request_revision';
+  const isAllowedHover =
+    hovered &&
+    (activeDropIntent?.kind === 'direct_move' || activeDropIntent?.kind === 'open_gate_modal');
 
   return (
     <div
@@ -383,20 +623,40 @@ function DroppableKanbanColumn({
       data-testid={`kanban-col-${column.id}`}
       className={cn(
         'flex min-h-104 w-68 shrink-0 snap-start flex-col overflow-hidden rounded-xl border bg-muted/35 p-2.5 transition-all @[920px]/main:w-auto @[920px]/main:min-w-0 @[920px]/main:shrink',
-        highlighted && 'border-primary bg-primary/8 ring-2 ring-primary/25',
+        isAllowedHover && 'border-primary bg-primary/8 ring-2 ring-primary/25',
+        isRevisionHover && 'border-amber-500 bg-amber-500/10 ring-2 ring-amber-500/30',
+        isBlockedHover && 'border-dashed border-slate-400 bg-slate-500/6 opacity-85',
       )}
     >
-      <div className="mb-2.5 flex items-center justify-between gap-1.5 px-1">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span className={cn('size-2.5 shrink-0 rounded-full', column.accentClass)} />
-          <h3 className="text-xs font-semibold wrap-break-word text-foreground @[1120px]/main:text-sm">
-            {column.title}
-          </h3>
+      <div className="mb-2 px-1">
+        <div className="flex items-center justify-between gap-1.5">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className={cn('size-2.5 shrink-0 rounded-full', column.accentClass)} />
+            <h3 className="text-xs font-semibold wrap-break-word text-foreground @[1120px]/main:text-sm">
+              {column.title}
+            </h3>
+          </div>
+          <Badge variant="secondary" className="shrink-0 px-1.5 py-0 font-mono text-xs">
+            {column.tasks.length}
+          </Badge>
         </div>
-        <Badge variant="secondary" className="shrink-0 px-1.5 py-0 font-mono text-xs">
-          {column.tasks.length}
-        </Badge>
+        <div className="mt-0.5 ps-4 text-[10px] text-muted-foreground">{column.actorHint}</div>
       </div>
+
+      {hovered && activeDropIntent && activeDropIntent.kind !== 'noop' ? (
+        <div
+          className={cn(
+            'mb-2 rounded-lg border px-2 py-1.5 text-center text-[11px] font-medium',
+            isBlockedHover &&
+              'border-dashed border-slate-400/70 bg-background/80 text-muted-foreground',
+            isRevisionHover &&
+              'border-amber-500/50 bg-amber-500/15 text-amber-900 dark:text-amber-200',
+            isAllowedHover && 'border-primary/50 bg-primary/12 text-primary',
+          )}
+        >
+          {activeDropIntent.dropHint}
+        </div>
+      ) : null}
 
       <SortableContext
         items={column.tasks.map((t) => t.task_code)}
@@ -404,15 +664,12 @@ function DroppableKanbanColumn({
       >
         <div className="flex flex-1 flex-col gap-2">
           {column.tasks.length === 0 ? (
-            <div
-              className={cn(
-                'flex flex-1 items-center justify-center rounded-lg border border-dashed p-4 text-center text-xs transition-colors',
-                highlighted
-                  ? 'border-primary bg-primary/10 font-medium text-primary'
-                  : 'text-muted-foreground',
-              )}
-            >
-              {highlighted ? `Thả vào đây → ${column.title}` : 'Giữ chuột kéo thẻ phiếu thả vào đây'}
+            <div className="flex flex-1 items-center justify-center rounded-lg border border-dashed p-3 text-center text-xs text-muted-foreground">
+              {column.id === 'peer_reviewed'
+                ? 'AI tự chuyển vào đây sau khi nộp nháp đạt Tự chấm'
+                : column.id === 'awaiting_approval'
+                  ? 'Hiện không có phiếu Làn Đỏ chờ Chủ duyệt'
+                  : 'Chưa có phiếu ở chặng này'}
             </div>
           ) : (
             column.tasks.map((task) => (
@@ -420,27 +677,14 @@ function DroppableKanbanColumn({
                 key={task.task_code}
                 task={task}
                 currentColumnId={column.id}
+                lockedByDep={isUpstreamDependencyLocked(task, allTasks)}
                 onSelect={onSelectTask}
-                onQuickMoveColumn={onQuickMoveColumn}
+                onQuickAction={onQuickAction}
               />
             ))
           )}
         </div>
       </SortableContext>
-
-      {column.tasks.length > 0 ? (
-        <div className="mt-2 pt-1 text-center">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-7 w-full px-2 text-xs whitespace-normal text-muted-foreground"
-            onClick={() => onSelectTask(column.tasks[0])}
-          >
-            Mở phiếu đầu cột
-          </Button>
-        </div>
-      ) : null}
     </div>
   );
 }
@@ -448,14 +692,17 @@ function DroppableKanbanColumn({
 export interface KanbanBoardProps {
   tasks: readonly OfficeTaskItem[];
   onSelectTask: (task: OfficeTaskItem) => void;
-  onMoveTaskStatus?: (taskCode: string, targetColumnId: KanbanColumnId) => void;
+  onGuardedAction?: (intent: KanbanDropIntent) => void;
 }
 
-export function KanbanBoard({ tasks, onSelectTask, onMoveTaskStatus }: KanbanBoardProps) {
+export function KanbanBoard({ tasks, onSelectTask, onGuardedAction }: KanbanBoardProps) {
   const [columns, setColumns] = useState<KanbanColumnDef[]>(() =>
     groupTasksIntoKanbanColumns(tasks),
   );
-  const [activeTask, setActiveTask] = useState<OfficeTaskItem | null>(null);
+  const [activeDrag, setActiveDrag] = useState<{
+    task: OfficeTaskItem;
+    sourceCol: KanbanColumnId;
+  } | null>(null);
   const [overColId, setOverColId] = useState<KanbanColumnId | null>(null);
 
   useEffect(() => {
@@ -478,20 +725,12 @@ export function KanbanBoard({ tasks, onSelectTask, onMoveTaskStatus }: KanbanBoa
     return ownerCol?.id;
   };
 
-  const applyMoveToColumn = (taskCode: string, targetColId: KanbanColumnId) => {
-    const nextCols = moveKanbanTaskBetweenColumns(columns, taskCode, targetColId);
-    if (nextCols) {
-      setColumns(nextCols);
-      onMoveTaskStatus?.(taskCode, targetColId);
-    }
-  };
-
   const handleDragStart = (event: DragStartEvent) => {
     const code = String(event.active.id);
     for (const col of columns) {
       const found = col.tasks.find((t) => t.task_code === code);
       if (found) {
-        setActiveTask(found);
+        setActiveDrag({ task: found, sourceCol: col.id });
         setOverColId(col.id);
         break;
       }
@@ -508,22 +747,72 @@ export function KanbanBoard({ tasks, onSelectTask, onMoveTaskStatus }: KanbanBoa
   };
 
   const handleDragEnd = (event: DragEndEvent) => {
-    const { active, over } = event;
-    setActiveTask(null);
+    const { over } = event;
+    const currentDrag = activeDrag;
+    setActiveDrag(null);
     setOverColId(null);
-    if (!over) return;
+    if (!currentDrag || !over) return;
+
     const targetColId = resolveColumnFromOverId(String(over.id));
     if (!targetColId) return;
-    applyMoveToColumn(String(active.id), targetColId);
+
+    const intent = classifyKanbanDropIntent(
+      currentDrag.task,
+      currentDrag.sourceCol,
+      targetColId,
+      tasks,
+    );
+    if (intent.kind === 'noop') return;
+
+    if (intent.kind === 'direct_move') {
+      // Optimistically reflect legitimate queue/activation move while backend persists
+      setColumns((prev) =>
+        prev.map((col) => {
+          if (col.id === currentDrag.sourceCol) {
+            return {
+              ...col,
+              tasks: col.tasks.filter((t) => t.task_code !== currentDrag.task.task_code),
+            };
+          }
+          if (col.id === intent.targetColumn) {
+            return {
+              ...col,
+              tasks: [{ ...currentDrag.task, status: col.targetStatus }, ...col.tasks],
+            };
+          }
+          return col;
+        }),
+      );
+    }
+
+    onGuardedAction?.(intent);
   };
+
+  const activeDropIntent =
+    activeDrag && overColId
+      ? classifyKanbanDropIntent(activeDrag.task, activeDrag.sourceCol, overColId, tasks)
+      : null;
 
   return (
     <div className="space-y-2.5">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/25 px-3 py-1.5 text-xs text-muted-foreground">
-        <span>
-          <strong>Cách kéo thả:</strong> Nhấn giữ chuột vào <strong>bất kỳ vị trí nào trên thẻ phiếu</strong>{' '}
-          rồi kéo thả sang cột muốn chuyển (hoặc bấm nút <strong>Đổi cột</strong> ngay góc thẻ; bấm 1 lần
-          vào thẻ để chấm điểm / dán link thật).
+      {/* AI Pipeline Operating Rule Legend */}
+      <div
+        className="flex flex-wrap items-center gap-2 rounded-lg border border-primary/20 bg-primary/4 px-3 py-2 text-xs text-muted-foreground"
+        data-testid="kanban-pipeline-legend"
+      >
+        <Bot className="size-4 shrink-0 text-primary" />
+        <span className="min-w-0 flex-1 leading-relaxed">
+          <strong className="text-foreground">Dây chuyền AI tự vận hành:</strong>{' '}
+          <strong>01. CEO</strong> tự tách chuỗi việc &amp; đội AI tự đẩy qua cổng{' '}
+          <strong>Chấm chéo 5×2</strong>. Chủ chỉ cần{' '}
+          <strong className="text-amber-700 dark:text-amber-300">
+            kéo lùi về &ldquo;Đang làm&rdquo; để bắt AI sửa bài
+          </strong>{' '}
+          hoặc{' '}
+          <strong className="text-primary">
+            kéo vào &ldquo;Hoàn tất&rdquo; / bấm Duyệt ở Cột 4
+          </strong>{' '}
+          để nghiệm thu.
         </span>
       </div>
 
@@ -560,7 +849,7 @@ export function KanbanBoard({ tasks, onSelectTask, onMoveTaskStatus }: KanbanBoa
         onDragStart={handleDragStart}
         onDragOver={handleDragOver}
         onDragCancel={() => {
-          setActiveTask(null);
+          setActiveDrag(null);
           setOverColId(null);
         }}
         onDragEnd={handleDragEnd}
@@ -573,15 +862,19 @@ export function KanbanBoard({ tasks, onSelectTask, onMoveTaskStatus }: KanbanBoa
             <DroppableKanbanColumn
               key={col.id}
               column={col}
-              isDropTarget={Boolean(activeTask && overColId === col.id)}
+              allTasks={tasks}
+              activeDropIntent={overColId === col.id ? activeDropIntent : null}
+              isTargetColumn={overColId === col.id}
               onSelectTask={onSelectTask}
-              onQuickMoveColumn={applyMoveToColumn}
+              onQuickAction={(intent) => onGuardedAction?.(intent)}
             />
           ))}
         </div>
 
         <DragOverlay dropAnimation={null}>
-          {activeTask ? <TaskCardVisual task={activeTask} overlay /> : null}
+          {activeDrag ? (
+            <TaskCardVisual task={activeDrag.task} overlay dropIntent={activeDropIntent} />
+          ) : null}
         </DragOverlay>
       </DndContext>
     </div>

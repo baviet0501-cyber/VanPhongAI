@@ -39,6 +39,10 @@ export interface OfficeTaskItem {
   ops_evidence_url?: string | null;
   handoff_note?: string | null;
   decision_id?: string | null;
+  depends_on_code?: string | null;
+  draft_output?: string | null;
+  blocked_reason?: string | null;
+  review_fixes?: string[];
 }
 
 export interface DecisionItem {
