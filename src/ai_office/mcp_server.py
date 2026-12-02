@@ -23,6 +23,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from .channel_outbox import ChannelOutboxPoller
 from .copy_qa import verify_vietnamese_copy
 from .memory_store import OfficeMemoryStore
 from .sales_enablement import score_vn_champ_bant
@@ -370,7 +371,11 @@ def dispatch_tool(store: OfficeMemoryStore, name: str, args: dict[str, Any]) -> 
     raise ValueError(f"Unknown MCP tool: {name}")
 
 
-def run_stdio_server(store: OfficeMemoryStore | None = None) -> None:
+def run_stdio_server(
+    store: OfficeMemoryStore | None = None,
+    *,
+    enable_background_poller: bool = True,
+) -> None:
     for stream in (sys.stdin, sys.stdout):
         if hasattr(stream, "reconfigure"):
             try:
@@ -388,6 +393,8 @@ def run_stdio_server(store: OfficeMemoryStore | None = None) -> None:
         )
     else:
         mem_store = store
+
+    poller = ChannelOutboxPoller(db_path=mem_store.db_path_str)
     try:
         for raw_line in sys.stdin:
             line = raw_line.strip()
@@ -401,13 +408,22 @@ def run_stdio_server(store: OfficeMemoryStore | None = None) -> None:
             msg_id = msg.get("id")
             method = msg.get("method", "")
             if msg_id is None:
+                if method == "notifications/initialized":
+                    poller.mark_initialized()
+                    poller.drain_once()
+                    if enable_background_poller and poller.is_ready():
+                        poller.start_background()
                 continue
 
+            post_drain = False
             try:
                 if method == "initialize":
                     result = {
                         "protocolVersion": "2024-11-05",
-                        "capabilities": {"tools": {}},
+                        "capabilities": {
+                            "tools": {},
+                            "experimental": {"claude/channel": {}},
+                        },
                         "serverInfo": {
                             "name": "ai-office-memory",
                             "version": "5.0.0",
@@ -420,32 +436,36 @@ def run_stdio_server(store: OfficeMemoryStore | None = None) -> None:
                     result = {"tools": MCP_TOOLS_V3}
                 elif method == "tools/call":
                     params = msg.get("params", {}) or {}
-                    out = dispatch_tool(mem_store, params.get("name", ""), params.get("arguments", {}) or {})
+                    tool_name = params.get("name", "")
+                    tool_args = params.get("arguments", {}) or {}
+                    if tool_name == "office_brief" and isinstance(tool_args, dict):
+                        poller.bind_department(tool_args.get("department"))
+                        post_drain = True
+                    out = dispatch_tool(mem_store, tool_name, tool_args)
                     result = {
                         "content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False, indent=2)}],
                         "isError": bool(isinstance(out, dict) and out.get("ok") is False),
                     }
                 else:
-                    sys.stdout.write(
-                        json.dumps(
-                            {
-                                "jsonrpc": "2.0",
-                                "id": msg_id,
-                                "error": {"code": -32601, "message": f"Method not found: {method}"},
-                            },
-                            ensure_ascii=False,
-                        )
-                        + "\n"
+                    poller.write_jsonrpc_line(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": msg_id,
+                            "error": {"code": -32601, "message": f"Method not found: {method}"},
+                        }
                     )
-                    sys.stdout.flush()
                     continue
                 response = {"jsonrpc": "2.0", "id": msg_id, "result": result}
             except Exception as exc:  # noqa: BLE001
                 response = {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32000, "message": str(exc)}}
 
-            sys.stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
-            sys.stdout.flush()
+            poller.write_jsonrpc_line(response)
+            if post_drain:
+                poller.drain_once()
+                if enable_background_poller and poller.is_ready():
+                    poller.start_background()
     finally:
+        poller.stop()
         if owns_store:
             mem_store.close()
 

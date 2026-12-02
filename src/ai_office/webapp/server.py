@@ -13,9 +13,11 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+import datetime as dt
 import json
 import os
 from pathlib import Path
+import re
 from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException, Request
@@ -33,6 +35,11 @@ from ..bridges.sepay_bridge import (
     verify_four_signal_checkout_health,
     verify_sepay_webhook_auth,
 )
+from ..channel_outbox import (
+    build_ceo_copy_command,
+    enqueue_channel_notification,
+    ensure_channel_outbox_schema,
+)
 from ..copy_qa import verify_vietnamese_copy
 from ..memory_store import OfficeMemoryStore
 from ..office_ops import (
@@ -44,17 +51,27 @@ from ..office_ops import (
 from ..pixel_sync import (
     DEFAULT_PIXEL_ROSTER_SYNC_URL,
     DEFAULT_ROSTER_SYNC_TIMEOUT,
+    push_question_sync as _push_question_sync,
     push_roster_sync as _push_roster_sync,
 )
 from ..safety_audit import run_workspace_safety_audit
 from ..sales_enablement import score_vn_champ_bant
 from ..security import (
     RedLaneApprovalRequiredError,
+    redact_secrets,
     require_red_lane_approval,
     sanitize_untrusted_web_content,
 )
 from ..text_vn import nfc
-from ..wiki_sync import approve_canonical_wiki_page, list_canonical_wiki_status
+from ..wiki_sync import (
+    CANONICAL_WIKI_PAGES,
+    _extract_approval_status,
+    _normalize_canonical_page_name,
+    _read_markdown_nfc,
+    approve_canonical_wiki_page,
+    ingest_canonical_wiki_page,
+    list_canonical_wiki_status,
+)
 
 __all__ = [
     "DEFAULT_PIXEL_ROSTER_SYNC_URL",
@@ -246,6 +263,44 @@ class ModelEvalApplyRequest(BaseModel):
     skill_name: str | None = None
 
 
+class QuestionEnqueueRequest(BaseModel):
+    session_id: str = "default"
+    role_slug: str = "ceo"
+    role_title: str = "CEO"
+    questions: list[dict[str, Any]]
+
+
+class QuestionAnswerRequest(BaseModel):
+    action: str = "answer"
+    answers: dict[str, str] = Field(default_factory=dict)
+
+
+class BrandSurveySubmitRequest(BaseModel):
+    industry_template: str = "dich-vu-dia-phuong"
+    brand_name: str = ""
+    one_line_pitch: str = ""
+    target_customer: str = ""
+    main_products: str = ""
+    why_choose_us: str = ""
+    competitors: str = ""
+    channels_and_budget: str = ""
+    goal_90_days: str = ""
+    taboo_and_rules: str = ""
+    working_preferences: str = ""
+    enabled_modules: list[str] = Field(default_factory=list)
+    approve_wiki: bool = True
+
+
+_RAW_VN_MOBILE_RE = re.compile(r"(?<!\d)(0[35789]\d{8})(?!\d)")
+
+
+def _clean_survey_field(raw_val: str) -> str:
+    val = redact_secrets(nfc(str(raw_val or "")).strip())
+    if not val or val.lower() in {"chưa có", "chua co"}:
+        return "chưa có dữ liệu"
+    return _RAW_VN_MOBILE_RE.sub(lambda m: f"{m.group(1)[:3]}***{m.group(1)[-2:]}", val)
+
+
 def _seed_starter_memories_if_empty(store: OfficeMemoryStore) -> None:
     total = int(store.conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0])
     if total > 0:
@@ -325,6 +380,7 @@ def create_app(
     root = Path(office_root or os.environ.get("AI_OFFICE_ROOT") or Path(__file__).resolve().parents[3]).resolve()
     effective_db: Path | str = db_path if db_path is not None else (root / ".memory" / "office_brain.db")
     store = OfficeMemoryStore(db_path=effective_db, office_root=root, enable_neural=enable_neural)
+    ensure_channel_outbox_schema(store.conn)
     ops_engine = OfficeOperationsEngine(store, roster_preset=roster_preset)
     if seed_if_empty:
         _seed_starter_memories_if_empty(store)
@@ -574,11 +630,19 @@ def create_app(
                 bubble_text=f"CEO đã xử lý [{resolved_did}] → {req.action.upper()}!",
                 badge_tone="success" if req.action == "approve" else "warning",
             )
+        verdict_msg = f"[WEB-CRM] Chủ đã phán quyết [{resolved_did}] -> {req.action.upper()}. {nfc(req.note).strip()}".strip()
+        enqueue_channel_notification(
+            store.conn,
+            event_kind="decision_verdict",
+            content_text=verdict_msg,
+            meta={"decision_id": resolved_did, "verdict": req.action},
+        )
         return {
             **res,
             "decisions": list_decisions(decisions_file),
             "synced_task": synced_tasks[0] if synced_tasks else None,
             "synced_tasks": synced_tasks,
+            "ceo_copy_command": build_ceo_copy_command(f"Phán quyết {resolved_did}: {req.action}"),
         }
 
     @app.post("/api/memory/recall")
@@ -666,6 +730,7 @@ def create_app(
     @app.get("/api/v4/state")
     def api_v4_state(since_choreo_id: int = 0) -> dict[str, Any]:
         decisions = list_decisions(decisions_file)
+        pending_questions = ops_engine.list_questions(status="pending")
         return {
             "ok": True,
             "staff": list(NINE_ELITE_STAFF),
@@ -675,6 +740,8 @@ def create_app(
             "tasks": ops_engine.list_tasks(),
             "decisions": decisions,
             "pending_decisions_count": sum(1 for d in decisions if d["state"] == "pending"),
+            "pending_questions": pending_questions,
+            "pending_questions_count": len(pending_questions),
             "daily_21h_report": ops_engine.build_21h_mobile_report(),
             "finance_roi": ops_engine.compute_finance_and_bot_roi(),
             "knowledge_audit": ops_engine.audit_knowledge_gaps_and_conflicts(),
@@ -750,7 +817,7 @@ def create_app(
         req: CompleteOpsHandoffRequest,
     ) -> dict[str, Any]:
         try:
-            return ops_engine.complete_ops_handoff(
+            res = ops_engine.complete_ops_handoff(
                 task_code,
                 evidence_url=req.evidence_url,
                 operator_note=req.operator_note,
@@ -759,11 +826,21 @@ def create_app(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        enqueue_channel_notification(
+            store.conn,
+            event_kind="task_ops_completed",
+            content_text=f"[WEB-CRM] Phiếu {nfc(task_code)} đã có bằng chứng xuất bản thật: {nfc(req.evidence_url)}",
+            meta={"task_code": task_code},
+        )
+        return {
+            **res,
+            "ceo_copy_command": build_ceo_copy_command(f"Hoàn tất vận hành phiếu {task_code}"),
+        }
 
     @app.post("/api/v4/wiki/approve")
     def api_v4_wiki_approve(req: WikiApproveRequest) -> dict[str, Any]:
         try:
-            return approve_canonical_wiki_page(
+            res = approve_canonical_wiki_page(
                 store,
                 req.page_name,
                 approver=req.approver,
@@ -773,6 +850,207 @@ def create_app(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        enqueue_channel_notification(
+            store.conn,
+            event_kind="wiki_approved",
+            content_text=f"[WEB-CRM] Trang wiki `{res['page_name']}` đã được chủ DUYỆT sang VERIFIED.",
+            meta={"page_name": res["page_name"]},
+        )
+        return {
+            **res,
+            "ceo_copy_command": build_ceo_copy_command(f"Đã duyệt trang wiki {res['page_name']}"),
+        }
+
+    @app.get("/api/v4/wiki/page")
+    def api_v4_wiki_page(name: str) -> dict[str, Any]:
+        try:
+            canonical_name = _normalize_canonical_page_name(name)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        wiki_dir = (root / "wiki").resolve()
+        page_path = (wiki_dir / canonical_name).resolve()
+        if not page_path.is_relative_to(wiki_dir):
+            raise HTTPException(status_code=400, detail="Invalid wiki page path")
+        if not page_path.is_file():
+            raise HTTPException(status_code=404, detail=f"Wiki page not found: {canonical_name}")
+        content_nfc, _ = _read_markdown_nfc(page_path)
+        return {
+            "ok": True,
+            "page_name": canonical_name,
+            "owner_role": CANONICAL_WIKI_PAGES[canonical_name],
+            "status": _extract_approval_status(content_nfc),
+            "content": content_nfc,
+        }
+
+    @app.post("/api/v4/questions/enqueue")
+    def api_v4_questions_enqueue(req: QuestionEnqueueRequest) -> dict[str, Any]:
+        try:
+            q = ops_engine.enqueue_question(
+                session_id=req.session_id,
+                role_slug=req.role_slug,
+                role_title=req.role_title,
+                questions=req.questions,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        first_q = q["questions"][0]["question"] if q["questions"] else "Cần chủ quyết định"
+        ops_engine.emit_choreography(
+            event_type="question_waiting",
+            from_slug=q["role_slug"],
+            target_station="ceo-red-lane",
+            bubble_text=f"Hỏi chủ: {first_q[:60]}",
+            badge_tone="warning",
+        )
+        _push_question_sync("pending", q)
+        return {"ok": True, "question": q}
+
+    @app.get("/api/v4/questions/pending")
+    def api_v4_questions_pending() -> dict[str, Any]:
+        return {"ok": True, "questions": ops_engine.list_questions(status="pending")}
+
+    @app.get("/api/v4/questions/{question_id}")
+    def api_v4_question_get(question_id: str) -> dict[str, Any]:
+        q = ops_engine.get_question(question_id)
+        if q is None:
+            raise HTTPException(status_code=404, detail=f"Question not found: {question_id}")
+        return {"ok": True, "question": q}
+
+    @app.post("/api/v4/questions/{question_id}/answer")
+    def api_v4_question_answer(question_id: str, req: QuestionAnswerRequest) -> dict[str, Any]:
+        try:
+            q = ops_engine.resolve_question(
+                question_id,
+                action=req.action,
+                answers=req.answers,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _push_question_sync("resolved", q)
+        return {"ok": True, "question": q}
+
+    @app.post("/api/v4/onboarding/brand-survey")
+    def api_v4_onboarding_brand_survey(req: BrandSurveySubmitRequest) -> dict[str, Any]:
+        today = dt.date.today().isoformat()
+        brand = _clean_survey_field(req.brand_name)
+        pitch = _clean_survey_field(req.one_line_pitch)
+        customer = _clean_survey_field(req.target_customer)
+        products = _clean_survey_field(req.main_products)
+        why_us = _clean_survey_field(req.why_choose_us)
+        competitors = _clean_survey_field(req.competitors)
+        channels = _clean_survey_field(req.channels_and_budget)
+        goal_90 = _clean_survey_field(req.goal_90_days)
+        taboo = _clean_survey_field(req.taboo_and_rules)
+        work_prefs = _clean_survey_field(req.working_preferences)
+        industry = _clean_survey_field(req.industry_template)
+
+        nhat_ky_dir = root / "nhat-ky"
+        nhat_ky_dir.mkdir(parents=True, exist_ok=True)
+        interview_path = nhat_ky_dir / f"phong-van-{today}.md"
+        interview_md = nfc(
+            f"# Nhật ký khảo sát thương hiệu ({today})\n\n"
+            f"- Mẫu ngành: {industry}\n"
+            f"- Tên thương hiệu: {brand}\n"
+            f"- Giới thiệu 1 câu: {pitch}\n"
+            f"- Khách hàng mục tiêu: {customer}\n"
+            f"- Sản phẩm & giá: {products}\n"
+            f"- Lý do khách chọn: {why_us}\n"
+            f"- Đối thủ chính: {competitors}\n"
+            f"- Kênh & ngân sách: {channels}\n"
+            f"- Mục tiêu 90 ngày: {goal_90}\n"
+            f"- Điều cấm & quy định: {taboo}\n"
+            f"- Cách làm việc với chủ: {work_prefs}\n"
+        )
+        interview_path.write_text(interview_md, encoding="utf-8", newline="\n")
+
+        wiki_dir = root / "wiki"
+        wiki_dir.mkdir(parents=True, exist_ok=True)
+        ho_so_path = wiki_dir / "ho-so-doanh-nghiep.md"
+        ho_so_md = nfc(
+            "# Hồ sơ doanh nghiệp\n\n"
+            "- Chủ trang (`owner_role`): `ceo` (CEO / Điều Hành)\n"
+            "- Trạng thái: CHƯA DUYỆT\n"
+            f"- Cập nhật: {today}\n\n"
+            "## 1. Doanh nghiệp\n\n"
+            f"- Tên thương hiệu: {brand}\n"
+            f"- Bán gì, trong một câu: {pitch}\n"
+            f"- Mẫu ngành: {industry}\n\n"
+            "## 2. Sản phẩm chính và giá\n\n"
+            f"{products}\n\n"
+            "## 3. Khách hàng mục tiêu\n\n"
+            f"{customer}\n\n"
+            "## 4. Vì sao khách chọn thương hiệu này\n\n"
+            f"{why_us}\n\n"
+            "## 5. Đối thủ chính\n\n"
+            f"{competitors}\n\n"
+            "## 6. Kênh và nguồn lực\n\n"
+            f"{channels}\n\n"
+            "## 7. Mục tiêu 90 ngày\n\n"
+            f"{goal_90}\n\n"
+            "## 8. Điều cấm và quy định riêng của ngành\n\n"
+            f"{taboo}\n\n"
+            "## 9. Cách làm việc với chủ\n\n"
+            f"{work_prefs}\n\n"
+            "## Lịch sử duyệt\n\n"
+            f"- {today}: Khởi tạo từ bộ câu hỏi Web CRM\n"
+        )
+        ho_so_path.write_text(ho_so_md, encoding="utf-8", newline="\n")
+        ingest_canonical_wiki_page(store, ho_so_path, editor_role="ceo")
+
+        wiki_approved = False
+        if req.approve_wiki:
+            approve_canonical_wiki_page(
+                store,
+                "ho-so-doanh-nghiep.md",
+                approver="CEO",
+                note="Khởi tạo từ bộ câu hỏi Web CRM",
+            )
+            wiki_approved = True
+            enqueue_channel_notification(
+                store.conn,
+                event_kind="wiki_approved",
+                content_text=f"[WEB-CRM] Hồ sơ thương hiệu `{brand}` đã được chủ khởi tạo và DUYỆT.",
+                meta={"page_name": "ho-so-doanh-nghiep.md"},
+            )
+
+        enabled_roles: list[str] = []
+        for raw_mod in req.enabled_modules:
+            clean_mod = nfc(str(raw_mod or "")).strip()
+            if not clean_mod:
+                continue
+            try:
+                enabled = ops_engine.enable_role(clean_mod)
+                enabled_roles.append(enabled["slug"])
+            except ValueError:
+                continue
+
+        ops_engine.update_onboarding_step(
+            1,
+            "done",
+            evidence=f"nhat-ky/phong-van-{today}.md",
+        )
+        ops_engine.update_onboarding_step(
+            2,
+            "done",
+            evidence=f"6 lõi + {len(enabled_roles)} module",
+        )
+        if enabled_roles:
+            _push_roster_sync(
+                ops_engine.roster_preset,
+                ops_engine.get_roster(active_only=True),
+                action="onboarding_sync",
+            )
+
+        return {
+            "ok": True,
+            "wiki_approved": wiki_approved,
+            "enabled_modules": enabled_roles,
+            "onboarding": ops_engine.get_onboarding_progress(),
+            "ceo_copy_command": build_ceo_copy_command(
+                f"Đã hoàn tất khảo sát thương hiệu {brand} trên Web CRM"
+            ),
+        }
 
     @app.get("/api/v4/wiki/status")
     def api_v4_wiki_status() -> dict[str, Any]:
@@ -869,7 +1147,20 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if not res.get("ok"):
             raise HTTPException(status_code=400, detail=res.get("error", "Invalid 6-line goal"))
-        return res
+        first_task = (res.get("tasks_created") or [{}])[0]
+        first_code = str(first_task.get("task_code") or "")
+        enqueue_channel_notification(
+            store.conn,
+            event_kind="goal_submitted",
+            content_text=f"[WEB-CRM] Mục tiêu 6 dòng mới vừa được chủ giao: {nfc(req.muc_tieu)[:140]}",
+            meta={"ticket_code": first_code, "preset_type": effective_preset},
+        )
+        return {
+            **res,
+            "ceo_copy_command": build_ceo_copy_command(
+                f"Mục tiêu 6 dòng mới ({first_code or effective_preset}): {nfc(req.muc_tieu)[:80]}"
+            ),
+        }
 
     @app.post("/api/v4/tasks/submit-draft")
     def api_v4_submit_draft(req: TaskDraftSubmitRequest) -> dict[str, Any]:

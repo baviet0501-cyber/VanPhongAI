@@ -33,6 +33,12 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
+_REPO_SRC_DIR = Path(__file__).resolve().parent.parent / "src"
+if _REPO_SRC_DIR.is_dir() and str(_REPO_SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(_REPO_SRC_DIR))
+
+from ai_office.channel_outbox import ChannelOutboxPoller  # noqa: E402
+
 DEFAULT_OFFICE_ROOT = Path(
     os.environ.get("AI_OFFICE_ROOT", Path(__file__).resolve().parent.parent)
 )
@@ -1090,60 +1096,82 @@ def handle_mcp_call(conn: sqlite3.Connection, name: str, args: dict[str, Any]) -
     raise ValueError(f"Unknown tool: {name}")
 
 
-def run_stdio_mcp_server() -> None:
+def run_stdio_mcp_server(*, enable_background_poller: bool = True) -> None:
     conn = init_db()
-    for raw_line in sys.stdin:
-        line = raw_line.strip()
-        if not line:
-            continue
-        try:
-            msg = json.loads(line)
-        except json.JSONDecodeError:
-            continue
+    poller = ChannelOutboxPoller(db_path=DEFAULT_DB_PATH)
+    try:
+        for raw_line in sys.stdin:
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError:
+                continue
 
-        msg_id = msg.get("id")
-        method = msg.get("method", "")
-        if msg_id is None:
-            continue
+            msg_id = msg.get("id")
+            method = msg.get("method", "")
+            if msg_id is None:
+                if method == "notifications/initialized":
+                    poller.mark_initialized()
+                    poller.drain_once()
+                    if enable_background_poller and poller.is_ready():
+                        poller.start_background()
+                continue
 
-        try:
-            if method == "initialize":
-                result = {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "ai-office-memory", "version": "2.0.0"},
-                }
-            elif method == "ping":
-                result = {}
-            elif method == "tools/list":
-                result = {"tools": MCP_TOOLS}
-            elif method == "tools/call":
-                params = msg.get("params", {})
-                tool_output = handle_mcp_call(conn, params.get("name", ""), params.get("arguments", {}) or {})
-                result = {
-                    "content": [
-                        {"type": "text", "text": json.dumps(tool_output, ensure_ascii=False, indent=2)}
-                    ],
-                    "isError": bool(isinstance(tool_output, dict) and tool_output.get("ok") is False),
-                }
-            else:
+            post_drain = False
+            try:
+                if method == "initialize":
+                    result = {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {
+                            "tools": {},
+                            "experimental": {"claude/channel": {}},
+                        },
+                        "serverInfo": {"name": "ai-office-memory", "version": "2.0.0"},
+                    }
+                elif method == "ping":
+                    result = {}
+                elif method == "tools/list":
+                    result = {"tools": MCP_TOOLS}
+                elif method == "tools/call":
+                    params = msg.get("params", {}) or {}
+                    tool_name = params.get("name", "")
+                    tool_args = params.get("arguments", {}) or {}
+                    if tool_name == "office_brief" and isinstance(tool_args, dict):
+                        poller.bind_department(tool_args.get("department"))
+                        post_drain = True
+                    tool_output = handle_mcp_call(conn, tool_name, tool_args)
+                    result = {
+                        "content": [
+                            {"type": "text", "text": json.dumps(tool_output, ensure_ascii=False, indent=2)}
+                        ],
+                        "isError": bool(isinstance(tool_output, dict) and tool_output.get("ok") is False),
+                    }
+                else:
+                    poller.write_jsonrpc_line(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": msg_id,
+                            "error": {"code": -32601, "message": f"Method not found: {method}"},
+                        }
+                    )
+                    continue
+                response = {"jsonrpc": "2.0", "id": msg_id, "result": result}
+            except Exception as exc:  # noqa: BLE001
                 response = {
                     "jsonrpc": "2.0",
                     "id": msg_id,
-                    "error": {"code": -32601, "message": f"Method not found: {method}"},
+                    "error": {"code": -32000, "message": str(exc)},
                 }
-                sys.stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
-                sys.stdout.flush()
-                continue
-            response = {"jsonrpc": "2.0", "id": msg_id, "result": result}
-        except Exception as exc:  # noqa: BLE001
-            response = {
-                "jsonrpc": "2.0",
-                "id": msg_id,
-                "error": {"code": -32000, "message": str(exc)},
-            }
-        sys.stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
-        sys.stdout.flush()
+            poller.write_jsonrpc_line(response)
+            if post_drain:
+                poller.drain_once()
+                if enable_background_poller and poller.is_ready():
+                    poller.start_background()
+    finally:
+        poller.stop()
+        conn.close()
 
 
 def run_cli(argv: list[str]) -> int:

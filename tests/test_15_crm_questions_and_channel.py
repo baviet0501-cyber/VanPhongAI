@@ -249,3 +249,228 @@ def test_ask_user_question_hook_fails_open_fast_when_core_offline(tmp_path: Path
     elapsed = time.monotonic() - t0
     assert out is None
     assert elapsed < 0.5
+
+
+# ── Task 2 Tests: FastAPI Question/Onboarding/Wiki APIs & MCP claude/channel Outbox ──
+
+
+def test_mcp_channel_outbox_waits_for_init_and_sanitizes_meta_keys(tmp_path: Path) -> None:
+    import io
+    import re
+    from ai_office.channel_outbox import ChannelOutboxPoller, enqueue_channel_notification
+
+    store = OfficeMemoryStore(
+        db_path=tmp_path / ".memory" / "office_brain.db",
+        office_root=tmp_path,
+        enable_neural=False,
+    )
+    try:
+        outbox_id = enqueue_channel_notification(
+            store.conn,
+            event_kind="goal_submitted",
+            content_text="[WEB-CRM] Mục tiêu mới #261202-01",
+            meta={"ticket-code": "261202-01", "sender.role!": "owner_web_crm"},
+        )
+        assert outbox_id >= 1
+
+        buf = io.StringIO()
+        poller = ChannelOutboxPoller(db_path=tmp_path / ".memory" / "office_brain.db", stdout_stream=buf)
+        assert poller.drain_once() == 0
+
+        poller.mark_initialized()
+        assert poller.drain_once() == 0
+
+        poller.bind_department("content")
+        assert poller.drain_once() == 0
+
+        poller.bind_department("executive")
+        assert poller.drain_once() == 1
+        assert poller.drain_once() == 0
+
+        msg = json.loads(buf.getvalue().strip())
+        assert msg["jsonrpc"] == "2.0"
+        assert msg["method"] == "notifications/claude/channel"
+        assert msg["params"]["content"] == "[WEB-CRM] Mục tiêu mới #261202-01"
+        meta = msg["params"]["meta"]
+        for key in meta:
+            assert re.fullmatch(r"^[A-Za-z0-9_]+$", key), f"Invalid meta key: {key}"
+        assert meta["ticket_code"] == "261202-01"
+        assert meta["sender_role"] == "owner_web_crm"
+        assert meta["event_kind"] == "goal_submitted"
+    finally:
+        store.close()
+
+
+def test_mcp_stdio_server_advertises_claude_channel_and_emits_notification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+    from ai_office.channel_outbox import enqueue_channel_notification
+    from ai_office import mcp_server
+
+    store = OfficeMemoryStore(
+        db_path=tmp_path / ".memory" / "office_brain.db",
+        office_root=tmp_path,
+        enable_neural=False,
+    )
+    try:
+        enqueue_channel_notification(
+            store.conn,
+            event_kind="decision_verdict",
+            content_text="[WEB-CRM] Chủ đã DUYỆT DEC-001",
+            meta={"decision_id": "DEC-001"},
+        )
+        stdin_lines = [
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+            json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {"name": "office_brief", "arguments": {"department": "executive"}},
+                }
+            ),
+        ]
+        fake_in = io.StringIO("\n".join(stdin_lines) + "\n")
+        fake_out = io.StringIO()
+        monkeypatch.setattr("sys.stdin", fake_in)
+        monkeypatch.setattr("sys.stdout", fake_out)
+
+        mcp_server.run_stdio_server(store=store, enable_background_poller=False)
+
+        out_msgs = [json.loads(line) for line in fake_out.getvalue().splitlines() if line.strip()]
+        init_resp = next(m for m in out_msgs if m.get("id") == 1)
+        assert "claude/channel" in init_resp["result"]["capabilities"]["experimental"]
+        channel_msgs = [m for m in out_msgs if m.get("method") == "notifications/claude/channel"]
+        assert len(channel_msgs) == 1
+        assert channel_msgs[0]["params"]["meta"]["decision_id"] == "DEC-001"
+    finally:
+        store.close()
+
+
+def test_wiki_page_endpoint_blocks_path_traversal_and_reads_canonical_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+    from ai_office.webapp.server import create_app
+
+    monkeypatch.setenv("AI_OFFICE_DISABLE_HTTP_PUSH", "1")
+    (tmp_path / "wiki").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "CLAUDE.md").write_text("# Secret Root Rule\n", encoding="utf-8")
+    (tmp_path / "wiki" / "ho-so-doanh-nghiep.md").write_text(
+        "# Hồ sơ doanh nghiệp\n\n- Chủ trang (`owner_role`): `ceo`\n- Trạng thái: CHƯA DUYỆT\n\nNội dung thử nghiệm.\n",
+        encoding="utf-8",
+    )
+
+    app = create_app(office_root=tmp_path, seed_if_empty=False, enable_neural=False, roster_preset="modular_v5")
+    with TestClient(app) as client:
+        for bad_name in ("../CLAUDE.md", "..\\CLAUDE.md", "wiki/../CLAUDE.md", "khong-ton-tai.md"):
+            resp_bad = client.get("/api/v4/wiki/page", params={"name": bad_name})
+            assert resp_bad.status_code == 400
+
+        resp_ok = client.get("/api/v4/wiki/page", params={"name": "ho-so-doanh-nghiep.md"})
+        assert resp_ok.status_code == 200
+        body = resp_ok.json()
+        assert body["ok"] is True
+        assert body["page_name"] == "ho-so-doanh-nghiep.md"
+        assert "Nội dung thử nghiệm." in body["content"]
+
+
+def test_fastapi_questions_onboarding_and_channel_outbox_e2e(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+    from ai_office.webapp.server import create_app
+
+    monkeypatch.setenv("AI_OFFICE_DISABLE_HTTP_PUSH", "1")
+    (tmp_path / "wiki").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "ops").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "ops" / "so-phien.md").write_text(
+        f"# SỔ PHIÊN\n\nThương hiệu: TestCo · Thư mục: {tmp_path.resolve()}\n\n## Phiên đang hoạt động\n\n| Vai | Tên | Địa chỉ | Trạng thái |\n|---|---|---|---|\n| `ceo` | `CEO` | `local_test_ceo` | `active` |\n",
+        encoding="utf-8",
+    )
+
+    app = create_app(office_root=tmp_path, seed_if_empty=False, enable_neural=False, roster_preset="modular_v5")
+    with TestClient(app) as client:
+        enq = client.post(
+            "/api/v4/questions/enqueue",
+            json={
+                "session_id": "s-cowork-1",
+                "role_slug": "ceo",
+                "role_title": "CEO",
+                "questions": [
+                    {
+                        "question": "Bật thêm vai nào?",
+                        "header": "Đội hình",
+                        "options": [
+                            {"label": "Sale & CSKH (Đề xuất)", "description": "Chốt inbox"},
+                            {"label": "Chỉ dùng 6 vai lõi", "description": "Tinh gọn"},
+                        ],
+                        "multiSelect": False,
+                    }
+                ],
+            },
+        )
+        assert enq.status_code == 200
+        qid = enq.json()["question"]["question_id"]
+
+        st = client.get("/api/v4/state").json()
+        assert st["pending_questions_count"] == 1
+        assert st["pending_questions"][0]["question_id"] == qid
+
+        ans = client.post(
+            f"/api/v4/questions/{qid}/answer",
+            json={"action": "answer", "answers": {"Bật thêm vai nào?": "Sale & CSKH (Đề xuất)"}},
+        )
+        assert ans.status_code == 200
+        assert ans.json()["question"]["status"] == "answered"
+        assert client.get("/api/v4/questions/pending").json()["questions"] == []
+
+        survey = client.post(
+            "/api/v4/onboarding/brand-survey",
+            json={
+                "industry_template": "an-uong",
+                "brand_name": "Cà Phê Mộc",
+                "one_line_pitch": "Cà phê nguyên chất rang mộc giao tận văn phòng",
+                "target_customer": "Nhân viên văn phòng 24-38 tuổi tại TP.HCM, hotline 0901234567",
+                "main_products": "Gói 500g 165.000đ; Gói 1kg 310.000đ",
+                "why_choose_us": "Rang mới mỗi sáng, đổi trả trong 7 ngày",
+                "competitors": "Chuỗi cà phê pha sẵn quanh quận 1",
+                "channels_and_budget": "Facebook, TikTok Shop · ngân sách 5.000.000đ/tháng",
+                "goal_90_days": "Đạt 300 đơn lặp lại mỗi tháng",
+                "taboo_and_rules": "Không cam kết chữa mất ngủ",
+                "working_preferences": "Báo cáo 21:00, gói Claude Max",
+                "enabled_modules": ["sale-cskh", "social"],
+                "approve_wiki": True,
+            },
+        )
+        assert survey.status_code == 200
+        s_body = survey.json()
+        assert s_body["ok"] is True
+        assert s_body["wiki_approved"] is True
+        ho_so_text = (tmp_path / "wiki" / "ho-so-doanh-nghiep.md").read_text(encoding="utf-8")
+        assert "Cà Phê Mộc" in ho_so_text
+        assert "0901234567" not in ho_so_text  # Raw phone number masked automatically
+
+        goal_res = client.post(
+            "/api/v4/goals/submit",
+            json={
+                "muc_tieu": "Ra 3 bài giới thiệu cà phê rang mộc",
+                "han": "3 ngày",
+                "ngan_sach_vnd": 0,
+                "rang_buoc": "Đúng bộ nhận diện",
+                "xong_khi": "Đạt >= 8/10 điểm chấm chéo",
+                "can_toi_duyet": "Bài đăng cuối",
+            },
+        )
+        assert goal_res.status_code == 200
+        g_json = goal_res.json()
+        assert "ceo_copy_command" in g_json and g_json["ceo_copy_command"]
+
+        rows = app.state.store.conn.execute(
+            "SELECT event_kind, content_text FROM channel_outbox ORDER BY id ASC"
+        ).fetchall()
+        kinds = [r["event_kind"] for r in rows]
+        assert "wiki_approved" in kinds
+        assert "goal_submitted" in kinds
