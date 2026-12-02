@@ -127,8 +127,8 @@ export function SpatialWorkspaceHost({
       className="relative flex h-full w-full min-h-0 flex-1 flex-col overflow-hidden bg-slate-950 text-slate-100"
       data-testid="spatial-pip-overlay"
     >
-      {/* Compact Spatial Toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-slate-800 bg-slate-900/95 px-2.5 py-1.5 text-xs">
+      {/* Compact Spatial Toolbar (scoped with vn-v2-portal so 4px spacing & Be Vietnam Pro apply outside PortalV2App) */}
+      <div className="vn-v2-portal flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-slate-800 bg-slate-900/95 px-2.5 py-1.5 text-xs">
         <div className="flex items-center gap-1.5">
           <span className="inline-block size-2 rounded-full bg-emerald-400" />
           <span className="font-semibold text-slate-100">
@@ -179,7 +179,9 @@ export function SpatialWorkspaceHost({
               >
                 <Minus className="size-3" />
               </button>
-              <span className="min-w-6 text-center font-mono text-[11px]">{pipZoom}x</span>
+              <span className="min-w-6 text-center font-mono text-[11px] font-semibold text-slate-100">
+                {pipZoom}x
+              </span>
               <button
                 type="button"
                 title="Phóng to phòng"
@@ -266,6 +268,27 @@ export function SpatialWorkspaceHost({
             </button>
           ) : null}
 
+          {mode === 'mobile_vaul_snap' ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setMobileSnap('56px')}
+                className="inline-flex items-center gap-0.5 rounded-md border border-slate-700 bg-slate-800/80 px-1.5 py-0.5 text-[11px] text-slate-200 hover:bg-slate-700"
+              >
+                <ChevronDown className="size-3" />
+                <span>Hạ</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileSnap(mobileSnap === 0.92 ? 0.48 : 0.92)}
+                className="inline-flex items-center gap-0.5 rounded-md border border-slate-700 bg-slate-800/80 px-1.5 py-0.5 text-[11px] text-slate-200 hover:bg-slate-700"
+              >
+                <ChevronUp className="size-3" />
+                <span>{mobileSnap === 0.92 ? '50%' : '90%'}</span>
+              </button>
+            </>
+          ) : null}
+
           <button
             type="button"
             onClick={onExpandFull}
@@ -273,7 +296,7 @@ export function SpatialWorkspaceHost({
             className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-[11px] text-slate-200 hover:bg-slate-700"
           >
             <Maximize2 className="size-3" />
-            <span>Toàn khung</span>
+            <span className="hidden sm:inline">Toàn khung</span>
           </button>
 
           <button
@@ -293,7 +316,7 @@ export function SpatialWorkspaceHost({
       {/* Live 2D Pixel or 3D Diorama Stage */}
       <div className="relative min-h-0 flex-1 overflow-hidden">
         {spatialStage}
-        <div className="pointer-events-none absolute inset-x-2 bottom-1.5 flex justify-center">
+        <div className="vn-v2-portal pointer-events-none absolute inset-x-2 bottom-1.5 flex justify-center">
           <span className="rounded-full bg-slate-950/75 px-2.5 py-0.5 text-[10px] text-slate-300 backdrop-blur">
             {viewMode === 'diorama'
               ? dragMode3D === 'pan'
@@ -308,21 +331,17 @@ export function SpatialWorkspaceHost({
 
   // ── Mode A: Mobile 3-Snap Vaul Bottom Sheet (< 640px) ──
   if (mode === 'mobile_vaul_snap') {
-    const snapBar = (
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800 bg-slate-900 px-3 py-1.5 text-xs text-slate-100">
-        <span className="truncate font-medium">
-          Văn phòng {viewMode === 'diorama' ? '3D' : '2D'} Live
-        </span>
+    const peekBar = (
+      <div className="vn-v2-portal flex shrink-0 items-center justify-between gap-2 border-b border-slate-800 bg-slate-900 px-3 py-1.5 text-xs text-slate-100">
+        <button
+          type="button"
+          className="flex items-center gap-1.5 truncate font-medium"
+          onClick={() => setMobileSnap(0.48)}
+        >
+          <span className="size-2 rounded-full bg-emerald-400" />
+          <span>Văn phòng {viewMode === 'diorama' ? '3D' : '2D'} Live</span>
+        </button>
         <div className="flex items-center gap-1">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-6 px-2 text-[11px] text-slate-200 hover:bg-slate-800 hover:text-white"
-            onClick={() => setMobileSnap('56px')}
-          >
-            <ChevronDown className="size-3" /> Thu nhỏ
-          </Button>
           <Button
             type="button"
             variant="ghost"
@@ -330,7 +349,7 @@ export function SpatialWorkspaceHost({
             className="h-6 px-2 text-[11px] text-slate-200 hover:bg-slate-800 hover:text-white"
             onClick={() => setMobileSnap(0.48)}
           >
-            50%
+            Mở 50%
           </Button>
           <Button
             type="button"
@@ -352,10 +371,7 @@ export function SpatialWorkspaceHost({
           data-spatial-host-mode="mobile_vaul_snap"
         >
           <div className="min-h-0 flex-1">{crmContent}</div>
-          <div className="flex h-72 flex-col border-t bg-slate-950">
-            {snapBar}
-            {liveStageBlock}
-          </div>
+          <div className="flex h-72 flex-col border-t bg-slate-950">{liveStageBlock}</div>
         </div>
       );
     }
@@ -376,7 +392,7 @@ export function SpatialWorkspaceHost({
         >
           <DrawerContent
             showOverlay={mobileSnap === 0.92}
-            className="bottom-14 z-40 flex h-[86dvh] max-h-[86dvh] flex-col overflow-hidden border-slate-800 bg-slate-950 text-slate-100"
+            className="vn-v2-portal bottom-14 z-40 flex h-[86dvh] max-h-[86dvh] flex-col overflow-hidden border-slate-800 bg-slate-950 text-slate-100"
           >
             <DrawerHeader className="sr-only">
               <DrawerTitle>Không gian Văn phòng 2D/3D trên Điện thoại</DrawerTitle>
@@ -384,8 +400,7 @@ export function SpatialWorkspaceHost({
                 Kéo thanh nắm 3 nấc: 56px thu gọn, 48% chia đôi màn hình, 92% toàn màn hình.
               </DrawerDescription>
             </DrawerHeader>
-            {snapBar}
-            {mobileSnap === '56px' ? null : liveStageBlock}
+            {mobileSnap === '56px' ? peekBar : liveStageBlock}
           </DrawerContent>
         </Drawer>
       </div>
@@ -400,7 +415,7 @@ export function SpatialWorkspaceHost({
         data-spatial-host-mode="os_document_pip"
       >
         <div className="min-h-0 flex-1 overflow-hidden">{crmContent}</div>
-        <div className="flex h-9 shrink-0 items-center justify-between border-t bg-indigo-950 px-4 text-xs text-indigo-100">
+        <div className="vn-v2-portal flex h-9 shrink-0 items-center justify-between border-t bg-indigo-950 px-4 text-xs text-indigo-100">
           <span>
             Văn phòng {viewMode === 'diorama' ? '3D' : '2D'} đang mở ở cửa sổ nổi Always-on-Top cạnh
             Claude Desktop
@@ -443,7 +458,7 @@ export function SpatialWorkspaceHost({
         data-spatial-host-mode={`${mode}_collapsed`}
       >
         <div className="min-h-0 flex-1 overflow-hidden">{crmContent}</div>
-        <div className="flex h-9 shrink-0 items-center justify-between border-t border-slate-800 bg-slate-900 px-3 text-xs text-slate-200">
+        <div className="vn-v2-portal flex h-9 shrink-0 items-center justify-between border-t border-slate-800 bg-slate-900 px-3 text-xs text-slate-200">
           <div className="flex items-center gap-2">
             <span className="inline-block size-2 rounded-full bg-emerald-400" />
             <span>
@@ -497,7 +512,7 @@ export function SpatialWorkspaceHost({
 
         <Separator
           className={cn(
-            'group relative flex shrink-0 items-center justify-center bg-border transition-colors hover:bg-primary/40 focus-visible:outline-none',
+            'vn-v2-portal group relative flex shrink-0 items-center justify-center bg-border transition-colors hover:bg-primary/40 focus-visible:outline-none',
             orientation === 'horizontal' ? 'w-2 cursor-col-resize' : 'h-2 cursor-row-resize',
           )}
         >

@@ -90,14 +90,14 @@ export function PortalHeader({
 
   return (
     <>
-      <header className="sticky top-0 z-30 flex h-13 shrink-0 items-center justify-between gap-1.5 border-b bg-background/95 px-2 backdrop-blur sm:h-14 sm:gap-3 sm:px-4">
+      <header className="@container/header sticky top-0 z-30 flex h-13 shrink-0 items-center justify-between gap-1.5 border-b bg-background/95 px-2 backdrop-blur sm:h-14 sm:gap-2.5 sm:px-4">
         <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
           <SidebarTrigger className="size-8 shrink-0" />
-          <Separator orientation="vertical" className="hidden h-4 shrink-0 sm:block" />
-          <h1 className="hidden min-w-0 truncate text-sm font-semibold text-foreground sm:block">
+          <Separator orientation="vertical" className="hidden h-4 shrink-0 @md/header:block" />
+          <h1 className="hidden min-w-0 truncate text-sm font-semibold text-foreground @md/header:block">
             {sectionTitle}
           </h1>
-          <Badge variant="secondary" className="hidden shrink-0 text-[11px] 2xl:inline-flex">
+          <Badge variant="secondary" className="hidden shrink-0 text-[11px] @6xl/header:inline-flex">
             Claude Cowork
           </Badge>
         </div>
@@ -109,7 +109,7 @@ export function PortalHeader({
             size="icon"
             title="Tìm nhanh (Ctrl+K)"
             onClick={() => onCommandOpenChange(true)}
-            className="size-7 sm:size-8 2xl:hidden"
+            className="size-7 sm:size-8 @5xl/header:hidden"
           >
             <Search className="size-3.5" />
           </Button>
@@ -119,7 +119,7 @@ export function PortalHeader({
             variant="outline"
             size="sm"
             onClick={() => onCommandOpenChange(true)}
-            className="hidden h-8 w-36 justify-between text-xs text-muted-foreground 2xl:inline-flex"
+            className="hidden h-8 w-36 justify-between text-xs text-muted-foreground @5xl/header:inline-flex"
           >
             <span className="inline-flex items-center gap-1.5">
               <Search className="size-3.5" />
@@ -137,7 +137,7 @@ export function PortalHeader({
               onClick={onOpenQuestionModal}
             >
               <BellRing className="size-3.5 shrink-0" />
-              <span className="hidden lg:inline">Câu hỏi AI</span>
+              <span className="hidden @3xl/header:inline">Câu hỏi AI</span>
               <span>{pendingQuestionsCount}</span>
             </Button>
           ) : null}
@@ -151,7 +151,7 @@ export function PortalHeader({
               onClick={onOpenApprovals}
             >
               <ShieldAlert className="size-3.5 shrink-0" />
-              <span className="hidden lg:inline">Làn Đỏ</span>
+              <span className="hidden @3xl/header:inline">Làn Đỏ</span>
               <span>{pendingDecisionsCount}</span>
             </Button>
           ) : null}
@@ -161,7 +161,7 @@ export function PortalHeader({
             type="button"
             variant={viewLayout === 'crm_pip' ? 'default' : 'outline'}
             size="sm"
-            className="h-7 gap-1 px-2 text-[11px] sm:hidden"
+            className="h-7 gap-1 px-2 text-[11px] @xl/header:hidden"
             data-testid="crm-mobile-pip-toggle"
             onClick={() => onViewLayoutChange(viewLayout === 'crm_pip' ? 'crm' : 'crm_pip')}
           >
@@ -169,46 +169,46 @@ export function PortalHeader({
             <span>2D/3D</span>
           </Button>
 
-          {/* Compact & Desktop Segmented Layout Switcher (sm+) */}
+          {/* Compact & Desktop Segmented Layout Switcher (@xl/header+) */}
           <div
             role="group"
             aria-label="Chế độ không gian"
-            className="hidden items-center rounded-lg border bg-muted/50 p-0.5 sm:inline-flex"
+            className="hidden items-center rounded-lg border bg-muted/50 p-0.5 @xl/header:inline-flex"
           >
             <Button
               type="button"
               variant={viewLayout === 'crm' ? 'default' : 'ghost'}
               size="sm"
-              className="h-7 px-2 text-xs lg:px-2.5"
+              className="h-7 px-2 text-xs @4xl/header:px-2.5"
               data-testid="crm-layout-pure-btn"
               onClick={() => onViewLayoutChange('crm')}
             >
-              <span className="lg:hidden">CRM</span>
-              <span className="hidden lg:inline">CRM thuần</span>
+              <span className="@4xl/header:hidden">CRM</span>
+              <span className="hidden @4xl/header:inline">CRM thuần</span>
             </Button>
             <Button
               type="button"
               variant={viewLayout === 'crm_pip' ? 'default' : 'ghost'}
               size="sm"
-              className="h-7 gap-1 px-2 text-xs lg:px-2.5"
+              className="h-7 gap-1 px-2 text-xs @4xl/header:px-2.5"
               data-testid="crm-layout-pip-btn"
               onClick={() => onViewLayoutChange('crm_pip')}
             >
               <PictureInPicture2 className="size-3.5 shrink-0" />
-              <span className="lg:hidden">Chia 2D/3D</span>
-              <span className="hidden lg:inline">Mini 2D/3D</span>
+              <span className="@4xl/header:hidden">Chia 2D/3D</span>
+              <span className="hidden @4xl/header:inline">Mini 2D/3D</span>
             </Button>
             <Button
               type="button"
               variant={viewLayout === 'spatial' ? 'default' : 'ghost'}
               size="sm"
-              className="h-7 gap-1 px-2 text-xs lg:px-2.5"
+              className="h-7 gap-1 px-2 text-xs @4xl/header:px-2.5"
               data-testid="crm-layout-spatial-btn"
               onClick={() => onViewLayoutChange('spatial')}
             >
               <Boxes className="size-3.5 shrink-0" />
-              <span className="lg:hidden">Full</span>
-              <span className="hidden lg:inline">2D/3D Full</span>
+              <span className="@4xl/header:hidden">Full</span>
+              <span className="hidden @4xl/header:inline">2D/3D Full</span>
             </Button>
           </div>
 

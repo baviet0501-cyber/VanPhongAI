@@ -110,6 +110,6 @@ describe('Stage 2 — Zero-Occlusion SpatialWorkspaceHost (Docked Split + Docume
     expect(mobileHtml).toContain('data-spatial-host-mode="mobile_vaul_snap"');
     expect(mobileHtml).toContain('CRM_MOBILE_PANEL');
     expect(mobileHtml).toContain('DIORAMA_STAGE_3D');
-    expect(mobileHtml).toContain('50%');
+    expect(mobileHtml).toContain('90%');
   });
 });

@@ -36,6 +36,7 @@ import { OverviewPage } from '@v2/features/overview/OverviewPage.js';
 import { TasksPage } from '@v2/features/tasks/TasksPage.js';
 import { WorkforcePage } from '@v2/features/workforce/WorkforcePage.js';
 import {
+  classifyViewportTier,
   resolveAutoSidebarOpen,
   useAdaptiveViewport,
   type ViewportTier,
@@ -125,15 +126,20 @@ export function PortalV2App({
   const [commandOpen, setCommandOpen] = useState(false);
 
   const viewport = useAdaptiveViewport();
+  const effectiveCrmWidth =
+    viewLayout === 'crm_pip' && viewport.width >= 1024
+      ? Math.round(viewport.width * 0.62)
+      : viewport.width;
+  const effectiveCrmTier = classifyViewportTier(effectiveCrmWidth);
   const [sidebarManualOverride, setSidebarManualOverride] = useState<boolean | null>(null);
-  const prevTierRef = useRef<ViewportTier>(viewport.tier);
+  const prevTierRef = useRef<ViewportTier>(effectiveCrmTier);
   useEffect(() => {
-    if (prevTierRef.current !== viewport.tier) {
-      prevTierRef.current = viewport.tier;
+    if (prevTierRef.current !== effectiveCrmTier) {
+      prevTierRef.current = effectiveCrmTier;
       setSidebarManualOverride(null);
     }
-  }, [viewport.tier]);
-  const sidebarOpen = resolveAutoSidebarOpen(viewport.tier, sidebarManualOverride);
+  }, [effectiveCrmTier]);
+  const sidebarOpen = resolveAutoSidebarOpen(effectiveCrmTier, sidebarManualOverride);
 
   const [v4State, setV4State] = useState<ExtendedV4State | null>(null);
   const [overview, setOverview] = useState<OverviewApiPayload | null>(null);
@@ -342,7 +348,7 @@ export function PortalV2App({
   return (
     <div
       className={cn(
-        'vn-v2-portal flex h-full w-full overflow-hidden bg-background text-foreground',
+        'vn-v2-portal relative flex h-full w-full transform-[translateZ(0)] overflow-hidden bg-background text-foreground',
         theme === 'dark' && 'dark',
       )}
       data-testid="crm-app-shell"
