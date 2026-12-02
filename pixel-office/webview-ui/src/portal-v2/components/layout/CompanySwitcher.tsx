@@ -1,0 +1,120 @@
+// typescript ~5.9 / src/portal-v2/components/layout/CompanySwitcher.tsx / Adapted from satnaing/shadcn-admin TeamSwitcher (MIT)
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@v2/components/ui/dropdown-menu.js';
+import {
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  useSidebar,
+} from '@v2/components/ui/sidebar.js';
+import { Building2, Check, ChevronsUpDown, Sparkles } from 'lucide-react';
+
+export interface WorkspaceSummaryItem {
+  slug: string;
+  display_name: string;
+  industry_template: string;
+  status: string;
+}
+
+export interface CompanySwitcherProps {
+  workspaces: readonly WorkspaceSummaryItem[];
+  activeSlug: string;
+  switching?: boolean;
+  onSwitchCompany: (slug: string) => void;
+  onOpenOnboarding?: () => void;
+}
+
+export function CompanySwitcher({
+  workspaces,
+  activeSlug,
+  switching = false,
+  onSwitchCompany,
+  onOpenOnboarding,
+}: CompanySwitcherProps) {
+  const { isMobile } = useSidebar();
+  const activeCompany =
+    workspaces.find((w) => w.slug === activeSlug) ??
+    workspaces[0] ?? {
+      slug: 'vanphong-ai',
+      display_name: 'VanPhongAI OS',
+      industry_template: 'Doanh nghiệp Nhân sự AI',
+      status: 'active',
+    };
+
+  return (
+    <SidebarMenu>
+      <SidebarMenuItem>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <SidebarMenuButton
+              size="lg"
+              data-testid="v2-company-switcher-btn"
+              className="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
+            >
+              <div className="flex aspect-square size-8 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground">
+                <Building2 className="size-4" />
+              </div>
+              <div className="grid flex-1 text-start text-sm leading-tight">
+                <span className="truncate font-semibold">{activeCompany.display_name}</span>
+                <span className="truncate text-xs text-muted-foreground">
+                  {switching ? 'Đang chuyển công ty...' : activeCompany.industry_template}
+                </span>
+              </div>
+              <ChevronsUpDown className="ms-auto size-4" />
+            </SidebarMenuButton>
+          </DropdownMenuTrigger>
+
+          <DropdownMenuContent
+            className="w-(--radix-dropdown-menu-trigger-width) min-w-60 rounded-lg"
+            align="start"
+            side={isMobile ? 'bottom' : 'right'}
+            sideOffset={4}
+          >
+            <DropdownMenuLabel className="text-xs text-muted-foreground">
+              Không gian Doanh nghiệp (SQLite độc lập)
+            </DropdownMenuLabel>
+
+            {workspaces.map((ws) => (
+              <DropdownMenuItem
+                key={ws.slug}
+                onClick={() => {
+                  if (ws.slug !== activeSlug) onSwitchCompany(ws.slug);
+                }}
+                className="gap-2 p-2"
+              >
+                <div className="flex size-6 items-center justify-center rounded-sm border">
+                  <Building2 className="size-3.5 shrink-0" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm font-medium">{ws.display_name}</div>
+                  <div className="truncate font-mono text-[11px] text-muted-foreground">
+                    {ws.slug} · {ws.industry_template}
+                  </div>
+                </div>
+                {ws.slug === activeSlug ? <Check className="size-4 text-primary" /> : null}
+              </DropdownMenuItem>
+            ))}
+
+            {onOpenOnboarding ? (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={onOpenOnboarding} className="gap-2 p-2">
+                  <div className="flex size-6 items-center justify-center rounded-md border bg-background">
+                    <Sparkles className="size-3.5 text-primary" />
+                  </div>
+                  <span className="text-xs font-medium">Thiết lập Hồ sơ Thương hiệu & Đội hình</span>
+                </DropdownMenuItem>
+              </>
+            ) : null}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </SidebarMenuItem>
+    </SidebarMenu>
+  );
+}

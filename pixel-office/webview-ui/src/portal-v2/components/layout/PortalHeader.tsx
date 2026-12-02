@@ -1,0 +1,330 @@
+// typescript ~5.9 / src/portal-v2/components/layout/PortalHeader.tsx / Adapted from satnaing/shadcn-admin Header & CommandMenu (MIT)
+import { Badge } from '@v2/components/ui/badge.js';
+import { Button } from '@v2/components/ui/button.js';
+import {
+  CommandDialog,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+  CommandSeparator,
+} from '@v2/components/ui/command.js';
+import { Separator } from '@v2/components/ui/separator.js';
+import { SidebarTrigger } from '@v2/components/ui/sidebar.js';
+import {
+  BellRing,
+  Bot,
+  Boxes,
+  FileText,
+  KanbanSquare,
+  Moon,
+  PictureInPicture2,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  Sun,
+} from 'lucide-react';
+import { useEffect } from 'react';
+
+import type { CrmSectionId, CrmThemeMode, CrmViewLayout } from '../../../crm/crmTypes.js';
+import type {
+  OfficeTaskItem,
+  RosterRoleItem,
+  WikiPageStatusItem,
+} from '../../../vn/vnOfficeDrawerHelpers.js';
+
+export interface PortalHeaderProps {
+  sectionTitle: string;
+  viewLayout: CrmViewLayout;
+  onViewLayoutChange: (next: CrmViewLayout) => void;
+  theme: CrmThemeMode;
+  onToggleTheme: () => void;
+  loading: boolean;
+  onRefresh: () => void;
+  pendingQuestionsCount: number;
+  onOpenQuestionModal: () => void;
+  pendingDecisionsCount: number;
+  onOpenApprovals: () => void;
+  commandOpen: boolean;
+  onCommandOpenChange: (open: boolean) => void;
+  roster: readonly RosterRoleItem[];
+  tasks: readonly OfficeTaskItem[];
+  wikiPages: readonly WikiPageStatusItem[];
+  onNavigateSection: (section: CrmSectionId) => void;
+  onJumpToAgentDesk: (roleSlug: string, seatUid?: string) => void;
+}
+
+export function PortalHeader({
+  sectionTitle,
+  viewLayout,
+  onViewLayoutChange,
+  theme,
+  onToggleTheme,
+  loading,
+  onRefresh,
+  pendingQuestionsCount,
+  onOpenQuestionModal,
+  pendingDecisionsCount,
+  onOpenApprovals,
+  commandOpen,
+  onCommandOpenChange,
+  roster,
+  tasks,
+  wikiPages,
+  onNavigateSection,
+  onJumpToAgentDesk,
+}: PortalHeaderProps) {
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.key === 'k' || e.key === 'K') && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        onCommandOpenChange(!commandOpen);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [commandOpen, onCommandOpenChange]);
+
+  return (
+    <>
+      <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center justify-between gap-3 border-b bg-background/95 px-4 backdrop-blur">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <SidebarTrigger className="-ms-1" />
+          <Separator orientation="vertical" className="h-4" />
+          <h1 className="truncate text-sm font-semibold text-foreground">{sectionTitle}</h1>
+          <Badge variant="secondary" className="hidden text-[11px] sm:inline-flex">
+            Claude Cowork
+          </Badge>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => onCommandOpenChange(true)}
+            className="hidden h-8 w-52 justify-between text-xs text-muted-foreground lg:inline-flex"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <Search className="size-3.5" />
+              Tìm nhanh...
+            </span>
+            <kbd className="rounded border bg-muted px-1.5 py-0.5 text-[10px]">Ctrl+K</kbd>
+          </Button>
+
+          {pendingQuestionsCount > 0 ? (
+            <Button
+              type="button"
+              size="sm"
+              className="h-8 gap-1.5 text-xs"
+              data-testid="crm-pending-questions-btn"
+              onClick={onOpenQuestionModal}
+            >
+              <BellRing className="size-3.5" />
+              Câu hỏi AI ({pendingQuestionsCount})
+            </Button>
+          ) : null}
+
+          {pendingDecisionsCount > 0 ? (
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              className="h-8 gap-1.5 text-xs"
+              onClick={onOpenApprovals}
+            >
+              <ShieldAlert className="size-3.5" />
+              Làn Đỏ ({pendingDecisionsCount})
+            </Button>
+          ) : null}
+
+          <div
+            role="group"
+            aria-label="Chế độ không gian"
+            className="inline-flex items-center rounded-lg border bg-muted/50 p-0.5"
+          >
+            <Button
+              type="button"
+              variant={viewLayout === 'crm' ? 'default' : 'ghost'}
+              size="sm"
+              className="h-7 px-2.5 text-xs"
+              data-testid="crm-layout-pure-btn"
+              onClick={() => onViewLayoutChange('crm')}
+            >
+              CRM thuần
+            </Button>
+            <Button
+              type="button"
+              variant={viewLayout === 'crm_pip' ? 'default' : 'ghost'}
+              size="sm"
+              className="h-7 gap-1 px-2.5 text-xs"
+              data-testid="crm-layout-pip-btn"
+              onClick={() => onViewLayoutChange('crm_pip')}
+            >
+              <PictureInPicture2 className="size-3.5" />
+              Mini 2D/3D
+            </Button>
+            <Button
+              type="button"
+              variant={viewLayout === 'spatial' ? 'default' : 'ghost'}
+              size="sm"
+              className="h-7 gap-1 px-2.5 text-xs"
+              data-testid="crm-layout-spatial-btn"
+              onClick={() => onViewLayoutChange('spatial')}
+            >
+              <Boxes className="size-3.5" />
+              2D/3D Full
+            </Button>
+          </div>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            className="size-8"
+            title={theme === 'light' ? 'Chuyển sang Giao diện Tối' : 'Chuyển sang Giao diện Sáng'}
+            onClick={onToggleTheme}
+          >
+            {theme === 'light' ? <Moon className="size-3.5" /> : <Sun className="size-3.5" />}
+          </Button>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            className="size-8"
+            title="Làm mới dữ liệu"
+            onClick={onRefresh}
+          >
+            <RefreshCw className={loading ? 'size-3.5 animate-spin' : 'size-3.5'} />
+          </Button>
+        </div>
+      </header>
+
+      <CommandDialog
+        open={commandOpen}
+        onOpenChange={onCommandOpenChange}
+        title="Bảng điều khiển nhanh VanPhongAI"
+        description="Tìm nhân sự AI, phiếu việc, trang Wiki hoặc chuyển phân hệ"
+      >
+        <CommandInput placeholder="Gõ tên nhân sự AI, mã phiếu việc, trang Wiki..." />
+        <CommandList>
+          <CommandEmpty>Không tìm thấy kết quả phù hợp.</CommandEmpty>
+          <CommandGroup heading="Phân hệ Quản trị">
+            <CommandItem
+              onSelect={() => {
+                onNavigateSection('overview');
+                onCommandOpenChange(false);
+              }}
+            >
+              <span>01. Tổng quan Điều hành</span>
+            </CommandItem>
+            <CommandItem
+              onSelect={() => {
+                onNavigateSection('departments');
+                onCommandOpenChange(false);
+              }}
+            >
+              <span>02. Phòng ban, Cây OrgChart & Kho Module/Skill</span>
+            </CommandItem>
+            <CommandItem
+              onSelect={() => {
+                onNavigateSection('tasks');
+                onCommandOpenChange(false);
+              }}
+            >
+              <span>03. Giao Mục tiêu 6 dòng & Kanban</span>
+            </CommandItem>
+            <CommandItem
+              onSelect={() => {
+                onNavigateSection('approvals');
+                onCommandOpenChange(false);
+              }}
+            >
+              <span>04. Quyết định Claude Cowork & Phê duyệt Làn Đỏ</span>
+            </CommandItem>
+            <CommandItem
+              onSelect={() => {
+                onNavigateSection('reports');
+                onCommandOpenChange(false);
+              }}
+            >
+              <span>05. Báo cáo 21:00, Đối soát SePay & ROI</span>
+            </CommandItem>
+            <CommandItem
+              onSelect={() => {
+                onNavigateSection('knowledge_sales');
+                onCommandOpenChange(false);
+              }}
+            >
+              <span>06. Kho 13 Wiki, Sao lưu Backup Hub & Sale</span>
+            </CommandItem>
+          </CommandGroup>
+
+          <CommandSeparator />
+
+          <CommandGroup heading="Nhân sự AI (Nhảy tới bàn 2D/3D)">
+            {roster.slice(0, 16).map((role) => (
+              <CommandItem
+                key={role.slug}
+                onSelect={() => {
+                  onJumpToAgentDesk(role.slug, role.visual_profile?.seat_uid);
+                  onCommandOpenChange(false);
+                }}
+              >
+                <Bot className="size-4 text-primary" />
+                <span>
+                  {role.display_name} ({role.department_name})
+                </span>
+              </CommandItem>
+            ))}
+          </CommandGroup>
+
+          {tasks.length > 0 ? (
+            <>
+              <CommandSeparator />
+              <CommandGroup heading="Phiếu việc gần đây">
+                {tasks.slice(0, 8).map((task) => (
+                  <CommandItem
+                    key={task.task_code}
+                    onSelect={() => {
+                      onNavigateSection('tasks');
+                      onCommandOpenChange(false);
+                    }}
+                  >
+                    <KanbanSquare className="size-4" />
+                    <span>
+                      {task.task_code} · {task.title}
+                    </span>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            </>
+          ) : null}
+
+          {wikiPages.length > 0 ? (
+            <>
+              <CommandSeparator />
+              <CommandGroup heading="Kho Tri thức Wiki">
+                {wikiPages.slice(0, 8).map((w) => (
+                  <CommandItem
+                    key={w.page_name}
+                    onSelect={() => {
+                      onNavigateSection('knowledge_sales');
+                      onCommandOpenChange(false);
+                    }}
+                  >
+                    <FileText className="size-4" />
+                    <span>{w.page_name}</span>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            </>
+          ) : null}
+        </CommandList>
+      </CommandDialog>
+    </>
+  );
+}
