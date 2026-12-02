@@ -440,6 +440,8 @@ def create_app(
 
     static_dir = Path(__file__).resolve().parent / "static"
     fonts_dir = root / "departments" / "creative" / "fonts"
+    if not fonts_dir.exists():
+        fonts_dir = Path(__file__).resolve().parents[3] / "departments" / "creative" / "fonts"
     campaigns_dir = root / "campaigns"
     campaigns_dir.mkdir(parents=True, exist_ok=True)
     decisions_file = root / "ops" / "DECISIONS.md"

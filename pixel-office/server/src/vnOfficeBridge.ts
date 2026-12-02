@@ -1318,7 +1318,8 @@ export function registerVnOfficeBridgeRoutes(
     }
   };
 
-  app.get('/fonts/*', proxyAssetGet);
+  // Proxy only BeVietnamPro-* from Python Core so @fastify/static serves FSPixelSansUnicode-Regular.ttf
+  app.get('/fonts/BeVietnamPro*', proxyAssetGet);
   app.get('/media/*', proxyAssetGet);
 
   // 4. Seamless Reverse Proxy for `/api/v4/*` and `/api/*` Python Core routes

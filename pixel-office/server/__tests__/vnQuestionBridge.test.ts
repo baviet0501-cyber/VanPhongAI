@@ -116,6 +116,13 @@ describe('vnOfficeBridge AskUserQuestion WS relay and binary asset proxy', () =>
     expect(fontRes.headers['content-type']).toContain('font/ttf');
     expect(Buffer.compare(fontRes.rawPayload, binaryPayload)).toBe(0);
 
+    // Pixel font must NEVER be intercepted by the Python Core proxy (left to @fastify/static)
+    const pixelFontRes = await app.inject({
+      method: 'GET',
+      url: '/fonts/FSPixelSansUnicode-Regular.ttf',
+    });
+    expect(pixelFontRes.statusCode).toBe(404);
+
     const mediaRes = await app.inject({ method: 'GET', url: '/media/camp-1/banner.png' });
     expect(mediaRes.statusCode).toBe(200);
     expect(mediaRes.headers['content-type']).toContain('image/png');
