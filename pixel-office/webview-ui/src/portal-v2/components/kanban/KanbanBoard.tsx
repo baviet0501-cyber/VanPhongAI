@@ -244,7 +244,7 @@ function DroppableKanbanColumn({
       ref={setNodeRef}
       data-testid={`kanban-col-${column.id}`}
       className={cn(
-        'flex min-h-112 w-72 shrink-0 flex-col rounded-xl border bg-muted/35 p-2.5 transition-colors',
+        'flex min-h-112 w-72 shrink-0 snap-start flex-col rounded-xl border bg-muted/35 p-2.5 transition-colors',
         isOver && 'border-primary/60 bg-primary/5',
       )}
     >
@@ -338,7 +338,10 @@ export function KanbanBoard({ tasks, onSelectTask, onMoveTaskStatus }: KanbanBoa
 
   return (
     <DndContext sensors={sensors} collisionDetection={closestCorners} onDragEnd={handleDragEnd}>
-      <div className="flex gap-3 overflow-x-auto pb-3" data-testid="v2-kanban-board">
+      <div
+        className="flex snap-x snap-mandatory gap-3 overflow-x-auto pb-3 md:snap-none"
+        data-testid="v2-kanban-board"
+      >
         {columns.map((col) => (
           <DroppableKanbanColumn key={col.id} column={col} onSelectTask={onSelectTask} />
         ))}

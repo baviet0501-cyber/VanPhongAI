@@ -78,6 +78,16 @@ export function VnTopControlBar({
         </button>
       </div>
 
+      <button
+        type="button"
+        data-testid="btn-fit-room"
+        onClick={onResetCamera}
+        title="Căn giữa & nhìn bao quát toàn phòng"
+        className="vn-hud-btn"
+      >
+        Toàn phòng
+      </button>
+
       {/* 3D Mood, Character Style & Camera Controls */}
       {viewMode === 'diorama' && (
         <>

@@ -16,6 +16,7 @@ import {
 } from '@v2/api/portalApi.js';
 import { DecisionResolverCard } from '@v2/components/decisions/DecisionResolverCard.js';
 import type { WorkspaceSummaryItem } from '@v2/components/layout/CompanySwitcher.js';
+import { MobileBottomNav } from '@v2/components/layout/MobileBottomNav.js';
 import { PortalHeader } from '@v2/components/layout/PortalHeader.js';
 import { PortalSidebar } from '@v2/components/layout/PortalSidebar.js';
 import { Button } from '@v2/components/ui/button.js';
@@ -369,7 +370,7 @@ export function PortalV2App({
             onJumpToAgentDesk={onJumpToAgentDesk}
           />
 
-          <main className="flex-1 overflow-y-auto p-5">
+          <main className="flex-1 overflow-y-auto p-3 sm:p-5">
             {ceoCommandNotice ? (
               <div
                 className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/30 bg-primary/8 px-4 py-3 text-sm"
@@ -418,6 +419,17 @@ export function PortalV2App({
               <KnowledgeBackupPage ctx={ctx} />
             )}
           </main>
+
+          <MobileBottomNav
+            activeSection={activeSection}
+            onSelectSection={setActiveSection}
+            onOpenSpatialFull={() => onViewLayoutChange('spatial')}
+            badges={{
+              activeRolesCount,
+              openTasksCount,
+              attentionCount: pendingDecisionsCount + mergedPendingQuestions.length,
+            }}
+          />
         </SidebarInset>
       </SidebarProvider>
 

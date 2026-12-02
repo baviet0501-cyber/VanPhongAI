@@ -90,24 +90,26 @@ export function PortalHeader({
 
   return (
     <>
-      <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center justify-between gap-3 border-b bg-background/95 px-4 backdrop-blur">
-        <div className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden">
-          <SidebarTrigger className="shrink-0" />
-          <Separator orientation="vertical" className="h-4 shrink-0" />
-          <h1 className="truncate text-sm font-semibold text-foreground">{sectionTitle}</h1>
+      <header className="sticky top-0 z-30 flex h-13 shrink-0 items-center justify-between gap-1.5 border-b bg-background/95 px-2 backdrop-blur sm:h-14 sm:gap-3 sm:px-4">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
+          <SidebarTrigger className="size-8 shrink-0" />
+          <Separator orientation="vertical" className="hidden h-4 shrink-0 sm:block" />
+          <h1 className="hidden min-w-0 truncate text-sm font-semibold text-foreground sm:block">
+            {sectionTitle}
+          </h1>
           <Badge variant="secondary" className="hidden shrink-0 text-[11px] 2xl:inline-flex">
             Claude Cowork
           </Badge>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
           <Button
             type="button"
             variant="outline"
             size="icon"
             title="Tìm nhanh (Ctrl+K)"
             onClick={() => onCommandOpenChange(true)}
-            className="size-8 2xl:hidden"
+            className="size-7 sm:size-8 2xl:hidden"
           >
             <Search className="size-3.5" />
           </Button>
@@ -130,12 +132,13 @@ export function PortalHeader({
             <Button
               type="button"
               size="sm"
-              className="h-8 gap-1.5 text-xs"
+              className="h-7 gap-1 px-1.5 text-[11px] sm:h-8 sm:gap-1.5 sm:px-3 sm:text-xs"
               data-testid="crm-pending-questions-btn"
               onClick={onOpenQuestionModal}
             >
-              <BellRing className="size-3.5" />
-              Câu hỏi AI ({pendingQuestionsCount})
+              <BellRing className="size-3.5 shrink-0" />
+              <span className="hidden sm:inline">Câu hỏi AI</span>
+              <span>{pendingQuestionsCount}</span>
             </Button>
           ) : null}
 
@@ -144,18 +147,33 @@ export function PortalHeader({
               type="button"
               variant="destructive"
               size="sm"
-              className="h-8 gap-1.5 text-xs"
+              className="h-7 gap-1 px-1.5 text-[11px] sm:h-8 sm:gap-1.5 sm:px-3 sm:text-xs"
               onClick={onOpenApprovals}
             >
-              <ShieldAlert className="size-3.5" />
-              Làn Đỏ ({pendingDecisionsCount})
+              <ShieldAlert className="size-3.5 shrink-0" />
+              <span className="hidden sm:inline">Làn Đỏ</span>
+              <span>{pendingDecisionsCount}</span>
             </Button>
           ) : null}
 
+          {/* Mobile Compact Mini 2D/3D Toggle (< md) */}
+          <Button
+            type="button"
+            variant={viewLayout === 'crm_pip' ? 'default' : 'outline'}
+            size="sm"
+            className="h-7 gap-1 px-2 text-[11px] md:hidden"
+            data-testid="crm-mobile-pip-toggle"
+            onClick={() => onViewLayoutChange(viewLayout === 'crm_pip' ? 'crm' : 'crm_pip')}
+          >
+            <PictureInPicture2 className="size-3.5" />
+            <span>Mini</span>
+          </Button>
+
+          {/* Desktop / Tablet Segmented Layout Switcher (md+) */}
           <div
             role="group"
             aria-label="Chế độ không gian"
-            className="inline-flex items-center rounded-lg border bg-muted/50 p-0.5"
+            className="hidden items-center rounded-lg border bg-muted/50 p-0.5 md:inline-flex"
           >
             <Button
               type="button"
@@ -195,7 +213,7 @@ export function PortalHeader({
             type="button"
             variant="outline"
             size="icon"
-            className="size-8"
+            className="size-7 sm:size-8"
             title={theme === 'light' ? 'Chuyển sang Giao diện Tối' : 'Chuyển sang Giao diện Sáng'}
             onClick={onToggleTheme}
           >
@@ -206,7 +224,7 @@ export function PortalHeader({
             type="button"
             variant="outline"
             size="icon"
-            className="size-8"
+            className="hidden size-8 sm:inline-flex"
             title="Làm mới dữ liệu"
             onClick={onRefresh}
           >

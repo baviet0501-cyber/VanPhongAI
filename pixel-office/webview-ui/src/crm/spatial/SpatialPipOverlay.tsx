@@ -202,7 +202,11 @@ export function SpatialPipOverlay({
             <button type="button" className="crm-btn crm-btn-sm" onClick={onExpandFull}>
               Toàn khung
             </button>
-            <button type="button" className="crm-btn crm-btn-sm" onClick={onClose}>
+            <button
+              type="button"
+              className="crm-btn crm-btn-sm crm-pip-close-btn"
+              onClick={onClose}
+            >
               Đóng
             </button>
           </div>

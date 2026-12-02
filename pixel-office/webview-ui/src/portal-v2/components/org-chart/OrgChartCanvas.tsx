@@ -87,12 +87,15 @@ export function OrgChartCanvas({
   );
 
   const computeCenteredCamera = useCallback(() => {
-    const fitZ = layout.fitZoom;
+    const isPhoneWidth = viewport.width < 640;
+    const fitZ = isPhoneWidth ? Math.max(layout.fitZoom, 0.72) : layout.fitZoom;
     const scaledW = layout.width * fitZ;
-    const centeredX = Math.max(12, Math.round((viewport.width - scaledW) / 2));
+    const centeredX = isPhoneWidth
+      ? Math.round((viewport.width - scaledW) / 2)
+      : Math.max(12, Math.round((viewport.width - scaledW) / 2));
     return {
       zoom: fitZ,
-      pan: { x: centeredX, y: 44 },
+      pan: { x: centeredX, y: 12 },
     };
   }, [layout.fitZoom, layout.width, viewport.width]);
 
@@ -114,86 +117,106 @@ export function OrgChartCanvas({
 
   return (
     <div
-      ref={containerRef}
-      className="relative min-h-185 w-full overflow-hidden rounded-xl border bg-muted/20 select-none"
+      className="flex flex-col overflow-hidden rounded-xl border bg-muted/20 select-none"
       data-testid="v2-org-chart-canvas"
-      onMouseDown={(e) => {
-        if ((e.target as HTMLElement).closest('button, [role="switch"], label')) return;
-        setDragging({ startX: e.clientX - pan.x, startY: e.clientY - pan.y });
-      }}
-      onMouseMove={(e) => {
-        if (!dragging) return;
-        setUserCamera({
-          zoom,
-          pan: { x: e.clientX - dragging.startX, y: e.clientY - dragging.startY },
-        });
-      }}
-      onMouseUp={() => setDragging(null)}
-      onMouseLeave={() => setDragging(null)}
     >
-      {/* Optional Standby Filter Pill (Top-Left) */}
-      {standbyCount > 0 ? (
-        <div className="absolute top-3 left-3 z-10 flex items-center gap-2 rounded-lg border bg-card/95 px-3 py-1.5 shadow-xs backdrop-blur">
-          <Switch
-            id="org-show-standby"
-            checked={showStandby}
-            onCheckedChange={(checked) => {
-              setShowStandby(checked);
-              setUserCamera(null);
-            }}
-          />
-          <Label htmlFor="org-show-standby" className="cursor-pointer text-xs font-medium">
-            Hiện cả vai dự bị ({standbyCount})
-          </Label>
-        </div>
-      ) : null}
+      {/* Dedicated Non-Overlapping Top Bar (Mobile + Desktop Safe) */}
+      <div className="flex items-center justify-between gap-2 border-b bg-card/95 px-3 py-1.5">
+        {standbyCount > 0 ? (
+          <div className="flex items-center gap-2">
+            <Switch
+              id="org-show-standby"
+              checked={showStandby}
+              onCheckedChange={(checked) => {
+                setShowStandby(checked);
+                setUserCamera(null);
+              }}
+            />
+            <Label htmlFor="org-show-standby" className="cursor-pointer text-xs font-medium">
+              <span className="sm:hidden">Dự bị ({standbyCount})</span>
+              <span className="hidden sm:inline">Hiện cả vai dự bị ({standbyCount})</span>
+            </Label>
+          </div>
+        ) : (
+          <span className="text-xs text-muted-foreground">Kéo để di chuyển sơ đồ</span>
+        )}
 
-      {/* Floating Zoom & Camera Toolbar (Top-Right — Classic Tree) */}
-      <div className="absolute top-3 right-3 z-10 flex items-center gap-1 rounded-lg border bg-card/95 p-1 shadow-xs backdrop-blur">
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className="size-7"
-          title="Thu nhỏ"
-          onClick={() =>
-            setUserCamera({
-              zoom: Math.max(0.35, Number((zoom - 0.08).toFixed(2))),
-              pan,
-            })
-          }
-        >
-          <Minus className="size-3.5" />
-        </Button>
-        <span className="min-w-12 text-center text-xs font-medium tabular-nums">
-          {Math.round(zoom * 100)}%
-        </span>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className="size-7"
-          title="Phóng to"
-          onClick={() =>
-            setUserCamera({
-              zoom: Math.min(1.4, Number((zoom + 0.08).toFixed(2))),
-              pan,
-            })
-          }
-        >
-          <Plus className="size-3.5" />
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className="size-7"
-          title="Căn giữa & vừa khung"
-          onClick={() => setUserCamera(null)}
-        >
-          <Maximize2 className="size-3.5" />
-        </Button>
+        <div className="flex items-center gap-0.5 rounded-lg border bg-background px-1 py-0.5">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="size-7"
+            title="Thu nhỏ"
+            onClick={() =>
+              setUserCamera({
+                zoom: Math.max(0.35, Number((zoom - 0.08).toFixed(2))),
+                pan,
+              })
+            }
+          >
+            <Minus className="size-3.5" />
+          </Button>
+          <span className="min-w-10 text-center text-xs font-medium tabular-nums">
+            {Math.round(zoom * 100)}%
+          </span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="size-7"
+            title="Phóng to"
+            onClick={() =>
+              setUserCamera({
+                zoom: Math.min(1.4, Number((zoom + 0.08).toFixed(2))),
+                pan,
+              })
+            }
+          >
+            <Plus className="size-3.5" />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="size-7"
+            title="Căn giữa & vừa khung"
+            onClick={() => setUserCamera(null)}
+          >
+            <Maximize2 className="size-3.5" />
+          </Button>
+        </div>
       </div>
+
+      <div
+        ref={containerRef}
+        className="relative min-h-120 w-full flex-1 touch-none overflow-hidden md:min-h-175"
+        onPointerDown={(e) => {
+          if ((e.target as HTMLElement).closest('button, [role="switch"], label')) return;
+          setDragging({ startX: e.clientX - pan.x, startY: e.clientY - pan.y });
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // ignore synthetic pointer events
+          }
+        }}
+        onPointerMove={(e) => {
+          if (!dragging) return;
+          setUserCamera({
+            zoom,
+            pan: { x: e.clientX - dragging.startX, y: e.clientY - dragging.startY },
+          });
+        }}
+        onPointerUp={(e) => {
+          setDragging(null);
+          try {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          } catch {
+            // ignore
+          }
+        }}
+        onPointerCancel={() => setDragging(null)}
+      >
 
       <div
         className="origin-top-left transition-transform duration-75"
@@ -336,6 +359,7 @@ export function OrgChartCanvas({
             </div>
           );
         })}
+        </div>
       </div>
     </div>
   );

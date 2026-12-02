@@ -13,6 +13,7 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarRail,
+  useSidebar,
 } from '@v2/components/ui/sidebar.js';
 import {
   BarChart3,
@@ -87,6 +88,8 @@ export function PortalSidebar({
   onSwitchCompany,
   badges,
 }: PortalSidebarProps) {
+  const { setOpenMobile } = useSidebar();
+
   return (
     <Sidebar collapsible="icon" variant="sidebar" data-testid="v2-portal-sidebar">
       <SidebarHeader>
@@ -94,8 +97,14 @@ export function PortalSidebar({
           workspaces={workspaces}
           activeSlug={activeCompanySlug}
           switching={switchingCompany}
-          onSwitchCompany={onSwitchCompany}
-          onOpenOnboarding={onOpenOnboarding}
+          onSwitchCompany={(slug) => {
+            setOpenMobile(false);
+            onSwitchCompany(slug);
+          }}
+          onOpenOnboarding={() => {
+            setOpenMobile(false);
+            onOpenOnboarding();
+          }}
         />
       </SidebarHeader>
 
@@ -113,7 +122,10 @@ export function PortalSidebar({
                       isActive={activeSection === item.id}
                       tooltip={item.title}
                       data-testid={`crm-nav-${item.id}`}
-                      onClick={() => onSelectSection(item.id)}
+                      onClick={() => {
+                        onSelectSection(item.id);
+                        setOpenMobile(false);
+                      }}
                     >
                       <Icon className="size-4" />
                       <span className="flex-1 truncate">{item.title}</span>
@@ -140,7 +152,10 @@ export function PortalSidebar({
               <SidebarMenuItem>
                 <SidebarMenuButton
                   tooltip="Mở toàn màn hình Văn phòng 2D Pixel / 3D Diorama"
-                  onClick={onOpenSpatialFull}
+                  onClick={() => {
+                    setOpenMobile(false);
+                    onOpenSpatialFull();
+                  }}
                 >
                   <Boxes className="size-4 text-primary" />
                   <span>Văn phòng 2D / 3D Live</span>
@@ -157,7 +172,10 @@ export function PortalSidebar({
           variant="outline"
           size="sm"
           className="w-full justify-start gap-2 text-xs"
-          onClick={onOpenOnboarding}
+          onClick={() => {
+            setOpenMobile(false);
+            onOpenOnboarding();
+          }}
         >
           <Sparkles className="size-3.5 text-primary" />
           Bộ câu hỏi Khởi tạo

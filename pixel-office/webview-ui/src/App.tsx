@@ -624,9 +624,15 @@ function App() {
           pipPanRef.current = { x: 0, y: 0 };
         }
       }
+      if (next === 'spatial' && isMobile) {
+        const os = getOfficeState();
+        os.breakCameraFollow();
+        editor.panRef.current = { x: 0, y: 0 };
+        editor.handleZoomChange(2);
+      }
       setWorkspaceLayout(next);
     },
-    [workspaceLayout],
+    [workspaceLayout, isMobile, editor],
   );
 
   const handleResetPipOverview = useCallback(() => {
@@ -955,7 +961,16 @@ function App() {
           onToggleCharacterStyle={() =>
             setDioramaCharStyle((prev) => (prev === 'chibi' ? 'voxel' : 'chibi'))
           }
-          onResetCamera={() => setResetCameraSeq((s) => s + 1)}
+          onResetCamera={() => {
+            const os = getOfficeState();
+            os.breakCameraFollow();
+            os.selectedAgentId = null;
+            editor.panRef.current = { x: 0, y: 0 };
+            if (isMobile) {
+              editor.handleZoomChange(2);
+            }
+            setResetCameraSeq((s) => s + 1);
+          }}
           activeDrawerTab={activeDrawerTab}
           onOpenStation={(tab) => setActiveDrawerTab((prev) => (prev === tab ? null : tab))}
           pendingRedLaneCount={pendingRedLaneCount}
@@ -1158,7 +1173,7 @@ function App() {
             conversations and Settings (the layout editor stays desktop-only —
             its tools are drag/hover-driven). The roster opens from the arrow
             on the + card (MobileAgentBar). */}
-      {isMobile && !isDebugMode && !officeReadOnly && (
+      {isMobile && !isDebugMode && !officeReadOnly && (isE2E || terminalAvailable) && (
         <MobileMenuButton active={menu.open} onClick={menu.show} />
       )}
 

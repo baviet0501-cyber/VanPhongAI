@@ -622,4 +622,53 @@
   font-size: 11px;
   font-weight: 500;
   backdrop-filter: blur(4px);
+  max-width: calc(100% - 16px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 767px) {
+  .crm-pip-overlay {
+    left: 8px;
+    right: 8px;
+    bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+    width: auto;
+    height: 46vh;
+    max-width: none;
+    border-radius: 14px;
+  }
+
+  .crm-pip-overlay[data-expanded="true"] {
+    width: auto;
+    height: 70vh;
+  }
+
+  .crm-pip-header {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    cursor: default;
+  }
+
+  .crm-pip-header::-webkit-scrollbar {
+    display: none;
+  }
+
+  .crm-pip-header > span {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .crm-pip-header > div {
+    flex-wrap: nowrap !important;
+    flex-shrink: 0;
+  }
+
+  .crm-pip-close-btn {
+    position: sticky;
+    right: -8px;
+    background: var(--crm-surface);
+    box-shadow: -6px 0 8px var(--crm-surface-muted);
+  }
 }
