@@ -24,6 +24,13 @@ File này đi kèm mọi bản sao của gói và mọi công ty được dựng
 | [scenario-labs/skills](https://github.com/scenario-labs/skills) | MIT | Theo file giấy phép của kho |
 | [thedaviddias/Front-End-Checklist](https://github.com/thedaviddias/Front-End-Checklist) | MIT | Theo file giấy phép của kho |
 | [zeroweight-ai/ZeroTTS](https://github.com/zeroweight-ai/ZeroTTS) | MIT | Theo file giấy phép của kho |
+| [satnaing/shadcn-admin](https://github.com/satnaing/shadcn-admin) | MIT | Copyright (c) 2024 Sat Naing. Giao diện khung vỏ `portal-v2` (Sidebar, CompanySwitcher, DataTable, UI primitives) |
+| [paperclipai/paperclip](https://github.com/paperclipai/paperclip) | MIT | Copyright (c) 2025 Paperclip AI. Cụm giao diện Sơ đồ cây `OrgChart`, `OrgOutlineTree`, hộp quyết định `DecisionResolver`, thẻ duyệt `ApprovalCard` và cây tệp `FileTree` trong `portal-v2` |
+| [usekaneo/kaneo](https://github.com/usekaneo/kaneo) | MIT | Copyright (c) 2024 Andrej Acevski. Bảng kéo thả `kanban-board` (`@dnd-kit`) trong `portal-v2` |
+| [bvaughn/react-resizable-panels](https://github.com/bvaughn/react-resizable-panels) | MIT | Copyright (c) 2022 Brian Vaughn. Hệ thống chia khung co giãn `Group` / `Panel` / `Separator` cho cửa sổ thu nhỏ & chia đôi màn hình trong `portal-v2` |
+| [emilkowalski/vaul](https://github.com/emilkowalski/vaul) | MIT | Copyright (c) 2023 Emil Kowalski. Ngăn kéo đáy di động có đa nấc dừng (`snapPoints`) trong `portal-v2` |
+| [redpangilinan/credenza](https://github.com/redpangilinan/credenza) | MIT | Copyright (c) 2024 Red Pangilinan. Thành phần hộp thoại tự thích ứng `<Credenza />` (`Dialog` ↔ `Vaul Drawer`) trong `portal-v2` |
+| [ln-dev7/circle](https://github.com/ln-dev7/circle) | MIT | Copyright (c) 2025 Leonel Ngoya. Mẫu mật độ thẻ dòng gọn kiểu Linear cho khung chứa hẹp trong `portal-v2` |
 
 ## 2. Skill nào phỏng theo nguồn nào
 
@@ -158,6 +165,113 @@ SOFTWARE.
 MIT License
 
 Copyright (c) 2025 Siqi Chen
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### MIT, kho satnaing/shadcn-admin
+
+```
+MIT License
+
+Copyright (c) 2024 Sat Naing
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### MIT, kho paperclipai/paperclip
+
+```
+MIT License
+
+Copyright (c) 2025 Paperclip AI
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### MIT, kho usekaneo/kaneo
+
+```
+MIT License
+
+Copyright (c) 2024 Andrej Acevski
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### MIT, các kho bvaughn/react-resizable-panels, emilkowalski/vaul, redpangilinan/credenza, ln-dev7/circle
+
+```
+MIT License
+
+Copyright (c) 2022 Brian Vaughn (react-resizable-panels)
+Copyright (c) 2023 Emil Kowalski (vaul)
+Copyright (c) 2024 Red Pangilinan (credenza)
+Copyright (c) 2025 Leonel Ngoya (circle)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
