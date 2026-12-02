@@ -21,6 +21,12 @@ import type {
 } from './crmTypes.js';
 import { OnboardingWizard } from './questions/OnboardingWizard.js';
 import { QuestionPickerModal } from './questions/QuestionPickerModal.js';
+import { ApprovalsCenterView } from './views/ApprovalsCenterView.js';
+import { DepartmentsRosterView } from './views/DepartmentsRosterView.js';
+import { KnowledgeAndSalesView } from './views/KnowledgeAndSalesView.js';
+import { OverviewDashboardView } from './views/OverviewDashboardView.js';
+import { ReportsAndFinanceView } from './views/ReportsAndFinanceView.js';
+import { TasksAndGoalsView } from './views/TasksAndGoalsView.js';
 
 export interface CrmSectionRenderContext {
   v4State: ExtendedV4State | null;
@@ -347,8 +353,18 @@ export function CrmAppShell({
 
           {renderSection ? (
             renderSection(activeSection, ctx)
+          ) : activeSection === 'overview' ? (
+            <OverviewDashboardView ctx={ctx} />
+          ) : activeSection === 'departments' ? (
+            <DepartmentsRosterView ctx={ctx} />
+          ) : activeSection === 'tasks' ? (
+            <TasksAndGoalsView ctx={ctx} />
+          ) : activeSection === 'approvals' ? (
+            <ApprovalsCenterView ctx={ctx} />
+          ) : activeSection === 'reports' ? (
+            <ReportsAndFinanceView ctx={ctx} />
           ) : (
-            <div className="crm-card">Đang tải phân hệ {activeSection}...</div>
+            <KnowledgeAndSalesView ctx={ctx} />
           )}
         </main>
       </div>
