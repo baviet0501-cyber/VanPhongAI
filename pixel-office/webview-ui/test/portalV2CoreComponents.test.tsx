@@ -10,6 +10,7 @@ import {
   groupTasksIntoKanbanColumns,
   KanbanBoard,
   moveKanbanTaskBetweenColumns,
+  resolveTaskKanbanColumn,
 } from '@v2/components/kanban/KanbanBoard.js';
 import { CompanySwitcher } from '@v2/components/layout/CompanySwitcher.js';
 import { OrgChartCanvas } from '@v2/components/org-chart/OrgChartCanvas.js';
@@ -193,10 +194,18 @@ describe('Portal v2 extracted MIT components (shadcn-admin + paperclip + kaneo)'
     const html = renderToStaticMarkup(
       <KanbanBoard tasks={tasks} onSelectTask={vi.fn()} onMoveTaskStatus={vi.fn()} />,
     );
+    expect(resolveTaskKanbanColumn('not_started')).toBe('pending');
+    expect(resolveTaskKanbanColumn('needs_revision')).toBe('in_progress');
+    expect(resolveTaskKanbanColumn('review')).toBe('peer_reviewed');
+    expect(resolveTaskKanbanColumn('awaiting_ops')).toBe('awaiting_approval');
+    expect(resolveTaskKanbanColumn('blocked')).toBe('awaiting_approval');
     expect(html).toContain('TSK-01');
     expect(html).toContain('TSK-02');
     expect(html).toContain('Mới giao');
     expect(html).toContain('Chờ CEO / URL Live');
+    expect(html).toContain('data-testid="kanban-card-TSK-01"');
+    expect(html).toContain('data-testid="kanban-quick-move-TSK-01"');
+    expect(html).toContain('@[920px]/main:grid-cols-5');
   });
 
   it('renders Paperclip DecisionResolverCard (Claude Cowork AskUserQuestion) and RedLaneApprovalCard', () => {

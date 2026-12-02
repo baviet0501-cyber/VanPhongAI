@@ -3005,6 +3005,74 @@ class OfficeOperationsEngine:
             "unlocked_next_tasks": unlocked,
         }
 
+    def move_task_kanban_status(
+        self,
+        task_code: str,
+        *,
+        target_column: str,
+        note: str = "",
+    ) -> dict[str, Any]:
+        """Persist a direct Kanban column drag-and-drop or quick-move across the 5 canonical board columns."""
+        clean_task_code = nfc(task_code).strip()
+        row = self.conn.execute(
+            "SELECT * FROM office_tasks WHERE task_code = ?",
+            (clean_task_code,),
+        ).fetchone()
+        if not row:
+            raise KeyError(f"Task not found: {task_code}")
+
+        col_key = nfc(target_column).strip().lower()
+        requires_ceo = bool(row["requires_ceo_approval"])
+        requires_ops = bool(row["requires_ops_handoff"]) if "requires_ops_handoff" in row.keys() else False
+
+        if col_key in {"pending", "not_started"}:
+            next_status = "not_started"
+        elif col_key in {"in_progress", "working", "needs_revision"}:
+            next_status = "in_progress"
+        elif col_key in {"peer_reviewed", "review"}:
+            next_status = "review"
+        elif col_key in {"awaiting_approval", "awaiting_ceo", "awaiting_ops"}:
+            next_status = "awaiting_ops" if (requires_ops and not requires_ceo) else "awaiting_ceo"
+        elif col_key in {"done", "completed"}:
+            next_status = "done"
+        else:
+            raise ValueError(f"Unsupported Kanban target_column: {target_column!r}")
+
+        now = now_iso()
+        unlocked = 0
+        if next_status == "done" and str(row["status"]) != "done":
+            unlocked = self._unlock_next_tasks(clean_task_code)
+
+        self.conn.execute(
+            """
+            UPDATE office_tasks
+            SET status = ?, blocked_reason = NULL, updated_at = ?
+            WHERE task_code = ?
+            """,
+            (next_status, now, clean_task_code),
+        )
+        self.conn.commit()
+        self._sync_tasks_markdown()
+
+        assignee = str(row["assignee_slug"])
+        reviewer = str(row["reviewer_slug"] or "leader")
+        self.emit_choreography(
+            event_type="kanban_status_moved",
+            from_slug=assignee,
+            to_slug=reviewer if next_status == "review" else None,
+            target_station="ceo-red-lane" if next_status == "awaiting_ceo" else None,
+            bubble_text=f"[{clean_task_code}] chuyển cột → {next_status}",
+            badge_tone="success" if next_status == "done" else "info",
+        )
+        return {
+            "ok": True,
+            "task_code": clean_task_code,
+            "target_column": col_key,
+            "status": next_status,
+            "unlocked_next_tasks": unlocked,
+            "note": nfc(note).strip(),
+        }
+
     def _unlock_next_tasks(self, completed_code: str) -> int:
         cur = self.conn.execute(
             """

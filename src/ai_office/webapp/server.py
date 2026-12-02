@@ -258,6 +258,11 @@ class CompleteOpsHandoffRequest(BaseModel):
     operator_note: str = ""
 
 
+class TaskKanbanMoveRequest(BaseModel):
+    target_column: str
+    note: str = ""
+
+
 class WikiApproveRequest(BaseModel):
     page_name: str
     approver: str = "CEO"
@@ -936,6 +941,29 @@ def create_app(
             **res,
             "ceo_copy_command": build_ceo_copy_command(f"Hoàn tất vận hành phiếu {task_code}"),
         }
+
+    @app.post("/api/v4/tasks/{task_code}/move-status")
+    def api_v4_move_task_status(
+        task_code: str,
+        req: TaskKanbanMoveRequest,
+    ) -> dict[str, Any]:
+        try:
+            res = ops_engine.move_task_kanban_status(
+                task_code,
+                target_column=req.target_column,
+                note=req.note,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        enqueue_channel_notification(
+            store.conn,
+            event_kind="task_kanban_moved",
+            content_text=f"[WEB-CRM] Phiếu `{nfc(task_code)}` được kéo sang trạng thái `{res['status']}`.",
+            meta={"task_code": task_code, "status": res["status"]},
+        )
+        return res
 
     @app.post("/api/v4/wiki/approve")
     def api_v4_wiki_approve(req: WikiApproveRequest) -> dict[str, Any]:

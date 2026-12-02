@@ -78,15 +78,12 @@ export function TasksPage({ ctx }: { ctx: PortalV2Context }) {
     try {
       await postJson('/api/v4/tasks/peer-review', {
         task_code: task.task_code,
-        reviewer_slug: task.reviewer_slug || 'leader',
-        axis_scores: {
-          dung_su_that: 2,
-          dung_giong_thuong_hieu: 2,
-          ro_hanh_dong: 2,
-          khong_van_mau: 2,
-          an_toan_phap_ly: 1,
-        },
-        feedback_notes: normalizeNfc(peerNote || 'Đạt chuẩn chấm chéo 9/10'),
+        yeu_cau: 2,
+        du_kien: 2,
+        thuong_hieu: 2,
+        dung_duoc_ngay: 2,
+        trong_quyen_han: 1,
+        three_fixes: peerNote.trim() ? [normalizeNfc(peerNote.trim())] : [],
       });
       setSelectedTask(null);
       setPeerNote('');
@@ -101,8 +98,8 @@ export function TasksPage({ ctx }: { ctx: PortalV2Context }) {
     setSubmitting(true);
     try {
       await postJson(`/api/v4/tasks/${encodeURIComponent(task.task_code)}/complete-ops`, {
-        live_url: liveUrl.trim(),
-        actor_slug: 'ceo',
+        evidence_url: liveUrl.trim(),
+        operator_note: normalizeNfc(peerNote || 'Đã nghiệm thu link thật từ Web CRM'),
       });
       setSelectedTask(null);
       setLiveUrl('');
@@ -125,17 +122,10 @@ export function TasksPage({ ctx }: { ctx: PortalV2Context }) {
   const handleKanbanDropStatus = async (taskCode: string, targetCol: KanbanColumnId) => {
     const task = tasks.find((t) => t.task_code === taskCode);
     if (!task) return;
-    if (targetCol === 'in_progress') {
-      await postJson('/api/v4/tasks/submit-draft', {
-        task_code: taskCode,
-        draft_summary: `Cập nhật trạng thái đang thực hiện cho ${taskCode}`,
-      });
-      await ctx.onRefresh();
-    } else if (targetCol === 'peer_reviewed') {
-      setSelectedTask(task);
-    } else if (targetCol === 'done') {
-      setSelectedTask(task);
-    }
+    await postJson(`/api/v4/tasks/${encodeURIComponent(taskCode)}/move-status`, {
+      target_column: targetCol,
+    });
+    await ctx.onRefresh();
   };
 
   const columns: ColumnDef<OfficeTaskItem>[] = [

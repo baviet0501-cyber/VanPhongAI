@@ -137,3 +137,50 @@ def test_v4_skills_catalog_parses_frontmatter_and_customized_flag(
         assert "kich-ban-tu-van-chot-don" in by_slug
         assert by_slug["kich-ban-tu-van-chot-don"]["customized"] is True
         assert "riêng cho Trà Việt" in by_slug["kich-ban-tu-van-chot-don"]["description"]
+
+
+def test_v4_kanban_move_task_status_persists_across_all_5_columns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AI_OFFICE_HOME", str(tmp_path / "registry"))
+    monkeypatch.setenv("AI_OFFICE_DISABLE_HTTP_PUSH", "1")
+    ws = tmp_path / "ws-kanban"
+    ws.mkdir(parents=True, exist_ok=True)
+
+    app = create_app(office_root=ws, enable_neural=False, roster_preset="modular_v5")
+    with TestClient(app) as client:
+        goal_res = client.post(
+            "/api/v4/goals/submit",
+            json={
+                "muc_tieu": "Ra mắt hộp quà trà Tết doanh nghiệp",
+                "han": "3 ngày",
+                "ngan_sach_vnd": 1_000_000,
+                "rang_buoc": "Đúng sự thật bảng giá Wiki",
+                "xong_khi": "Đạt >= 8/10 điểm chấm chéo",
+                "can_toi_duyet": "Bài chốt cuối",
+            },
+        )
+        assert goal_res.status_code == 200
+        tasks = goal_res.json()["tasks_created"]
+        assert len(tasks) >= 2
+        t_code = tasks[0]["task_code"]
+
+        for col_id, expected_db_status in [
+            ("in_progress", "in_progress"),
+            ("peer_reviewed", "review"),
+            ("awaiting_approval", "awaiting_ceo"),
+            ("done", "done"),
+            ("pending", "not_started"),
+        ]:
+            mv = client.post(
+                f"/api/v4/tasks/{t_code}/move-status",
+                json={"target_column": col_id},
+            )
+            assert mv.status_code == 200, mv.text
+            mv_body = mv.json()
+            assert mv_body["ok"] is True
+            assert mv_body["status"] == expected_db_status
+
+            state_tasks = {t["task_code"]: t for t in client.get("/api/v4/state").json()["tasks"]}
+            assert state_tasks[t_code]["status"] == expected_db_status
+
