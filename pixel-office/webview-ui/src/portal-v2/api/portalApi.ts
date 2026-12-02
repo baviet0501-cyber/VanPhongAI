@@ -64,6 +64,15 @@ export function formatVnd(amount: number | undefined | null): string {
   return `${safe.toLocaleString('vi-VN')}đ`;
 }
 
+export function formatRoiPct(val: number | string | undefined | null): string {
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    return `${val}%`;
+  }
+  const text = String(val ?? '0').trim();
+  if (!text) return '0%';
+  return /^\d+(\.\d+)?$/.test(text) ? `${text}%` : text;
+}
+
 export function extractSeatUid(vp?: Record<string, unknown>): string | undefined {
   const raw = vp?.['seat_uid'] ?? vp?.['seatUid'];
   return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;

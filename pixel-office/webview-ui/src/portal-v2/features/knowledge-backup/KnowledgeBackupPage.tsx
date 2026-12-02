@@ -52,9 +52,7 @@ export function KnowledgeBackupPage({
   const [selectedPath, setSelectedPath] = useState<string>(() =>
     wikiPages[0] ? `wiki/${wikiPages[0].page_name}` : 'HO-SO-CAI-TIEN-LUONG.md',
   );
-  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(
-    () => new Set(['wiki', '.claude', '.claude/skills']),
-  );
+  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set(['wiki']));
   const [wikiContent, setWikiContent] = useState<string>('');
   const [busy, setBusy] = useState(false);
 

@@ -1,5 +1,5 @@
 // typescript ~5.9 / src/portal-v2/features/overview/OverviewPage.tsx / Executive Overview (shadcn-admin + Recharts)
-import { formatVnd, normalizeNfc, postJson } from '@v2/api/portalApi.js';
+import { formatRoiPct, formatVnd, normalizeNfc, postJson } from '@v2/api/portalApi.js';
 import { Badge } from '@v2/components/ui/badge.js';
 import { Button } from '@v2/components/ui/button.js';
 import {
@@ -155,7 +155,7 @@ export function OverviewPage({ ctx }: { ctx: PortalV2Context }) {
           <CardContent>
             <div className="text-2xl font-bold">{formatVnd(totalRevenue)}</div>
             <p className="mt-1 text-xs text-muted-foreground">
-              Chi phí: {formatVnd(totalCost)} · ROI tháng: {String(roiPct)}%
+              Chi phí: {formatVnd(totalCost)} · ROI tháng: {formatRoiPct(roiPct)}
             </p>
           </CardContent>
         </Card>

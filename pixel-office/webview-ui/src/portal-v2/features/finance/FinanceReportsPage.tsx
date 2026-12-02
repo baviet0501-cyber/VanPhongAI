@@ -1,6 +1,7 @@
 // typescript ~5.9 / src/portal-v2/features/finance/FinanceReportsPage.tsx / SePay 22:00 + AI ROI + Model Router + Safety Audit
 import {
   fetchSafetyAuditApi,
+  formatRoiPct,
   formatVnd,
   normalizeNfc,
   postJson,
@@ -152,7 +153,7 @@ export function FinanceReportsPage({ ctx }: { ctx: PortalV2Context }) {
             <Cpu className="size-4 text-primary" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{String(roiPct)}%</div>
+            <div className="text-2xl font-bold">{formatRoiPct(roiPct)}</div>
           </CardContent>
         </Card>
       </div>

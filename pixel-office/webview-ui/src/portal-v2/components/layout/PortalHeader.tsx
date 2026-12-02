@@ -91,22 +91,22 @@ export function PortalHeader({
   return (
     <>
       <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center justify-between gap-3 border-b bg-background/95 px-4 backdrop-blur">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <SidebarTrigger className="-ms-1" />
-          <Separator orientation="vertical" className="h-4" />
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <SidebarTrigger className="shrink-0" />
+          <Separator orientation="vertical" className="h-4 shrink-0" />
           <h1 className="truncate text-sm font-semibold text-foreground">{sectionTitle}</h1>
-          <Badge variant="secondary" className="hidden text-[11px] sm:inline-flex">
+          <Badge variant="secondary" className="hidden shrink-0 text-[11px] xl:inline-flex">
             Claude Cowork
           </Badge>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5">
           <Button
             type="button"
             variant="outline"
             size="sm"
             onClick={() => onCommandOpenChange(true)}
-            className="hidden h-8 w-52 justify-between text-xs text-muted-foreground lg:inline-flex"
+            className="hidden h-8 w-36 justify-between text-xs text-muted-foreground xl:inline-flex"
           >
             <span className="inline-flex items-center gap-1.5">
               <Search className="size-3.5" />
