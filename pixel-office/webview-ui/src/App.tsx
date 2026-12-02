@@ -1,3 +1,4 @@
+import { PortalV2App, resolvePortalVersion } from '@v2/PortalV2App.js';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
 import { toMajorMinor } from './changelogData.js';
@@ -771,17 +772,32 @@ function App() {
 
   if (workspaceLayout === 'crm' || workspaceLayout === 'crm_pip') {
     const pipPendingCount = v4State?.pending_decisions_count ?? 0;
+    const portalVersion = resolvePortalVersion(
+      typeof window !== 'undefined' ? window.location.search : '',
+    );
     return (
       <div className="w-full h-full relative overflow-hidden">
-        <CrmAppShell
-          activeSection={crmSection}
-          onSectionChange={setCrmSection}
-          viewLayout={workspaceLayout}
-          onViewLayoutChange={setWorkspaceLayout}
-          wsPendingQuestions={pendingQuestions}
-          wsResolvedQuestionIds={resolvedQuestionIds}
-          onJumpToAgentDesk={handleJumpToAgentDesk}
-        />
+        {portalVersion === 'v1' ? (
+          <CrmAppShell
+            activeSection={crmSection}
+            onSectionChange={setCrmSection}
+            viewLayout={workspaceLayout}
+            onViewLayoutChange={setWorkspaceLayout}
+            wsPendingQuestions={pendingQuestions}
+            wsResolvedQuestionIds={resolvedQuestionIds}
+            onJumpToAgentDesk={handleJumpToAgentDesk}
+          />
+        ) : (
+          <PortalV2App
+            activeSection={crmSection}
+            onSectionChange={setCrmSection}
+            viewLayout={workspaceLayout}
+            onViewLayoutChange={setWorkspaceLayout}
+            wsPendingQuestions={pendingQuestions}
+            wsResolvedQuestionIds={resolvedQuestionIds}
+            onJumpToAgentDesk={handleJumpToAgentDesk}
+          />
+        )}
         {workspaceLayout === 'crm_pip' ? (
           <SpatialPipOverlay
             visible
@@ -806,26 +822,28 @@ function App() {
                 tapSelectsFirst={false}
               />
             ) : (
-              <OfficeCanvas
-                officeState={officeState}
-                onClick={handleClick}
-                onStationClick={handleSpatialStationClick}
-                isEditMode={false}
-                editorState={editorState}
-                onEditorTileAction={editor.handleEditorTileAction}
-                onEditorEraseAction={editor.handleEditorEraseAction}
-                onEditorSelectionChange={editor.handleEditorSelectionChange}
-                onDeleteSelected={editor.handleDeleteSelected}
-                onRotateSelected={editor.handleRotateSelected}
-                onDrop={editor.handleDrop}
-                editorTick={editor.editorTick}
-                zoom={editor.zoom}
-                onZoomChange={editor.handleZoomChange}
-                panRef={editor.panRef}
-                showAreas={false}
-                activeAreaLabel={null}
-                tapSelectsFirst={false}
-              />
+              <div className="pixel-2d-stage w-full h-full">
+                <OfficeCanvas
+                  officeState={officeState}
+                  onClick={handleClick}
+                  onStationClick={handleSpatialStationClick}
+                  isEditMode={false}
+                  editorState={editorState}
+                  onEditorTileAction={editor.handleEditorTileAction}
+                  onEditorEraseAction={editor.handleEditorEraseAction}
+                  onEditorSelectionChange={editor.handleEditorSelectionChange}
+                  onDeleteSelected={editor.handleDeleteSelected}
+                  onRotateSelected={editor.handleRotateSelected}
+                  onDrop={editor.handleDrop}
+                  editorTick={editor.editorTick}
+                  zoom={editor.zoom}
+                  onZoomChange={editor.handleZoomChange}
+                  panRef={editor.panRef}
+                  showAreas={false}
+                  activeAreaLabel={null}
+                  tapSelectsFirst={false}
+                />
+              </div>
             )}
           </SpatialPipOverlay>
         ) : null}

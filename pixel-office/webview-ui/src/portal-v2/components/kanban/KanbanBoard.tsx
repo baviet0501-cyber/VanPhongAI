@@ -182,13 +182,13 @@ function SortableTaskCard({
           </button>
           <span className="font-mono text-xs font-semibold text-primary">{task.task_code}</span>
         </div>
-        {typeof task.peer_score === 'number' ? (
+        {typeof task.review_score === 'number' ? (
           <Badge
-            variant={task.peer_score >= 8 ? 'default' : 'secondary'}
+            variant={task.review_score >= 8 ? 'default' : 'secondary'}
             className="gap-1 px-1.5 py-0 text-[11px]"
           >
             <Award className="size-3" />
-            {task.peer_score}/10
+            {task.review_score}/10
           </Badge>
         ) : null}
       </div>
@@ -208,9 +208,9 @@ function SortableTaskCard({
           {task.reviewer_slug ? ` → ${task.reviewer_slug}` : ''}
         </span>
 
-        {task.output_live_url ? (
+        {task.ops_evidence_url ? (
           <a
-            href={task.output_live_url}
+            href={task.ops_evidence_url}
             target="_blank"
             rel="noreferrer"
             className="inline-flex items-center gap-0.5 text-emerald-600 hover:underline dark:text-emerald-400"

@@ -65,7 +65,10 @@ describe('Portal v2 extracted MIT components (shadcn-admin + paperclip + kaneo)'
         trust_level: 5,
         trust_label: 'Lv.5 · Tự trị',
         consecutive_pass_streak: 12,
-        peer_reviewer_slug: 'ceo',
+        clean_days_streak: 10,
+        total_done_tasks: 20,
+        total_demotions: 0,
+        peer_reviewer: 'ceo',
       },
     ];
     const roots = buildOrgTreeFromRoster(roster, trust, []);
@@ -95,19 +98,25 @@ describe('Portal v2 extracted MIT components (shadcn-admin + paperclip + kaneo)'
     const tasks = [
       {
         task_code: 'TSK-01',
+        goal_title: 'Mục tiêu Trà',
         title: 'Nghiên cứu đối thủ ngành Trà',
         assignee_slug: 'nghien-cuu',
+        assignee_name: '03. Nghiên Cứu',
         reviewer_slug: 'leader',
         status: 'pending',
-        peer_score: null,
+        review_score: null,
+        requires_ceo_approval: 0,
       },
       {
         task_code: 'TSK-02',
+        goal_title: 'Mục tiêu Video',
         title: 'Dựng 3 video ngắn 1080x1920',
         assignee_slug: 'san-xuat',
+        assignee_name: '08. Sản Xuất',
         reviewer_slug: 'media',
         status: 'awaiting_ceo',
-        peer_score: 9,
+        review_score: 9,
+        requires_ceo_approval: 1,
       },
     ];
     const columns = groupTasksIntoKanbanColumns(tasks);
@@ -162,7 +171,7 @@ describe('Portal v2 extracted MIT components (shadcn-admin + paperclip + kaneo)'
     const decHtml = renderToStaticMarkup(
       <RedLaneApprovalCard
         decision={{
-          decision_id: 'DEC-261202-09',
+          id: 'DEC-261202-09',
           department: 'ADS',
           proposal: 'Xin bật ngân sách thử nghiệm 2.000.000đ',
           state: 'pending',

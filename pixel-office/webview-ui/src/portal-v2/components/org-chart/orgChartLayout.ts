@@ -1,4 +1,6 @@
 // typescript ~5.9 / src/portal-v2/components/org-chart/orgChartLayout.ts / Adapted from paperclipai/paperclip (MIT)
+import { extractSeatUid } from '@v2/api/portalApi.js';
+
 import { CANONICAL_SIX_DEPARTMENTS } from '../../../crm/crmTypes.js';
 import type {
   OfficeTaskItem,
@@ -331,7 +333,7 @@ export function buildOrgTreeFromRoster(
         trustLevel: tr?.trust_level ?? 1,
         trustLabel: tr?.trust_label ?? 'Lv.1',
         activeTaskCount: openTaskCountBySlug.get(member.slug.toLowerCase()) ?? 0,
-        seatUid: member.visual_profile?.seat_uid,
+        seatUid: extractSeatUid(member.visual_profile),
       },
       reports: [],
     });
@@ -376,7 +378,7 @@ export function buildOrgTreeFromRoster(
             trustLevel: tr?.trust_level ?? 1,
             trustLabel: tr?.trust_label ?? 'Lv.1',
             activeTaskCount: openTaskCountBySlug.get(m.slug.toLowerCase()) ?? 0,
-            seatUid: m.visual_profile?.seat_uid,
+            seatUid: extractSeatUid(m.visual_profile),
           },
           reports: [],
         };
@@ -399,7 +401,7 @@ export function buildOrgTreeFromRoster(
         trustLevel: ceoTrust?.trust_level ?? 5,
         trustLabel: ceoTrust?.trust_label ?? 'Lv.5',
         activeTaskCount: openTaskCountBySlug.get(ceoRole.slug.toLowerCase()) ?? 0,
-        seatUid: ceoRole.visual_profile?.seat_uid,
+        seatUid: extractSeatUid(ceoRole.visual_profile),
       },
       reports: deptNodes,
     },

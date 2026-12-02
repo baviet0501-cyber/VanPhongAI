@@ -1,4 +1,5 @@
 // typescript ~5.9 / src/portal-v2/components/layout/PortalHeader.tsx / Adapted from satnaing/shadcn-admin Header & CommandMenu (MIT)
+import { extractSeatUid } from '@v2/api/portalApi.js';
 import { Badge } from '@v2/components/ui/badge.js';
 import { Button } from '@v2/components/ui/button.js';
 import {
@@ -270,7 +271,7 @@ export function PortalHeader({
               <CommandItem
                 key={role.slug}
                 onSelect={() => {
-                  onJumpToAgentDesk(role.slug, role.visual_profile?.seat_uid);
+                  onJumpToAgentDesk(role.slug, extractSeatUid(role.visual_profile));
                   onCommandOpenChange(false);
                 }}
               >

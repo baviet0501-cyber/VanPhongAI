@@ -26,7 +26,7 @@ export function RedLaneApprovalCard({
   const isPending = state === 'pending';
 
   return (
-    <Card className="border-border/80 p-4 shadow-xs" data-testid={`red-lane-card-${decision.decision_id}`}>
+    <Card className="border-border/80 p-4 shadow-xs" data-testid={`red-lane-card-${decision.id}`}>
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-start gap-3">
           <div className="flex size-9 shrink-0 items-center justify-center rounded-full border border-destructive/30 bg-destructive/10 text-destructive">
@@ -35,7 +35,7 @@ export function RedLaneApprovalCard({
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-mono text-xs font-bold text-primary">
-                {decision.decision_id}
+                {decision.id}
               </span>
               <Badge variant="outline" className="text-[11px] uppercase">
                 {decision.department || 'BAN ĐIỀU HÀNH'}
@@ -79,7 +79,7 @@ export function RedLaneApprovalCard({
             size="sm"
             disabled={busy}
             className="bg-emerald-600 text-white hover:bg-emerald-700"
-            onClick={() => onApprove(decision.decision_id, note)}
+            onClick={() => onApprove(decision.id, note)}
           >
             Duyệt ngay
           </Button>
@@ -88,7 +88,7 @@ export function RedLaneApprovalCard({
             variant="destructive"
             size="sm"
             disabled={busy}
-            onClick={() => onReject(decision.decision_id, note)}
+            onClick={() => onReject(decision.id, note)}
           >
             Bác bỏ
           </Button>
