@@ -173,11 +173,7 @@ export function layoutOrganization(
       node.meta.tierType === 'department_head' || node.meta.tierType === 'acting_department';
     const leader = reports.length > 0 || isTier2Node;
     const tier: 1 | 2 | 3 =
-      node.meta.tierType === 'executive' || depth === 0
-        ? 1
-        : isTier2Node || leader
-          ? 2
-          : 3;
+      node.meta.tierType === 'executive' || depth === 0 ? 1 : isTier2Node || leader ? 2 : 3;
 
     const width = tier === 1 ? g.leaderWidth : tier === 2 ? g.managerWidth : g.memberWidth;
     const height = tier === 1 ? g.leaderHeight : tier === 2 ? g.managerHeight : g.memberHeight;
@@ -467,8 +463,7 @@ export function buildOrgConnectorGraph(
     // Determine how far the central vertical spine from `parent` needs to travel
     const lastRow = rows[rows.length - 1]!;
     const lastRowTop = Math.round(lastRow[0]!.y);
-    const lastRowBusY =
-      rows.length === 1 ? firstBusY : Math.round(lastRowTop - rowGap * 0.5);
+    const lastRowBusY = rows.length === 1 ? firstBusY : Math.round(lastRowTop - rowGap * 0.5);
 
     // If multiple rows exist, check whether the last row is a single off-center child:
     // if so, the central spine bends smoothly into that last single child with a rounded elbow!
@@ -652,12 +647,10 @@ const ATTENTION_TASK_STATUSES = new Set([
   'awaiting_ops_url',
   'waiting_ops_url',
 ]);
+const QUEUED_TASK_STATUSES = new Set(['not_started', 'pending', 'todo']);
 const ACTIVE_ASSIGNED_STATUSES = new Set([
   'in_progress',
   'working',
-  'not_started',
-  'pending',
-  'todo',
   'review',
   'peer_reviewed',
   'draft_submitted',
@@ -674,9 +667,9 @@ function pickHigherFlowState(
 /**
  * Computes deduplicated, event-driven task flow overlays (`01. CEO -> Trưởng phòng -> Chuyên viên`):
  * - `dispatch`: Newly assigned / replayed tasks (staggered multi-hop packet burst)
- * - `blocked`: Tasks waiting on Red-Lane / CEO / peer review (`blocked` | `review`)
- * - `working`: Tasks actively executing or ready without upstream dependency (`in_progress` | ready `todo`)
- * Idle branches emit ZERO overlay paths so the chart remains calm and readable.
+ * - `blocked`: Tasks waiting on Red-Lane / CEO / peer review (`blocked` | `awaiting_ceo` | `needs_revision`)
+ * - `working`: Tasks actively executing (`in_progress` | `working` | `review` | `peer_reviewed` | `draft_submitted`)
+ * Idle or queued (`not_started` / `pending` / `todo`) branches emit ZERO continuous overlay paths.
  */
 export function buildOrgTaskFlowOverlays(
   roots: LayoutNode[],
@@ -844,7 +837,7 @@ export function buildOrgTreeFromRoster(
     trustBySlug.set(t.agent_slug.toLowerCase(), t);
   }
 
-  // Separate umbrella `phong` tickets (which delegated `con` children) and upstream-waiting `todo` tickets from live WIP
+  // Separate umbrella `phong` tickets (which delegated `con` children) and queued/upstream-waiting tickets from live WIP
   const parentCodesWithChildren = new Set<string>();
   const doneTaskCodes = new Set<string>();
   for (const task of tasks) {
@@ -866,15 +859,16 @@ export function buildOrgTreeFromRoster(
     if (!slug) continue;
     const isUmbrellaPhong =
       task.ticket_type === 'phong' && parentCodesWithChildren.has(task.task_code);
-    const waitingUpstream =
-      !ATTENTION_TASK_STATUSES.has(st) &&
-      st !== 'in_progress' &&
-      st !== 'working' &&
-      Boolean(task.depends_on_code) &&
-      !doneTaskCodes.has(task.depends_on_code!);
+    const isQueuedOrWaiting =
+      QUEUED_TASK_STATUSES.has(st) ||
+      (!ATTENTION_TASK_STATUSES.has(st) &&
+        st !== 'in_progress' &&
+        st !== 'working' &&
+        Boolean(task.depends_on_code) &&
+        !doneTaskCodes.has(task.depends_on_code!));
     if (isUmbrellaPhong) {
       coordTaskCountBySlug.set(slug, (coordTaskCountBySlug.get(slug) ?? 0) + 1);
-    } else if (waitingUpstream) {
+    } else if (isQueuedOrWaiting) {
       queuedTaskCountBySlug.set(slug, (queuedTaskCountBySlug.get(slug) ?? 0) + 1);
     } else {
       directTaskCountBySlug.set(slug, (directTaskCountBySlug.get(slug) ?? 0) + 1);
@@ -885,9 +879,7 @@ export function buildOrgTreeFromRoster(
     sourceRoles.find((r) => r.slug === 'ceo' || r.slug === 'chief-of-staff') ?? sourceRoles[0];
   const ceoTrust = trustBySlug.get(ceoRole.slug.toLowerCase());
 
-  const deptNames: string[] = [
-    ...CANONICAL_SIX_DEPARTMENTS.filter((d) => d !== 'Ban Điều Hành'),
-  ];
+  const deptNames: string[] = [...CANONICAL_SIX_DEPARTMENTS.filter((d) => d !== 'Ban Điều Hành')];
   for (const r of sourceRoles) {
     const dept = (r.department_name || '').trim();
     if (dept && dept !== 'Ban Điều Hành' && !deptNames.includes(dept)) {

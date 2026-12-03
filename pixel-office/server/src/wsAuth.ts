@@ -155,6 +155,44 @@ export function isLoopbackHost(host: string | undefined): boolean {
 }
 
 /**
+ * Normalise an `--allowed-host` / `AI_OFFICE_ALLOWED_HOSTS` entry:
+ * - Exact host names (`office.example.com`, `My-Mac.Tailnet.ts.net` -> lower-cased bare host), or
+ * - Subdomain suffix patterns with a leading dot (`.trycloudflare.com`, `.tailnet.ts.net`),
+ *   requiring at least two domain labels so bare TLDs (`.com`, `.vn`) and IP literals are rejected.
+ * Wildcard bind addresses (`0.0.0.0`, `::`) always return `null`.
+ */
+export function normalizeAllowedHostPattern(host: string | undefined): string | null {
+  if (!host) return null;
+  if (host.startsWith('.')) {
+    const suffixBody = host.slice(1);
+    if (!suffixBody || suffixBody.startsWith('.') || suffixBody.includes(':')) return null;
+    const norm = normalizeHostname(suffixBody);
+    if (norm === null || !norm.includes('.')) return null;
+    if (norm.split('.').every((label) => /^\d+$/.test(label))) return null;
+    if ((WILDCARD_HOSTNAMES as readonly string[]).includes(norm)) return null;
+    return `.${norm}`;
+  }
+  const norm = normalizeHostname(host);
+  if (norm === null || (WILDCARD_HOSTNAMES as readonly string[]).includes(norm)) return null;
+  return norm;
+}
+
+/** True when a normalised incoming `Host` matches an exact entry or leading-dot suffix in `allowedHostnames`. */
+export function isHostnameAllowed(
+  hostname: string | null,
+  allowedHostnames: ReadonlySet<string>,
+): boolean {
+  if (hostname === null) return false;
+  if (allowedHostnames.has(hostname)) return true;
+  for (const entry of allowedHostnames) {
+    if (entry.startsWith('.') && hostname.length > entry.length && hostname.endsWith(entry)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * The Host names a privileged standalone handshake may arrive under: loopback,
  * the bind address when it is a specific one, and every `--allowed-host`.
  *
@@ -175,10 +213,14 @@ export function privilegedHostnames(
   allowedHosts: readonly string[],
 ): ReadonlySet<string> {
   const names = new Set<string>(LOOPBACK_HOSTNAMES);
-  for (const host of [bindHost, ...allowedHosts]) {
-    const name = normalizeHostname(host);
-    if (name !== null && !(WILDCARD_HOSTNAMES as readonly string[]).includes(name)) {
-      names.add(name);
+  const bindName = normalizeHostname(bindHost);
+  if (bindName !== null && !(WILDCARD_HOSTNAMES as readonly string[]).includes(bindName)) {
+    names.add(bindName);
+  }
+  for (const host of allowedHosts) {
+    const pattern = normalizeAllowedHostPattern(host);
+    if (pattern !== null) {
+      names.add(pattern);
     }
   }
   return names;
@@ -217,6 +259,6 @@ export function standaloneHandshakeVerdict(
     return 'bad-token';
   }
   const name = normalizeHostname(host);
-  if (name === null || !allowedHostnames.has(name)) return 'untrusted-host';
+  if (!isHostnameAllowed(name, allowedHostnames)) return 'untrusted-host';
   return 'privileged';
 }

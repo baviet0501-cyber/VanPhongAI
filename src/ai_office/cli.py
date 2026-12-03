@@ -68,6 +68,13 @@ from .video_pipeline import (
     video_lint_prompt,
     video_qa_delivery,
 )
+from .tunnel import (
+    ensure_standalone_token,
+    get_tunnel_status,
+    merged_tunnel_env,
+    notify_ceo_tunnel_url,
+    run_tunnel_supervisor,
+)
 from .wiki_sync import approve_canonical_wiki_page, list_canonical_wiki_status, sync_all_wiki_pages
 from .workspace_manager import (
     init_company_workspace,
@@ -443,6 +450,11 @@ def main(argv: list[str] | None = None) -> int:
     p_serve = sub.add_parser("serve", help="Khởi chạy Singleton Python FastAPI Core (:8080)")
     p_serve.add_argument("--host", default="127.0.0.1")
     p_serve.add_argument("--port", type=int, default=8080)
+    p_serve.add_argument(
+        "--seed-demo",
+        action="store_true",
+        help="Nạp dữ liệu mẫu thử nghiệm nếu cơ sở dữ liệu trống (mặc định tắt trên Production/VPS)",
+    )
 
     p_bkp = sub.add_parser(
         "backup-sync",
@@ -450,8 +462,54 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_bkp.add_argument("--create", action="store_true", help="Luôn chụp gói mới trước khi đồng bộ")
 
+    sub.add_parser("init", help="Khởi tạo cơ sở dữ liệu bộ nhớ SQLite WAL, danh bạ nhân sự & khóa truy cập Web")
+
+    p_tunnel = sub.add_parser(
+        "tunnel",
+        help="Quản lý Cloudflare Tunnel (Quick *.trycloudflare.com & Named Domain + thông báo Telegram/Lark)",
+    )
+    p_tunnel.add_argument(
+        "action",
+        nargs="?",
+        default="url",
+        choices=["url", "status", "notify", "run"],
+        help="Hành động: url (in link kèm ?token=), status, notify (bắn lại về Telegram/Lark), run (chạy daemon)",
+    )
+    p_tunnel.add_argument(
+        "--mode",
+        default="auto",
+        choices=["auto", "quick", "named"],
+        help="Chế độ chạy khi action=run (mặc định: auto theo biến môi trường)",
+    )
+    p_tunnel.add_argument("--upstream", default=None, help="Địa chỉ nội bộ Web Office (mặc định http://127.0.0.1:3100)")
+    p_tunnel.add_argument("--cloudflared-bin", default="cloudflared", help="Đường dẫn binary cloudflared")
+    p_tunnel.add_argument("--no-notify", action="store_true", help="Không gửi thông báo Telegram/Lark khi khởi chạy")
+    p_tunnel.add_argument("--print-token", action="store_true", help="Luôn in link kèm ?token= ra stdout kể cả non-TTY")
+    p_tunnel.add_argument("--json", action="store_true", help="In kết quả dạng JSON")
+
+    p_turl = sub.add_parser("tunnel-url", help="In ngay link HTTPS Cloudflare Tunnel đầy đủ kèm ?token=... của CEO")
+    p_turl.add_argument("--json", action="store_true", help="In kết quả dạng JSON")
+
     args = parser.parse_args(argv)
     root = _resolve_root(args.workspace)
+
+    if args.cmd == "init":
+        store = _open_store(root, enable_neural=True)
+        ops = OfficeOperationsEngine(store)
+        roster_len = len(ops.get_trust_roster())
+        st = store.stats()
+        store.close()
+        ensure_standalone_token()
+        _emit_json(
+            {
+                "ok": True,
+                "office_root": str(root),
+                "trust_roster_seeded": roster_len,
+                "neural_vec_enabled": st["neural_vec_enabled"],
+                "standalone_token_ready": True,
+            }
+        )
+        return 0
 
     if args.cmd == "doctor":
         res = run_doctor(
@@ -933,7 +991,12 @@ def main(argv: list[str] | None = None) -> int:
 
         from .webapp.server import create_app
 
-        uvicorn.run(create_app(office_root=root), host=args.host, port=args.port, log_level="info")
+        uvicorn.run(
+            create_app(office_root=root, seed_if_empty=True if args.seed_demo else None),
+            host=args.host,
+            port=args.port,
+            log_level="info",
+        )
         return 0
 
     if args.cmd == "backup-sync":
@@ -959,6 +1022,54 @@ def main(argv: list[str] | None = None) -> int:
             store.close()
         _emit_json({**sync_res, "created_snapshot": created_snap})
         return 0 if sync_res.get("ok") else 1
+
+    if args.cmd in ("tunnel", "tunnel-url"):
+        action = "url" if args.cmd == "tunnel-url" else args.action
+        if action == "run":
+            return run_tunnel_supervisor(
+                mode_arg=args.mode,
+                upstream_url=args.upstream,
+                cloudflared_bin=args.cloudflared_bin,
+                notify=not args.no_notify,
+                print_token_url=True if args.print_token else None,
+            )
+
+        status = get_tunnel_status(cloudflared_bin=getattr(args, "cloudflared_bin", "cloudflared"))
+        if action == "status":
+            _emit_json(status)
+            return 0 if status["ok"] else 1
+
+        if action == "url":
+            if getattr(args, "json", False):
+                _emit_json(status)
+                return 0 if status["privileged_url"] else 1
+            if status["privileged_url"]:
+                print(status["privileged_url"])
+                return 0
+            sys.stderr.write(
+                "[AI Office Tunnel] Hiện chưa có Cloudflare Tunnel nào đang chạy.\n"
+                "  • Bật dịch vụ nền 24/7:  sudo systemctl start ai-office-tunnel\n"
+                "  • Hoặc chạy thử ngay:    make tunnel-quick\n"
+                "  • Cấu hình tên miền/bot: sudo bash deploy/vps/zero-trust/setup-cloudflare-tunnel.sh\n"
+            )
+            return 1
+
+        if action == "notify":
+            if not status["privileged_url"] or not status["public_url"] or not status["hostname"]:
+                sys.stderr.write(
+                    "[AI Office Tunnel] Chưa có URL Cloudflare Tunnel đang hoạt động để gửi thông báo.\n"
+                )
+                return 1
+            res = notify_ceo_tunnel_url(
+                privileged_url=status["privileged_url"],
+                public_url=status["public_url"],
+                mode=status["mode"],
+                hostname=status["hostname"],
+                sepay_webhook_url=status["sepay_webhook_url"] or "",
+                env=merged_tunnel_env(),
+            )
+            _emit_json(res)
+            return 0 if res["ok"] else 1
 
     return 1
 

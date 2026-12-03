@@ -1,0 +1,20 @@
+[Unit]
+Description=VN AI Office v4.1 — Cloudflare Tunnel 24/7 Connector (Quick & Named Modes)
+After=network-online.target ai-office-web.service
+Wants=network-online.target ai-office-web.service
+
+[Service]
+Type=simple
+User=__APP_USER__
+WorkingDirectory=__REPO_DIR__
+EnvironmentFile=-/etc/ai-office/claude-oauth.env
+EnvironmentFile=-/etc/ai-office/cloudflare-tunnel.env
+Environment="PYTHONUNBUFFERED=1"
+ExecStart=__REPO_DIR__/bin/ai-office tunnel run
+Restart=always
+RestartSec=5
+MemoryMax=384M
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

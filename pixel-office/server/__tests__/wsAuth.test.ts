@@ -10,6 +10,7 @@ import {
   bearerTokenValid,
   isAllowedWebSocketOrigin,
   isLoopbackHost,
+  normalizeAllowedHostPattern,
   normalizeHostname,
   privilegedHostnames,
   redactTokenQuery,
@@ -185,5 +186,31 @@ describe('standaloneHandshakeVerdict', () => {
     expect(verdict(`/ws?token=${TOKEN}`, 'evil.com:3100')).toBe('untrusted-host');
     expect(verdict(`/ws?token=${TOKEN}`, '192.168.1.5:3100')).toBe('untrusted-host');
     expect(verdict(`/ws?token=${TOKEN}`, undefined)).toBe('untrusted-host');
+  });
+
+  it('supports leading-dot subdomain suffixes (.trycloudflare.com) while rejecting bare TLDs and lookalikes', () => {
+    expect(normalizeAllowedHostPattern('.TryCloudflare.com')).toBe('.trycloudflare.com');
+    expect(normalizeAllowedHostPattern('.com')).toBeNull();
+    expect(normalizeAllowedHostPattern('.127.0.0.1')).toBeNull();
+    expect(normalizeAllowedHostPattern('0.0.0.0')).toBeNull();
+
+    const cfAllowed = privilegedHostnames('127.0.0.1', ['.trycloudflare.com', 'office.example.vn']);
+    expect(
+      standaloneHandshakeVerdict(
+        `/ws?token=${TOKEN}`,
+        'cozy-saigon-2026.trycloudflare.com',
+        TOKEN,
+        cfAllowed,
+      ),
+    ).toBe('privileged');
+    expect(
+      standaloneHandshakeVerdict(`/ws?token=${TOKEN}`, 'office.example.vn', TOKEN, cfAllowed),
+    ).toBe('privileged');
+    expect(
+      standaloneHandshakeVerdict(`/ws?token=${TOKEN}`, 'trycloudflare.com', TOKEN, cfAllowed),
+    ).toBe('untrusted-host');
+    expect(
+      standaloneHandshakeVerdict(`/ws?token=${TOKEN}`, 'eviltrycloudflare.com', TOKEN, cfAllowed),
+    ).toBe('untrusted-host');
   });
 });

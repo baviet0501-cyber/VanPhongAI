@@ -373,7 +373,9 @@ describe('vnOfficeBridge: dynamic active roster sync & visualProfile plumbing', 
 
       // Non-hex 3-letter English words, floats, and invalid hex lengths must be rejected (null)
       for (const badTint of ['bad', 'ace', 'cab', 'def', 'fee', 123.45, '#12345', -1, 0x1000000]) {
-        expect(normalizePythonVisualProfile({ outfit_tint_hex: badTint }, 0).outfitTintHex).toBeNull();
+        expect(
+          normalizePythonVisualProfile({ outfit_tint_hex: badTint }, 0).outfitTintHex,
+        ).toBeNull();
       }
 
       // Undefined camelCase must fall back to snake_case; explicit null at index >= 16 must stay null
@@ -515,9 +517,9 @@ describe('vnOfficeBridge: dynamic active roster sync & visualProfile plumbing', 
         expect(store.size).toBe(6);
         expect([...store.values()].find((a) => a.roleSlug === 'web-seo')).toBeUndefined();
         expect(removed.length).toBeGreaterThanOrEqual(1);
-        expect(
-          [...store.values()].every((a) => (a.agentName ?? '').includes('(Công Ty B)')),
-        ).toBe(true);
+        expect([...store.values()].every((a) => (a.agentName ?? '').includes('(Công Ty B)'))).toBe(
+          true,
+        );
         const lastSyncBroadcast = [...broadcasts]
           .reverse()
           .find((m) => m.type === 'vnRosterSynced');
@@ -826,7 +828,14 @@ describe('vnOfficeBridge: dynamic active roster sync & visualProfile plumbing', 
         expect(body.ok).toBe(true);
         expect(body.count).toBe(6);
         expect(store.size).toBe(6);
-        expect(body.activeSlugs).toEqual(['ceo', 'leader', 'nghien-cuu', 'content', 'media', 'social']);
+        expect(body.activeSlugs).toEqual([
+          'ceo',
+          'leader',
+          'nghien-cuu',
+          'content',
+          'media',
+          'social',
+        ]);
         expect(body.seatAssignments['leader']).toBe('seat-module-10');
       } finally {
         await app.close();
@@ -1026,11 +1035,11 @@ describe('vnOfficeBridge: dynamic active roster sync & visualProfile plumbing', 
 
         // Verify webviewReady -> existingAgents carries roleSlug & visualProfile & authoritative seatId
         const sent: Array<Record<string, unknown>> = [];
-        handleClientMessage(
-          { type: 'webviewReady' },
-          (m) => sent.push(m),
-          { store, cache: null, privileged: true },
-        );
+        handleClientMessage({ type: 'webviewReady' }, (m) => sent.push(m), {
+          store,
+          cache: null,
+          privileged: true,
+        });
         const existingMsg = sent.find((m) => m.type === 'existingAgents') as {
           agentMeta?: Record<
             number,
@@ -1198,6 +1207,9 @@ describe('vnOfficeBridge: dynamic active roster sync & visualProfile plumbing', 
         expect(newCeo).toBeDefined();
         expect(newSocial).toBeDefined();
         expect(newCeo!.id).toBeGreaterThan(7);
+        expect(newCeo!.turnActive).toBe(false);
+        expect(newCeo!.contextTokens).toBe(0);
+        expect(newCeo!.contextReported).toBe(false);
 
         const chSwap = await app.inject({
           method: 'POST',

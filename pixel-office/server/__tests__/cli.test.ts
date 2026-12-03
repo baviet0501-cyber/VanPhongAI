@@ -5,7 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { describe, expect, it } from 'vitest';
 
-import { CliArgsError, parseArgs } from '../src/cli.js';
+import { CliArgsError, parseArgs, resolveEnvAllowedHosts } from '../src/cli.js';
 import { CLAUDE_HOOK_EVENTS } from '../src/providers/hook/claude/constants.js';
 
 const CLI_BUNDLE = path.join(__dirname, '../../dist/cli.js');
@@ -146,6 +146,19 @@ describe('parseArgs', () => {
     expect(() => parseArgs(['--allowed-host'])).toThrow(/Missing value/);
     expect(() => parseArgs(['--allowed-host', 'evil@127.0.0.1'])).toThrow(CliArgsError);
     expect(() => parseArgs(['--allowed-host', '0.0.0.0'])).toThrow(CliArgsError);
+    expect(() => parseArgs(['--allowed-host', '.com'])).toThrow(CliArgsError);
+  });
+
+  it('accepts leading-dot suffix in --allowed-host and parses env allowed hosts', () => {
+    expect(parseArgs(['--allowed-host', '.trycloudflare.com']).allowedHosts).toEqual([
+      '.trycloudflare.com',
+    ]);
+    expect(
+      resolveEnvAllowedHosts({
+        AI_OFFICE_ALLOWED_HOSTS: '.trycloudflare.com, https://office.congty.vn/ , .com',
+        CLOUDFLARE_TUNNEL_HOSTNAME: 'https://Office.CongTy.vn',
+      }),
+    ).toEqual(['.trycloudflare.com', 'office.congty.vn']);
   });
 
   it('parses --rotate-token', () => {

@@ -175,13 +175,9 @@ export function OrgChartCanvas({
     return () => ro.disconnect();
   }, []);
 
-  const displayMode =
-    forceViewMode ?? resolveDefaultOrgChartViewMode(viewport.width, manualMode);
+  const displayMode = forceViewMode ?? resolveDefaultOrgChartViewMode(viewport.width, manualMode);
 
-  const standbyCount = useMemo(
-    () => roster.filter((r) => r.active === false).length,
-    [roster],
-  );
+  const standbyCount = useMemo(() => roster.filter((r) => r.active === false).length, [roster]);
 
   const orgTree = useMemo(
     () => buildOrgTreeFromRoster(roster, trustRoster, tasks, showStandby),
@@ -212,13 +208,7 @@ export function OrgChartCanvas({
   }, [dispatchedSlugs, localBurstSlugs]);
 
   const taskFlow = useMemo(
-    () =>
-      buildOrgTaskFlowOverlays(
-        layout.roots,
-        connectorGraph,
-        tasks,
-        effectiveDispatchedSlugs,
-      ),
+    () => buildOrgTaskFlowOverlays(layout.roots, connectorGraph, tasks, effectiveDispatchedSlugs),
     [connectorGraph, effectiveDispatchedSlugs, layout.roots, tasks],
   );
 
@@ -366,7 +356,8 @@ export function OrgChartCanvas({
             </div>
           ) : null}
 
-          {displayMode === 'canvas' && (taskFlow.activeAgentCount > 0 || taskFlow.blockedAgentCount > 0) ? (
+          {displayMode === 'canvas' &&
+          (taskFlow.activeAgentCount > 0 || taskFlow.blockedAgentCount > 0) ? (
             <div
               className="hidden items-center gap-2 rounded-md border bg-muted/40 px-2 py-0.5 text-[11px] md:inline-flex"
               data-testid="org-task-flow-legend"
@@ -554,7 +545,11 @@ export function OrgChartCanvas({
             }}
           >
             {/* 1. Deduplicated Bus-Bar Orthogonal Connectors + Event-Driven Task Flow (z-0 behind opaque cards) */}
-            <svg width={canvasW} height={canvasH} className="pointer-events-none absolute inset-0 z-0">
+            <svg
+              width={canvasW}
+              height={canvasH}
+              className="pointer-events-none absolute inset-0 z-0"
+            >
               {connectorGraph.segments.map((seg) => {
                 const isDirectSubBus = hoveredNodeId !== null && seg.parentId === hoveredNodeId;
                 return (
@@ -640,7 +635,7 @@ export function OrgChartCanvas({
                   );
                 }
 
-                // Steady `working` state (`in_progress` / ready `todo`)
+                // Steady `working` state (`in_progress` / `working` / `review`)
                 const hopDelay = edge.hopIndex === 0 ? '0s' : '1.05s';
                 return (
                   <g
@@ -704,9 +699,7 @@ export function OrgChartCanvas({
                       cy={port.y}
                       r={3}
                       fill={
-                        isHighlighted
-                          ? 'var(--org-line-active)'
-                          : (flowColor ?? 'var(--org-line)')
+                        isHighlighted ? 'var(--org-line-active)' : (flowColor ?? 'var(--org-line)')
                       }
                     />
                   );
@@ -795,7 +788,10 @@ export function OrgChartCanvas({
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 flex-1">
                         <div className="flex items-start gap-1.5">
-                          <Bot className="mt-0.5 size-3.5 shrink-0 text-primary" aria-hidden="true" />
+                          <Bot
+                            className="mt-0.5 size-3.5 shrink-0 text-primary"
+                            aria-hidden="true"
+                          />
                           <span className="text-[13.5px] font-semibold leading-snug wrap-break-word text-foreground">
                             {node.name}
                           </span>
@@ -879,9 +875,7 @@ export function OrgChartCanvas({
                                 : 'Bật Trưởng phòng chuyên trách'
                             }
                             className="h-6 shrink-0 gap-1 whitespace-nowrap border-amber-500/50 bg-background/80 px-2 text-[11px] text-amber-800 hover:bg-amber-500/15 dark:text-amber-300"
-                            onClick={() =>
-                              onToggleRole(node.meta.standbyHeadSlug!, true)
-                            }
+                            onClick={() => onToggleRole(node.meta.standbyHeadSlug!, true)}
                           >
                             <Plus className="size-3" aria-hidden="true" />
                             Bật Trưởng phòng
@@ -933,7 +927,11 @@ export function OrgChartCanvas({
             })}
 
             {/* 3. Crisp Connection Port Handles (z-20 anchored cleanly on exact top/bottom card borders) */}
-            <svg width={canvasW} height={canvasH} className="pointer-events-none absolute inset-0 z-20">
+            <svg
+              width={canvasW}
+              height={canvasH}
+              className="pointer-events-none absolute inset-0 z-20"
+            >
               {connectorGraph.ports
                 .filter((p) => p.kind !== 'junction')
                 .map((port) => {

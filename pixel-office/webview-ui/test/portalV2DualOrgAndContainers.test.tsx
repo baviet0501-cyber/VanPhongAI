@@ -1,9 +1,6 @@
 // typescript ~5.9 / pixel-office/webview-ui/test/portalV2DualOrgAndContainers.test.tsx / vitest
 import { KanbanBoard } from '@v2/components/kanban/KanbanBoard.js';
-import {
-  computePinchZoom,
-  OrgChartCanvas,
-} from '@v2/components/org-chart/OrgChartCanvas.js';
+import { computePinchZoom, OrgChartCanvas } from '@v2/components/org-chart/OrgChartCanvas.js';
 import {
   buildOrgConnectorGraph,
   buildOrgTaskFlowOverlays,
@@ -329,9 +326,7 @@ describe('Stage 4 — Dual-Mode OrgChart (Outline <-> 2D Canvas + MiniMap + Pinc
     expect(ceoTrunks).toHaveLength(1);
     expect(ceoBrackets).toHaveLength(1);
     expect(conn.ports.some((p) => p.id === 'out:role:ceo' && p.kind === 'output')).toBe(true);
-    expect(conn.ports.some((p) => p.id === 'junc:role:ceo:r0' && p.kind === 'junction')).toBe(
-      true,
-    );
+    expect(conn.ports.some((p) => p.id === 'junc:role:ceo:r0' && p.kind === 'junction')).toBe(true);
 
     // 5. Event-Driven Task Flow Overlays: deduplicates CEO->leader trunk across `nghien-cuu` + `content`, leaves idle `Kinh doanh` untouched, and promotes `dispatch` burst cleanly
     const steadyFlow = buildOrgTaskFlowOverlays(layout.roots, conn, tasks, null);
@@ -364,9 +359,7 @@ describe('Stage 4 — Dual-Mode OrgChart (Outline <-> 2D Canvas + MiniMap + Pinc
     );
     expect(dispatchFlow.nodeStates['role:ads']).toBe('dispatch');
     expect(dispatchFlow.nodeStates['role:media']).toBe('blocked');
-    expect(
-      dispatchFlow.edges.find((e) => e.childId === 'dept:Kinh doanh')?.state,
-    ).toBe('dispatch');
+    expect(dispatchFlow.edges.find((e) => e.childId === 'dept:Kinh doanh')?.state).toBe('dispatch');
 
     const flowCanvasHtml = renderToStaticMarkup(
       <OrgChartCanvas
@@ -381,5 +374,46 @@ describe('Stage 4 — Dual-Mode OrgChart (Outline <-> 2D Canvas + MiniMap + Pinc
     expect(flowCanvasHtml).toContain('data-testid="org-replay-task-flow-btn"');
     expect(flowCanvasHtml).toContain('data-flow-state="dispatch"');
     expect(flowCanvasHtml).toContain('data-flow-state="working"');
+  });
+
+  it('keeps 2D OrgChart calm with zero continuous working flows when tasks are empty or queued (not_started / todo)', () => {
+    const queuedTasks = [
+      {
+        task_code: 'Q-101',
+        goal_title: 'Chiến dịch thật trên VPS',
+        title: 'Chờ đến lượt nghiên cứu',
+        assignee_slug: 'leader',
+        reviewer_slug: 'ceo',
+        status: 'not_started',
+      },
+      {
+        task_code: 'Q-102',
+        goal_title: 'Chiến dịch thật trên VPS',
+        title: 'Hàng đợi kịch bản',
+        assignee_slug: 'leader',
+        reviewer_slug: 'ceo',
+        status: 'todo',
+      },
+    ];
+
+    const roots = buildOrgTreeFromRoster(SAMPLE_ROSTER, SAMPLE_TRUST, queuedTasks, false);
+    const layout = layoutOrganization(roots, { width: 1280, height: 760 });
+    const conn = buildOrgConnectorGraph(layout.roots);
+    const flow = buildOrgTaskFlowOverlays(layout.roots, conn, queuedTasks, null);
+
+    expect(flow.edges).toHaveLength(0);
+    expect(flow.activeAgentCount).toBe(0);
+    expect(flow.blockedAgentCount).toBe(0);
+
+    const canvasHtml = renderToStaticMarkup(
+      <OrgChartCanvas
+        roster={SAMPLE_ROSTER}
+        trustRoster={SAMPLE_TRUST}
+        tasks={queuedTasks}
+        forceViewMode="canvas"
+      />,
+    );
+    expect(canvasHtml).toContain('Chờ lượt (2)');
+    expect(canvasHtml).not.toContain('data-flow-state="working"');
   });
 });

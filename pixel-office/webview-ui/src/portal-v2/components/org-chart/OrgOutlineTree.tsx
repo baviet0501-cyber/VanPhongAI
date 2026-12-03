@@ -78,6 +78,7 @@ export function OrgOutlineTree({
     const isActive = node.meta.active !== false;
     const isBusy = busySlug === node.meta.slug;
     const directCount = node.meta.activeTaskCount ?? 0;
+    const queuedCount = node.meta.queuedTaskCount ?? 0;
 
     return (
       <div
@@ -127,6 +128,10 @@ export function OrgOutlineTree({
             ) : directCount > 0 ? (
               <Badge variant="default" className="px-1.5 py-0 text-[11px]">
                 {directCount} việc
+              </Badge>
+            ) : queuedCount > 0 ? (
+              <Badge variant="secondary" className="px-1.5 py-0 text-[11px]">
+                Chờ lượt ({queuedCount})
               </Badge>
             ) : (
               <span className="text-[11px] text-muted-foreground">Sẵn sàng</span>

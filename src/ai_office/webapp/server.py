@@ -654,17 +654,22 @@ def create_app(
     office_root: Path | None = None,
     db_path: Path | str | None = None,
     *,
-    seed_if_empty: bool = True,
+    seed_if_empty: bool | None = None,
     enable_neural: bool = True,
     roster_preset: str | None = None,
 ) -> FastAPI:
+    effective_seed = (
+        os.environ.get("AI_OFFICE_SEED_DEMO", "").strip() == "1"
+        if seed_if_empty is None
+        else bool(seed_if_empty)
+    )
     root = Path(office_root or os.environ.get("AI_OFFICE_ROOT") or Path(__file__).resolve().parents[3]).resolve()
     effective_db: Path | str = db_path if db_path is not None else (root / ".memory" / "office_brain.db")
     store = OfficeMemoryStore(db_path=effective_db, office_root=root, enable_neural=enable_neural)
     ensure_channel_outbox_schema(store.conn)
     ensure_backup_schema(store.conn)
     ops_engine = OfficeOperationsEngine(store, roster_preset=roster_preset)
-    if seed_if_empty:
+    if effective_seed:
         _seed_starter_memories_if_empty(store)
         # Seed initial monthly Claude 20x subscription cost & 1 sample task chain if empty
         if int(store.conn.execute("SELECT COUNT(*) FROM cost_entries").fetchone()[0]) == 0:
@@ -1894,7 +1899,7 @@ def create_app(
             except (OSError, json.JSONDecodeError):
                 next_preset = "modular_v5"
         new_ops = OfficeOperationsEngine(new_store, roster_preset=next_preset)
-        if seed_if_empty:
+        if effective_seed:
             _seed_starter_memories_if_empty(new_store)
 
         old_store = store

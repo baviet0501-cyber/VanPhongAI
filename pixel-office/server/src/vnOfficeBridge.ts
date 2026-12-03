@@ -84,37 +84,13 @@ const DEFAULT_ACCESSORY_PRESETS: readonly string[] = [
 ] as const;
 
 const DEFAULT_ACCENT_HEX_NUMBERS: readonly number[] = [
-  0xeab308,
-  0x3b82f6,
-  0xe57c66,
-  0xc84b6b,
-  0x2563eb,
-  0xf97316,
-  0xef4444,
-  0x2b6cb0,
-  0x38bdf8,
-  0xa855f7,
-  0x14b8a6,
-  0x84cc16,
-  0xec4899,
-  0x10b981,
-  0x06b6d4,
-  0xf59e0b,
+  0xeab308, 0x3b82f6, 0xe57c66, 0xc84b6b, 0x2563eb, 0xf97316, 0xef4444, 0x2b6cb0, 0x38bdf8,
+  0xa855f7, 0x14b8a6, 0x84cc16, 0xec4899, 0x10b981, 0x06b6d4, 0xf59e0b,
 ] as const;
 
 const OVERFLOW_TINT_PALETTE: readonly number[] = [
-  0x8b5cf6,
-  0x0d9488,
-  0xf43f5e,
-  0x6366f1,
-  0x65a30d,
-  0xea580c,
-  0x0ea5e9,
-  0xd946ef,
-  0xca8a04,
-  0x22c55e,
-  0xfb7185,
-  0x4f46e5,
+  0x8b5cf6, 0x0d9488, 0xf43f5e, 0x6366f1, 0x65a30d, 0xea580c, 0x0ea5e9, 0xd946ef, 0xca8a04,
+  0x22c55e, 0xfb7185, 0x4f46e5,
 ] as const;
 
 function formatHexColor(rgb: number): string {
@@ -464,8 +440,7 @@ export function normalizePythonVisualProfile(
       ? (raw as Record<string, unknown>)
       : {};
 
-  const avatar2dId =
-    parseNonNegativeInt(obj['avatar2dId'] ?? obj['avatar_2d_id']) ?? safeIdx;
+  const avatar2dId = parseNonNegativeInt(obj['avatar2dId'] ?? obj['avatar_2d_id']) ?? safeIdx;
 
   const glbFile = sanitizeGlbFile(obj['glbFile'] ?? obj['glb_file'], safeIdx);
 
@@ -623,6 +598,7 @@ export function seedNineEliteStaffIfEmpty(store: AgentStateStore, workspaceRoot:
     return 0;
   }
 
+  const demoActive = process.env['AI_OFFICE_DEMO_ACTIVE'] === '1';
   let seeded = 0;
   for (const s of NINE_ELITE_VN_STAFF_SEEDS) {
     const deptDir = path.join(workspaceRoot, 'agents', s.slug);
@@ -633,7 +609,7 @@ export function seedNineEliteStaffIfEmpty(store: AgentStateStore, workspaceRoot:
       jsonlFile: path.join(deptDir, `${s.slug}.jsonl`),
       isExternal: false,
       hooksOnly: true,
-      turnActive: s.id <= 4 || s.id === 6 || s.id === 9,
+      turnActive: demoActive ? s.id <= 4 || s.id === 6 || s.id === 9 : false,
       directoryName: s.directoryName,
       teamName: s.isTeamLead ? 'VN AI Office' : undefined,
       agentName: s.agentName,
@@ -644,9 +620,9 @@ export function seedNineEliteStaffIfEmpty(store: AgentStateStore, workspaceRoot:
       seatId: s.seatId,
       roleSlug: s.roleSlug,
       visualProfile: { ...s.visualProfile },
-      contextTokens: 18_500 + s.id * 3_200,
+      contextTokens: demoActive ? 18_500 + s.id * 3_200 : 0,
       maxContextTokens: 200_000,
-      contextReported: true,
+      contextReported: demoActive,
     });
     store.set(s.id, agent);
     seeded++;
@@ -872,6 +848,7 @@ export function applyRosterSnapshotToStore(
   const activeSlugs: string[] = [];
   const syncedRosterSummary: Array<Record<string, unknown>> = [];
 
+  const demoActive = process.env['AI_OFFICE_DEMO_ACTIVE'] === '1';
   for (const plan of resolvedPlans) {
     activeSlugs.push(plan.slug);
     seatAssignments[plan.slug] = plan.seatId;
@@ -906,7 +883,7 @@ export function applyRosterSnapshotToStore(
       jsonlFile: path.join(deptDir, `${plan.slug}.jsonl`),
       isExternal: false,
       hooksOnly: true,
-      turnActive: plan.orderIndex < 4 || plan.isTeamLead,
+      turnActive: demoActive ? plan.orderIndex < 4 || plan.isTeamLead : false,
       directoryName: plan.departmentName,
       teamName: plan.isTeamLead ? 'VN AI Office' : undefined,
       agentName: plan.displayName,
@@ -917,9 +894,9 @@ export function applyRosterSnapshotToStore(
       seatId: plan.seatId,
       roleSlug: plan.slug,
       visualProfile: plan.visualProfile,
-      contextTokens: 18_500 + id * 3_200,
+      contextTokens: demoActive ? 18_500 + id * 3_200 : 0,
       maxContextTokens: 200_000,
-      contextReported: true,
+      contextReported: demoActive,
     });
 
     store.set(id, agent);
@@ -978,7 +955,9 @@ interface PythonRosterFetchResult {
   error?: string;
 }
 
-async function fetchActiveRosterFromPython(pythonBaseUrl: string): Promise<PythonRosterFetchResult> {
+async function fetchActiveRosterFromPython(
+  pythonBaseUrl: string,
+): Promise<PythonRosterFetchResult> {
   const normalizedBase = pythonBaseUrl.replace(/\/+$/, '');
   try {
     const response = await fetch(`${normalizedBase}/api/v4/roster?active_only=true`, {
@@ -1255,18 +1234,12 @@ export function registerVnOfficeBridgeRoutes(
       return;
     }
 
-    const result = applyRosterSnapshotToStore(
-      store,
-      workspaceRoot,
-      fetched.roster,
-      undefined,
-      {
-        rosterPreset: rosterPreset ?? fetched.rosterPreset,
-        action,
-        slug,
-        replaceAll,
-      },
-    );
+    const result = applyRosterSnapshotToStore(store, workspaceRoot, fetched.roster, undefined, {
+      rosterPreset: rosterPreset ?? fetched.rosterPreset,
+      action,
+      slug,
+      replaceAll,
+    });
     reply.send({
       ok: true,
       count: result.count,
@@ -1286,8 +1259,7 @@ export function registerVnOfficeBridgeRoutes(
       question?: Record<string, unknown>;
     };
     const eventKind = body.event === 'resolved' ? 'resolved' : 'pending';
-    const questionObj =
-      body.question && typeof body.question === 'object' ? body.question : {};
+    const questionObj = body.question && typeof body.question === 'object' ? body.question : {};
     const liveAgentId = resolveLiveAgentIdBySlug(store, questionObj['role_slug']);
     store.broadcast({
       type: 'vnQuestionSync',
@@ -1362,7 +1334,8 @@ export function registerVnOfficeBridgeRoutes(
           body: bodyPayload,
         });
         const respBuf = Buffer.from(await upstream.arrayBuffer());
-        const upstreamCt = upstream.headers.get('content-type') ?? 'application/json; charset=utf-8';
+        const upstreamCt =
+          upstream.headers.get('content-type') ?? 'application/json; charset=utf-8';
         const disp = upstream.headers.get('content-disposition');
         let rep = reply.code(upstream.status).header('content-type', upstreamCt);
         if (disp) {
