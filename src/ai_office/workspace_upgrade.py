@@ -87,11 +87,16 @@ def _assert_contained(path: Path, root: Path, label: str) -> Path:
     return resolved
 
 
+_PROTECTED_SKILL_OVERLAY_RE = re.compile(r"^\.claude/skills/[^/]+/rieng-cong-ty\.md$", flags=re.IGNORECASE)
+
+
 def _assert_not_protected(rel_path: str) -> None:
     clean = nfc(rel_path).strip().replace("\\", "/")
     lowered = clean.lower()
-    if lowered in _PROTECTED_REL_EXACT_LOWER or any(
-        lowered.startswith(pref) for pref in _PROTECTED_REL_PREFIXES_LOWER
+    if (
+        lowered in _PROTECTED_REL_EXACT_LOWER
+        or any(lowered.startswith(pref) for pref in _PROTECTED_REL_PREFIXES_LOWER)
+        or bool(_PROTECTED_SKILL_OVERLAY_RE.match(clean))
     ):
         raise ValueError(f"Protected workspace path cannot be modified by upgrade: {clean!r}")
 

@@ -1,6 +1,11 @@
+/* eslint-disable react-refresh/only-export-components */
 // typescript ~5.9 / src/portal-v2/features/workforce/WorkforcePage.tsx / AI Workforce CRM (Paperclip OrgChart + shadcn-admin Users/Apps)
 import type { ColumnDef } from '@tanstack/react-table';
-import { extractSeatUid, postJson } from '@v2/api/portalApi.js';
+import {
+  extractSeatUid,
+  postJson,
+  type SkillCatalogItem,
+} from '@v2/api/portalApi.js';
 import { EnterpriseDataTable } from '@v2/components/data-table/EnterpriseDataTable.js';
 import { OrgChartCanvas } from '@v2/components/org-chart/OrgChartCanvas.js';
 import { Badge } from '@v2/components/ui/badge.js';
@@ -13,11 +18,21 @@ import {
   CardTitle,
 } from '@v2/components/ui/card.js';
 import { Input } from '@v2/components/ui/input.js';
+import {
+  PaginationBar,
+  useClientPagination,
+} from '@v2/components/ui/pagination-bar.js';
 import { Switch } from '@v2/components/ui/switch.js';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@v2/components/ui/tabs.js';
+import {
+  formatRoleDisplayName,
+  formatSkillDisplayName,
+} from '@v2/lib/humanizeBusinessText.js';
+import { cn } from '@v2/lib/utils.js';
 import type { PortalV2Context } from '@v2/PortalV2App.js';
 import {
   ArrowUpCircle,
+  BookOpen,
   Bot,
   Compass,
   Flame,
@@ -30,7 +45,12 @@ import {
 import { useMemo, useState } from 'react';
 
 import { CANONICAL_SIX_DEPARTMENTS } from '../../../crm/crmTypes.js';
-import type { RosterRoleItem, TrustRosterItem } from '../../../vn/vnOfficeDrawerHelpers.js';
+import {
+  getSkillChipName,
+  resolveSkillTrustLevel,
+  type RosterRoleItem,
+  type TrustRosterItem,
+} from '../../../vn/vnOfficeDrawerHelpers.js';
 
 interface StaffTableRow {
   slug: string;
@@ -42,12 +62,51 @@ interface StaffTableRow {
   trustLevel: number;
   trustLabel: string;
   passStreak: number;
+  peerReviewerLabel: string;
+  skillChips: Array<{ slug: string; label: string; level: number }>;
   seatUid?: string;
 }
 
-export function WorkforcePage({ ctx }: { ctx: PortalV2Context }) {
+export type SkillHealthFilterMode = 'all' | 'overlay' | 'needs_attention';
+
+export function filterSkillsCatalog(
+  skills: readonly SkillCatalogItem[],
+  query: string,
+  mode: SkillHealthFilterMode = 'all',
+): SkillCatalogItem[] {
+  const q = query.trim().toLowerCase();
+  return skills.filter((s) => {
+    if (mode === 'overlay' && !s.customized && !s.has_overlay) {
+      return false;
+    }
+    if (mode === 'needs_attention') {
+      const lowPass =
+        typeof s.pass_rate_pct === 'number' && (s.reviews_count ?? 0) > 0 && s.pass_rate_pct < 80;
+      if (!lowPass && !s.is_stale_30d) {
+        return false;
+      }
+    }
+    if (!q) return true;
+    const readable = formatSkillDisplayName(s.slug, s.name).toLowerCase();
+    return (
+      readable.includes(q) ||
+      s.slug.toLowerCase().includes(q) ||
+      s.name.toLowerCase().includes(q) ||
+      s.description.toLowerCase().includes(q)
+    );
+  });
+}
+
+export function WorkforcePage({
+  ctx,
+  defaultTab = 'org_chart',
+}: {
+  ctx: PortalV2Context;
+  defaultTab?: 'org_chart' | 'roster_table' | 'modules_skills';
+}) {
   const [busySlug, setBusySlug] = useState<string | null>(null);
   const [skillFilter, setSkillFilter] = useState('');
+  const [skillHealthMode, setSkillHealthMode] = useState<SkillHealthFilterMode>('all');
 
   const trustMap = useMemo(() => {
     const map = new Map<string, TrustRosterItem>();
@@ -60,9 +119,18 @@ export function WorkforcePage({ ctx }: { ctx: PortalV2Context }) {
   const tableRows: StaffTableRow[] = useMemo(() => {
     return ctx.fullRoster.map((r: RosterRoleItem) => {
       const tr = trustMap.get(r.slug.toLowerCase());
+      const rawSkills = (tr?.skills && tr.skills.length > 0 ? tr.skills : r.default_skills) ?? [];
+      const skillChips = rawSkills.slice(0, 4).map((sk) => {
+        const sName = getSkillChipName(sk);
+        return {
+          slug: sName,
+          label: formatSkillDisplayName(sName),
+          level: resolveSkillTrustLevel(tr, sk),
+        };
+      });
       return {
         slug: r.slug,
-        displayName: r.display_name,
+        displayName: formatRoleDisplayName(r.slug, r.display_name),
         departmentName: r.department_name || 'Chuyên môn',
         tier: r.tier || 'core',
         model: (r.model || 'sonnet').toLowerCase(),
@@ -70,6 +138,8 @@ export function WorkforcePage({ ctx }: { ctx: PortalV2Context }) {
         trustLevel: tr?.trust_level ?? 1,
         trustLabel: tr?.trust_label ?? 'Lv.1 · Giám sát',
         passStreak: tr?.consecutive_pass_streak ?? 0,
+        peerReviewerLabel: formatRoleDisplayName(tr?.peer_reviewer || r.reviewer_slug || 'ceo'),
+        skillChips,
         seatUid: extractSeatUid(r.visual_profile),
       };
     });
@@ -115,13 +185,27 @@ export function WorkforcePage({ ctx }: { ctx: PortalV2Context }) {
   const columns: ColumnDef<StaffTableRow>[] = [
     {
       accessorKey: 'displayName',
-      header: 'Nhân sự AI',
+      header: 'Nhân sự AI & Kỹ năng',
       cell: ({ row }) => (
-        <div className="flex items-center gap-2">
-          <Bot className="size-4 shrink-0 text-primary" />
-          <div>
+        <div className="flex items-start gap-2 py-0.5">
+          <Bot className="mt-0.5 size-4 shrink-0 text-primary" />
+          <div className="space-y-1">
             <div className="font-medium text-foreground">{row.original.displayName}</div>
-            <div className="font-mono text-[11px] text-muted-foreground">{row.original.slug}</div>
+            <div className="text-[11px] text-muted-foreground">
+              Chấm chéo: {row.original.peerReviewerLabel}
+            </div>
+            {row.original.skillChips.length > 0 ? (
+              <div className="flex flex-wrap gap-1">
+                {row.original.skillChips.map((chip) => (
+                  <span
+                    key={chip.slug}
+                    className="rounded-md border bg-muted/45 px-1.5 py-0.5 text-[11px] text-foreground"
+                  >
+                    {chip.label} · Lv.{chip.level}
+                  </span>
+                ))}
+              </div>
+            ) : null}
           </div>
         </div>
       ),
@@ -219,19 +303,16 @@ export function WorkforcePage({ ctx }: { ctx: PortalV2Context }) {
   ];
 
   const moduleRoles = ctx.fullRoster.filter((r) => r.tier === 'module');
-  const filteredSkills = ctx.skillsCatalog.filter((s) => {
-    const q = skillFilter.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      s.slug.toLowerCase().includes(q) ||
-      s.name.toLowerCase().includes(q) ||
-      s.description.toLowerCase().includes(q)
-    );
-  });
+  const filteredSkills = useMemo(
+    () => filterSkillsCatalog(ctx.skillsCatalog, skillFilter, skillHealthMode),
+    [ctx.skillsCatalog, skillFilter, skillHealthMode],
+  );
+
+  const skillsPage = useClientPagination(filteredSkills, 12);
 
   return (
     <div className="space-y-4" data-testid="v2-workforce-page">
-      <Tabs defaultValue="org_chart" className="space-y-4">
+      <Tabs defaultValue={defaultTab} className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <TabsList>
             <TabsTrigger value="org_chart" className="gap-1.5 text-xs">
@@ -244,7 +325,7 @@ export function WorkforcePage({ ctx }: { ctx: PortalV2Context }) {
             </TabsTrigger>
             <TabsTrigger value="modules_skills" className="gap-1.5 text-xs">
               <Puzzle className="size-3.5" />
-              Kho Module & Kỹ năng SKILL.md ({ctx.skillsCatalog.length})
+              Kho Vai Mở Rộng & Kỹ Năng ({ctx.skillsCatalog.length})
             </TabsTrigger>
           </TabsList>
 
@@ -259,6 +340,8 @@ export function WorkforcePage({ ctx }: { ctx: PortalV2Context }) {
             trustRoster={ctx.v4State?.trust_roster ?? []}
             tasks={ctx.v4State?.tasks ?? []}
             busySlug={busySlug}
+            dispatchedSlugs={ctx.dispatchedSlugs}
+            dispatchPulseSeq={ctx.dispatchPulseSeq}
             onJumpToDesk={ctx.onJumpToAgentDesk}
             onToggleRole={(slug, nextActive) => {
               const found = ctx.fullRoster.find((r) => r.slug === slug);
@@ -284,8 +367,20 @@ export function WorkforcePage({ ctx }: { ctx: PortalV2Context }) {
                           {r.displayName}
                         </div>
                         <div className="mt-0.5 text-xs text-muted-foreground">
-                          {r.departmentName} · <span className="font-mono">{r.slug}</span>
+                          {r.departmentName} · Chấm chéo: {r.peerReviewerLabel}
                         </div>
+                        {r.skillChips.length > 0 ? (
+                          <div className="mt-1.5 flex flex-wrap gap-1">
+                            {r.skillChips.map((chip) => (
+                              <span
+                                key={chip.slug}
+                                className="rounded-md border bg-muted/45 px-1.5 py-0.5 text-[11px] text-foreground"
+                              >
+                                {chip.label} · Lv.{chip.level}
+                              </span>
+                            ))}
+                          </div>
+                        ) : null}
                       </div>
                     </div>
                     <Badge variant={r.tier === 'core' ? 'default' : 'secondary'} className="shrink-0 text-[10px]">
@@ -393,7 +488,9 @@ export function WorkforcePage({ ctx }: { ctx: PortalV2Context }) {
                     className="flex items-start justify-between gap-3 rounded-xl border bg-muted/20 p-3.5"
                   >
                     <div className="space-y-1">
-                      <div className="text-sm font-semibold">{mod.display_name}</div>
+                      <div className="text-sm font-semibold">
+                        {formatRoleDisplayName(mod.slug, mod.display_name)}
+                      </div>
                       <div className="text-xs text-muted-foreground">{mod.department_name}</div>
                       <Badge variant="outline" className="font-mono text-[10px] uppercase">
                         {mod.model || 'sonnet'}
@@ -415,11 +512,11 @@ export function WorkforcePage({ ctx }: { ctx: PortalV2Context }) {
             <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 pb-3">
               <div>
                 <CardTitle className="text-sm font-semibold">
-                  Thư viện Kỹ năng Nghiệp vụ (.claude/skills/*/SKILL.md)
+                  Thư viện Kỹ năng Nghiệp vụ của Đội AI
                 </CardTitle>
                 <CardDescription className="text-xs">
                   Các kỹ năng đã tùy biến riêng cho doanh nghiệp được tự động đưa vào gói Sao lưu
-                  Backup Hub.
+                  an toàn.
                 </CardDescription>
               </div>
               <div className="relative w-64">
@@ -427,29 +524,124 @@ export function WorkforcePage({ ctx }: { ctx: PortalV2Context }) {
                 <Input
                   value={skillFilter}
                   onChange={(e) => setSkillFilter(e.target.value)}
-                  placeholder="Lọc tên hoặc mô tả skill..."
+                  placeholder="Tìm tên kỹ năng hoặc mô tả..."
                   className="h-8 pl-8 text-xs"
                 />
               </div>
             </CardHeader>
-            <CardContent className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-              {filteredSkills.slice(0, 24).map((skill) => (
-                <div key={skill.slug} className="rounded-lg border bg-card p-3 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono font-semibold text-primary">{skill.slug}</span>
-                    {skill.customized ? (
-                      <Badge variant="default" className="text-[10px]">
-                        Đã tùy biến
-                      </Badge>
-                    ) : (
-                      <Badge variant="secondary" className="text-[10px]">
-                        Khuôn gốc
-                      </Badge>
+            <CardContent className="space-y-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: 'all', label: `Tất cả (${ctx.skillsCatalog.length})` },
+                    {
+                      id: 'overlay',
+                      label: `Đã tối ưu riêng (${filterSkillsCatalog(ctx.skillsCatalog, '', 'overlay').length})`,
+                    },
+                    {
+                      id: 'needs_attention',
+                      label: `Cần rà soát (${filterSkillsCatalog(ctx.skillsCatalog, '', 'needs_attention').length})`,
+                    },
+                  ] as const
+                ).map((chip) => (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    onClick={() => setSkillHealthMode(chip.id)}
+                    className={cn(
+                      'rounded-full border px-3 py-1 text-xs font-medium transition-colors',
+                      skillHealthMode === chip.id
+                        ? 'border-primary bg-primary text-primary-foreground'
+                        : 'bg-muted/30 text-foreground hover:border-primary/40',
                     )}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                {skillsPage.pageItems.map((skill) => (
+                  <div
+                    key={skill.slug}
+                    className="flex flex-col justify-between gap-2 rounded-lg border bg-card p-3 text-xs"
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="font-semibold wrap-break-word text-foreground">
+                          {formatSkillDisplayName(skill.slug, skill.name)}
+                        </span>
+                        {skill.has_overlay ? (
+                          <Badge variant="default" className="shrink-0 text-[10px]">
+                            Chuẩn riêng công ty (v{skill.overlay_version || 1})
+                          </Badge>
+                        ) : skill.customized ? (
+                          <Badge variant="default" className="shrink-0 text-[10px]">
+                            Đã tùy biến
+                          </Badge>
+                        ) : (
+                          <Badge variant="secondary" className="shrink-0 text-[10px]">
+                            Bản chuẩn gốc
+                          </Badge>
+                        )}
+                      </div>
+                      <p className="mt-1.5 line-clamp-2 text-muted-foreground">
+                        {skill.description}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 border-t pt-2">
+                      <div className="flex flex-wrap items-center gap-1">
+                        {(skill.reviews_count ?? 0) > 0 && typeof skill.pass_rate_pct === 'number' ? (
+                          <Badge
+                            variant={skill.pass_rate_pct >= 80 ? 'outline' : 'destructive'}
+                            className="text-[10px]"
+                          >
+                            Đạt {skill.pass_rate_pct}% · {skill.reviews_count} phiếu
+                          </Badge>
+                        ) : null}
+                        {(skill.golden_count ?? 0) > 0 ? (
+                          <Badge variant="secondary" className="text-[10px]">
+                            Ví dụ Vàng {skill.golden_count}/2
+                          </Badge>
+                        ) : null}
+                        {skill.is_stale_30d ? (
+                          <Badge variant="outline" className="border-amber-500/40 text-[10px] text-amber-700 dark:text-amber-300">
+                            30 ngày chưa dùng
+                          </Badge>
+                        ) : null}
+                      </div>
+
+                      {ctx.onOpenSkillDoc ? (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-7 gap-1 px-2 text-[11px]"
+                          onClick={() => ctx.onOpenSkillDoc?.(skill.slug)}
+                        >
+                          <BookOpen className="size-3" aria-hidden="true" />
+                          <span>Xem &amp; Tinh chỉnh</span>
+                        </Button>
+                      ) : null}
+                    </div>
                   </div>
-                  <p className="mt-1.5 line-clamp-2 text-muted-foreground">{skill.description}</p>
-                </div>
-              ))}
+                ))}
+              </div>
+
+              <PaginationBar
+                page={skillsPage.page}
+                totalPages={skillsPage.totalPages}
+                totalItems={skillsPage.totalItems}
+                rangeStart={skillsPage.rangeStart}
+                rangeEnd={skillsPage.rangeEnd}
+                pageSize={skillsPage.pageSize}
+                pageSizeOptions={[12, 24, 48]}
+                unitLabel="kỹ năng"
+                testId="skills-catalog-pagination"
+                onPageChange={skillsPage.setPage}
+                onPageSizeChange={skillsPage.setPageSize}
+              />
             </CardContent>
           </Card>
         </TabsContent>

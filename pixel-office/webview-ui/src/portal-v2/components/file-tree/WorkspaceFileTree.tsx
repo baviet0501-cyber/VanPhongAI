@@ -121,6 +121,7 @@ export interface WorkspaceFileTreeProps {
   onToggleDir: (path: string) => void;
   onSelectFile: (path: string) => void;
   fileBadges?: Record<string, FileTreeBadge | undefined>;
+  nodeLabels?: Record<string, string | undefined>;
   loading?: boolean;
   ariaLabel?: string;
 }
@@ -132,6 +133,7 @@ export function WorkspaceFileTree({
   onToggleDir,
   onSelectFile,
   fileBadges,
+  nodeLabels,
   loading = false,
   ariaLabel = 'Cây hồ sơ doanh nghiệp',
 }: WorkspaceFileTreeProps) {
@@ -230,7 +232,7 @@ export function WorkspaceFileTree({
                   <FileIcon className="size-3.5 shrink-0" />
                 </>
               )}
-              <span className="truncate">{node.name}</span>
+              <span className="truncate">{nodeLabels?.[node.path] ?? node.name}</span>
             </span>
 
             {badge ? (

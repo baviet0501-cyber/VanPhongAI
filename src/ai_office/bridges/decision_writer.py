@@ -80,6 +80,14 @@ def list_decisions(decisions_file: Path) -> list[dict[str, Any]]:
         else:
             state = "pending"
 
+        clean_lane = re.sub(r"^[\U0001F300-\U0001FAFF\u2600-\u27BF\s]+", "", cols[2]).strip() or "Làn Đỏ"
+        clean_proposal = re.sub(
+            r"^`?\[(?:DEC|RED|YEL)-[A-Za-z0-9_-]+\]`?\s*",
+            "",
+            cols[3],
+            flags=re.IGNORECASE,
+        ).strip()
+
         items.append(
             {
                 "id": did,
@@ -87,8 +95,9 @@ def list_decisions(decisions_file: Path) -> list[dict[str, Any]]:
                 "line_no": line_no,
                 "date": cols[0].strip(" `"),
                 "department": cols[1].strip(" `"),
-                "lane": cols[2],
-                "proposal": cols[3],
+                "lane": clean_lane,
+                "proposal": clean_proposal or cols[3],
+                "raw_proposal": cols[3],
                 "options": cols[4],
                 "ceo_decision": ceo_col,
                 "state": state,
@@ -104,7 +113,7 @@ def enqueue_decision_request(
     department: str,
     proposal: str,
     options: str = "A: DUYỆT / B: YÊU CẦU SỬA / C: BÁC BỎ",
-    lane: str = "🔴 Làn Đỏ",
+    lane: str = "Làn Đỏ",
 ) -> dict[str, Any]:
     decisions_file.parent.mkdir(parents=True, exist_ok=True)
     lock_path = decisions_file.with_suffix(".md.lock")

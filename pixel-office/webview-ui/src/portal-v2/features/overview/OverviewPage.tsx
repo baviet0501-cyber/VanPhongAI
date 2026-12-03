@@ -1,4 +1,4 @@
-// typescript ~5.9 / src/portal-v2/features/overview/OverviewPage.tsx / Executive Overview (shadcn-admin + Recharts)
+// typescript ~5.9 / src/portal-v2/features/overview/OverviewPage.tsx / Executive Overview & Structured 21:00 Digest
 import { formatRoiPct, formatVnd, normalizeNfc, postJson } from '@v2/api/portalApi.js';
 import { Badge } from '@v2/components/ui/badge.js';
 import { Button } from '@v2/components/ui/button.js';
@@ -10,10 +10,17 @@ import {
   CardTitle,
 } from '@v2/components/ui/card.js';
 import { Input } from '@v2/components/ui/input.js';
+import {
+  PaginationBar,
+  useClientPagination,
+} from '@v2/components/ui/pagination-bar.js';
+import { formatDepartmentLabel, parseDaily21hDigest } from '@v2/lib/humanizeBusinessText.js';
 import type { PortalV2Context } from '@v2/PortalV2App.js';
 import {
+  AlertTriangle,
   ArrowRight,
   Bot,
+  CalendarClock,
   CheckCircle2,
   Database,
   Send,
@@ -32,6 +39,46 @@ import {
 } from 'recharts';
 
 import { CANONICAL_SIX_DEPARTMENTS } from '../../../crm/crmTypes.js';
+
+const QUICK_CEO_PRESETS = [
+  { label: 'Báo cáo tiến độ hôm nay', cmd: 'Báo cáo nhanh' },
+  { label: 'Ai đang vướng việc?', cmd: 'Ai đang kẹt?' },
+  { label: 'Có gì chờ tôi duyệt?', cmd: 'Duyệt gì hôm nay?' },
+  { label: 'Tổng kết hiệu quả tuần', cmd: 'Tổng kết tuần' },
+] as const;
+
+interface OverviewTooltipItem {
+  name?: string;
+  value?: number | string;
+  color?: string;
+}
+
+function OverviewChartTooltip({
+  active,
+  payload,
+  label,
+}: {
+  active?: boolean;
+  payload?: OverviewTooltipItem[];
+  label?: string;
+}) {
+  if (!active || !payload || payload.length === 0) return null;
+  return (
+    <div className="rounded-lg border border-border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md">
+      <div className="mb-1 font-semibold text-popover-foreground">{label}</div>
+      <div className="space-y-0.5">
+        {payload.map((entry, idx) => (
+          <div key={idx} className="flex items-center justify-between gap-3">
+            <span className="text-muted-foreground">{entry.name}:</span>
+            <span className="font-semibold tabular-nums text-popover-foreground">
+              {entry.value ?? 0}
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 export function OverviewPage({ ctx }: { ctx: PortalV2Context }) {
   const [quickCmd, setQuickCmd] = useState('');
@@ -60,7 +107,9 @@ export function OverviewPage({ ctx }: { ctx: PortalV2Context }) {
       const taskCount = tasks.filter((t) =>
         slugs.has((t.assignee_slug ?? '').toLowerCase()),
       ).length;
-      const shortName = dept.replace('Chiến lược & Nội dung', 'Chiến lược').replace('Quảng cáo & Số liệu', 'Ads & Số');
+      const shortName = dept
+        .replace('Chiến lược & Nội dung', 'Chiến lược')
+        .replace('Quảng cáo & Số liệu', 'Ads & Số');
       return {
         name: shortName,
         nhanSuAi: staffInDept.length,
@@ -69,15 +118,25 @@ export function OverviewPage({ ctx }: { ctx: PortalV2Context }) {
     });
   }, [activeRoles, tasks]);
 
-  const handoffs = ctx.overview?.handoffs ?? [];
-  const assets = ctx.overview?.rendered_assets ?? [];
-  const reportText = ctx.v4State?.daily_21h_report?.formatted_text ?? '';
-  const reportLines: string[] = reportText
-    ? reportText.split('\n').filter((l) => l.trim().length > 0)
-    : [];
+  const handoffs = useMemo(() => ctx.overview?.handoffs ?? [], [ctx.overview?.handoffs]);
+  const assets = useMemo(
+    () => ctx.overview?.rendered_assets ?? [],
+    [ctx.overview?.rendered_assets],
+  );
+  const handoffsPage = useClientPagination(handoffs, 4);
+  const assetsPage = useClientPagination(assets, 6);
+  const digest = useMemo(
+    () => parseDaily21hDigest(ctx.v4State?.daily_21h_report),
+    [ctx.v4State?.daily_21h_report],
+  );
+  const hasDigestData =
+    Boolean(ctx.v4State?.daily_21h_report) ||
+    digest.doneToday.length > 0 ||
+    digest.awaitingApproval.length > 0 ||
+    digest.tomorrowPlan.length > 0;
 
-  const handleSendQuickCommand = async () => {
-    const clean = normalizeNfc(quickCmd.trim());
+  const submitDirective = async (rawCommand: string) => {
+    const clean = normalizeNfc(rawCommand.trim());
     if (!clean) return;
     setSendingCmd(true);
     try {
@@ -86,7 +145,7 @@ export function OverviewPage({ ctx }: { ctx: PortalV2Context }) {
         { command_text: clean },
       );
       const cmd = res.data.ceo_command || `＠[CEO] Chỉ đạo mới từ trang Quản trị: ${clean}`;
-      ctx.onNotifyCeoCommand(cmd, 'Đã ghi nhận chỉ đạo nhanh & đẩy qua Claude Channel');
+      ctx.onNotifyCeoCommand(cmd, 'Đã ghi nhận chỉ đạo nhanh & chuyển cho Ban Điều hành AI');
       setQuickCmd('');
       await ctx.onRefresh();
     } finally {
@@ -101,14 +160,14 @@ export function OverviewPage({ ctx }: { ctx: PortalV2Context }) {
         <Card className="py-3.5 @xl/main:py-4">
           <CardHeader className="flex flex-row items-center justify-between px-4 pb-1 @xl/main:px-6">
             <CardTitle className="text-xs font-medium text-muted-foreground">
-              Đội hình Nhân sự AI Active
+              Đội hình Nhân sự AI Đang Trực
             </CardTitle>
-            <Bot className="size-4 shrink-0 text-primary" />
+            <Bot className="size-4 shrink-0 text-primary" aria-hidden="true" />
           </CardHeader>
           <CardContent className="px-4 @xl/main:px-6">
             <div className="text-lg font-bold @xl/main:text-2xl">{activeRoles.length} vai</div>
             <p className="mt-1 text-xs text-muted-foreground">
-              6 phòng ban chuẩn · {ctx.skillsCatalog.length} kỹ năng SKILL.md
+              6 phòng ban · {ctx.skillsCatalog.length} nghiệp vụ chuyên môn
             </p>
           </CardContent>
         </Card>
@@ -116,16 +175,16 @@ export function OverviewPage({ ctx }: { ctx: PortalV2Context }) {
         <Card className="py-3.5 @xl/main:py-4">
           <CardHeader className="flex flex-row items-center justify-between px-4 pb-1 @xl/main:px-6">
             <CardTitle className="text-xs font-medium text-muted-foreground">
-              Tiến độ Bảng việc AI
+              Tiến độ Công việc Trong Ngày
             </CardTitle>
-            <CheckCircle2 className="size-4 shrink-0 text-emerald-600" />
+            <CheckCircle2 className="size-4 shrink-0 text-emerald-600" aria-hidden="true" />
           </CardHeader>
           <CardContent className="px-4 @xl/main:px-6">
             <div className="text-lg font-bold @xl/main:text-2xl">
               {openTasks.length} đang chạy / {doneTasks.length} xong
             </div>
             <p className="mt-1 text-xs text-muted-foreground">
-              Chấm chéo ngược 5×2=10 trước khi trình chủ
+              Trưởng phòng AI kiểm tra chéo trước khi trình Chủ
             </p>
           </CardContent>
         </Card>
@@ -133,14 +192,14 @@ export function OverviewPage({ ctx }: { ctx: PortalV2Context }) {
         <Card className="py-3.5 @xl/main:py-4">
           <CardHeader className="flex flex-row items-center justify-between px-4 pb-1 @xl/main:px-6">
             <CardTitle className="text-xs font-medium text-muted-foreground">
-              Việc Cần Chủ Quyết Định Ngay
+              Việc Cần Bạn Quyết Định Ngay
             </CardTitle>
-            <ShieldAlert className="size-4 shrink-0 text-destructive" />
+            <ShieldAlert className="size-4 shrink-0 text-destructive" aria-hidden="true" />
           </CardHeader>
           <CardContent className="px-4 @xl/main:px-6">
             <div className="text-lg font-bold @xl/main:text-2xl">{attentionTotal} mục</div>
             <p className="mt-1 text-xs text-muted-foreground">
-              {pendingQuestions} câu hỏi Cowork · {pendingDecisions} tờ trình Làn Đỏ
+              {pendingQuestions} câu hỏi xin ý kiến · {pendingDecisions} đề xuất chi tiêu/đăng bài
             </p>
           </CardContent>
         </Card>
@@ -148,56 +207,79 @@ export function OverviewPage({ ctx }: { ctx: PortalV2Context }) {
         <Card className="py-3.5 @xl/main:py-4">
           <CardHeader className="flex flex-row items-center justify-between px-4 pb-1 @xl/main:px-6">
             <CardTitle className="text-xs font-medium text-muted-foreground">
-              Doanh thu SePay & Hiệu suất ROI
+              Doanh thu Thực Nhận &amp; Hiệu suất
             </CardTitle>
-            <TrendingUp className="size-4 shrink-0 text-emerald-600" />
+            <TrendingUp className="size-4 shrink-0 text-emerald-600" aria-hidden="true" />
           </CardHeader>
           <CardContent className="px-4 @xl/main:px-6">
             <div className="text-lg font-bold @xl/main:text-2xl">{formatVnd(totalRevenue)}</div>
             <p className="mt-1 text-xs text-muted-foreground">
-              Chi phí: {formatVnd(totalCost)} · ROI tháng: {formatRoiPct(roiPct)}
+              Chi phí: {formatVnd(totalCost)} · Tỷ suất sinh lời: {formatRoiPct(roiPct)}
             </p>
           </CardContent>
         </Card>
       </div>
 
-      {/* Quick CEO Directive Bar */}
-      <Card className="py-4">
-        <CardContent className="flex flex-wrap items-center gap-2.5">
-          <Badge variant="default" className="shrink-0">
-            Lệnh Nhanh CEO
-          </Badge>
-          <Input
-            value={quickCmd}
-            onChange={(e) => setQuickCmd(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') void handleSendQuickCommand();
-            }}
-            placeholder="Giao chỉ đạo nóng cho Ban Điều Hành trên Claude Cowork (VD: Dồn lực 3 bài mở bán cuối tuần)..."
-            className="h-9 min-w-64 flex-1 text-sm"
-          />
-          <Button
-            type="button"
-            size="sm"
-            disabled={sendingCmd || !quickCmd.trim()}
-            onClick={() => void handleSendQuickCommand()}
-            className="gap-1.5"
-          >
-            <Send className="size-3.5" />
-            Phát lệnh
-          </Button>
+      {/* Guided 1-Tap CEO Directive Bar */}
+      <Card className="py-3.5">
+        <CardContent className="space-y-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Badge variant="default" className="shrink-0">
+              Chỉ đạo nhanh
+            </Badge>
+            <Input
+              value={quickCmd}
+              onChange={(e) => setQuickCmd(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void submitDirective(quickCmd);
+              }}
+              placeholder="Gõ chỉ đạo cho đội AI (VD: Dồn lực 3 bài mở bán cuối tuần) hoặc bấm nút gợi ý bên dưới..."
+              className="h-9 min-w-60 flex-1 text-sm"
+            />
+            <Button
+              type="button"
+              size="sm"
+              disabled={sendingCmd || !quickCmd.trim()}
+              onClick={() => void submitDirective(quickCmd)}
+              className="h-9 gap-1.5"
+            >
+              <Send className="size-3.5" aria-hidden="true" />
+              <span>Gửi chỉ đạo</span>
+            </Button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-muted-foreground">Hỏi nhanh 1 chạm:</span>
+            {QUICK_CEO_PRESETS.map((item) => (
+              <button
+                key={item.cmd}
+                type="button"
+                disabled={sendingCmd}
+                onClick={() => {
+                  if (item.cmd === 'Duyệt gì hôm nay?') {
+                    ctx.onNavigateSection('approvals');
+                    return;
+                  }
+                  void submitDirective(item.cmd);
+                }}
+                className="rounded-full border bg-muted/35 px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:border-primary/40 hover:bg-primary/8"
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
         </CardContent>
       </Card>
 
-      {/* Main Analytics + Blackboard Grid */}
+      {/* Main Analytics + Handoff Grid */}
       <div className="grid gap-4 @4xl/main:grid-cols-7">
         <Card className="py-4 @4xl/main:col-span-4">
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-semibold">
-              Phân bổ Nhân sự AI & Khối lượng Phiếu việc theo 6 Phòng ban
+              Khối lượng Công việc &amp; Nhân sự AI theo 6 Phòng ban
             </CardTitle>
             <CardDescription className="text-xs">
-              Dữ liệu thời gian thực từ SQLite office_brain.db (0% chấm công người thật)
+              Cập nhật tự động theo tiến độ thực tế của từng phòng ban
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -208,10 +290,28 @@ export function OverviewPage({ ctx }: { ctx: PortalV2Context }) {
                 initialDimension={{ width: 520, height: 230 }}
               >
                 <BarChart data={deptChartData}>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} opacity={0.25} />
-                  <XAxis dataKey="name" tick={{ fontSize: 11 }} />
-                  <YAxis allowDecimals={false} tick={{ fontSize: 11 }} width={28} />
-                  <Tooltip />
+                  <CartesianGrid
+                    stroke="var(--border)"
+                    strokeDasharray="3 3"
+                    vertical={false}
+                  />
+                  <XAxis
+                    dataKey="name"
+                    tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    allowDecimals={false}
+                    tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
+                    axisLine={false}
+                    tickLine={false}
+                    width={28}
+                  />
+                  <Tooltip
+                    cursor={{ fill: 'var(--muted)', fillOpacity: 0.16, stroke: 'none' }}
+                    content={<OverviewChartTooltip />}
+                  />
                   <Bar
                     dataKey="nhanSuAi"
                     name="Nhân sự AI"
@@ -234,13 +334,13 @@ export function OverviewPage({ ctx }: { ctx: PortalV2Context }) {
           <CardHeader className="flex flex-row items-center justify-between pb-2">
             <div>
               <CardTitle className="text-sm font-semibold">
-                Sổ Bàn Giao Liên Phòng Ban (STATE.md)
+                Bàn Giao Công Việc Giữa Các Phòng
               </CardTitle>
               <CardDescription className="text-xs">
-                {ctx.overview?.stats?.active_memories ?? 0} ký ức VERIFIED đang hoạt động
+                {ctx.overview?.stats?.active_memories ?? 0} thông tin chuẩn đã xác thực trong sổ chung
               </CardDescription>
             </div>
-            <Database className="size-4 text-muted-foreground" />
+            <Database className="size-4 text-muted-foreground" aria-hidden="true" />
           </CardHeader>
           <CardContent className="space-y-2.5">
             {handoffs.length === 0 ? (
@@ -248,20 +348,38 @@ export function OverviewPage({ ctx }: { ctx: PortalV2Context }) {
                 Chưa có bản ghi bàn giao nào.
               </p>
             ) : (
-              handoffs.slice(0, 4).map((h) => (
-                <div key={h.department} className="rounded-lg border bg-muted/25 p-2.5 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <Badge variant="outline" className="text-[10px] uppercase">
-                      {h.department}
-                    </Badge>
-                    <span className="text-[11px] text-muted-foreground">
-                      {h.updated_at?.slice(0, 10)}
-                    </span>
+              <>
+                {handoffsPage.pageItems.map((h) => (
+                  <div key={h.department} className="rounded-lg border bg-muted/25 p-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <Badge variant="outline" className="text-[11px] font-medium">
+                        {formatDepartmentLabel(h.department)}
+                      </Badge>
+                      <span className="text-[11px] text-muted-foreground">
+                        {h.updated_at?.slice(0, 10)}
+                      </span>
+                    </div>
+                    <p className="mt-1.5 font-medium wrap-break-word text-foreground">
+                      {h.working_on}
+                    </p>
+                    <p className="mt-0.5 wrap-break-word text-muted-foreground">
+                      Bước tiếp: {h.next_steps}
+                    </p>
                   </div>
-                  <p className="mt-1 font-medium text-foreground">{h.working_on}</p>
-                  <p className="mt-0.5 text-muted-foreground">Bước tiếp: {h.next_steps}</p>
-                </div>
-              ))
+                ))}
+
+                <PaginationBar
+                  compact
+                  page={handoffsPage.page}
+                  totalPages={handoffsPage.totalPages}
+                  totalItems={handoffsPage.totalItems}
+                  rangeStart={handoffsPage.rangeStart}
+                  rangeEnd={handoffsPage.rangeEnd}
+                  unitLabel="phòng"
+                  testId="overview-handoffs-pagination"
+                  onPageChange={handoffsPage.setPage}
+                />
+              </>
             )}
 
             <Button
@@ -272,57 +390,205 @@ export function OverviewPage({ ctx }: { ctx: PortalV2Context }) {
               onClick={() => ctx.onNavigateSection('departments')}
             >
               <span>Xem toàn bộ sơ đồ 6 phòng ban</span>
-              <ArrowRight className="size-3.5" />
+              <ArrowRight className="size-3.5" aria-hidden="true" />
             </Button>
           </CardContent>
         </Card>
       </div>
 
-      {/* 21:00 Executive Digest & Campaign Assets */}
-      {(reportLines.length > 0 || assets.length > 0) && (
+      {/* Structured 21:00 Executive Digest & Campaign Assets (Zero Emojis / Zero Raw IDs) */}
+      {(hasDigestData || assets.length > 0) && (
         <div className="grid gap-4 @3xl/main:grid-cols-2">
-          <Card className="py-4">
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-semibold">Bản tin Điều hành 21:00</CardTitle>
+          <Card className="py-4" data-testid="v2-daily-digest-card">
+            <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2.5">
+              <div>
+                <CardTitle className="text-sm font-semibold">Bản tin Điều hành 21:00</CardTitle>
+                <CardDescription className="text-xs">
+                  Tóm tắt gọn 4 mục cốt lõi trong ngày để Chủ doanh nghiệp nắm trong 10 giây
+                </CardDescription>
+              </div>
+              <Badge variant="secondary" className="shrink-0 text-[11px]">
+                Tóm tắt cuối ngày
+              </Badge>
             </CardHeader>
-            <CardContent className="space-y-1.5 text-xs text-muted-foreground">
-              {reportLines.length === 0 ? (
-                <p>Hệ thống đang vận hành bình thường.</p>
-              ) : (
-                reportLines.map((line, idx) => (
-                  <div key={idx} className="rounded-md border bg-muted/20 px-3 py-2 text-foreground">
-                    {line}
+
+            <CardContent className="space-y-2.5 text-xs">
+              {/* 1. Completed Today */}
+              <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/6 p-3">
+                <div className="flex items-center gap-1.5 font-semibold text-emerald-800 dark:text-emerald-300">
+                  <CheckCircle2 className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Đã hoàn thành hôm nay</span>
+                </div>
+                {digest.doneToday.length === 0 ? (
+                  <p className="mt-1 text-muted-foreground">
+                    Các đầu việc trong ngày đang được đội AI thực hiện.
+                  </p>
+                ) : (
+                  <ul className="mt-1.5 space-y-1 ps-5 list-disc text-foreground">
+                    {digest.doneToday.map((item, idx) => (
+                      <li key={idx} className="leading-relaxed">
+                        {item}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              {/* 2. Blockers */}
+              <div className="rounded-lg border bg-muted/20 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 font-semibold text-foreground">
+                    <AlertTriangle
+                      className={
+                        digest.blockers.length > 0
+                          ? 'size-3.5 shrink-0 text-amber-600'
+                          : 'size-3.5 shrink-0 text-emerald-600'
+                      }
+                      aria-hidden="true"
+                    />
+                    <span>Điểm nghẽn cần gỡ</span>
                   </div>
-                ))
-              )}
+                  {digest.blockers.length === 0 ? (
+                    <Badge variant="outline" className="text-[10px] text-emerald-700 dark:text-emerald-300">
+                      Thông suốt
+                    </Badge>
+                  ) : null}
+                </div>
+                {digest.blockers.length === 0 ? (
+                  <p className="mt-1 text-muted-foreground">Không có công việc nào đang bị kẹt.</p>
+                ) : (
+                  <ul className="mt-1.5 space-y-1 ps-5 list-disc text-foreground">
+                    {digest.blockers.map((item, idx) => (
+                      <li key={idx} className="leading-relaxed">
+                        {item}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              {/* 3. Awaiting Owner Approval */}
+              <div
+                className={
+                  digest.awaitingApproval.length > 0
+                    ? 'rounded-lg border border-destructive/30 bg-destructive/6 p-3'
+                    : 'rounded-lg border bg-muted/20 p-3'
+                }
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 font-semibold text-foreground">
+                    <ShieldAlert
+                      className={
+                        digest.awaitingApproval.length > 0
+                          ? 'size-3.5 shrink-0 text-destructive'
+                          : 'size-3.5 shrink-0 text-muted-foreground'
+                      }
+                      aria-hidden="true"
+                    />
+                    <span>Chờ bạn phê duyệt ({digest.awaitingApproval.length})</span>
+                  </div>
+                  {digest.awaitingApproval.length > 0 ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 gap-1 px-2.5 text-[11px]"
+                      onClick={() => ctx.onNavigateSection('approvals')}
+                    >
+                      <span>Mở duyệt ngay</span>
+                      <ArrowRight className="size-3" aria-hidden="true" />
+                    </Button>
+                  ) : null}
+                </div>
+                {digest.awaitingApproval.length === 0 ? (
+                  <p className="mt-1 text-muted-foreground">
+                    Không có tờ trình nào đang chờ bạn phê duyệt.
+                  </p>
+                ) : (
+                  <ul className="mt-1.5 space-y-1.5 ps-5 list-disc text-foreground">
+                    {digest.awaitingApproval.map((item, idx) => (
+                      <li key={idx} className="leading-relaxed">
+                        {item}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              {/* 4. Tomorrow Priorities */}
+              <div className="rounded-lg border bg-muted/20 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 font-semibold text-foreground">
+                    <CalendarClock className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+                    <span>Kế hoạch ưu tiên tiếp theo</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => ctx.onNavigateSection('tasks')}
+                    className="text-[11px] font-medium text-primary hover:underline"
+                  >
+                    Xem bảng việc →
+                  </button>
+                </div>
+                {digest.tomorrowPlan.length === 0 ? (
+                  <p className="mt-1 text-muted-foreground">
+                    Sẵn sàng nhận mục tiêu mới từ Chủ doanh nghiệp.
+                  </p>
+                ) : (
+                  <ul className="mt-1.5 space-y-1 ps-5 list-disc text-foreground">
+                    {digest.tomorrowPlan.map((item, idx) => (
+                      <li key={idx} className="leading-relaxed">
+                        {item}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
             </CardContent>
           </Card>
 
           <Card className="py-4">
             <CardHeader className="pb-2">
               <CardTitle className="text-sm font-semibold">
-                Ấn phẩm Chiến dịch đã kết xuất ({assets.length})
+                Ấn phẩm Chiến dịch Đã Xuất ({assets.length})
               </CardTitle>
+              <CardDescription className="text-xs">
+                Hình ảnh và ấn phẩm do đội Thiết kế &amp; Media tạo ra cho chiến dịch
+              </CardDescription>
             </CardHeader>
             <CardContent>
               {assets.length === 0 ? (
                 <p className="text-xs text-muted-foreground">
-                  Khi vai Thiết Kế & Sản Xuất kết xuất banner/video vào thư mục campaigns/, ảnh xem
-                  trước hiển thị trực tiếp tại đây.
+                  Khi đội Thiết kế &amp; Sản xuất hoàn thành hình ảnh hoặc banner chiến dịch, bản
+                  xem trước sẽ hiển thị trực tiếp tại đây để bạn kiểm tra nhanh.
                 </p>
               ) : (
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                  {assets.slice(0, 6).map((a) => (
-                    <a
-                      key={a.campaign_path}
-                      href={a.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="group overflow-hidden rounded-lg border bg-muted/30 p-1.5 text-xs hover:border-primary"
-                    >
-                      <div className="truncate font-medium group-hover:text-primary">{a.name}</div>
-                    </a>
-                  ))}
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    {assetsPage.pageItems.map((a) => (
+                      <a
+                        key={a.campaign_path}
+                        href={a.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="group overflow-hidden rounded-lg border bg-muted/30 p-1.5 text-xs hover:border-primary"
+                      >
+                        <div className="truncate font-medium group-hover:text-primary">{a.name}</div>
+                      </a>
+                    ))}
+                  </div>
+
+                  <PaginationBar
+                    compact
+                    page={assetsPage.page}
+                    totalPages={assetsPage.totalPages}
+                    totalItems={assetsPage.totalItems}
+                    rangeStart={assetsPage.rangeStart}
+                    rangeEnd={assetsPage.rangeEnd}
+                    unitLabel="ấn phẩm"
+                    testId="overview-assets-pagination"
+                    onPageChange={assetsPage.setPage}
+                  />
                 </div>
               )}
             </CardContent>

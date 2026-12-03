@@ -120,7 +120,7 @@ Nhận phiếu `phong`, hoặc được giao chấm hay gộp phiếu con: làm 
 
 1. Đọc phiếu, `CURRENT_RULES.md`, gọi `office_brief`, đặt `ĐANG LÀM`.
 2. Gọi `memory_recall(verified_only=True)` và đọc các trang bộ não ghi ở "Đầu vào". Thiếu trang hoặc trang trống thì đặt `KẸT`, dừng.
-3. Làm theo skill của vai.
+3. Làm theo skill của vai (`.claude/skills/<tên>/SKILL.md`). Nếu cùng thư mục skill đó có tệp `.claude/skills/<tên>/rieng-cong-ty.md` thì **bắt buộc đọc kèm và ưu tiên áp dụng** các lưu ý bước làm, tiêu chí kiểm bổ sung và ví dụ thực tế của công ty trong tệp đó.
 4. Ghi thành phẩm vào `thanh-pham/<mã việc>/` (chuẩn Unicode NFC). Với bài viết/kịch bản tiếng Việt, chạy `verify_vietnamese_copy` đạt `passed_qa: true`.
 5. Tự chấm theo mục 6, ghi điểm và bằng chứng vào phiếu. Dưới 8 (hoặc trục dữ kiện/quyền hạn bằng 0) thì tự sửa rồi chấm lại.
 6. Đặt `CHỜ CHẤM`, ghi mục "Gửi vai kế tiếp" và một dòng vào "Nhật ký" của phiếu.
@@ -221,9 +221,9 @@ Không bỏ bước trong im lặng. Không tự nghĩ ra dữ liệu để đi 
 ## 11. Học từ lỗi & Bảo toàn khi nâng cấp
 
 - Lỗi do chủ thấy, khách phản ánh, hoặc bị chấm trượt: CEO ghi vào `wiki/so-bai-hoc.md` và gọi `learn_from_feedback` để ghi nhận mẫu sửa lỗi (đủ ngưỡng `N >= 2` mới đề xuất nâng thành quy tắc chuẩn, hoặc `force_promote=True` khi chủ ghi rõ `[LUẬT CỨNG]`).
-- Một việc lặp lại lần thứ ba mà chưa có skill: CEO soạn skill nháp trong `de-xuat/` theo mẫu `forms/de-xuat-skill.md`. Chủ duyệt mới đưa vào `.claude/skills/`.
+- Một việc lặp lại lần thứ ba mà chưa có skill: CEO soạn skill nháp trong `de-xuat/` theo mẫu `forms/de-xuat-skill.md`. Chủ duyệt mới đưa vào `.claude/skills/`. Với các skill khởi điểm có sẵn bản gốc trong `luu-tru/khuon-goc/.claude/skills/<tên>/SKILL.md`, mọi tinh chỉnh riêng theo vận hành doanh nghiệp ghi vào `.claude/skills/<tên>/rieng-cong-ty.md` (`<= 2.500 byte`, vẫn qua phiếu Làn Đỏ `modify_rules_agents_skills`) để giữ nguyên `SKILL.md` gốc cho nâng cấp.
 - Nhân sự không tự sửa skill hay hồ sơ của mình. Kinh nghiệm riêng của vai ghi vào `.claude/agent-memory/`.
-- Khi nâng cấp Engine bằng `/nang-cap` (`ai-office upgrade-company`), hệ thống luôn sao lưu sang `luu-tru/truoc-nang-cap-<YYMMDD>/`, so sánh 3 chiều với bản chụp gốc `luu-tru/khuon-goc/`, không ghi đè file doanh nghiệp đã tự sửa, và luôn bảo toàn dòng `model:`, `.memory/office_brain.db` cùng 13 trang `wiki/*.md`.
+- Khi nâng cấp Engine bằng `/nang-cap` (`ai-office upgrade-company`), hệ thống luôn sao lưu sang `luu-tru/truoc-nang-cap-<YYMMDD>/`, so sánh 3 chiều với bản chụp gốc `luu-tru/khuon-goc/`, không ghi đè file doanh nghiệp đã tự sửa, và luôn bảo toàn `.claude/skills/*/rieng-cong-ty.md`, dòng `model:`, `.memory/office_brain.db` cùng 13 trang `wiki/*.md`.
 
 ## 12. Cách viết
 

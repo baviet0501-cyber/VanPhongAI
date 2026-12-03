@@ -1208,15 +1208,72 @@ def run_cli(argv: list[str]) -> int:
     return 1
 
 
+def _resolve_v3_python(engine_root: Path, office_root: Path) -> Path | None:
+    rel_candidates = (
+        (Path(".venv") / "Scripts" / "python.exe", Path(".venv") / "bin" / "python")
+        if os.name == "nt"
+        else (Path(".venv") / "bin" / "python", Path(".venv") / "Scripts" / "python.exe")
+    )
+    for base in (engine_root, office_root):
+        for rel in rel_candidates:
+            cand = base / rel
+            if cand.is_file():
+                return cand
+    for env_key in ("AI_OFFICE_PYTHON", "ALL1_PYTHON"):
+        raw = os.environ.get(env_key, "").strip()
+        if raw:
+            cand = Path(raw).expanduser()
+            if cand.is_file():
+                return cand
+    return None
+
+
+def _is_same_interpreter(target_py: Path) -> bool:
+    cur_exe = os.path.normcase(os.path.abspath(sys.executable))
+    tgt_exe = os.path.normcase(os.path.abspath(str(target_py)))
+    if cur_exe == tgt_exe:
+        return True
+    if target_py.parent.name.lower() in ("scripts", "bin"):
+        cur_prefix = os.path.normcase(str(Path(sys.prefix).resolve()))
+        tgt_prefix = os.path.normcase(str(target_py.parent.parent.resolve()))
+        if cur_prefix == tgt_prefix:
+            return True
+    return False
+
+
+def _launch_v3_or_fallback() -> None:
+    engine_root = Path(__file__).resolve().parent.parent
+    v3_pkg = engine_root / "src" / "ai_office" / "mcp_server.py"
+    if not v3_pkg.is_file() or os.environ.get("AI_OFFICE_FORCE_STDLIB") == "1":
+        run_stdio_mcp_server()
+        return
+
+    src_str = str(engine_root / "src")
+    venv_py = _resolve_v3_python(engine_root, DEFAULT_OFFICE_ROOT)
+    if (
+        venv_py is not None
+        and not _is_same_interpreter(venv_py)
+        and os.environ.get("_AI_OFFICE_MCP_REEXEC") != "1"
+    ):
+        env = dict(os.environ)
+        existing_pp = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = f"{src_str}{os.pathsep}{existing_pp}" if existing_pp else src_str
+        env["_AI_OFFICE_MCP_REEXEC"] = "1"
+        cmd = [str(venv_py), "-m", "ai_office.mcp_server"]
+        if os.name == "nt":
+            import subprocess
+
+            raise SystemExit(subprocess.run(cmd, env=env, check=False).returncode)
+        os.execve(str(venv_py), cmd, env)
+
+    if src_str not in sys.path:
+        sys.path.insert(0, src_str)
+    from ai_office.mcp_server import run_stdio_server
+
+    run_stdio_server()
+
+
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "--cli":
         raise SystemExit(run_cli(sys.argv[2:]))
-    venv_py = DEFAULT_OFFICE_ROOT / ".venv" / "bin" / "python"
-    v3_pkg = DEFAULT_OFFICE_ROOT / "src" / "ai_office" / "mcp_server.py"
-    if venv_py.exists() and v3_pkg.exists() and os.environ.get("AI_OFFICE_FORCE_STDLIB") != "1":
-        env = dict(os.environ)
-        env["PYTHONPATH"] = str(DEFAULT_OFFICE_ROOT / "src") + (
-            f":{env['PYTHONPATH']}" if env.get("PYTHONPATH") else ""
-        )
-        os.execve(str(venv_py), [str(venv_py), "-m", "ai_office.mcp_server"], env)
-    run_stdio_mcp_server()
+    _launch_v3_or_fallback()

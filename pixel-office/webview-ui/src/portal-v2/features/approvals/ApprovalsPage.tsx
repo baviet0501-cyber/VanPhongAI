@@ -1,5 +1,9 @@
-// typescript ~5.9 / src/portal-v2/features/approvals/ApprovalsPage.tsx / Paperclip DecisionResolver + RedLaneApprovalCard + Copy QA
-import { normalizeNfc, postJson } from '@v2/api/portalApi.js';
+// typescript ~5.9 / src/portal-v2/features/approvals/ApprovalsPage.tsx / Non-Tech Approval Center + Copy QA + Guided AI Coaching
+import {
+  normalizeNfc,
+  postJson,
+  resolveSkillProposalApi,
+} from '@v2/api/portalApi.js';
 import { DecisionResolverCard } from '@v2/components/decisions/DecisionResolverCard.js';
 import { RedLaneApprovalCard } from '@v2/components/decisions/RedLaneApprovalCard.js';
 import { Badge } from '@v2/components/ui/badge.js';
@@ -11,13 +15,39 @@ import {
   CardHeader,
   CardTitle,
 } from '@v2/components/ui/card.js';
+import { Checkbox } from '@v2/components/ui/checkbox.js';
 import { Input } from '@v2/components/ui/input.js';
 import { Label } from '@v2/components/ui/label.js';
+import {
+  PaginationBar,
+  useClientPagination,
+} from '@v2/components/ui/pagination-bar.js';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@v2/components/ui/tabs.js';
 import { Textarea } from '@v2/components/ui/textarea.js';
+import {
+  formatDepartmentLabel,
+  formatSkillDisplayName,
+} from '@v2/lib/humanizeBusinessText.js';
+import { cn } from '@v2/lib/utils.js';
 import type { PortalV2Context } from '@v2/PortalV2App.js';
-import { CheckCircle2, GraduationCap, ShieldCheck, Sparkles } from 'lucide-react';
-import { useState } from 'react';
+import {
+  ArrowRight,
+  CheckCircle2,
+  GraduationCap,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  Wand2,
+} from 'lucide-react';
+import { useMemo, useState } from 'react';
+
+const COACHING_DEPARTMENTS = [
+  { slug: 'content', label: 'Đội Nội dung' },
+  { slug: 'ads', label: 'Phòng Quảng cáo' },
+  { slug: 'media', label: 'Thiết kế & Media' },
+  { slug: 'sale-cskh', label: 'Tư vấn & Chốt đơn' },
+  { slug: 'social', label: 'Chăm sóc MXH' },
+] as const;
 
 export function ApprovalsPage({ ctx }: { ctx: PortalV2Context }) {
   const [busy, setBusy] = useState(false);
@@ -30,17 +60,86 @@ export function ApprovalsPage({ ctx }: { ctx: PortalV2Context }) {
     violations?: string[];
   } | null>(null);
 
-  // Diff-Coaching state
-  const [coachDept, setCoachDept] = useState('content');
+  // Guided Coaching state
+  const [coachDept, setCoachDept] = useState<string>('content');
+  const [coachSkillSlug, setCoachSkillSlug] = useState<string>('');
+  const [ruleSummary, setRuleSummary] = useState('');
   const [wrongText, setWrongText] = useState('');
   const [rightText, setRightText] = useState('');
+  const [forcePromote, setForcePromote] = useState(true);
   const [coachMsg, setCoachMsg] = useState('');
+  const [coachWarnMsg, setCoachWarnMsg] = useState('');
+  const [decisionSearch, setDecisionSearch] = useState('');
 
-  const decisions = ctx.v4State?.decisions ?? [];
-  const pendingDecisions = decisions.filter((d) => (d.state || 'pending') === 'pending');
-  const historyDecisions = decisions.filter((d) => (d.state || 'pending') !== 'pending');
+  const pendingSkillProposals = useMemo(
+    () => (ctx.skillProposals ?? []).filter((p) => p.status === 'pending'),
+    [ctx.skillProposals],
+  );
+  const coveredSkillDecisionIds = useMemo(
+    () =>
+      new Set(
+        pendingSkillProposals
+          .map((p) => p.decision_id?.trim().toUpperCase())
+          .filter((id): id is string => Boolean(id)),
+      ),
+    [pendingSkillProposals],
+  );
 
-  const handleVerdict = async (decisionId: string, action: 'approve' | 'reject', note: string) => {
+  const decisions = useMemo(() => ctx.v4State?.decisions ?? [], [ctx.v4State?.decisions]);
+  const pendingDecisions = useMemo(
+    () =>
+      decisions.filter(
+        (d) =>
+          (d.state || 'pending') === 'pending' &&
+          !coveredSkillDecisionIds.has(d.id.trim().toUpperCase()),
+      ),
+    [decisions, coveredSkillDecisionIds],
+  );
+  const historyDecisions = useMemo(
+    () => decisions.filter((d) => (d.state || 'pending') !== 'pending'),
+    [decisions],
+  );
+
+  const normDecisionQuery = decisionSearch.trim().toLowerCase();
+  const filteredPendingDecisions = useMemo(() => {
+    if (!normDecisionQuery) return pendingDecisions;
+    return pendingDecisions.filter((d) =>
+      `${d.id} ${d.proposal} ${d.department ?? ''}`.toLowerCase().includes(normDecisionQuery),
+    );
+  }, [pendingDecisions, normDecisionQuery]);
+
+  const filteredHistoryDecisions = useMemo(() => {
+    if (!normDecisionQuery) return historyDecisions;
+    return historyDecisions.filter((d) =>
+      `${d.id} ${d.proposal} ${d.department ?? ''} ${d.state ?? ''}`
+        .toLowerCase()
+        .includes(normDecisionQuery),
+    );
+  }, [historyDecisions, normDecisionQuery]);
+
+  const questionsPage = useClientPagination(ctx.pendingQuestions, 5);
+  const skillProposalsPage = useClientPagination(pendingSkillProposals, 4);
+  const pendingPage = useClientPagination(filteredPendingDecisions, 6);
+  const historyPage = useClientPagination(filteredHistoryDecisions, 8);
+
+  const handleSkillProposalVerdict = async (
+    proposalCode: string,
+    action: 'approve' | 'reject',
+  ) => {
+    setBusy(true);
+    try {
+      await resolveSkillProposalApi(proposalCode, action);
+      await ctx.onRefresh();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleVerdict = async (
+    decisionId: string,
+    action: 'approve' | 'revise' | 'reject',
+    note: string,
+  ) => {
     setBusy(true);
     try {
       const res = await postJson<{ ok?: boolean; ceo_command?: string }>(
@@ -54,8 +153,13 @@ export function ApprovalsPage({ ctx }: { ctx: PortalV2Context }) {
       );
       if (action === 'approve') {
         ctx.onNotifyCeoCommand(
-          res.data.ceo_command || `＠[CEO] Đã phê duyệt Làn Đỏ [${decisionId}] ${note}`.trim(),
-          `Đã duyệt tờ trình ${decisionId}`,
+          res.data.ceo_command || `＠[CEO] Đã phê duyệt đề xuất ${decisionId} ${note}`.trim(),
+          `Đã phê duyệt đề xuất ${decisionId}`,
+        );
+      } else if (action === 'revise') {
+        ctx.onNotifyCeoCommand(
+          res.data.ceo_command || `＠[CEO] Yêu cầu chỉnh sửa đề xuất ${decisionId}: ${note}`.trim(),
+          `Đã gửi yêu cầu chỉnh sửa cho ${decisionId}`,
         );
       }
       await ctx.onRefresh();
@@ -85,19 +189,42 @@ export function ApprovalsPage({ ctx }: { ctx: PortalV2Context }) {
     if (!wrongText.trim() || !rightText.trim()) return;
     setBusy(true);
     try {
-      const res = await postJson<{ promoted?: boolean; rule_summary?: string }>(
-        '/api/coaching/learn',
-        {
-          department: coachDept,
-          original_draft: normalizeNfc(wrongText),
-          ceo_edited: normalizeNfc(rightText),
-        },
-      );
+      const derivedRule =
+        normalizeNfc(ruleSummary.trim()) ||
+        `Tránh viết kiểu "${normalizeNfc(wrongText.trim()).slice(0, 45)}...", ưu tiên viết cụ thể như "${normalizeNfc(rightText.trim()).slice(0, 55)}..."`;
+
+      const res = await postJson<{
+        promoted?: boolean;
+        rule_summary?: string;
+        route?: string;
+        suggested_wiki_page?: string | null;
+        message?: string;
+      }>('/api/coaching/learn', {
+        department: coachDept,
+        skill_slug: coachSkillSlug || undefined,
+        rule_summary: derivedRule,
+        wrong_pattern: normalizeNfc(wrongText.trim()),
+        right_pattern: normalizeNfc(rightText.trim()),
+        ai_draft: normalizeNfc(wrongText.trim()),
+        ceo_final: normalizeNfc(rightText.trim()),
+        force_promote: forcePromote,
+      });
+      if (res.data.route === 'wiki_fact_redirect' || res.data.route === 'blocked_secret') {
+        setCoachMsg('');
+        setCoachWarnMsg(
+          res.data.message ||
+            `Giá bán và thời hạn khuyến mãi nên cập nhật tại ${res.data.suggested_wiki_page ?? 'wiki/san-pham.md'}.`,
+        );
+        return;
+      }
+      setCoachWarnMsg('');
+      const deptLabel = formatDepartmentLabel(coachDept);
       setCoachMsg(
-        res.data.promoted
-          ? `Đã thăng cấp thành Luật Cứng phòng ${coachDept}: ${res.data.rule_summary ?? ''}`
-          : 'Đã lưu mẫu sửa bài (lặp N >= 2 lần sẽ tự thăng cấp thành Luật Cứng)',
+        res.data.promoted || forcePromote
+          ? `Đã lưu thành Quy tắc bắt buộc cho ${deptLabel}: "${res.data.rule_summary ?? derivedRule}"`
+          : `Đã ghi nhận bài sửa cho ${deptLabel} (lặp lại lần 2 sẽ tự động thành Quy tắc bắt buộc).`,
       );
+      setRuleSummary('');
       setWrongText('');
       setRightText('');
       await ctx.onRefresh();
@@ -109,73 +236,253 @@ export function ApprovalsPage({ ctx }: { ctx: PortalV2Context }) {
   return (
     <div className="space-y-4" data-testid="v2-approvals-page">
       <Tabs defaultValue="needs_you" className="space-y-4">
-        <TabsList>
+        <TabsList className="flex-wrap h-auto">
           <TabsTrigger value="needs_you" className="gap-1.5 text-xs">
-            <Sparkles className="size-3.5" />
-            Cần Chủ Quyết Định ({ctx.pendingQuestions.length + pendingDecisions.length})
+            <Sparkles className="size-3.5" aria-hidden="true" />
+            Cần Bạn Quyết Định (
+            {ctx.pendingQuestions.length + pendingSkillProposals.length + pendingDecisions.length})
           </TabsTrigger>
           <TabsTrigger value="copy_qa" className="gap-1.5 text-xs">
-            <ShieldCheck className="size-3.5" />
-            Cổng Chống Văn Mẫu & Huấn Luyện Sửa Bài
+            <ShieldCheck className="size-3.5" aria-hidden="true" />
+            Kiểm Tra Bài Viết &amp; Dạy AI Sửa Bài
           </TabsTrigger>
           <TabsTrigger value="history" className="gap-1.5 text-xs">
-            <CheckCircle2 className="size-3.5" />
-            Lịch sử Tờ trình ({historyDecisions.length})
+            <CheckCircle2 className="size-3.5" aria-hidden="true" />
+            Lịch sử Đã Duyệt ({historyDecisions.length})
           </TabsTrigger>
         </TabsList>
 
         <TabsContent value="needs_you" className="space-y-5">
           {/* 1. Claude Cowork AskUserQuestion Queue */}
           <div className="space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-foreground">
-                1. Câu hỏi từ Nhân sự AI trên Claude Cowork ({ctx.pendingQuestions.length})
+                1. Câu hỏi Nhân sự AI đang chờ bạn chọn hướng ({ctx.pendingQuestions.length})
               </h2>
               <Badge variant="secondary" className="text-xs">
-                Đồng bộ trực tiếp qua PreToolUse(AskUserQuestion)
+                Chọn 1 phương án để AI làm tiếp ngay
               </Badge>
             </div>
 
             {ctx.pendingQuestions.length === 0 ? (
               <Card className="border-dashed py-6 text-center text-xs text-muted-foreground">
-                Hiện không có câu hỏi nào từ Claude Desktop App đang chờ trả lời.
+                Hiện không có câu hỏi nào đang chờ bạn trả lời.
               </Card>
             ) : (
-              ctx.pendingQuestions.map((batch) => (
-                <DecisionResolverCard
-                  key={batch.question_id}
-                  batch={batch}
-                  busy={busy}
-                  onSubmit={(qid, ans) => void ctx.onAnswerQuestion(qid, 'answer', ans)}
-                  onDelegateToClaude={(qid) =>
-                    void ctx.onAnswerQuestion(qid, 'delegate_to_claude', {})
-                  }
+              <>
+                {questionsPage.pageItems.map((batch) => (
+                  <DecisionResolverCard
+                    key={batch.question_id}
+                    batch={batch}
+                    busy={busy}
+                    onSubmit={(qid, ans) => void ctx.onAnswerQuestion(qid, 'answer', ans)}
+                    onDelegateToClaude={(qid) =>
+                      void ctx.onAnswerQuestion(qid, 'delegate_to_claude', {})
+                    }
+                  />
+                ))}
+                <PaginationBar
+                  page={questionsPage.page}
+                  totalPages={questionsPage.totalPages}
+                  totalItems={questionsPage.totalItems}
+                  rangeStart={questionsPage.rangeStart}
+                  rangeEnd={questionsPage.rangeEnd}
+                  pageSize={questionsPage.pageSize}
+                  pageSizeOptions={[5, 10, 20]}
+                  unitLabel="câu hỏi"
+                  testId="approvals-questions-pagination"
+                  onPageChange={questionsPage.setPage}
+                  onPageSizeChange={questionsPage.setPageSize}
                 />
-              ))
+              </>
             )}
           </div>
 
           {/* 2. Red-Lane Proposals */}
           <div className="space-y-3">
-            <h2 className="text-sm font-semibold text-foreground">
-              2. Hàng Đợi Tờ Trình Làn Đỏ — Chi Tiêu & Xuất Bản ({pendingDecisions.length})
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <h2 className="text-sm font-semibold text-foreground">
+                  2. Đề Xuất Chi Tiêu &amp; Đăng Bài Cần Chủ Duyệt ({pendingDecisions.length})
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  AI không bao giờ tự chi tiền hoặc tự đăng công khai khi chưa có lệnh duyệt của bạn
+                </p>
+              </div>
+              {pendingDecisions.length > 3 ? (
+                <div className="relative min-w-48 sm:w-64">
+                  <Search className="pointer-events-none absolute top-2 left-2.5 size-3.5 text-muted-foreground" />
+                  <Input
+                    value={decisionSearch}
+                    onChange={(e) => setDecisionSearch(e.target.value)}
+                    placeholder="Lọc mã DEC, nội dung, bộ phận..."
+                    className="h-7 pl-8 text-xs"
+                  />
+                </div>
+              ) : null}
+            </div>
 
-            {pendingDecisions.length === 0 ? (
+            {filteredPendingDecisions.length === 0 ? (
               <Card className="border-dashed py-6 text-center text-xs text-muted-foreground">
-                Không có tờ trình Làn Đỏ nào đang chờ duyệt.
+                {normDecisionQuery
+                  ? 'Không có đề xuất chờ duyệt nào khớp từ khóa.'
+                  : 'Không có đề xuất chi tiêu hay đăng bài nào đang chờ duyệt.'}
               </Card>
             ) : (
               <div className="space-y-3">
-                {pendingDecisions.map((dec) => (
+                {pendingPage.pageItems.map((dec) => (
                   <RedLaneApprovalCard
                     key={dec.id}
                     decision={dec}
                     busy={busy}
                     onApprove={(id, note) => void handleVerdict(id, 'approve', note)}
+                    onRevise={(id, note) => void handleVerdict(id, 'revise', note)}
                     onReject={(id, note) => void handleVerdict(id, 'reject', note)}
                   />
                 ))}
+
+                <PaginationBar
+                  page={pendingPage.page}
+                  totalPages={pendingPage.totalPages}
+                  totalItems={pendingPage.totalItems}
+                  rangeStart={pendingPage.rangeStart}
+                  rangeEnd={pendingPage.rangeEnd}
+                  pageSize={pendingPage.pageSize}
+                  pageSizeOptions={[6, 12, 24]}
+                  unitLabel="đề xuất"
+                  testId="approvals-pending-pagination"
+                  onPageChange={pendingPage.setPage}
+                  onPageSizeChange={pendingPage.setPageSize}
+                />
+              </div>
+            )}
+          </div>
+
+          {/* 3. Company Skill Overlay Evolution Proposals */}
+          <div className="space-y-3" data-testid="skill-evolution-proposals-section">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <h2 className="text-sm font-semibold text-foreground">
+                  3. Đề Xuất Tinh Chỉnh Kỹ Năng Từ Vận Hành Thực Tế ({pendingSkillProposals.length})
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  Giữ nguyên 100% quy trình gốc để nâng cấp mượt, chỉ bổ sung lưu ý riêng của công
+                  ty khi bạn bấm duyệt.
+                </p>
+              </div>
+              <Badge variant="outline" className="text-xs">
+                Bảo toàn khuôn gốc · Có thể khôi phục 1 chạm
+              </Badge>
+            </div>
+
+            {pendingSkillProposals.length === 0 ? (
+              <Card className="border-dashed py-5 text-center text-xs text-muted-foreground">
+                Chưa có đề xuất tinh chỉnh kỹ năng nào đang chờ bạn duyệt.
+              </Card>
+            ) : (
+              <div className="space-y-3">
+                {skillProposalsPage.pageItems.map((prop) => {
+                  const readableSkill = formatSkillDisplayName(prop.skill_slug);
+                  return (
+                    <Card key={prop.proposal_code} className="py-4">
+                      <CardHeader className="pb-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Badge variant="default" className="text-[11px]">
+                              {readableSkill}
+                            </Badge>
+                            <Badge variant="secondary" className="font-mono text-[10px]">
+                              {prop.proposal_code}
+                            </Badge>
+                            <Badge variant="outline" className="text-[10px]">
+                              {prop.target_section === 'workflow_notes'
+                                ? 'Lưu ý bước làm'
+                                : `Tiêu chí kiểm · ${prop.axis_label}`}
+                            </Badge>
+                          </div>
+                          {ctx.onOpenSkillDoc ? (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="h-7 gap-1 text-xs"
+                              onClick={() => ctx.onOpenSkillDoc?.(prop.skill_slug)}
+                            >
+                              <span>Mở tài liệu kỹ năng</span>
+                              <ArrowRight className="size-3" aria-hidden="true" />
+                            </Button>
+                          ) : null}
+                        </div>
+                        <CardDescription className="text-xs">
+                          Căn cứ: {prop.reason_evidence}
+                          {prop.source_task_codes && prop.source_task_codes.length > 0
+                            ? ` (Phiếu: ${prop.source_task_codes.join(', ')})`
+                            : ''}
+                        </CardDescription>
+                      </CardHeader>
+                      <CardContent className="space-y-3 text-xs">
+                        <div className="grid gap-2.5 sm:grid-cols-2">
+                          <div className="rounded-lg border bg-muted/30 p-2.5">
+                            <div className="mb-1 font-semibold text-muted-foreground">
+                              Trước khi chỉnh
+                            </div>
+                            <p className="whitespace-pre-wrap text-foreground">
+                              {prop.before_markdown
+                                ? 'Đang dùng bản chuẩn riêng hiện tại của công ty.'
+                                : 'Chưa có lưu ý riêng cho công ty (đang dùng bản chuẩn gốc).'}
+                            </p>
+                          </div>
+                          <div className="rounded-lg border border-primary/30 bg-primary/8 p-2.5">
+                            <div className="mb-1 font-semibold text-primary">
+                              Sau khi thêm chuẩn riêng
+                            </div>
+                            <p className="font-medium whitespace-pre-wrap text-foreground">
+                              {prop.proposed_bullet}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={busy}
+                            onClick={() =>
+                              void handleSkillProposalVerdict(prop.proposal_code, 'approve')
+                            }
+                          >
+                            Duyệt áp dụng cho công ty
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={busy}
+                            onClick={() =>
+                              void handleSkillProposalVerdict(prop.proposal_code, 'reject')
+                            }
+                          >
+                            Bỏ qua đề xuất này
+                          </Button>
+                        </div>
+                      </CardContent>
+                    </Card>
+                  );
+                })}
+
+                <PaginationBar
+                  page={skillProposalsPage.page}
+                  totalPages={skillProposalsPage.totalPages}
+                  totalItems={skillProposalsPage.totalItems}
+                  rangeStart={skillProposalsPage.rangeStart}
+                  rangeEnd={skillProposalsPage.rangeEnd}
+                  pageSize={skillProposalsPage.pageSize}
+                  pageSizeOptions={[4, 8, 16]}
+                  unitLabel="đề xuất kỹ năng"
+                  testId="approvals-skill-proposals-pagination"
+                  onPageChange={skillProposalsPage.setPage}
+                  onPageSizeChange={skillProposalsPage.setPageSize}
+                />
               </div>
             )}
           </div>
@@ -184,36 +491,65 @@ export function ApprovalsPage({ ctx }: { ctx: PortalV2Context }) {
         <TabsContent value="copy_qa" className="grid gap-4 lg:grid-cols-2">
           <Card className="py-4">
             <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-semibold">
-                Cổng Soát Văn Mẫu Tiếng Việt (Ngưỡng ≥ 85/100)
-              </CardTitle>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <CardTitle className="text-sm font-semibold">
+                  Kiểm Tra Độ Tự Nhiên Bài Viết (Ngưỡng đạt ≥ 85/100)
+                </CardTitle>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCopyDraft(
+                      'Hộp 250g Trà Ô Long Cầu Đất pha được 45 ấm đậm vị, giá niêm yết 390.000đ [FACT-001], đổi trả miễn phí trong 7 ngày nếu không hợp khẩu vị.',
+                    )
+                  }
+                  className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                >
+                  <Wand2 className="size-3" aria-hidden="true" />
+                  <span>Điền bài mẫu đạt chuẩn</span>
+                </button>
+              </div>
               <CardDescription className="text-xs">
-                Quét tự động mở bài sáo rỗng, dấu gạch ngang dài AI và thiếu con số thực tế trong
-                30% đầu bài.
+                Phát hiện tự động câu mở đầu sáo rỗng kiểu AI, thiếu số liệu thực tế hoặc từ ngữ
+                phóng đại dễ vi phạm chính sách quảng cáo.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
               <Textarea
                 value={copyDraft}
                 onChange={(e) => setCopyDraft(e.target.value)}
-                placeholder="Dán bài nháp tiếng Việt vào đây để chấm điểm chống văn mẫu..."
+                placeholder="Dán nội dung bài đăng hoặc kịch bản vào đây để chấm điểm..."
                 className="min-h-32 text-sm"
               />
-              <Button
-                type="button"
-                size="sm"
-                disabled={busy || !copyDraft.trim()}
-                onClick={() => void handleVerifyCopy()}
-              >
-                Chấm điểm Copy QA
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={busy || !copyDraft.trim()}
+                  onClick={() => void handleVerifyCopy()}
+                >
+                  Chấm điểm bài viết
+                </Button>
+                {copyDraft ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      setCopyDraft('');
+                      setQaResult(null);
+                    }}
+                  >
+                    Xóa trắng
+                  </Button>
+                ) : null}
+              </div>
 
               {qaResult ? (
                 <div className="rounded-lg border bg-muted/30 p-3 text-xs">
-                  <div className="flex items-center gap-2 font-semibold">
-                    <span>Điểm số: {qaResult.score ?? 0}/100</span>
+                  <div className="flex items-center justify-between gap-2 font-semibold">
+                    <span>Điểm chất lượng: {qaResult.score ?? 0}/100</span>
                     <Badge variant={qaResult.passed ? 'default' : 'destructive'}>
-                      {qaResult.passed ? 'ĐẠT CỔNG' : 'CẦN VIẾT LẠI'}
+                      {qaResult.passed ? 'ĐẠT CHUẨN ĐĂNG' : 'CẦN CHỈNH LẠI'}
                     </Badge>
                   </div>
                   {(qaResult.violations ?? []).length > 0 ? (
@@ -222,7 +558,11 @@ export function ApprovalsPage({ ctx }: { ctx: PortalV2Context }) {
                         <li key={i}>{v}</li>
                       ))}
                     </ul>
-                  ) : null}
+                  ) : (
+                    <p className="mt-1.5 text-emerald-700 dark:text-emerald-300">
+                      Câu chữ đi thẳng vào giá trị thật, không dính văn mẫu AI.
+                    </p>
+                  )}
                 </div>
               ) : null}
             </CardContent>
@@ -230,69 +570,180 @@ export function ApprovalsPage({ ctx }: { ctx: PortalV2Context }) {
 
           <Card className="py-4">
             <CardHeader className="pb-2">
-              <CardTitle className="flex items-center gap-1.5 text-sm font-semibold">
-                <GraduationCap className="size-4 text-primary" />
-                Huấn Luyện Sửa Bài Tự Nhớ (Diff-Coaching N ≥ 2)
-              </CardTitle>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <CardTitle className="flex items-center gap-1.5 text-sm font-semibold">
+                  <GraduationCap className="size-4 text-primary" aria-hidden="true" />
+                  <span>Dạy AI Viết Đúng Giọng Của Bạn</span>
+                </CardTitle>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCoachDept('content');
+                    setWrongText('Trong bối cảnh thị trường hiện nay, sản phẩm mang lại giải pháp đột phá tối ưu.');
+                    setRightText('Gói Khởi Động 4.500.000đ/tháng giúp cửa hàng trả lời khách trong 30 giây, không sót tin nhắn tối.');
+                    setRuleSummary('Luôn mở đầu bằng con số lợi ích cụ thể, cấm dùng từ "giải pháp đột phá tối ưu"');
+                  }}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                >
+                  <Wand2 className="size-3" aria-hidden="true" />
+                  <span>Điền ví dụ mẫu</span>
+                </button>
+              </div>
               <CardDescription className="text-xs">
-                So sánh bản nháp của AI và bản Chủ sửa tay; lỗi lặp từ lần 2 tự khắc vào Bộ nhớ &
-                Gói Backup.
+                Chỉ cần dán câu AI viết chưa ưng và câu bạn sửa lại — hệ thống tự lưu thành quy tắc
+                để lần sau cả đội AI không lặp lại lỗi cũ.
               </CardDescription>
             </CardHeader>
-            <CardContent className="space-y-2.5">
-              <div className="space-y-1">
-                <Label className="text-xs">Phòng ban áp dụng</Label>
-                <Input
-                  value={coachDept}
-                  onChange={(e) => setCoachDept(e.target.value)}
-                  className="h-8 text-xs"
-                />
+            <CardContent className="space-y-3">
+              <div className="space-y-1.5">
+                <Label className="text-xs">1. Chọn bộ phận cần rút kinh nghiệm</Label>
+                <div className="flex flex-wrap gap-1.5">
+                  {COACHING_DEPARTMENTS.map((dept) => {
+                    const active = coachDept === dept.slug;
+                    return (
+                      <button
+                        key={dept.slug}
+                        type="button"
+                        onClick={() => setCoachDept(dept.slug)}
+                        className={cn(
+                          'rounded-full border px-3 py-1 text-xs font-medium transition-colors',
+                          active
+                            ? 'border-primary bg-primary text-primary-foreground'
+                            : 'bg-muted/30 text-foreground hover:border-primary/40',
+                        )}
+                      >
+                        {dept.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
+
               <div className="space-y-1">
-                <Label className="text-xs">Câu nháp chưa đạt của AI</Label>
+                <Label className="text-xs">2. Câu AI viết chưa ưng</Label>
                 <Textarea
                   value={wrongText}
                   onChange={(e) => setWrongText(e.target.value)}
-                  placeholder="Trong bối cảnh hiện nay, sản phẩm của chúng tôi..."
-                  className="min-h-16 text-xs"
+                  placeholder="VD: Trong bối cảnh hiện nay, sản phẩm của chúng tôi là giải pháp hàng đầu..."
+                  className="min-h-15 text-xs"
                 />
               </div>
+
               <div className="space-y-1">
-                <Label className="text-xs">Bản sửa chuẩn của Chủ doanh nghiệp</Label>
+                <Label className="text-xs">3. Câu chuẩn theo ý của bạn</Label>
                 <Textarea
                   value={rightText}
                   onChange={(e) => setRightText(e.target.value)}
-                  placeholder="Hộp 250g Ô Long Cầu Đất pha được 45 ấm, giá 390.000đ..."
-                  className="min-h-16 text-xs"
+                  placeholder="VD: Hộp 250g Ô Long Cầu Đất pha được 45 ấm, giá 390.000đ..."
+                  className="min-h-15 text-xs"
                 />
               </div>
+
+              <div className="space-y-1">
+                <Label className="text-xs">
+                  4. Tóm tắt quy tắc muốn AI nhớ (để trống hệ thống tự rút ra)
+                </Label>
+                <Input
+                  value={ruleSummary}
+                  onChange={(e) => setRuleSummary(e.target.value)}
+                  placeholder="VD: Mở bài đi thẳng vào giá và số lần dùng, bỏ từ hoa mỹ"
+                  className="h-8 text-xs"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <Label className="text-xs">
+                  5. Gắn thêm vào một kỹ năng cụ thể (không bắt buộc)
+                </Label>
+                <select
+                  value={coachSkillSlug}
+                  onChange={(e) => setCoachSkillSlug(e.target.value)}
+                  className="h-8 w-full rounded-md border bg-background px-2.5 text-xs text-foreground"
+                >
+                  <option value="">Chỉ lưu quy tắc chung cho cả bộ phận</option>
+                  {ctx.skillsCatalog.map((sk) => (
+                    <option key={sk.slug} value={sk.slug}>
+                      {formatSkillDisplayName(sk.slug, sk.name)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <label className="flex cursor-pointer items-center gap-2 rounded-lg border bg-muted/25 px-2.5 py-2 text-xs">
+                <Checkbox
+                  checked={forcePromote}
+                  onCheckedChange={(v) => setForcePromote(v === true)}
+                />
+                <span>Áp dụng ngay thành quy tắc bắt buộc cho bộ phận này</span>
+              </label>
+
               <Button
                 type="button"
                 size="sm"
                 disabled={busy || !wrongText.trim() || !rightText.trim()}
                 onClick={() => void handleLearnCoaching()}
               >
-                Ghi bài học sửa bài
+                Lưu quy tắc cho Nhân sự AI
               </Button>
-              {coachMsg ? <p className="text-xs text-emerald-600">{coachMsg}</p> : null}
+              {coachWarnMsg ? (
+                <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs font-medium text-amber-800 dark:text-amber-300">
+                  {coachWarnMsg}
+                </div>
+              ) : null}
+              {coachMsg ? <p className="text-xs font-medium text-emerald-600">{coachMsg}</p> : null}
             </CardContent>
           </Card>
         </TabsContent>
 
-        <TabsContent value="history" className="space-y-2.5">
-          {historyDecisions.length === 0 ? (
+        <TabsContent value="history" className="space-y-3">
+          {historyDecisions.length > 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-muted-foreground">
+                Lưu trữ toàn bộ quyết định phê duyệt, yêu cầu chỉnh sửa và từ chối của Chủ doanh nghiệp.
+              </span>
+              <div className="relative min-w-48 sm:w-64">
+                <Search className="pointer-events-none absolute top-2 left-2.5 size-3.5 text-muted-foreground" />
+                <Input
+                  value={decisionSearch}
+                  onChange={(e) => setDecisionSearch(e.target.value)}
+                  placeholder="Tìm lịch sử phê duyệt..."
+                  className="h-7 pl-8 text-xs"
+                />
+              </div>
+            </div>
+          ) : null}
+
+          {filteredHistoryDecisions.length === 0 ? (
             <Card className="border-dashed py-6 text-center text-xs text-muted-foreground">
-              Chưa có tờ trình nào đã xử lý.
+              {normDecisionQuery
+                ? 'Không có đề xuất lịch sử nào khớp từ khóa.'
+                : 'Chưa có đề xuất nào trong lịch sử phê duyệt.'}
             </Card>
           ) : (
-            historyDecisions.map((dec) => (
-              <RedLaneApprovalCard
-                key={dec.id}
-                decision={dec}
-                onApprove={() => undefined}
-                onReject={() => undefined}
+            <div className="space-y-2.5">
+              {historyPage.pageItems.map((dec) => (
+                <RedLaneApprovalCard
+                  key={dec.id}
+                  decision={dec}
+                  onApprove={() => undefined}
+                  onReject={() => undefined}
+                />
+              ))}
+
+              <PaginationBar
+                page={historyPage.page}
+                totalPages={historyPage.totalPages}
+                totalItems={historyPage.totalItems}
+                rangeStart={historyPage.rangeStart}
+                rangeEnd={historyPage.rangeEnd}
+                pageSize={historyPage.pageSize}
+                pageSizeOptions={[8, 16, 32]}
+                unitLabel="đề xuất"
+                testId="approvals-history-pagination"
+                onPageChange={historyPage.setPage}
+                onPageSizeChange={historyPage.setPageSize}
               />
-            ))
+            </div>
           )}
         </TabsContent>
       </Tabs>

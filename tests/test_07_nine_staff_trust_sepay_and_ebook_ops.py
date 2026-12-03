@@ -254,3 +254,127 @@ def test_sepay_idempotency_three_iron_finance_laws_faceless_qa_and_fastapi_v4(tm
     app.state.store.close()
     os.environ.pop("AI_OFFICE_DISABLE_HTTP_PUSH", None)
     os.environ.pop("SEPAY_WEBHOOK_API_KEY", None)
+
+
+def test_statement_reconciliation_csv_and_conversational_accountant(tmp_path: Path) -> None:
+    os.environ["AI_OFFICE_DISABLE_HTTP_PUSH"] = "1"
+    os.environ["SEPAY_WEBHOOK_API_KEY"] = "secret-sepay-key-2026"
+    try:
+        app = create_app(
+            office_root=tmp_path,
+            db_path=tmp_path / "v4_reconcile.db",
+            seed_if_empty=False,
+        )
+        client = TestClient(app)
+
+        # 1. Create VietQR order without explicit order_code (auto-generated DH...) + record mistyped 5.1M cost
+        created_ord = client.post(
+            "/api/v4/orders/create",
+            json={
+                "customer_name": "Anh Minh Đà Nẵng",
+                "product_name": "Gói Khởi Động",
+                "amount_vnd": 4_900_000,
+            },
+        ).json()
+        assert created_ord["ok"] is True
+        order_code = created_ord["order_code"]
+        assert order_code.startswith("DH")
+
+        client.post(
+            "/api/v4/finance/cost",
+            json={
+                "title": "Chi quảng cáo tin nhắn T12",
+                "cost_group": "Quảng cáo",
+                "amount_vnd": 5_100_000,
+                "agent_slug": "so-lieu",
+            },
+        )
+
+        # 2. Unmatched SePay transfer (missing DH code) is NEVER lost — stored as `unmatched` in bank_statement_lines
+        unmatched_wh = json.dumps(
+            {
+                "id": "SEPAY-UNMATCHED-01",
+                "content": "Anh Minh chuyen tien coc dot 1",
+                "transferAmount": 2_000_000,
+            }
+        ).encode("utf-8")
+        wh_res = client.post(
+            "/api/v4/webhooks/sepay",
+            content=unmatched_wh,
+            headers={
+                "Authorization": "Apikey secret-sepay-key-2026",
+                "Content-Type": "application/json",
+            },
+        ).json()
+        assert wh_res["ok"] is False
+        assert wh_res["reconcile_status"] == "unmatched"
+
+        # 3. Conversational Accountant: fix mistyped 5.100.000đ -> 510k via preview proposal + apply
+        chat_fix = client.post(
+            "/api/v4/finance/accountant/chat",
+            json={
+                "message_text": "Sửa khoản chi COST-1 từ 5.100.000đ xuống 510k do nhập dư số 0",
+                "sender_role": "owner",
+            },
+        ).json()
+        assert chat_fix["ok"] is True
+        assert chat_fix["proposal"]["action_type"] == "update_amount"
+        assert chat_fix["proposal"]["new_amount_vnd"] == 510_000
+
+        applied_fix = client.post(
+            "/api/v4/finance/adjustments/apply",
+            json={
+                "decision": "apply",
+                "proposal_message_id": chat_fix["reply_message_id"],
+                "actor_name": "Chủ doanh nghiệp",
+            },
+        ).json()
+        assert applied_fix["ok"] is True
+        assert applied_fix["ledger"]["summary"]["total_cost_vnd"] == 510_000
+
+        # 4. Match unmatched 2M deposit to order via chat -> `partial_deposit` (2M / 4.9M)
+        chat_match = client.post(
+            "/api/v4/finance/accountant/chat",
+            json={
+                "message_text": f"Khớp sao kê STMT-1 vào đơn {order_code} là tiền cọc đợt 1",
+                "sender_role": "accountant_human",
+                "sender_name": "Kế toán Lan",
+            },
+        ).json()
+        assert chat_match["proposal"]["action_type"] == "match_order"
+        client.post(
+            "/api/v4/finance/adjustments/apply",
+            json={
+                "decision": "apply",
+                "proposal_message_id": chat_match["reply_message_id"],
+                "actor_name": "Kế toán Lan",
+            },
+        )
+
+        # 5. Import CSV with remaining 2.9M balance -> auto-completes order to `paid_verified` (4.9M)!
+        csv_payload = (
+            "Ngày GD,Mã GD,Tiền vào,Tiền ra,Nội dung\n"
+            f"2026-12-03,VCB-9902,2.900.000,0,Thanh toan not don {order_code}\n"
+        )
+        imp = client.post(
+            "/api/v4/finance/statement/import-csv",
+            json={"csv_text": csv_payload, "bank_code": "VCB"},
+        ).json()
+        assert imp["ok"] is True and imp["matched"] == 1
+
+        final_ledger = client.get("/api/v4/finance/ledger").json()
+        assert final_ledger["summary"]["net_revenue_vnd"] == 4_900_000
+        assert final_ledger["summary"]["total_cost_vnd"] == 510_000
+        assert final_ledger["summary"]["net_profit_vnd"] == 4_390_000
+        assert len(final_ledger["adjustments"]) == 2
+
+        # 6. Export Excel-safe UTF-8-BOM CSV
+        csv_resp = client.get("/api/v4/finance/statement/export.csv")
+        assert csv_resp.status_code == 200
+        assert csv_resp.content.startswith(b"\xef\xbb\xbf")
+        assert order_code in csv_resp.content.decode("utf-8-sig")
+
+        app.state.store.close()
+    finally:
+        os.environ.pop("AI_OFFICE_DISABLE_HTTP_PUSH", None)
+        os.environ.pop("SEPAY_WEBHOOK_API_KEY", None)

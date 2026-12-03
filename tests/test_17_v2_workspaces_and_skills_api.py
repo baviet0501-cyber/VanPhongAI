@@ -163,8 +163,9 @@ def test_v4_guarded_ai_kanban_pipeline_blocks_unverified_skips_and_supports_ceo_
         assert goal_res.status_code == 200
         tasks = goal_res.json()["tasks_created"]
         assert len(tasks) >= 2
-        step1_code = tasks[0]["task_code"]
-        step2_code = tasks[1]["task_code"]
+        dep_task = next(t for t in tasks if t.get("depends_on_code"))
+        step1_code = dep_task["depends_on_code"]
+        step2_code = dep_task["task_code"]
 
         # 1. Step 2 depends on Step 1 -> premature activation to in_progress MUST be blocked
         premature = client.post(

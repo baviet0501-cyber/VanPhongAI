@@ -13,6 +13,7 @@ describe('Portal v2 CSS isolation vs 2D Pixel canvas', () => {
     // :root must preserve 1px spacing and pixel font face so existing pixel-office stays intact
     expect(indexCss).toContain("font-family: 'FS Pixel Sans'");
     expect(indexCss).toContain('--spacing: 1px;');
+    expect(indexCss).toContain('@custom-variant dark');
 
     // @theme inline must NOT contain `--spacing: 1px;` (which would inline 1px into p-4/gap-4)
     const themeInlineBlocks = [...indexCss.matchAll(/@theme\s+inline\s*\{([\s\S]*?)\}/g)].map(

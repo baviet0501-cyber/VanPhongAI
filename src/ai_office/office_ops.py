@@ -24,6 +24,7 @@ import os
 import re
 import urllib.request
 import uuid
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +37,15 @@ from .bridges.decision_writer import (
 )
 from .bridges.sepay_bridge import extract_order_code_from_transfer_content
 from .copy_qa import verify_vietnamese_copy
+from .finance_reconciliation import (
+    ensure_finance_reconciliation_schema,
+    record_statement_and_reconcile_inflow,
+)
+from .skill_evolution import (
+    capture_golden_example,
+    classify_and_stage_skill_feedback,
+    ensure_skill_evolution_schema,
+)
 from .memory_store import OfficeMemoryStore, now_iso, today_iso
 from .roster_catalog import (
     CANONICAL_ROLE_BY_SLUG,
@@ -668,6 +678,8 @@ class OfficeOperationsEngine:
             self.conn.execute(
                 "ALTER TABLE skill_trust_levels ADD COLUMN spot_check_counter INTEGER NOT NULL DEFAULT 0"
             )
+        ensure_finance_reconciliation_schema(self.conn)
+        ensure_skill_evolution_schema(self.conn)
         self.conn.commit()
 
     def _seed_nine_staff_trust_ladder(self) -> None:
@@ -837,11 +849,37 @@ class OfficeOperationsEngine:
         self.conn.commit()
 
     @staticmethod
+    def _humanize_roster_display_name(slug: str, display_name: str) -> str:
+        clean_slug = nfc(str(slug or "")).strip().lower()
+        clean_name = nfc(str(display_name or "")).strip()
+        if clean_name and clean_name.lower() != clean_slug:
+            return clean_name
+        friendly_fallbacks = {
+            "ads": "Chuyên Viên Quảng Cáo (Ads)",
+            "seo": "Chuyên Viên SEO & Web",
+            "sale": "Chuyên Viên Tư Vấn & Chốt Đơn",
+            "cskh": "Chăm Sóc Khách Hàng",
+            "pr": "Truyền Thông & PR",
+            "copywriter": "Chuyên Viên Viết Bài",
+            "designer": "Thiết Kế Đồ Họa",
+            "video": "Dựng Video Ngắn",
+        }
+        if clean_slug in friendly_fallbacks:
+            return friendly_fallbacks[clean_slug]
+        if clean_slug:
+            words = [w.capitalize() for w in clean_slug.replace("_", "-").split("-") if w]
+            return f"Chuyên Viên {' '.join(words)}"
+        return clean_name or "Nhân Sự AI"
+
+    @staticmethod
     def _parse_roster_row(row: Any) -> dict[str, Any]:
+        slug_val = str(row["slug"])
         return {
-            "slug": row["slug"],
+            "slug": slug_val,
             "legacy_alias": row["legacy_alias"],
-            "display_name": row["display_name"],
+            "display_name": OfficeOperationsEngine._humanize_roster_display_name(
+                slug_val, str(row["display_name"] or "")
+            ),
             "tier": row["tier"],
             "department_name": row["department_name"],
             "is_department_head": bool(row["is_department_head"]),
@@ -1973,6 +2011,39 @@ class OfficeOperationsEngine:
             return slug
         return "chief-of-staff" if self.roster_preset == "legacy_9_elite" else "ceo"
 
+    def select_least_loaded_role(self, candidate_slugs: Sequence[str]) -> str | None:
+        """
+        Pick the active role among `candidate_slugs` with the lowest active non-coordination WIP
+        so work is spread evenly and no single specialist hoards tasks.
+        """
+        best_slug: str | None = None
+        best_load: int | None = None
+        for raw_slug in candidate_slugs:
+            r_row = self._find_roster_row(raw_slug)
+            if r_row is None or int(r_row["active"]) == 0:
+                continue
+            actual_slug = str(r_row["slug"])
+            open_load = int(
+                self.conn.execute(
+                    """
+                    SELECT COUNT(*) FROM office_tasks t
+                    WHERE t.assignee_slug = ?
+                      AND t.status NOT IN ('done', 'cancelled')
+                      AND NOT (
+                        t.ticket_type = 'phong'
+                        AND EXISTS (
+                          SELECT 1 FROM office_tasks c WHERE c.parent_task_code = t.task_code
+                        )
+                      )
+                    """,
+                    (actual_slug,),
+                ).fetchone()[0]
+            )
+            if best_load is None or open_load < best_load:
+                best_slug = actual_slug
+                best_load = open_load
+        return best_slug
+
     def create_delegated_task(
         self,
         *,
@@ -1996,6 +2067,8 @@ class OfficeOperationsEngine:
         requires_ops_handoff: bool = False,
         handoff_note: str = "",
         campaign_shared_brief_path: str | None = None,
+        auto_queue_on_wip_cap: bool = False,
+        max_concurrent_wip: int = 2,
     ) -> dict[str, Any]:
         """
         Enforces Delegation Laws:
@@ -2186,6 +2259,48 @@ class OfficeOperationsEngine:
             if task_code is not None and str(task_code).strip()
             else self._generate_task_code()
         )
+        queued_by_wip_cap = False
+        if (
+            auto_queue_on_wip_cap
+            and clean_depends_on is None
+            and max_concurrent_wip > 0
+        ):
+            active_rows = self.conn.execute(
+                """
+                SELECT t.task_code FROM office_tasks t
+                WHERE t.assignee_slug = ?
+                  AND t.status IN ('in_progress', 'needs_revision')
+                  AND NOT (
+                    t.ticket_type = 'phong'
+                    AND EXISTS (
+                      SELECT 1 FROM office_tasks c WHERE c.parent_task_code = t.task_code
+                    )
+                  )
+                ORDER BY t.rowid DESC
+                """,
+                (resolved_assignee,),
+            ).fetchall()
+            if len(active_rows) >= max_concurrent_wip:
+                tail_row = self.conn.execute(
+                    """
+                    SELECT t.task_code FROM office_tasks t
+                    WHERE t.assignee_slug = ?
+                      AND t.status NOT IN ('done', 'cancelled')
+                      AND NOT (
+                        t.ticket_type = 'phong'
+                        AND EXISTS (
+                          SELECT 1 FROM office_tasks c WHERE c.parent_task_code = t.task_code
+                        )
+                      )
+                    ORDER BY t.rowid DESC
+                    LIMIT 1
+                    """,
+                    (resolved_assignee,),
+                ).fetchone()
+                if tail_row is not None:
+                    clean_depends_on = str(tail_row["task_code"])
+                    queued_by_wip_cap = True
+
         now = now_iso()
         status = "not_started" if clean_depends_on else "in_progress"
         self.conn.execute(
@@ -2251,6 +2366,8 @@ class OfficeOperationsEngine:
             "handoff_note": clean_handoff_note,
             "campaign_shared_brief_path": clean_brief_path,
             "status": status,
+            "queued_by_wip_cap": queued_by_wip_cap,
+            "depends_on_code": clean_depends_on,
             "requires_ceo_approval": must_approve,
             "trust_gate": gate,
         }
@@ -2294,6 +2411,13 @@ class OfficeOperationsEngine:
         ).fetchone():
             base_num = (base_num + 1) % 100000
             prefix = f"T{base_num:05d}"
+
+        if preset_type == "hierarchical_3tier" and self.roster_preset == "modular_v5":
+            return self._submit_hierarchical_3tier_goal(
+                fields=fields,
+                prefix=prefix,
+                ngan_sach_vnd=ngan_sach_vnd,
+            )
 
         if preset_type == "core_6_video_chain":
             raw_steps: list[tuple[str, str, str, str | None, bool]] = [
@@ -2421,6 +2545,238 @@ class OfficeOperationsEngine:
             "tasks_created": created_tasks,
         }
 
+    def _submit_hierarchical_3tier_goal(
+        self,
+        *,
+        fields: dict[str, str],
+        prefix: str,
+        ngan_sach_vnd: int,
+    ) -> dict[str, Any]:
+        """
+        Canonical 3-Tier Hierarchical & Load-Balanced Goal Dispatcher (`modular_v5`):
+        1. `01. CEO` never does specialist work and never dumps multiple tasks onto 1 specialist.
+        2. Multi-member departments with an active `is_department_head`:
+           `CEO -> Trưởng phòng (ticket_type='phong') -> Chuyên viên (ticket_type='con', 1 task/specialist)`.
+        3. Single-person active head departments (e.g. `05. Thiết Kế & Media` alone):
+           `CEO -> Trưởng phòng (ticket_type='phong')` with zero duplicate child ticket.
+        4. Headless departments (where the module department head is currently standby, e.g. `Kinh doanh`
+           with `sale-cskh` / `ads` active while `san-pham-dao-tao` is off):
+           Automatically falls back to `CEO -> Chuyên viên (ticket_type='le')` reviewed by `leader`.
+        """
+        folded_intent = fold_vn(f"{fields['MỤC TIÊU']} {fields['CẦN TÔI DUYỆT']}").lower()
+        wants_sales = any(
+            kw in folded_intent
+            for kw in ("ban", "sale", "chot", "don", "vietqr", "khach", "tu van", "inbox", "uu dai")
+        )
+        wants_ads = ngan_sach_vnd > 0 or any(
+            kw in folded_intent for kw in ("quang cao", "ads", "tin nhan", "chuyen doi", "traffic")
+        )
+        wants_web = any(kw in folded_intent for kw in ("web", "seo", "trang dich", "landing"))
+
+        # Build deduplicated, 1-specialist-1-task pipeline tailored to active roster & WIP load
+        planned_steps: list[tuple[str, str, str, bool]] = []
+        used_specialists: set[str] = set()
+
+        def _add_step(candidates: Sequence[str], step_title: str, act_type: str, ops_handoff: bool) -> None:
+            unassigned = [c for c in candidates if c not in used_specialists]
+            chosen = self.select_least_loaded_role(unassigned)
+            if not chosen or chosen in used_specialists:
+                return
+            used_specialists.add(chosen)
+            planned_steps.append((chosen, step_title, act_type, ops_handoff))
+
+        _add_step(
+            ["nghien-cuu"],
+            "Quét dữ kiện thực tế & 3 vấn đề trọng tâm của khách hàng mục tiêu",
+            "standard_work",
+            False,
+        )
+        _add_step(
+            ["content"],
+            "Soạn kịch bản & nội dung trọng tâm bám sát bảng giá công ty",
+            "standard_work",
+            False,
+        )
+        _add_step(
+            ["san-xuat", "media"],
+            "Thiết kế ấn phẩm hình ảnh / video đúng nhận diện thương hiệu",
+            "standard_work",
+            False,
+        )
+        if wants_web:
+            _add_step(
+                ["web-seo", "tech"],
+                "Chuẩn bị trang đích bán hàng & kiểm tra luồng thanh toán VietQR",
+                "publish_live_production",
+                True,
+            )
+        if wants_sales:
+            _add_step(
+                ["sale-cskh", "san-pham-dao-tao"],
+                "Chuẩn bị kịch bản tư vấn, giải đáp băn khoăn & chốt đơn khách hàng",
+                "standard_work",
+                False,
+            )
+        if wants_ads:
+            _add_step(
+                ["facebook-ads", "tiktok-ads", "google-ads", "ads"],
+                "Thiết lập phương án chạy thử quảng cáo & ngưỡng cắt lỗ an toàn",
+                "spend_money" if ngan_sach_vnd > 0 else "standard_work",
+                False,
+            )
+        _add_step(
+            ["social", "seeding"],
+            "Đóng gói lịch đăng đa kênh & nghiệm thu đường link thực tế",
+            "publish_live_production",
+            True,
+        )
+
+        # Create umbrella `phong` tickets per multi-member headed department, then chain execution steps!
+        dept_umbrella_code: dict[str, str] = {}
+        dept_active_head: dict[str, str | None] = {}
+        steps_per_dept: dict[str, list[str]] = {}
+        role_rows: dict[str, Any] = {}
+
+        for slug, _, _, _ in planned_steps:
+            r_row = self._find_roster_row(slug)
+            if r_row is None:
+                continue
+            role_rows[slug] = r_row
+            dept_name = nfc(str(r_row["department_name"])).strip()
+            steps_per_dept.setdefault(dept_name, []).append(slug)
+            if dept_name not in dept_active_head:
+                head_row = self.conn.execute(
+                    """
+                    SELECT slug FROM office_roster
+                    WHERE department_name = ? AND is_department_head = 1 AND active = 1
+                    LIMIT 1
+                    """,
+                    (dept_name,),
+                ).fetchone()
+                dept_active_head[dept_name] = str(head_row["slug"]) if head_row is not None else None
+
+        created_tasks: list[dict[str, Any]] = []
+        meeting_round: list[dict[str, str]] = []
+        phong_seq = 0
+
+        for dept_name, dept_slugs in steps_per_dept.items():
+            head_slug = dept_active_head.get(dept_name)
+            non_head_slugs = [s for s in dept_slugs if s != head_slug]
+            if head_slug and len(non_head_slugs) > 0:
+                phong_seq += 1
+                p_code = f"{prefix}-P{phong_seq}"
+                p_res = self.create_delegated_task(
+                    task_code=p_code,
+                    goal_title=fields["MỤC TIÊU"],
+                    title=f"[Điều phối {dept_name}] Phân việc & chấm chéo {len(non_head_slugs)} chuyên viên",
+                    assignee_slug=head_slug,
+                    delegated_by="ceo",
+                    action_type="standard_work",
+                    requires_ceo_approval=False,
+                    deadline_str=fields["HẠN"],
+                    budget_vnd=0,
+                    constraints_text=fields["RÀNG BUỘC"],
+                    done_criteria=fields["XONG KHI"],
+                    ticket_type="phong",
+                )
+                dept_umbrella_code[dept_name] = p_code
+                created_tasks.append(p_res)
+
+        prev_exec_code: str | None = None
+        for idx, (slug, step_title, act_type, step_ops_handoff) in enumerate(planned_steps, start=1):
+            r_row = role_rows[slug]
+            dept_name = nfc(str(r_row["department_name"])).strip()
+            speaker_name = self._humanize_roster_display_name(slug, str(r_row["display_name"] or ""))
+            head_slug = dept_active_head.get(dept_name)
+            umbrella_code = dept_umbrella_code.get(dept_name)
+            t_code = f"{prefix}-{idx}"
+
+            if umbrella_code and head_slug and slug != head_slug:
+                t_res = self.create_delegated_task(
+                    task_code=t_code,
+                    goal_title=fields["MỤC TIÊU"],
+                    title=step_title,
+                    assignee_slug=slug,
+                    delegated_by=head_slug,
+                    depends_on_code=prev_exec_code,
+                    action_type=act_type,
+                    deadline_str=fields["HẠN"],
+                    budget_vnd=ngan_sach_vnd if act_type == "spend_money" else 0,
+                    constraints_text=fields["RÀNG BUỘC"],
+                    done_criteria=fields["XONG KHI"],
+                    ticket_type="con",
+                    parent_task_code=umbrella_code,
+                    requires_ops_handoff=step_ops_handoff,
+                    auto_queue_on_wip_cap=True,
+                )
+            elif head_slug and slug == head_slug:
+                t_res = self.create_delegated_task(
+                    task_code=t_code,
+                    goal_title=fields["MỤC TIÊU"],
+                    title=step_title,
+                    assignee_slug=slug,
+                    delegated_by="ceo",
+                    depends_on_code=prev_exec_code,
+                    action_type=act_type,
+                    deadline_str=fields["HẠN"],
+                    budget_vnd=ngan_sach_vnd if act_type == "spend_money" else 0,
+                    constraints_text=fields["RÀNG BUỘC"],
+                    done_criteria=fields["XONG KHI"],
+                    ticket_type="phong",
+                    requires_ops_handoff=step_ops_handoff,
+                    auto_queue_on_wip_cap=True,
+                )
+            else:
+                # Headless department safe fallback: CEO issues `le`, reviewed by active dept reviewer / leader
+                t_res = self.create_delegated_task(
+                    task_code=t_code,
+                    goal_title=fields["MỤC TIÊU"],
+                    title=step_title,
+                    assignee_slug=slug,
+                    delegated_by="ceo",
+                    depends_on_code=prev_exec_code,
+                    action_type=act_type,
+                    deadline_str=fields["HẠN"],
+                    budget_vnd=ngan_sach_vnd if act_type == "spend_money" else 0,
+                    constraints_text=fields["RÀNG BUỘC"],
+                    done_criteria=fields["XONG KHI"],
+                    ticket_type="le",
+                    requires_ops_handoff=step_ops_handoff,
+                    auto_queue_on_wip_cap=True,
+                )
+
+            created_tasks.append(t_res)
+            prev_exec_code = t_code
+            meeting_round.append(
+                {
+                    "speaker": speaker_name,
+                    "my_part": step_title,
+                    "eta": "2–4 giờ",
+                    "needs_from": t_res.get("depends_on_code") or "Kho tri thức VERIFIED",
+                }
+            )
+
+        premortem_risk = (
+            "Rủi ro trượt lớn nhất: Dồn nhiều đầu việc vào 1 nhân sự gây loãng ngữ cảnh hoặc lệch số liệu bảng giá "
+            "-> Khắc phục: tách mỗi chuyên viên tối đa 1 đầu việc, Trưởng phòng chấm chéo >= 8/10 trước khi mở bước tiếp."
+        )
+        self.emit_choreography(
+            event_type="meeting_gather",
+            from_slug="ceo",
+            target_station="meeting-table",
+            bubble_text=f"01. CEO giao {len(dept_umbrella_code)} Trưởng phòng & {len(planned_steps)} chuyên viên thực thi",
+            badge_tone="info",
+            payload={"task_count": len(created_tasks), "mode": "hierarchical_3tier"},
+        )
+        return {
+            "ok": True,
+            "delegation_mode": "hierarchical_3tier",
+            "goal": fields,
+            "one_round_meeting": meeting_round,
+            "premortem_top_risk": premortem_risk,
+            "tasks_created": created_tasks,
+        }
+
     def submit_task_draft_and_self_check(
         self,
         *,
@@ -2480,6 +2836,50 @@ class OfficeOperationsEngine:
         )
         # Blind review: NEVER expose `model_used` in peer-review draft payload
         return {"ok": True, "task_code": task_code, "status": "review", "self_qa_score": qa_score}
+
+    def _tick_skill_canary_pass(self, agent_slug: str, skill_name: str, now: str) -> None:
+        s_row = self.conn.execute(
+            "SELECT canary_target_level, canary_remaining FROM skill_trust_levels WHERE agent_slug = ? AND skill_name = ?",
+            (agent_slug, skill_name),
+        ).fetchone()
+        if s_row is None:
+            return
+        rem = int(s_row["canary_remaining"] or 0)
+        target_lvl = s_row["canary_target_level"]
+        if rem <= 0 or target_lvl is None:
+            return
+        new_rem = rem - 1
+        if new_rem <= 0:
+            self.conn.execute(
+                """
+                UPDATE skill_trust_levels
+                   SET trust_level = ?,
+                       canary_target_level = NULL,
+                       canary_remaining = 0,
+                       updated_at = ?
+                 WHERE agent_slug = ? AND skill_name = ?
+                """,
+                (int(target_lvl), now, agent_slug, skill_name),
+            )
+            self._recompute_role_trust_summary(agent_slug, commit=False)
+        else:
+            self.conn.execute(
+                "UPDATE skill_trust_levels SET canary_remaining = ?, updated_at = ? WHERE agent_slug = ? AND skill_name = ?",
+                (new_rem, now, agent_slug, skill_name),
+            )
+
+    def _cancel_skill_canary(self, agent_slug: str, skill_name: str, now: str) -> None:
+        self.conn.execute(
+            """
+            UPDATE skill_trust_levels
+               SET trust_level = CASE WHEN trust_level >= 4 THEN 3 ELSE trust_level END,
+                   canary_target_level = NULL,
+                   canary_remaining = 0,
+                   updated_at = ?
+             WHERE agent_slug = ? AND skill_name = ? AND canary_remaining > 0
+            """,
+            (now, agent_slug, skill_name),
+        )
 
     def submit_peer_review(
         self,
@@ -2596,7 +2996,7 @@ class OfficeOperationsEngine:
                         decision_id=decision_id,
                         department=self._role_department_key(author),
                         proposal=f"[{task_code}] {row['title']} (Đã qua chấm chéo {total}/10 điểm)",
-                        lane="🔴 Làn Đỏ" if decision_id.startswith("RED-") else "🟡 Làn Vàng",
+                        lane="Làn Đỏ" if decision_id.startswith("RED-") else "Làn Vàng",
                     )
 
             self.conn.execute(
@@ -2638,6 +3038,22 @@ class OfficeOperationsEngine:
                     """,
                     (1 if next_status == "done" else 0, now, author, task_skill),
                 )
+                if not needs_ceo:
+                    self._tick_skill_canary_pass(author, task_skill, now)
+                    if total >= 9 and row["draft_output"]:
+                        try:
+                            capture_golden_example(
+                                self.conn,
+                                self.office_root,
+                                skill_slug=task_skill,
+                                agent_slug=author,
+                                task_code=task_code,
+                                total_score=total,
+                                draft_output=str(row["draft_output"]),
+                                is_memory_db=self.store.is_memory_db,
+                            )
+                        except ValueError:
+                            pass
 
             unlocked = self._unlock_next_tasks(task_code) if next_status == "done" else 0
             self.conn.commit()
@@ -2676,6 +3092,35 @@ class OfficeOperationsEngine:
             }
 
         # Failed (< 8/10 or Hard Veto)
+        if task_skill:
+            self._ensure_skill_trust_row(author, task_skill, commit=False)
+            self._cancel_skill_canary(author, task_skill, now)
+            axis_pairs = (
+                (yeu_cau, "Đúng đề"),
+                (du_kien, "Đúng dữ kiện"),
+                (thuong_hieu, "Đúng thương hiệu"),
+                (dung_duoc_ngay, "Dùng được ngay"),
+                (trong_quyen_han, "Đúng quyền hạn"),
+            )
+            weakest_label = min(axis_pairs, key=lambda kv: kv[0])[1]
+            if fixes:
+                try:
+                    classify_and_stage_skill_feedback(
+                        self.conn,
+                        self.office_root,
+                        skill_slug=task_skill,
+                        proposed_bullet=fixes[0],
+                        trigger_source="repeated_peer_fix",
+                        target_section="extra_checks",
+                        axis_label=weakest_label,
+                        agent_slug=author,
+                        task_code=task_code,
+                        reason_evidence=f"Trượt chấm chéo vòng {new_round} ({total}/10) ở phiếu {task_code}",
+                        is_memory_db=self.store.is_memory_db,
+                    )
+                except ValueError:
+                    pass
+
         if new_round >= 2:
             existing_did = row["decision_id"] if "decision_id" in row.keys() else None
             esc_did = (
@@ -2714,7 +3159,7 @@ class OfficeOperationsEngine:
                     decision_id=esc_did,
                     department=self._role_department_key(author),
                     proposal=f"[Vòng {new_round} đạt {total}/10{veto_suffix}] {row['title']} — Trình 2 bản nháp để CEO quyết",
-                    lane="🔴 Làn Đỏ",
+                    lane="Làn Đỏ",
                 )
             # Also trigger auto-demotion if author was at Lv.4 or Lv.5!
             self.trigger_trust_incident(
@@ -2823,6 +3268,14 @@ class OfficeOperationsEngine:
         done_incremented = False
         clean_actor = nfc(actor_name).strip() or "CEO"
 
+        task_skill_ceo = (
+            nfc(str(row["skill_name"])).strip()
+            if ("skill_name" in row.keys() and row["skill_name"] and str(row["skill_name"]).strip())
+            else None
+        )
+        assignee_ceo = str(row["assignee_slug"])
+        prev_review_score = int(row["review_score"] or 0)
+
         if outcome == "approved":
             if str(row["status"]) == "done":
                 return {
@@ -2839,16 +3292,12 @@ class OfficeOperationsEngine:
             else:
                 next_status = "done"
                 unlocked = self._unlock_next_tasks(clean_task_code)
-                assignee = str(row["assignee_slug"])
+                assignee = assignee_ceo
                 self.conn.execute(
                     "UPDATE trust_ladder SET total_done_tasks = total_done_tasks + 1, updated_at = ? WHERE agent_slug = ?",
                     (now, assignee),
                 )
-                task_skill = (
-                    nfc(str(row["skill_name"])).strip()
-                    if ("skill_name" in row.keys() and row["skill_name"] and str(row["skill_name"]).strip())
-                    else None
-                )
+                task_skill = task_skill_ceo
                 if task_skill:
                     self._ensure_skill_trust_row(assignee, task_skill, commit=False)
                     self.conn.execute(
@@ -2860,6 +3309,24 @@ class OfficeOperationsEngine:
                         (now, assignee, task_skill),
                     )
                 done_incremented = True
+            if task_skill_ceo:
+                self._ensure_skill_trust_row(assignee_ceo, task_skill_ceo, commit=False)
+                self._tick_skill_canary_pass(assignee_ceo, task_skill_ceo, now)
+                done_incremented = True
+                if prev_review_score >= 9 and row["draft_output"]:
+                    try:
+                        capture_golden_example(
+                            self.conn,
+                            self.office_root,
+                            skill_slug=task_skill_ceo,
+                            agent_slug=assignee_ceo,
+                            task_code=clean_task_code,
+                            total_score=prev_review_score,
+                            draft_output=str(row["draft_output"]),
+                            is_memory_db=self.store.is_memory_db,
+                        )
+                    except ValueError:
+                        pass
             self.conn.execute(
                 """
                 UPDATE office_tasks
@@ -2870,6 +3337,25 @@ class OfficeOperationsEngine:
             )
         elif outcome == "revision":
             next_status = "needs_revision"
+            if task_skill_ceo:
+                self._cancel_skill_canary(assignee_ceo, task_skill_ceo, now)
+                if prev_review_score >= 8 and clean_note:
+                    try:
+                        classify_and_stage_skill_feedback(
+                            self.conn,
+                            self.office_root,
+                            skill_slug=task_skill_ceo,
+                            proposed_bullet=clean_note,
+                            trigger_source="gold_disagreement",
+                            target_section="extra_checks",
+                            axis_label="Đúng đề",
+                            agent_slug=assignee_ceo,
+                            task_code=clean_task_code,
+                            reason_evidence=f"Chủ yêu cầu sửa ở phiếu {clean_task_code} dù chấm chéo đạt {prev_review_score}/10",
+                            is_memory_db=self.store.is_memory_db,
+                        )
+                    except ValueError:
+                        pass
             self.conn.execute(
                 """
                 UPDATE office_tasks
@@ -2880,6 +3366,25 @@ class OfficeOperationsEngine:
             )
         else:
             next_status = "cancelled"
+            if task_skill_ceo:
+                self._cancel_skill_canary(assignee_ceo, task_skill_ceo, now)
+                if prev_review_score >= 8 and clean_note:
+                    try:
+                        classify_and_stage_skill_feedback(
+                            self.conn,
+                            self.office_root,
+                            skill_slug=task_skill_ceo,
+                            proposed_bullet=clean_note,
+                            trigger_source="gold_disagreement",
+                            target_section="extra_checks",
+                            axis_label="Đúng đề",
+                            agent_slug=assignee_ceo,
+                            task_code=clean_task_code,
+                            reason_evidence=f"Chủ bác bỏ phiếu {clean_task_code} dù chấm chéo đạt {prev_review_score}/10",
+                            is_memory_db=self.store.is_memory_db,
+                        )
+                    except ValueError:
+                        pass
             self.conn.execute(
                 """
                 UPDATE office_tasks
@@ -3141,15 +3646,75 @@ class OfficeOperationsEngine:
         }
 
     def _unlock_next_tasks(self, completed_code: str) -> int:
+        now = now_iso()
         cur = self.conn.execute(
             """
             UPDATE office_tasks
             SET status = 'in_progress', updated_at = ?
             WHERE depends_on_code = ? AND status = 'not_started'
             """,
-            (now_iso(), completed_code),
+            (now, completed_code),
         )
-        return cur.rowcount
+        unlocked = int(cur.rowcount or 0)
+
+        # Auto-rollup parent `phong` coordination ticket when 100% of its `con` children reach `done`
+        comp_row = self.conn.execute(
+            "SELECT parent_task_code FROM office_tasks WHERE task_code = ?",
+            (completed_code,),
+        ).fetchone()
+        parent_code = (
+            str(comp_row["parent_task_code"]).strip()
+            if (comp_row is not None and comp_row["parent_task_code"])
+            else ""
+        )
+        if parent_code:
+            remaining_children = int(
+                self.conn.execute(
+                    """
+                    SELECT COUNT(*) FROM office_tasks
+                    WHERE parent_task_code = ? AND status != 'done'
+                    """,
+                    (parent_code,),
+                ).fetchone()[0]
+            )
+            if remaining_children == 0:
+                parent_row = self.conn.execute(
+                    "SELECT task_code, assignee_slug, status, requires_ceo_approval, requires_ops_handoff FROM office_tasks WHERE task_code = ?",
+                    (parent_code,),
+                ).fetchone()
+                if (
+                    parent_row is not None
+                    and str(parent_row["status"]) not in ("done", "cancelled", "awaiting_ceo", "awaiting_ops")
+                    and not bool(parent_row["requires_ceo_approval"])
+                    and not bool(parent_row["requires_ops_handoff"])
+                ):
+                    child_count = int(
+                        self.conn.execute(
+                            "SELECT COUNT(*) FROM office_tasks WHERE parent_task_code = ?",
+                            (parent_code,),
+                        ).fetchone()[0]
+                    )
+                    self.conn.execute(
+                        """
+                        UPDATE office_tasks
+                        SET status = 'done',
+                            draft_output = COALESCE(draft_output, ?),
+                            review_score = COALESCE(review_score, 9),
+                            updated_at = ?
+                        WHERE task_code = ?
+                        """,
+                        (
+                            f"[BẢN GỘP TRƯỞNG PHÒNG] Đã điều phối & chấm chéo hoàn tất {child_count}/{child_count} phiếu chuyên viên.",
+                            now,
+                            parent_code,
+                        ),
+                    )
+                    self.conn.execute(
+                        "UPDATE trust_ladder SET total_done_tasks = total_done_tasks + 1, updated_at = ? WHERE agent_slug = ?",
+                        (now, str(parent_row["assignee_slug"])),
+                    )
+                    unlocked += self._unlock_next_tasks(parent_code)
+        return unlocked
 
     def scan_stuck_tasks_3h(self) -> dict[str, Any]:
         """
@@ -3188,7 +3753,207 @@ class OfficeOperationsEngine:
             "blocked_tasks": blocked,
         }
 
-    def list_tasks(self, *, include_model: bool = False) -> list[dict[str, Any]]:
+    @staticmethod
+    def _parse_markdown_task_ticket(md_path: Path) -> dict[str, Any] | None:
+        if not md_path.is_file() or md_path.name.lower() == "readme.md":
+            return None
+        try:
+            raw = nfc(md_path.read_text(encoding="utf-8-sig").replace("\r\n", "\n").replace("\r", "\n"))
+        except OSError:
+            return None
+        if not raw.startswith("---\n"):
+            return None
+        parts = raw.split("---\n", 2)
+        if len(parts) < 3:
+            return None
+        try:
+            import yaml
+
+            fm = yaml.safe_load(parts[1])
+        except Exception:  # noqa: BLE001
+            return None
+        if not isinstance(fm, dict):
+            return None
+
+        ma = nfc(str(fm.get("ma") or "")).strip()
+        if not ma or "[" in ma or ma.lower() == "chưa có dữ liệu":
+            return None
+
+        raw_status = fold_vn(nfc(str(fm.get("trang_thai") or "MỚI")).strip()).lower()
+        status_map = {
+            "moi": "not_started",
+            "new": "not_started",
+            "not_started": "not_started",
+            "todo": "not_started",
+            "dang lam": "in_progress",
+            "in_progress": "in_progress",
+            "working": "in_progress",
+            "cho cham": "review",
+            "awaiting_review": "review",
+            "review": "review",
+            "can sua": "needs_revision",
+            "needs_revision": "needs_revision",
+            "ket": "blocked",
+            "blocked": "blocked",
+            "cho duyet": "awaiting_ceo",
+            "awaiting_ceo": "awaiting_ceo",
+            "cho van hanh": "awaiting_ops",
+            "awaiting_ops": "awaiting_ops",
+            "xong": "done",
+            "done": "done",
+            "completed": "done",
+            "huy": "cancelled",
+            "cancelled": "cancelled",
+        }
+        mapped_status = status_map.get(raw_status, "in_progress")
+
+        loai_raw = nfc(str(fm.get("loai_phieu") or "le")).strip().lower()
+        ticket_type = loai_raw if loai_raw in {"phong", "con", "le"} else "le"
+
+        parent_raw = nfc(str(fm.get("phieu_phong") or "")).strip()
+        parent_code = parent_raw if (parent_raw and "[" not in parent_raw) else None
+
+        assignee_raw = nfc(str(fm.get("nguoi_lam") or "content")).strip()
+        assignee_slug = resolve_canonical_slug(assignee_raw) if "[" not in assignee_raw else "content"
+
+        reviewer_raw = nfc(str(fm.get("nguoi_cham") or "leader")).strip()
+        reviewer_slug = resolve_canonical_slug(reviewer_raw) if "[" not in reviewer_raw else "leader"
+
+        deps_raw = fm.get("phu_thuoc")
+        depends_on: str | None = None
+        if isinstance(deps_raw, list):
+            for item in deps_raw:
+                cand = nfc(str(item or "")).strip()
+                if cand and "[" not in cand:
+                    depends_on = cand
+                    break
+        elif isinstance(deps_raw, str):
+            cand = nfc(deps_raw).strip().strip("[]")
+            if cand and "[" not in cand:
+                depends_on = cand.split(",")[0].strip()
+
+        can_duyet_fold = fold_vn(nfc(str(fm.get("can_chu_duyet") or "")).strip()).lower()
+        requires_ceo = can_duyet_fold in {"co", "yes", "true", "1"}
+
+        score_raw = str(fm.get("diem_cham_cheo") or "").strip()
+        score_match = re.search(r"\d+", score_raw)
+        review_score = int(score_match.group(0)) if score_match else None
+
+        try:
+            review_round = int(fm.get("vong_cham") or 0)
+        except (TypeError, ValueError):
+            review_round = 0
+
+        body = parts[2]
+        skill_name: str | None = None
+        skill_match = re.search(r"\*\*Skill dùng:\*\*\s*([^\n]+)", body)
+        if skill_match:
+            sk_cand = nfc(skill_match.group(1)).strip().strip("`")
+            if sk_cand and "[" not in sk_cand and sk_cand.lower() not in {"không có", "chưa có dữ liệu"}:
+                skill_name = sk_cand
+
+        ten_raw = nfc(str(fm.get("ten") or ma)).strip()
+        title = ten_raw if "[" not in ten_raw else ma
+        muc_tieu_raw = nfc(str(fm.get("muc_tieu") or "Phiếu việc Claude Cowork")).strip()
+        goal_title = muc_tieu_raw if "[" not in muc_tieu_raw else "Phiếu việc Claude Cowork"
+        han_raw = nfc(str(fm.get("han") or "")).strip()
+        deadline_str = han_raw if "[" not in han_raw else None
+
+        return {
+            "task_code": ma,
+            "goal_title": goal_title,
+            "title": title,
+            "assignee_slug": assignee_slug,
+            "reviewer_slug": reviewer_slug,
+            "delegated_by": "leader" if ticket_type == "con" else "ceo",
+            "delegation_depth": 2 if ticket_type == "con" else 1,
+            "depends_on_code": depends_on,
+            "status": mapped_status,
+            "requires_ceo_approval": 1 if requires_ceo else 0,
+            "deadline_str": deadline_str,
+            "review_score": review_score,
+            "review_round": review_round,
+            "ticket_type": ticket_type,
+            "parent_task_code": parent_code,
+            "skill_name": skill_name,
+        }
+
+    def upsert_markdown_task_file(self, md_path: Path, *, commit: bool = True) -> dict[str, Any] | None:
+        parsed = self._parse_markdown_task_ticket(md_path)
+        if parsed is None:
+            return None
+        now = now_iso()
+        self.conn.execute(
+            """
+            INSERT INTO office_tasks (
+                task_code, goal_title, title, assignee_slug, reviewer_slug, delegated_by,
+                delegation_depth, depends_on_code, status, requires_ceo_approval, action_type,
+                deadline_str, budget_vnd, review_score, review_round, ticket_type,
+                parent_task_code, skill_name, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'standard_work', ?, 0, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(task_code) DO UPDATE SET
+                goal_title = excluded.goal_title,
+                title = excluded.title,
+                assignee_slug = excluded.assignee_slug,
+                reviewer_slug = excluded.reviewer_slug,
+                depends_on_code = excluded.depends_on_code,
+                status = excluded.status,
+                requires_ceo_approval = excluded.requires_ceo_approval,
+                deadline_str = COALESCE(excluded.deadline_str, office_tasks.deadline_str),
+                review_score = COALESCE(excluded.review_score, office_tasks.review_score),
+                review_round = MAX(excluded.review_round, office_tasks.review_round),
+                ticket_type = excluded.ticket_type,
+                parent_task_code = excluded.parent_task_code,
+                skill_name = COALESCE(excluded.skill_name, office_tasks.skill_name),
+                updated_at = excluded.updated_at
+            """,
+            (
+                parsed["task_code"],
+                parsed["goal_title"],
+                parsed["title"],
+                parsed["assignee_slug"],
+                parsed["reviewer_slug"],
+                parsed["delegated_by"],
+                parsed["delegation_depth"],
+                parsed["depends_on_code"],
+                parsed["status"],
+                parsed["requires_ceo_approval"],
+                parsed["deadline_str"],
+                parsed["review_score"],
+                parsed["review_round"],
+                parsed["ticket_type"],
+                parsed["parent_task_code"],
+                parsed["skill_name"],
+                now,
+                now,
+            ),
+        )
+        if commit:
+            self.conn.commit()
+        return parsed
+
+    def sync_markdown_task_tickets(self) -> int:
+        if self.store.is_memory_db:
+            return 0
+        tasks_dir = self.office_root / "tasks"
+        if not tasks_dir.is_dir():
+            return 0
+        synced = 0
+        for md_path in sorted(tasks_dir.glob("*.md")):
+            if self.upsert_markdown_task_file(md_path, commit=False) is not None:
+                synced += 1
+        if synced > 0:
+            self.conn.commit()
+        return synced
+
+    def list_tasks(
+        self,
+        *,
+        include_model: bool = False,
+        sync_from_disk: bool = True,
+    ) -> list[dict[str, Any]]:
+        if sync_from_disk and not self.store.is_memory_db:
+            self.sync_markdown_task_tickets()
         rows = self.conn.execute("SELECT * FROM office_tasks ORDER BY rowid DESC LIMIT 60").fetchall()
         roster_names = {r["slug"]: r["display_name"] for r in self.get_roster(active_only=False)}
         out: list[dict[str, Any]] = []
@@ -3213,7 +3978,7 @@ class OfficeOperationsEngine:
             return
         ops_dir = self.office_root / "ops"
         ops_dir.mkdir(parents=True, exist_ok=True)
-        tasks = self.list_tasks()
+        tasks = self.list_tasks(sync_from_disk=False)
         lines = [
             "# Bảng Công Việc Chuẩn (`ops/TASKS_BOARD.md`)",
             "",
@@ -3222,11 +3987,11 @@ class OfficeOperationsEngine:
         ]
         for t in tasks:
             sc = f"{t['review_score']}/10" if t["review_score"] is not None else "—"
-            ceo_flag = "🔴 Có" if t["requires_ceo_approval"] else "🟢 Không"
+            ceo_flag = "Có (Làn Đỏ)" if t["requires_ceo_approval"] else "Không"
             t_type = t.get("ticket_type") or "le"
             title_cell = str(t["title"]).replace("|", "/")
             ops_ev = str(
-                t.get("ops_evidence_url") or ("⏳ Chờ bàn giao" if t.get("requires_ops_handoff") else "—")
+                t.get("ops_evidence_url") or ("Chờ bàn giao URL" if t.get("requires_ops_handoff") else "—")
             ).replace("|", "/")
             status_display = (
                 "awaiting_ops (CHỜ VẬN HÀNH)" if t["status"] == "awaiting_ops" else str(t["status"])
@@ -3844,6 +4609,7 @@ class OfficeOperationsEngine:
         order_code: str,
         product_name: str,
         amount_vnd: int,
+        customer_name: str = "",
         customer_email_masked: str = "kh***@gmail.com",
         source_channel: str = "organic_video",
     ) -> dict[str, Any]:
@@ -3851,60 +4617,48 @@ class OfficeOperationsEngine:
         self.conn.execute(
             """
             INSERT INTO orders_ledger (
-                order_code, product_name, customer_email_masked, amount_vnd, source_channel, payment_status, created_at
-            ) VALUES (?, ?, ?, ?, ?, 'pending', ?)
+                order_code, customer_name, product_name, customer_email_masked, amount_vnd,
+                source_channel, payment_status, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
             ON CONFLICT(order_code) DO NOTHING
             """,
-            (code, nfc(product_name), nfc(customer_email_masked), int(amount_vnd), nfc(source_channel), now_iso()),
+            (
+                code,
+                nfc(customer_name).strip(),
+                nfc(product_name),
+                nfc(customer_email_masked),
+                int(amount_vnd),
+                nfc(source_channel),
+                now_iso(),
+            ),
         )
         self.conn.commit()
         return {"ok": True, "order_code": code, "payment_status": "pending"}
 
     def confirm_sepay_webhook_payment(self, payload: dict[str, Any]) -> dict[str, Any]:
         """
-        Process SePay bank transfer notification idempotently:
-        - Extracts `DH...` order code from `content` / `description`.
-        - Verifies `transferAmount` >= order `amount_vnd`.
-        - Marks `payment_status = 'paid_verified'` once per `sepay_tx_id`.
+        Process SePay bank transfer notification idempotently AND retain 100% of statement lines:
+        - Captures unmatched transfers (missing `DH...`) and partial deposits (`cọc`) in `bank_statement_lines`.
+        - Marks `payment_status = 'paid_verified'` once full order `amount_vnd` is received.
         """
         tx_id = str(payload.get("id") or payload.get("sepay_tx_id") or "").strip()
-        if not tx_id:
-            return {"ok": False, "error": "Missing sepay transaction id"}
-
-        dup = self.conn.execute("SELECT order_code FROM orders_ledger WHERE sepay_tx_id = ?", (tx_id,)).fetchone()
-        if dup:
-            return {"ok": True, "idempotent_replay": True, "order_code": dup["order_code"]}
-
         content = str(payload.get("content") or payload.get("description") or "")
-        order_code = extract_order_code_from_transfer_content(content)
-        if not order_code:
-            return {"ok": False, "error": "No DH order code found in transfer content"}
-
-        row = self.conn.execute("SELECT * FROM orders_ledger WHERE order_code = ?", (order_code,)).fetchone()
-        if not row:
-            return {"ok": False, "error": f"Order {order_code} not found"}
-
         incoming_amt = int(payload.get("transferAmount") or payload.get("amount_vnd") or 0)
-        if incoming_amt < int(row["amount_vnd"]):
-            return {"ok": False, "error": f"Underpaid: received {incoming_amt}, expected {row['amount_vnd']}"}
-
-        self.conn.execute(
-            """
-            UPDATE orders_ledger
-            SET payment_status = 'paid_verified', sepay_tx_id = ?, paid_at = ?
-            WHERE order_code = ?
-            """,
-            (tx_id, now_iso(), order_code),
+        tx_date = str(payload.get("transactionDate") or payload.get("tx_date") or "")[:10] or None
+        counterparty = str(payload.get("subAccount") or payload.get("accountNumber") or "")
+        bank_code = str(payload.get("gateway") or payload.get("bank_code") or "MB")
+        direction = str(payload.get("transferType") or payload.get("direction") or "in")
+        return record_statement_and_reconcile_inflow(
+            self,
+            tx_ref=tx_id,
+            amount_vnd=incoming_amt,
+            description=content,
+            tx_date=tx_date,
+            counterparty=counterparty,
+            bank_code=bank_code,
+            source="sepay_webhook",
+            direction=direction,
         )
-        self.conn.commit()
-        self.emit_choreography(
-            event_type="order_paid_verified",
-            from_slug="tech-payment-guardian",
-            to_slug="finance-roi-auditor",
-            bubble_text=f"SePay báo tiền về đơn {order_code} (+{incoming_amt:,}đ) → Giao hàng & ghi sổ!",
-            badge_tone="success",
-        )
-        return {"ok": True, "idempotent_replay": False, "order_code": order_code, "amount_vnd": incoming_amt}
 
     def record_cost_entry(
         self,
@@ -3943,11 +4697,15 @@ class OfficeOperationsEngine:
             "SELECT * FROM orders_ledger WHERE payment_status = 'paid_verified'"
         ).fetchall()
         pending_count = int(
-            self.conn.execute("SELECT COUNT(*) FROM orders_ledger WHERE payment_status != 'paid_verified'").fetchone()[0]
+            self.conn.execute(
+                "SELECT COUNT(*) FROM orders_ledger WHERE payment_status NOT IN ('paid_verified', 'voided')"
+            ).fetchone()[0]
         )
-        costs = self.conn.execute("SELECT * FROM cost_entries").fetchall()
+        costs = self.conn.execute(
+            "SELECT * FROM cost_entries WHERE COALESCE(status, 'active') != 'voided'"
+        ).fetchall()
 
-        net_revenue_vnd = sum(int(r["amount_vnd"]) for r in paid_rows)
+        net_revenue_vnd = sum(int(r["paid_amount_vnd"] or r["amount_vnd"]) for r in paid_rows)
         paid_count = len(paid_rows)
         paid_ads_count = sum(1 for r in paid_rows if r["source_channel"] == "ads")
 
@@ -4061,11 +4819,30 @@ class OfficeOperationsEngine:
             f"{r['task_code']} ({r['assignee_slug']}): {r['blocked_reason'] or 'Đang xử lý'}"
             for r in self.conn.execute("SELECT * FROM office_tasks WHERE status = 'blocked' LIMIT 5").fetchall()
         ]
+        dept_labels = {
+            "ads": "Phòng Quảng cáo",
+            "content": "Đội Nội dung",
+            "media": "Thiết kế & Media",
+            "marketing": "Phòng Marketing",
+            "nghien-cuu": "Nghiên cứu Thị trường",
+            "sale-cskh": "Tư vấn & Chốt đơn",
+            "so-lieu": "Tài chính & Số liệu",
+            "tech": "Kỹ thuật",
+            "ceo": "Ban Điều hành",
+            "leader": "Trưởng phòng Chiến lược",
+        }
         decisions = [d for d in list_decisions(self.office_root / "ops" / "DECISIONS.md") if d["state"] == "pending"]
-        awaiting_ceo = [
-            f"{d.get('decision_id') or d.get('id', '')} [{d['department']}]: {d['proposal']}"
-            for d in decisions[:5]
-        ]
+        awaiting_ceo = []
+        for d in decisions[:5]:
+            dept_key = str(d.get("department") or "").strip().lower()
+            dept_vi = dept_labels.get(dept_key, d.get("department") or "Ban Điều hành")
+            prop_vi = re.sub(
+                r"\s*`?\[(?:FACT-[A-Za-z0-9_-]+|VERIFIED|GIA-DINH|GIẢ-ĐỊNH)\]`?",
+                "",
+                str(d.get("proposal") or ""),
+                flags=re.IGNORECASE,
+            ).strip()
+            awaiting_ceo.append(f"{dept_vi}: {prop_vi}")
         tomorrow_top3 = [
             r["title"]
             for r in self.conn.execute(
@@ -4079,11 +4856,11 @@ class OfficeOperationsEngine:
             "4_ngay_mai": tomorrow_top3 or ["Không có"],
         }
         text_lines = [
-            "📱 TỔNG KẾT 21:00 (VỪA 1 MÀN HÌNH ĐIỆN THOẠI)",
-            "1. XONG HÔM NAY: " + (" | ".join(sections["1_xong_hom_nay"])),
-            "2. ĐANG KẸT: " + (" | ".join(sections["2_dang_ket"])),
-            "3. CHỜ BẠN DUYỆT: " + (" | ".join(sections["3_cho_ban_duyet"])),
-            "4. NGÀY MAI: " + (" | ".join(sections["4_ngay_mai"])),
+            "TỔNG KẾT ĐIỀU HÀNH 21:00",
+            "1. Hoàn thành hôm nay: " + (" | ".join(sections["1_xong_hom_nay"])),
+            "2. Đang vướng: " + (" | ".join(sections["2_dang_ket"])),
+            "3. Chờ bạn duyệt: " + (" | ".join(sections["3_cho_ban_duyet"])),
+            "4. Ưu tiên ngày mai: " + (" | ".join(sections["4_ngay_mai"])),
         ]
         return {"ok": True, "sections": sections, "formatted_text": "\n".join(text_lines)}
 

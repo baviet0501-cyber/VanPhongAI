@@ -7,11 +7,13 @@ import {
   fetchBackupHubStatus,
   fetchFullRoster,
   fetchOverviewData,
+  fetchSkillProposalsApi,
   fetchSkillsCatalogApi,
   fetchV4State,
   fetchWorkflowRetrospective,
   fetchWorkspacesApi,
   type SkillCatalogItem,
+  type SkillOverlayProposalItem,
   switchWorkspaceApi,
 } from '@v2/api/portalApi.js';
 import { DecisionResolverCard } from '@v2/components/decisions/DecisionResolverCard.js';
@@ -42,7 +44,7 @@ import {
   type ViewportTier,
 } from '@v2/hooks/useAdaptiveViewport.js';
 import { cn } from '@v2/lib/utils.js';
-import { Copy, X } from 'lucide-react';
+import { Copy, Network, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { mergeActivePendingQuestions } from '../crm/CrmAppShell.js';
@@ -58,6 +60,28 @@ import type {
 } from '../crm/crmTypes.js';
 import type { VnPendingQuestionBatch } from '../hooks/useExtensionMessages.js';
 
+export interface VnChoreographyPulse {
+  seq: number;
+  eventType?: string;
+  fromSlug?: string | null;
+  toSlug?: string | null;
+}
+
+export function resolveChoreographyPulseSlug(
+  pulse: VnChoreographyPulse | null | undefined,
+): string | null {
+  if (!pulse) return null;
+  const toCandidate = (pulse.toSlug ?? '').trim().toLowerCase();
+  if (toCandidate && toCandidate !== 'ceo' && toCandidate !== 'chief-of-staff') {
+    return toCandidate;
+  }
+  const fromCandidate = (pulse.fromSlug ?? '').trim().toLowerCase();
+  if (fromCandidate && fromCandidate !== 'ceo' && fromCandidate !== 'chief-of-staff') {
+    return fromCandidate;
+  }
+  return null;
+}
+
 export function resolvePortalVersion(search: string): 'v1' | 'v2' {
   const params = new URLSearchParams(search.startsWith('?') ? search : `?${search}`);
   return params.get('ui')?.trim().toLowerCase() === 'v1' ? 'v1' : 'v2';
@@ -68,14 +92,19 @@ export interface PortalV2Context {
   overview: OverviewApiPayload | null;
   fullRoster: RosterRoleItem[];
   skillsCatalog: SkillCatalogItem[];
+  skillProposals?: SkillOverlayProposalItem[];
+  selectedKnowledgePath?: string | null;
   workspaces: WorkspaceSummaryItem[];
   activeCompanySlug: string;
   pendingQuestions: VnPendingQuestionBatch[];
   backupStatus: BackupHubStatusPayload | null;
   retrospective: WorkflowRetrospectivePayload | null;
+  dispatchedSlugs?: ReadonlySet<string> | null;
+  dispatchPulseSeq?: number;
   onRefresh: () => Promise<void>;
   onNotifyCeoCommand: (cmd: string, message?: string) => void;
   onNavigateSection: (section: CrmSectionId) => void;
+  onOpenSkillDoc?: (skillSlug: string) => void;
   onJumpToAgentDesk: (roleSlug: string, seatUid?: string) => void;
   onAnswerQuestion: (
     questionId: string,
@@ -87,10 +116,13 @@ export interface PortalV2Context {
 export interface PortalV2AppProps {
   activeSection?: CrmSectionId;
   onSectionChange?: (section: CrmSectionId) => void;
+  theme?: CrmThemeMode;
+  onThemeChange?: (next: CrmThemeMode) => void;
   viewLayout: CrmViewLayout;
   onViewLayoutChange: (layout: CrmViewLayout) => void;
   wsPendingQuestions?: VnPendingQuestionBatch[];
   wsResolvedQuestionIds?: ReadonlySet<string>;
+  wsChoreographyPulse?: VnChoreographyPulse | null;
   onJumpToAgentDesk: (roleSlug: string, seatUid?: string) => void;
 }
 
@@ -106,14 +138,18 @@ const SECTION_TITLES: Record<CrmSectionId, string> = {
 export function PortalV2App({
   activeSection: controlledSection,
   onSectionChange,
+  theme: controlledTheme,
+  onThemeChange,
   viewLayout,
   onViewLayoutChange,
   wsPendingQuestions = [],
   wsResolvedQuestionIds,
+  wsChoreographyPulse = null,
   onJumpToAgentDesk,
 }: PortalV2AppProps) {
   const [internalSection, setInternalSection] = useState<CrmSectionId>('overview');
   const activeSection = controlledSection ?? internalSection;
+  const mainScrollRef = useRef<HTMLElement | null>(null);
   const setActiveSection = useCallback(
     (next: CrmSectionId) => {
       setInternalSection(next);
@@ -122,7 +158,31 @@ export function PortalV2App({
     [onSectionChange],
   );
 
-  const [theme, setTheme] = useState<CrmThemeMode>('light');
+  useEffect(() => {
+    if (mainScrollRef.current) {
+      mainScrollRef.current.scrollTop = 0;
+    }
+  }, [activeSection]);
+
+  const [internalTheme, setInternalTheme] = useState<CrmThemeMode>(() => {
+    try {
+      const saved =
+        typeof window !== 'undefined' && typeof window.localStorage?.getItem === 'function'
+          ? window.localStorage.getItem('vn_v2_theme')
+          : null;
+      return saved === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
+  });
+  const theme = controlledTheme ?? internalTheme;
+  const setTheme = useCallback(
+    (next: CrmThemeMode) => {
+      setInternalTheme(next);
+      onThemeChange?.(next);
+    },
+    [onThemeChange],
+  );
   const [commandOpen, setCommandOpen] = useState(false);
 
   const viewport = useAdaptiveViewport();
@@ -145,6 +205,8 @@ export function PortalV2App({
   const [overview, setOverview] = useState<OverviewApiPayload | null>(null);
   const [fullRoster, setFullRoster] = useState<RosterRoleItem[]>([]);
   const [skillsCatalog, setSkillsCatalog] = useState<SkillCatalogItem[]>([]);
+  const [skillProposals, setSkillProposals] = useState<SkillOverlayProposalItem[]>([]);
+  const [selectedKnowledgePath, setSelectedKnowledgePath] = useState<string | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceSummaryItem[]>([]);
   const [activeCompanySlug, setActiveCompanySlug] = useState('vanphong-ai');
   const [backupStatus, setBackupStatus] = useState<BackupHubStatusPayload | null>(null);
@@ -173,11 +235,42 @@ export function PortalV2App({
     copied: boolean;
   } | null>(null);
 
+  const seenTaskCodesRef = useRef<Set<string> | null>(null);
+  const lastDispatchedSlugsRef = useRef<Set<string>>(new Set());
+  const dispatchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [dispatchedSlugs, setDispatchedSlugs] = useState<ReadonlySet<string> | null>(null);
+  const [dispatchPulseSeq, setDispatchPulseSeq] = useState(0);
+
+  const triggerDispatchBurst = useCallback((explicitSlugs?: ReadonlySet<string>) => {
+    const candidate =
+      explicitSlugs && explicitSlugs.size > 0 ? explicitSlugs : lastDispatchedSlugsRef.current;
+    if (candidate.size === 0) return;
+    if (dispatchTimerRef.current) clearTimeout(dispatchTimerRef.current);
+    setDispatchedSlugs(new Set(candidate));
+    setDispatchPulseSeq((n) => n + 1);
+    dispatchTimerRef.current = setTimeout(() => {
+      setDispatchedSlugs(null);
+    }, 4800);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (dispatchTimerRef.current) clearTimeout(dispatchTimerRef.current);
+    };
+  }, []);
+
   // Sync body attribute so Radix Portals (Dialogs, Sheets, Dropdowns, Tooltips) inherit v2 spacing & theme
   useEffect(() => {
     if (typeof document === 'undefined') return;
     document.body.setAttribute('data-vn-v2', 'true');
     document.body.setAttribute('data-vn-v2-theme', theme);
+    try {
+      if (typeof window !== 'undefined' && typeof window.localStorage?.setItem === 'function') {
+        window.localStorage.setItem('vn_v2_theme', theme);
+      }
+    } catch {
+      // ignore storage errors
+    }
     return () => {
       document.body.removeAttribute('data-vn-v2');
       document.body.removeAttribute('data-vn-v2-theme');
@@ -187,20 +280,48 @@ export function PortalV2App({
   const refreshAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [nextV4, nextOv, nextRoster, nextSkills, nextWs, nextBackup, nextRetro] =
+      const [nextV4, nextOv, nextRoster, nextSkills, nextSkillProps, nextWs, nextBackup, nextRetro] =
         await Promise.all([
           fetchV4State(),
           fetchOverviewData(),
           fetchFullRoster(),
           fetchSkillsCatalogApi(),
+          fetchSkillProposalsApi('pending'),
           fetchWorkspacesApi(),
           fetchBackupHubStatus(),
           fetchWorkflowRetrospective(),
         ]);
-      if (nextV4) setV4State(nextV4);
+      if (nextV4) {
+        if (seenTaskCodesRef.current === null) {
+          seenTaskCodesRef.current = new Set(nextV4.tasks.map((t) => t.task_code));
+        } else {
+          const freshSlugs = new Set<string>();
+          for (const t of nextV4.tasks) {
+            if (!seenTaskCodesRef.current.has(t.task_code)) {
+              seenTaskCodesRef.current.add(t.task_code);
+              const slug = (t.assignee_slug ?? '').trim().toLowerCase();
+              if (
+                slug &&
+                slug !== 'ceo' &&
+                slug !== 'chief-of-staff' &&
+                t.status !== 'done' &&
+                t.status !== 'cancelled'
+              ) {
+                freshSlugs.add(slug);
+              }
+            }
+          }
+          if (freshSlugs.size > 0) {
+            lastDispatchedSlugsRef.current = freshSlugs;
+            triggerDispatchBurst(freshSlugs);
+          }
+        }
+        setV4State(nextV4);
+      }
       if (nextOv) setOverview(nextOv);
       if (nextRoster.length > 0) setFullRoster(nextRoster);
       if (nextSkills.length > 0) setSkillsCatalog(nextSkills);
+      setSkillProposals(nextSkillProps);
       if (nextWs) {
         setWorkspaces(nextWs.workspaces);
         setActiveCompanySlug(nextWs.active_company);
@@ -210,7 +331,7 @@ export function PortalV2App({
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [triggerDispatchBurst]);
 
   useEffect(() => {
     void refreshAll();
@@ -219,6 +340,20 @@ export function PortalV2App({
     }, 8000);
     return () => clearInterval(timer);
   }, [refreshAll]);
+
+  const lastChoreoSeqRef = useRef<number>(0);
+  useEffect(() => {
+    if (!wsChoreographyPulse || wsChoreographyPulse.seq === lastChoreoSeqRef.current) {
+      return;
+    }
+    lastChoreoSeqRef.current = wsChoreographyPulse.seq;
+    const pulseSlug = resolveChoreographyPulseSlug(wsChoreographyPulse);
+    if (pulseSlug) {
+      lastDispatchedSlugsRef.current = new Set([pulseSlug]);
+      triggerDispatchBurst(new Set([pulseSlug]));
+    }
+    void refreshAll();
+  }, [wsChoreographyPulse, triggerDispatchBurst, refreshAll]);
 
   useEffect(() => {
     if (onboardingAutoChecked || !v4State?.onboarding) return;
@@ -290,6 +425,9 @@ export function PortalV2App({
       try {
         const res = await switchWorkspaceApi(slug);
         if (res.ok) {
+          seenTaskCodesRef.current = null;
+          lastDispatchedSlugsRef.current = new Set();
+          setDispatchedSlugs(null);
           setActiveCompanySlug(slug);
           await refreshAll();
         }
@@ -318,6 +456,14 @@ export function PortalV2App({
     }
   };
 
+  const handleOpenSkillDoc = useCallback(
+    (skillSlug: string) => {
+      setSelectedKnowledgePath(`.claude/skills/${skillSlug}/SKILL.md`);
+      setActiveSection('knowledge_sales');
+    },
+    [setActiveSection],
+  );
+
   const effectiveRoster = fullRoster.length > 0 ? fullRoster : (v4State?.roster ?? []);
   const activeRolesCount = effectiveRoster.filter((r) => r.active !== false).length;
   const openTasksCount = (v4State?.tasks ?? []).filter((t) => t.status !== 'done').length;
@@ -328,14 +474,19 @@ export function PortalV2App({
     overview,
     fullRoster: effectiveRoster,
     skillsCatalog,
+    skillProposals,
+    selectedKnowledgePath,
     workspaces,
     activeCompanySlug,
     pendingQuestions: mergedPendingQuestions,
     backupStatus,
     retrospective,
+    dispatchedSlugs,
+    dispatchPulseSeq,
     onRefresh: refreshAll,
     onNotifyCeoCommand: notifyCeoCommand,
     onNavigateSection: setActiveSection,
+    onOpenSkillDoc: handleOpenSkillDoc,
     onJumpToAgentDesk,
     onAnswerQuestion: handleAnswerQuestion,
   };
@@ -380,7 +531,7 @@ export function PortalV2App({
             viewLayout={viewLayout}
             onViewLayoutChange={onViewLayoutChange}
             theme={theme}
-            onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+            onToggleTheme={() => setTheme(theme === 'light' ? 'dark' : 'light')}
             loading={loading}
             onRefresh={() => void refreshAll()}
             pendingQuestionsCount={mergedPendingQuestions.length}
@@ -396,7 +547,10 @@ export function PortalV2App({
             onJumpToAgentDesk={onJumpToAgentDesk}
           />
 
-          <main className="@container/main flex-1 overflow-y-auto p-3 pb-20 sm:p-5 md:pb-5">
+          <main
+            ref={mainScrollRef}
+            className="@container/main flex-1 overflow-y-auto p-3 pb-20 sm:p-5 md:pb-5"
+          >
             {ceoCommandNotice ? (
               <div
                 className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/30 bg-primary/8 px-4 py-3 text-sm"
@@ -408,7 +562,31 @@ export function PortalV2App({
                     {ceoCommandNotice.cmd}
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-8 gap-1.5 text-xs"
+                    data-testid="crm-jump-org-flow-btn"
+                    onClick={() => {
+                      setActiveSection('departments');
+                      if (lastDispatchedSlugsRef.current.size > 0) {
+                        triggerDispatchBurst(lastDispatchedSlugsRef.current);
+                      } else {
+                        const activeSlugs = new Set<string>();
+                        for (const t of v4State?.tasks ?? []) {
+                          if (t.status === 'done' || t.status === 'cancelled') continue;
+                          const s = (t.assignee_slug ?? '').trim().toLowerCase();
+                          if (s && s !== 'ceo' && s !== 'chief-of-staff') activeSlugs.add(s);
+                        }
+                        triggerDispatchBurst(activeSlugs);
+                      }
+                    }}
+                  >
+                    <Network className="size-3.5" />
+                    Xem luồng giao việc (Sơ đồ 2D)
+                  </Button>
                   <Button
                     type="button"
                     size="sm"

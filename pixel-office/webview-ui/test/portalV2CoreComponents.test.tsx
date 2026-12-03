@@ -21,6 +21,10 @@ import {
   layoutOrganization,
   routeReportingEdges,
 } from '@v2/components/org-chart/orgChartLayout.js';
+import {
+  buildPaginationTokens,
+  PaginationBar,
+} from '@v2/components/ui/pagination-bar.js';
 import { SidebarProvider } from '@v2/components/ui/sidebar.js';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
@@ -320,5 +324,63 @@ describe('Portal v2 extracted MIT components (shadcn-admin + paperclip + kaneo)'
       </SidebarProvider>,
     );
     expect(switcherHtml).toContain('Công Ty Trà Việt');
+  });
+
+  it('computes ellipsis pagination tokens and prevents Kanban DOM blowout when columns grow large', () => {
+    expect(buildPaginationTokens(1, 5)).toEqual([1, 2, 3, 4, 5]);
+    expect(buildPaginationTokens(1, 10)).toEqual([1, 2, 'ellipsis-right', 10]);
+    expect(buildPaginationTokens(5, 10)).toEqual([
+      1,
+      'ellipsis-left',
+      4,
+      5,
+      6,
+      'ellipsis-right',
+      10,
+    ]);
+    expect(buildPaginationTokens(10, 10)).toEqual([1, 'ellipsis-left', 9, 10]);
+
+    const barHtml = renderToStaticMarkup(
+      <PaginationBar
+        page={2}
+        totalPages={6}
+        totalItems={65}
+        rangeStart={13}
+        rangeEnd={24}
+        pageSize={12}
+        pageSizeOptions={[12, 24, 48]}
+        unitLabel="kỹ năng"
+        testId="skills-catalog-pagination"
+        onPageChange={vi.fn()}
+        onPageSizeChange={vi.fn()}
+      />,
+    );
+    expect(barHtml).toContain('data-testid="skills-catalog-pagination"');
+    expect(barHtml).toContain('13–24');
+    expect(barHtml).toContain('65');
+    expect(barHtml).toContain('kỹ năng');
+
+    const manyDoneTasks = Array.from({ length: 22 }, (_, idx) => ({
+      task_code: `TSK-DONE-${String(idx + 1).padStart(2, '0')}`,
+      goal_title: 'Chiến dịch Q4',
+      title: `Bài viết hoàn tất số ${idx + 1}`,
+      assignee_slug: 'content',
+      assignee_name: '04. Content',
+      reviewer_slug: 'leader',
+      status: 'done',
+      review_score: 9,
+      requires_ceo_approval: 0,
+    }));
+
+    const highVolumeKanbanHtml = renderToStaticMarkup(
+      <KanbanBoard tasks={manyDoneTasks} onSelectTask={vi.fn()} onGuardedAction={vi.fn()} />,
+    );
+    expect(highVolumeKanbanHtml).toContain('TSK-DONE-01');
+    expect(highVolumeKanbanHtml).toContain('TSK-DONE-08');
+    // Page 1 caps at 8 cards per column instead of rendering all 22 into DOM
+    expect(highVolumeKanbanHtml).not.toContain('TSK-DONE-09');
+    expect(highVolumeKanbanHtml).toContain('data-testid="kanban-col-pagination-done"');
+    expect(highVolumeKanbanHtml).toContain('1–8');
+    expect(highVolumeKanbanHtml).toContain('22');
   });
 });

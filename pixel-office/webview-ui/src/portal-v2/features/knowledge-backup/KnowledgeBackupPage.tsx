@@ -1,9 +1,12 @@
-// typescript ~5.9 / src/portal-v2/features/knowledge-backup/KnowledgeBackupPage.tsx / Paperclip FileTree + Hot Backup Hub + VN-CHAMP-BANT
+// typescript ~5.9 / src/portal-v2/features/knowledge-backup/KnowledgeBackupPage.tsx / Humanized Company Handbook + Safe Backup + Guided Lead Scorer
 import {
+  createSkillProposalApi,
+  fetchSkillDetailApi,
   fetchWikiPageContent,
-  normalizeNfc,
   postJson,
   recallMemoriesApi,
+  rollbackSkillOverlayApi,
+  type SkillDetailPayload,
 } from '@v2/api/portalApi.js';
 import {
   buildFileTree,
@@ -29,8 +32,16 @@ import {
 } from '@v2/components/ui/credenza.js';
 import { Input } from '@v2/components/ui/input.js';
 import { Label } from '@v2/components/ui/label.js';
+import {
+  PaginationBar,
+  useClientPagination,
+} from '@v2/components/ui/pagination-bar.js';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@v2/components/ui/tabs.js';
-import { Textarea } from '@v2/components/ui/textarea.js';
+import {
+  formatSkillDisplayName,
+  formatWikiDocMeta,
+} from '@v2/lib/humanizeBusinessText.js';
+import { cn } from '@v2/lib/utils.js';
 import type { PortalV2Context } from '@v2/PortalV2App.js';
 import {
   Archive,
@@ -41,31 +52,62 @@ import {
   FileSearch,
   FolderTree,
   MessageSquareQuote,
+  RotateCcw,
+  Sparkles,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 
 import type { MemoryRecallItem } from '../../../crm/crmTypes.js';
 
+const URGENCY_OPTIONS = [
+  { label: 'Cần triển khai gấp (≤ 7 ngày)', days: 5 },
+  { label: 'Trong tháng này (≤ 30 ngày)', days: 20 },
+  { label: 'Đang tìm hiểu trước', days: 45 },
+] as const;
+
+const BUYER_ROLE_OPTIONS = [
+  { label: 'Chủ doanh nghiệp / Người quyết', role: 'owner' },
+  { label: 'Quản lý phòng ban', role: 'manager' },
+  { label: 'Nhân viên hỏi thông tin', role: 'staff' },
+] as const;
+
 export function KnowledgeBackupPage({
   ctx,
   defaultTab = 'wiki_tree',
+  initialSkillDetail = null,
 }: {
   ctx: PortalV2Context;
   defaultTab?: 'wiki_tree' | 'backup_hub' | 'memory_sales';
+  initialSkillDetail?: SkillDetailPayload | null;
 }) {
   const wikiPages = useMemo(
     () => ctx.v4State?.wiki_status ?? [],
     [ctx.v4State?.wiki_status],
   );
-  const [selectedPath, setSelectedPath] = useState<string>(() =>
-    wikiPages[0] ? `wiki/${wikiPages[0].page_name}` : 'HO-SO-CAI-TIEN-LUONG.md',
-  );
-  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set(['wiki']));
+  const [selectedPath, setSelectedPath] = useState<string>(() => {
+    if (ctx.selectedKnowledgePath) return ctx.selectedKnowledgePath;
+    return wikiPages[0] ? `wiki/${wikiPages[0].page_name}` : 'HO-SO-CAI-TIEN-LUONG.md';
+  });
+  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => {
+    if (ctx.selectedKnowledgePath?.startsWith('.claude/skills/')) {
+      const parts = ctx.selectedKnowledgePath.split('/');
+      return new Set(['wiki', '.claude', '.claude/skills', `.claude/skills/${parts[2] ?? ''}`]);
+    }
+    return new Set(['wiki']);
+  });
   const [wikiContent, setWikiContent] = useState<string>('');
+  const [skillDetail, setSkillDetail] = useState<SkillDetailPayload | null>(initialSkillDetail);
+  const [skillViewTab, setSkillViewTab] = useState<'overlay' | 'base' | 'history'>('overlay');
+  const [newSkillNote, setNewSkillNote] = useState('');
+  const [newSkillSection, setNewSkillSection] = useState<'workflow_notes' | 'extra_checks'>(
+    'workflow_notes',
+  );
+  const [skillActionNotice, setSkillActionNotice] = useState('');
+  const [skillActionWarn, setSkillActionWarn] = useState('');
   const [filePickerOpen, setFilePickerOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  // Bi-temporal memory recall
+  // Company memory search
   const [recallQuery, setRecallQuery] = useState('');
   const [recallAsOf, setRecallAsOf] = useState('');
   const [recallResults, setRecallResults] = useState<MemoryRecallItem[]>([]);
@@ -75,11 +117,17 @@ export function KnowledgeBackupPage({
   const [hubToken, setHubToken] = useState('');
   const [backupNotice, setBackupNotice] = useState('');
 
-  // Sales BANT
-  const [leadSummary, setLeadSummary] = useState('');
+  // Guided Non-Tech Lead Scorecard (exact FastAPI LeadScoreRequest schema)
+  const [hasSpecificPain, setHasSpecificPain] = useState(true);
+  const [urgencyDays, setUrgencyDays] = useState<number>(5);
+  const [buyerRole, setBuyerRole] = useState<string>('owner');
+  const [budgetConfirmed, setBudgetConfirmed] = useState(true);
+  const [vatRequired, setVatRequired] = useState(false);
+  const [leadNote, setLeadNote] = useState('');
   const [leadResult, setLeadResult] = useState<{
     tier?: string;
     total_score?: number;
+    recommended_action?: string;
     next_action?: string;
   } | null>(null);
 
@@ -90,6 +138,22 @@ export function KnowledgeBackupPage({
   }, [ctx.backupStatus?.hub_url, hubUrl]);
 
   useEffect(() => {
+    if (ctx.selectedKnowledgePath) {
+      setSelectedPath(ctx.selectedKnowledgePath);
+      if (ctx.selectedKnowledgePath.startsWith('.claude/skills/')) {
+        const slug = ctx.selectedKnowledgePath.split('/')[2] ?? '';
+        setExpandedDirs((prev) => {
+          const next = new Set(prev);
+          next.add('.claude');
+          next.add('.claude/skills');
+          if (slug) next.add(`.claude/skills/${slug}`);
+          return next;
+        });
+      }
+    }
+  }, [ctx.selectedKnowledgePath]);
+
+  useEffect(() => {
     if (!selectedPath.startsWith('wiki/')) return;
     const pageName = selectedPath.slice('wiki/'.length);
     void fetchWikiPageContent(pageName).then((res) => {
@@ -97,29 +161,52 @@ export function KnowledgeBackupPage({
     });
   }, [selectedPath]);
 
-  const { treeNodes, treeBadges } = useMemo(() => {
+  useEffect(() => {
+    if (!selectedPath.startsWith('.claude/skills/')) return;
+    const slug = selectedPath.split('/')[2] ?? '';
+    if (!slug) return;
+    setSkillActionNotice('');
+    setSkillActionWarn('');
+    void fetchSkillDetailApi(slug).then((detail) => {
+      if (detail) setSkillDetail(detail);
+    });
+  }, [selectedPath]);
+
+  const { treeNodes, treeBadges, treeLabels } = useMemo(() => {
     const files: Record<string, boolean> = {
       'HO-SO-CAI-TIEN-LUONG.md': true,
     };
     const badges: Record<string, FileTreeBadge> = {
-      'HO-SO-CAI-TIEN-LUONG.md': { label: 'HẬU KIỂM', status: 'info' },
+      'HO-SO-CAI-TIEN-LUONG.md': { label: 'Tổng kết', status: 'info' },
+    };
+    const labels: Record<string, string> = {
+      'HO-SO-CAI-TIEN-LUONG.md': 'Báo cáo Cải tiến & Bài học Vận hành',
+      wiki: 'Sổ tay Doanh nghiệp (13 trang)',
+      '.claude': 'Thư viện Quy trình AI',
+      '.claude/skills': `Kỹ năng Nghiệp vụ (${ctx.skillsCatalog.length})`,
     };
     for (const w of wikiPages) {
       const p = `wiki/${w.page_name}`;
       files[p] = true;
+      labels[p] = formatWikiDocMeta(w.page_name).title;
+      const approved = w.approval_status === 'VERIFIED' || w.approval_status === 'ĐÃ DUYỆT';
       badges[p] = {
-        label: w.approval_status === 'VERIFIED' ? 'VERIFIED' : 'CHỜ DUYỆT',
-        status: w.approval_status === 'VERIFIED' ? 'ok' : 'warning',
+        label: approved ? 'Đã duyệt' : 'Chờ duyệt',
+        status: approved ? 'ok' : 'warning',
       };
     }
-    for (const s of ctx.skillsCatalog.slice(0, 30)) {
-      const p = `.claude/skills/${s.slug}/SKILL.md`;
+    for (const s of ctx.skillsCatalog) {
+      const dirPath = `.claude/skills/${s.slug}`;
+      const p = `${dirPath}/SKILL.md`;
+      const humanSkill = formatSkillDisplayName(s.slug, s.name);
       files[p] = true;
+      labels[dirPath] = humanSkill;
+      labels[p] = `Hướng dẫn: ${humanSkill}`;
       if (s.customized) {
-        badges[p] = { label: 'TÙY BIẾN', status: 'info' };
+        badges[p] = { label: 'Riêng công ty', status: 'info' };
       }
     }
-    return { treeNodes: buildFileTree(files), treeBadges: badges };
+    return { treeNodes: buildFileTree(files), treeBadges: badges, treeLabels: labels };
   }, [wikiPages, ctx.skillsCatalog]);
 
   const toggleDir = (dirPath: string) => {
@@ -166,7 +253,7 @@ export function KnowledgeBackupPage({
         hub_token: hubToken.trim() || null,
       });
       setHubToken('');
-      setBackupNotice('Đã lưu cấu hình kết nối Backup Hub an toàn (ngoài workspace).');
+      setBackupNotice('Đã lưu cấu hình kết nối máy chủ sao lưu an toàn.');
       await ctx.onRefresh();
     } finally {
       setBusy(false);
@@ -189,17 +276,19 @@ export function KnowledgeBackupPage({
   };
 
   const handleScoreLead = async () => {
-    if (!leadSummary.trim()) return;
     setBusy(true);
     try {
       const res = await postJson<{
         tier?: string;
         total_score?: number;
+        recommended_action?: string;
         next_action?: string;
       }>('/api/sales/score-lead', {
-        inquiry_text: normalizeNfc(leadSummary),
-        budget_fit_confirmed: true,
-        buyer_role: 'owner',
+        has_specific_operational_pain: hasSpecificPain,
+        urgency_days: urgencyDays,
+        buyer_role: buyerRole,
+        budget_fit_confirmed: budgetConfirmed,
+        vat_invoice_required: vatRequired,
       });
       setLeadResult(res.data);
     } finally {
@@ -207,18 +296,76 @@ export function KnowledgeBackupPage({
     }
   };
 
-  const snapshots = ctx.backupStatus?.snapshots ?? [];
+  const snapshots = useMemo(
+    () => ctx.backupStatus?.snapshots ?? [],
+    [ctx.backupStatus?.snapshots],
+  );
+  const snapshotsPage = useClientPagination(snapshots, 6);
+  const recallPage = useClientPagination(recallResults, 6);
   const selectedSkill = selectedPath.startsWith('.claude/skills/')
     ? ctx.skillsCatalog.find((s) => `.claude/skills/${s.slug}/SKILL.md` === selectedPath)
     : undefined;
+  const activeSkillDetail =
+    selectedSkill && skillDetail?.slug === selectedSkill.slug ? skillDetail : null;
+  const selectedSkillTitle = selectedSkill
+    ? formatSkillDisplayName(selectedSkill.slug, selectedSkill.name)
+    : null;
+  const docMeta = formatWikiDocMeta(selectedPath);
+
+  const handleProposeSkillOverlay = async () => {
+    if (!selectedSkill || !newSkillNote.trim()) return;
+    setBusy(true);
+    try {
+      const res = await createSkillProposalApi({
+        skill_slug: selectedSkill.slug,
+        proposed_bullet: newSkillNote,
+        target_section: newSkillSection,
+        reason_evidence: 'Chủ doanh nghiệp thêm trực tiếp từ Tủ Tài Liệu',
+      });
+      if (res.data.route === 'wiki_fact_redirect' || res.data.route === 'blocked_secret') {
+        setSkillActionNotice('');
+        setSkillActionWarn(
+          res.data.message ||
+            `Vui lòng cập nhật dữ kiện này tại ${res.data.suggested_wiki_page ?? 'wiki/san-pham.md'}.`,
+        );
+        return;
+      }
+      setSkillActionWarn('');
+      setNewSkillNote('');
+      setSkillActionNotice(
+        `Đã tạo đề xuất ${res.data.proposal_code ?? ''} — sang mục Cần Chủ Duyệt để xác nhận áp dụng.`,
+      );
+      const refreshed = await fetchSkillDetailApi(selectedSkill.slug);
+      if (refreshed) setSkillDetail(refreshed);
+      await ctx.onRefresh();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRollbackSkillOverlay = async () => {
+    if (!selectedSkill) return;
+    setBusy(true);
+    try {
+      await rollbackSkillOverlayApi(selectedSkill.slug);
+      setSkillActionWarn('');
+      setSkillActionNotice('Đã khôi phục thành công chuẩn riêng về phiên bản liền trước.');
+      const refreshed = await fetchSkillDetailApi(selectedSkill.slug);
+      if (refreshed) setSkillDetail(refreshed);
+      await ctx.onRefresh();
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <div className="space-y-4" data-testid="v2-knowledge-backup-page">
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-card px-4 py-2.5 text-xs">
         <div className="flex items-center gap-2">
-          <Archive className="size-4 text-primary" />
+          <Archive className="size-4 text-primary" aria-hidden="true" />
           <span className="font-medium text-foreground">
-            Bộ nhớ Doanh nghiệp: {wikiPages.length} trang Wiki · {snapshots.length} gói sao lưu .zip
+            Sổ tay Doanh nghiệp: {wikiPages.length} tài liệu chuẩn · {snapshots.length} bản sao lưu
+            an toàn (.zip)
           </span>
         </div>
         {snapshots[0] ? (
@@ -226,35 +373,37 @@ export function KnowledgeBackupPage({
             Bản gần nhất: {snapshots[0].bundle_filename}
           </Badge>
         ) : (
-          <span className="text-muted-foreground">Chưa tạo gói sao lưu đầu tiên</span>
+          <span className="text-muted-foreground">Chưa tạo bản sao lưu đầu tiên</span>
         )}
       </div>
 
       <Tabs defaultValue={defaultTab} className="space-y-4">
         <TabsList>
           <TabsTrigger value="wiki_tree" className="gap-1.5 text-xs">
-            <FolderTree className="size-3.5" />
-            13 Trang Wiki & Cây Hồ Sơ
+            <FolderTree className="size-3.5" aria-hidden="true" />
+            Sổ Tay &amp; Tài Liệu Chuẩn
           </TabsTrigger>
           <TabsTrigger value="backup_hub" className="gap-1.5 text-xs">
-            <Archive className="size-3.5" />
-            Sao Lưu Bộ Não (.zip) & Backup Hub ({snapshots.length})
+            <Archive className="size-3.5" aria-hidden="true" />
+            Sao Lưu Dữ Liệu ({snapshots.length})
           </TabsTrigger>
           <TabsTrigger value="memory_sales" className="gap-1.5 text-xs">
-            <MessageSquareQuote className="size-3.5" />
-            Tra Cứu VN-FTS5 & Chốt Sale BANT
+            <MessageSquareQuote className="size-3.5" aria-hidden="true" />
+            Tra Cứu Nhanh &amp; Chấm Điểm Khách
           </TabsTrigger>
         </TabsList>
 
-        {/* Tab 1: Paperclip FileTree + Markdown Inspector (@container/main responsive!) */}
+        {/* Tab 1: Company Handbook + Markdown Inspector */}
         <TabsContent value="wiki_tree" className="space-y-3 @3xl/main:space-y-0">
-          {/* Narrow Container (< 768px): 1-Tap File Picker Bar freeing 100% reading width */}
           <div className="flex items-center justify-between gap-2 rounded-xl border bg-card p-2.5 @3xl/main:hidden">
-            <div className="flex min-w-0 flex-1 items-center gap-2 text-xs">
-              <BookOpenCheck className="size-4 shrink-0 text-primary" />
-              <span className="font-mono font-medium wrap-break-word text-foreground">
-                {selectedPath}
-              </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                <BookOpenCheck className="size-4 shrink-0 text-primary" aria-hidden="true" />
+                <span className="truncate">{selectedSkillTitle || docMeta.title}</span>
+              </div>
+              <div className="ps-5.5 text-[11px] text-muted-foreground">
+                {docMeta.subtitle}
+              </div>
             </div>
             <Button
               type="button"
@@ -264,8 +413,8 @@ export function KnowledgeBackupPage({
               data-testid="wiki-mobile-picker-btn"
               onClick={() => setFilePickerOpen(true)}
             >
-              <FolderTree className="size-3.5" />
-              <span>Đổi trang</span>
+              <FolderTree className="size-3.5" aria-hidden="true" />
+              <span>Đổi tài liệu</span>
             </Button>
           </div>
 
@@ -273,11 +422,11 @@ export function KnowledgeBackupPage({
             <Card className="hidden py-3 @3xl/main:col-span-4 @3xl/main:flex">
               <CardHeader className="px-4 pb-2">
                 <CardTitle className="flex items-center gap-1.5 text-sm font-semibold">
-                  <BookOpenCheck className="size-4 text-primary" />
-                  Cây Tri Thức Doanh Nghiệp
+                  <BookOpenCheck className="size-4 text-primary" aria-hidden="true" />
+                  Tủ Tài Liệu Doanh Nghiệp
                 </CardTitle>
                 <CardDescription className="text-xs">
-                  Chọn trang Wiki hoặc Hồ sơ cải tiến luồng để đọc & duyệt VERIFIED.
+                  Chọn một tài liệu bên dưới để đọc nội dung và xác nhận thông tin chuẩn cho đội AI.
                 </CardDescription>
               </CardHeader>
               <CardContent className="max-h-116 overflow-y-auto px-2">
@@ -288,6 +437,7 @@ export function KnowledgeBackupPage({
                   onToggleDir={toggleDir}
                   onSelectFile={setSelectedPath}
                   fileBadges={treeBadges}
+                  nodeLabels={treeLabels}
                 />
               </CardContent>
             </Card>
@@ -295,15 +445,14 @@ export function KnowledgeBackupPage({
             <Card className="py-4 @3xl/main:col-span-8">
               <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 pb-2">
                 <div>
-                  <CardTitle className="font-mono text-sm wrap-break-word text-primary">
-                    {selectedPath}
+                  <CardTitle className="text-base font-semibold text-foreground">
+                    {selectedSkillTitle ?? docMeta.title}
                   </CardTitle>
-                  <CardDescription className="text-xs">
-                    {selectedPath === 'HO-SO-CAI-TIEN-LUONG.md'
-                      ? 'Hồ sơ chẩn đoán điểm nghẽn kỹ năng & bài học huấn luyện của riêng doanh nghiệp'
-                      : selectedSkill
-                        ? `Kỹ năng nghiệp vụ · ${selectedSkill.customized ? 'Đã tùy biến riêng' : 'Khuôn gốc'}`
-                        : 'Trang tri thức chuẩn trong wiki/ của doanh nghiệp'}
+                  <CardDescription className="mt-0.5 text-xs">
+                    {selectedSkill
+                      ? `Quy trình nghiệp vụ · ${selectedSkill.customized ? 'Đã chỉnh riêng cho công ty' : 'Bản chuẩn'}`
+                      : docMeta.subtitle}{' '}
+                    · <span className="font-mono text-[11px] opacity-75">{selectedPath}</span>
                   </CardDescription>
                 </div>
                 {selectedPath.startsWith('wiki/') ? (
@@ -314,20 +463,150 @@ export function KnowledgeBackupPage({
                     onClick={() => void handleApproveWiki()}
                     className="gap-1.5"
                   >
-                    <CheckCircle2 className="size-3.5" />
-                    Duyệt VERIFIED nạp vào SQLite
+                    <CheckCircle2 className="size-3.5" aria-hidden="true" />
+                    Xác nhận thông tin chuẩn
+                  </Button>
+                ) : selectedSkill && activeSkillDetail?.can_rollback ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void handleRollbackSkillOverlay()}
+                    className="gap-1.5 text-xs"
+                  >
+                    <RotateCcw className="size-3.5" aria-hidden="true" />
+                    Khôi phục bản trước
                   </Button>
                 ) : null}
               </CardHeader>
-              <CardContent>
-                <pre className="max-h-104 overflow-auto rounded-lg border bg-muted/30 p-3.5 text-xs leading-relaxed whitespace-pre-wrap text-foreground">
-                  {selectedPath === 'HO-SO-CAI-TIEN-LUONG.md'
-                    ? ctx.retrospective?.report_markdown ||
-                      '# Hồ sơ cải tiến luồng sẽ tự tổng hợp khi doanh nghiệp vận hành.'
-                    : selectedSkill
-                      ? `# ${selectedSkill.name}\n\n${selectedSkill.description}`
-                      : wikiContent || 'Chọn một trang Wiki ở cây bên trái để xem nội dung chi tiết.'}
-                </pre>
+              <CardContent className="space-y-3">
+                {selectedSkill ? (
+                  <div className="space-y-3" data-testid="skill-full-inspector">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(
+                        [
+                          {
+                            id: 'overlay',
+                            label: activeSkillDetail?.has_overlay
+                              ? `Chuẩn riêng công ty (v${activeSkillDetail.overlay_version || 1})`
+                              : 'Chuẩn riêng công ty (chưa thêm)',
+                          },
+                          { id: 'base', label: 'Quy trình chuẩn gốc (SKILL.md)' },
+                          {
+                            id: 'history',
+                            label: `Lịch sử tinh chỉnh (${activeSkillDetail?.ledger_history.length ?? 0})`,
+                          },
+                        ] as const
+                      ).map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => setSkillViewTab(t.id)}
+                          className={cn(
+                            'rounded-full border px-3 py-1 text-xs font-medium transition-colors',
+                            skillViewTab === t.id
+                              ? 'border-primary bg-primary text-primary-foreground'
+                              : 'bg-muted/30 text-foreground hover:border-primary/40',
+                          )}
+                        >
+                          {t.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {skillViewTab === 'overlay' ? (
+                      <div className="space-y-3">
+                        <pre className="max-h-72 overflow-auto rounded-lg border bg-muted/30 p-3.5 text-xs leading-relaxed whitespace-pre-wrap text-foreground">
+                          {activeSkillDetail?.overlay_markdown ||
+                            `# ${selectedSkillTitle}\n\nChưa có lưu ý riêng cho công ty. Đội AI đang thực hiện theo bản chuẩn gốc (bấm sang thẻ "Quy trình chuẩn gốc" để đọc đầy đủ 10 mục).`}
+                        </pre>
+
+                        <div className="space-y-2 rounded-lg border bg-muted/20 p-3 text-xs">
+                          <div className="font-semibold text-foreground">
+                            Thêm lưu ý riêng cho kỹ năng này
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            <select
+                              value={newSkillSection}
+                              onChange={(e) =>
+                                setNewSkillSection(
+                                  e.target.value as 'workflow_notes' | 'extra_checks',
+                                )
+                              }
+                              className="h-8 rounded-md border bg-background px-2 text-xs text-foreground"
+                            >
+                              <option value="workflow_notes">Lưu ý bước làm riêng</option>
+                              <option value="extra_checks">Tiêu chí kiểm bổ sung</option>
+                            </select>
+                            <Input
+                              value={newSkillNote}
+                              onChange={(e) => setNewSkillNote(e.target.value)}
+                              placeholder="VD: Luôn xưng Tụi mình và nhắc rõ phạm vi giao nội thành..."
+                              className="h-8 min-w-52 flex-1 text-xs"
+                            />
+                            <Button
+                              type="button"
+                              size="sm"
+                              className="h-8 text-xs"
+                              disabled={busy || !newSkillNote.trim()}
+                              onClick={() => void handleProposeSkillOverlay()}
+                            >
+                              Tạo đề xuất áp dụng
+                            </Button>
+                          </div>
+                          {skillActionWarn ? (
+                            <p className="font-medium text-amber-800 dark:text-amber-300">
+                              {skillActionWarn}
+                            </p>
+                          ) : null}
+                          {skillActionNotice ? (
+                            <p className="font-medium text-emerald-700 dark:text-emerald-300">
+                              {skillActionNotice}
+                            </p>
+                          ) : null}
+                        </div>
+                      </div>
+                    ) : skillViewTab === 'base' ? (
+                      <pre className="max-h-104 overflow-auto rounded-lg border bg-muted/30 p-3.5 text-xs leading-relaxed whitespace-pre-wrap text-foreground">
+                        {activeSkillDetail?.skill_markdown ||
+                          `# ${selectedSkillTitle}\n\n${selectedSkill.description}`}
+                      </pre>
+                    ) : (
+                      <div className="space-y-2 text-xs">
+                        {(activeSkillDetail?.ledger_history ?? []).length === 0 ? (
+                          <div className="rounded-lg border border-dashed p-4 text-center text-muted-foreground">
+                            Kỹ năng này chưa có lịch sử chỉnh sửa nào.
+                          </div>
+                        ) : (
+                          activeSkillDetail?.ledger_history.map((entry) => (
+                            <div
+                              key={entry.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/20 p-2.5"
+                            >
+                              <div>
+                                <span className="font-semibold text-foreground">
+                                  Phiên bản v{entry.version_no}
+                                </span>{' '}
+                                · {entry.summary_note}
+                              </div>
+                              <div className="text-[11px] text-muted-foreground">
+                                {entry.actor_name} · {entry.created_at.slice(0, 16).replace('T', ' ')}
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <pre className="max-h-104 overflow-auto rounded-lg border bg-muted/30 p-3.5 text-xs leading-relaxed whitespace-pre-wrap text-foreground">
+                    {selectedPath === 'HO-SO-CAI-TIEN-LUONG.md'
+                      ? ctx.retrospective?.report_markdown ||
+                        '# Báo cáo cải tiến sẽ tự tổng hợp khi đội AI vận hành.'
+                      : wikiContent || 'Chọn một tài liệu ở danh sách bên trái để xem nội dung.'}
+                  </pre>
+                )}
               </CardContent>
             </Card>
           </div>
@@ -335,9 +614,9 @@ export function KnowledgeBackupPage({
           <Credenza open={filePickerOpen} onOpenChange={setFilePickerOpen}>
             <CredenzaContent className="sm:max-w-md">
               <CredenzaHeader>
-                <CredenzaTitle>Chọn trang Wiki / Hồ sơ</CredenzaTitle>
+                <CredenzaTitle>Chọn tài liệu công ty</CredenzaTitle>
                 <CredenzaDescription>
-                  Chạm vào tệp bất kỳ để đọc toàn màn hình nội dung Markdown.
+                  Chạm vào tài liệu bất kỳ để mở đọc toàn màn hình.
                 </CredenzaDescription>
               </CredenzaHeader>
               <CredenzaBody className="max-h-[65dvh] overflow-y-auto px-2">
@@ -351,6 +630,7 @@ export function KnowledgeBackupPage({
                     setFilePickerOpen(false);
                   }}
                   fileBadges={treeBadges}
+                  nodeLabels={treeLabels}
                 />
               </CredenzaBody>
             </CredenzaContent>
@@ -362,16 +642,16 @@ export function KnowledgeBackupPage({
           <Card className="py-4 @3xl/main:col-span-5">
             <CardHeader className="pb-2">
               <CardTitle className="text-sm font-semibold">
-                Cổng Đẩy Gói Sao Lưu Về Backup Hub Công Ty Mẹ
+                Tạo Bản Sao Lưu Toàn Bộ Công Ty (.zip)
               </CardTitle>
               <CardDescription className="text-xs">
-                Chụp nóng SQLite `sqlite3.backup()`, `wiki/`, `ops/`, `.claude/skills/` và báo cáo
-                `HO-SO-CAI-TIEN-LUONG.md` (tự động loại trừ mọi khóa API nhạy cảm).
+                Đóng gói trọn vẹn sổ tay, lịch sử công việc và bài học huấn luyện của đội AI (tự
+                động bỏ qua mọi mật khẩu nhạy cảm).
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
               <div className="space-y-1">
-                <Label className="text-xs">URL Backup Hub trung tâm</Label>
+                <Label className="text-xs">Địa chỉ máy chủ lưu trữ dự phòng (tùy chọn)</Label>
                 <Input
                   value={hubUrl}
                   onChange={(e) => setHubUrl(e.target.value)}
@@ -381,16 +661,16 @@ export function KnowledgeBackupPage({
               </div>
               <div className="space-y-1">
                 <Label className="text-xs">
-                  Khóa xác thực Hub Token{' '}
+                  Mã bảo mật kết nối{' '}
                   {ctx.backupStatus?.token_configured
                     ? `(Đang lưu: ${ctx.backupStatus.token_masked})`
-                    : '(Chưa cấu hình)'}
+                    : '(Chưa cài đặt)'}
                 </Label>
                 <Input
                   type="password"
                   value={hubToken}
                   onChange={(e) => setHubToken(e.target.value)}
-                  placeholder="Nhập token mới nếu muốn cập nhật..."
+                  placeholder="Nhập mã mới nếu muốn thay đổi..."
                   className="h-8 text-xs"
                 />
               </div>
@@ -403,7 +683,7 @@ export function KnowledgeBackupPage({
                   disabled={busy}
                   onClick={() => void handleSaveBackupConfig()}
                 >
-                  Lưu cấu hình Hub
+                  Lưu cài đặt
                 </Button>
                 <Button
                   type="button"
@@ -412,8 +692,8 @@ export function KnowledgeBackupPage({
                   onClick={() => void handleCreateSnapshot(true)}
                   className="gap-1.5"
                 >
-                  <CloudUpload className="size-3.5" />
-                  Tạo gói .zip & Đồng bộ ngay
+                  <CloudUpload className="size-3.5" aria-hidden="true" />
+                  Đóng gói sao lưu ngay
                 </Button>
               </div>
               {backupNotice ? <p className="text-xs text-emerald-600">{backupNotice}</p> : null}
@@ -423,72 +703,91 @@ export function KnowledgeBackupPage({
           <Card className="py-4 @3xl/main:col-span-7">
             <CardHeader className="pb-2">
               <CardTitle className="text-sm font-semibold">
-                Danh Sách Bản Sao Lưu Bộ Nhớ Doanh Nghiệp ({snapshots.length})
+                Các Bản Sao Lưu Đã Tạo ({snapshots.length})
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-2.5">
               {snapshots.length === 0 ? (
                 <p className="py-6 text-center text-xs text-muted-foreground">
-                  Chưa có gói sao lưu nào. Bấm &quot;Tạo gói .zip &amp; Đồng bộ ngay&quot; để chụp
-                  bộ nhớ hiện tại.
+                  Chưa có bản sao lưu nào. Bấm &quot;Đóng gói sao lưu ngay&quot; để lưu lại toàn bộ
+                  dữ liệu hiện tại.
                 </p>
               ) : (
-                snapshots.map((snap) => (
-                  <div
-                    key={snap.snapshot_id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/20 p-3 text-xs"
-                  >
-                    <div>
-                      <div className="font-mono font-semibold text-foreground">
-                        {snap.bundle_filename}
+                <>
+                  {snapshotsPage.pageItems.map((snap) => (
+                    <div
+                      key={snap.snapshot_id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/20 p-3 text-xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="font-mono font-semibold wrap-break-word text-foreground">
+                          {snap.bundle_filename}
+                        </div>
+                        <div className="text-muted-foreground">
+                          Dung lượng {(snap.size_bytes / 1024).toFixed(1)} KB · Ngày tạo{' '}
+                          {snap.created_at.slice(0, 10)}
+                        </div>
                       </div>
-                      <div className="text-muted-foreground">
-                        {(snap.size_bytes / 1024).toFixed(1)} KB · {snap.created_at.slice(0, 19)} ·
-                        SHA256: {snap.bundle_sha256.slice(0, 10)}...
+                      <div className="flex items-center gap-2">
+                        <Badge variant={snap.sync_status === 'synced' ? 'default' : 'secondary'}>
+                          {snap.sync_status === 'synced' ? 'Đã lưu đám mây' : 'Lưu trên máy'}
+                        </Badge>
+                        <a
+                          href={`/api/v4/backup/download/${encodeURIComponent(snap.snapshot_id)}`}
+                          className="inline-flex h-7 items-center gap-1 rounded-md border bg-background px-2.5 font-medium hover:bg-accent"
+                        >
+                          <Download className="size-3" aria-hidden="true" />
+                          Tải về (.zip)
+                        </a>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <Badge variant={snap.sync_status === 'synced' ? 'default' : 'secondary'}>
-                        {snap.sync_status === 'synced' ? 'Đã đẩy về Hub' : 'Lưu tại máy'}
-                      </Badge>
-                      <a
-                        href={`/api/v4/backup/download/${encodeURIComponent(snap.snapshot_id)}`}
-                        className="inline-flex h-7 items-center gap-1 rounded-md border bg-background px-2.5 font-medium hover:bg-accent"
-                      >
-                        <Download className="size-3" />
-                        Tải .zip
-                      </a>
-                    </div>
-                  </div>
-                ))
+                  ))}
+
+                  <PaginationBar
+                    page={snapshotsPage.page}
+                    totalPages={snapshotsPage.totalPages}
+                    totalItems={snapshotsPage.totalItems}
+                    rangeStart={snapshotsPage.rangeStart}
+                    rangeEnd={snapshotsPage.rangeEnd}
+                    pageSize={snapshotsPage.pageSize}
+                    pageSizeOptions={[6, 12, 24]}
+                    unitLabel="bản sao lưu"
+                    testId="backup-snapshots-pagination"
+                    onPageChange={snapshotsPage.setPage}
+                    onPageSizeChange={snapshotsPage.setPageSize}
+                  />
+                </>
               )}
             </CardContent>
           </Card>
         </TabsContent>
 
-        {/* Tab 3: Bi-temporal VN-FTS5 Recall + Sales BANT */}
+        {/* Tab 3: Smart Search + Guided Non-Tech Lead Scorecard */}
         <TabsContent value="memory_sales" className="grid gap-4 @3xl/main:grid-cols-2">
           <Card className="py-4">
             <CardHeader className="pb-2">
               <CardTitle className="flex items-center gap-1.5 text-sm font-semibold">
-                <FileSearch className="size-4 text-primary" />
-                Tra Cứu Bộ Nhớ Đa Thời Gian (VN-FTS5 + Neural INT8)
+                <FileSearch className="size-4 text-primary" aria-hidden="true" />
+                Tìm Nhanh Bảng Giá, Chính Sách &amp; Quy Định
               </CardTitle>
+              <CardDescription className="text-xs">
+                Hỗ trợ tìm chính xác cả tiếng Việt có dấu và không dấu
+              </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <Input
                   value={recallQuery}
                   onChange={(e) => setRecallQuery(e.target.value)}
-                  placeholder="Tìm bảng giá, quy định thương hiệu, chiến dịch..."
-                  className="h-8 flex-1 text-xs"
+                  placeholder="Nhập từ khóa: bảng giá, bảo hành, ưu đãi..."
+                  className="h-8 min-w-44 flex-1 text-xs"
                 />
                 <Input
                   type="date"
                   value={recallAsOf}
                   onChange={(e) => setRecallAsOf(e.target.value)}
                   className="h-8 w-36 text-xs"
-                  title="Mốc hiệu lực as_of (tùy chọn)"
+                  title="Xem chính sách tại ngày (tùy chọn)"
                 />
                 <Button
                   type="button"
@@ -497,54 +796,163 @@ export function KnowledgeBackupPage({
                   disabled={busy || !recallQuery.trim()}
                   onClick={() => void handleRecallMemory()}
                 >
-                  Tìm
+                  Tìm kiếm
                 </Button>
               </div>
 
               <div className="space-y-2 text-xs">
-                {recallResults.map((m) => (
+                {recallPage.pageItems.map((m) => (
                   <div key={m.id} className="rounded-lg border bg-muted/25 p-2.5">
                     <div className="flex items-center justify-between gap-2 font-semibold">
-                      <span>{m.title}</span>
-                      <Badge variant="outline" className="text-[10px]">
-                        {m.confidence_tier || 'VERIFIED'}
+                      <span className="min-w-0 wrap-break-word">{m.title}</span>
+                      <Badge variant="outline" className="shrink-0 text-[10px]">
+                        {m.confidence_tier === 'VERIFIED' || !m.confidence_tier
+                          ? 'Đã xác thực'
+                          : m.confidence_tier}
                       </Badge>
                     </div>
-                    <p className="mt-1 text-muted-foreground">{m.content}</p>
+                    <p className="mt-1 wrap-break-word text-muted-foreground">{m.content}</p>
                   </div>
                 ))}
+
+                <PaginationBar
+                  page={recallPage.page}
+                  totalPages={recallPage.totalPages}
+                  totalItems={recallPage.totalItems}
+                  rangeStart={recallPage.rangeStart}
+                  rangeEnd={recallPage.rangeEnd}
+                  pageSize={recallPage.pageSize}
+                  pageSizeOptions={[6, 12, 24]}
+                  unitLabel="kết quả"
+                  testId="memory-recall-pagination"
+                  onPageChange={recallPage.setPage}
+                  onPageSizeChange={recallPage.setPageSize}
+                />
               </div>
             </CardContent>
           </Card>
 
           <Card className="py-4">
             <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-semibold">
-                Chấm Điểm Khách Tiềm Năng (VN-CHAMP-BANT) & Kịch Bản Xử Lý Từ Chối
+              <CardTitle className="flex items-center gap-1.5 text-sm font-semibold">
+                <Sparkles className="size-4 text-primary" aria-hidden="true" />
+                Đánh Giá Độ Tiềm Năng Của Khách &amp; Mẫu Câu Trả Lời
               </CardTitle>
+              <CardDescription className="text-xs">
+                Chạm chọn tình trạng khách hàng bên dưới để hệ thống gợi ý cách tư vấn chốt đơn phù
+                hợp
+              </CardDescription>
             </CardHeader>
-            <CardContent className="space-y-3">
-              <Textarea
-                value={leadSummary}
-                onChange={(e) => setLeadSummary(e.target.value)}
-                placeholder="Nhập tin nhắn khách hỏi mua để phân hạng độ nóng & gợi ý kịch bản chốt..."
-                className="min-h-20 text-xs"
+            <CardContent className="space-y-3 text-xs">
+              {/* Guided Non-Tech Pills instead of raw JSON/text guessing */}
+              <div className="space-y-1.5">
+                <Label className="text-xs">1. Mức độ cần gấp của khách</Label>
+                <div className="flex flex-wrap gap-1.5">
+                  {URGENCY_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.days}
+                      type="button"
+                      onClick={() => setUrgencyDays(opt.days)}
+                      className={cn(
+                        'rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors',
+                        urgencyDays === opt.days
+                          ? 'border-primary bg-primary text-primary-foreground'
+                          : 'border-border bg-muted/35 text-foreground hover:bg-muted',
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label className="text-xs">2. Người đang trao đổi với bạn</Label>
+                <div className="flex flex-wrap gap-1.5">
+                  {BUYER_ROLE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.role}
+                      type="button"
+                      onClick={() => setBuyerRole(opt.role)}
+                      className={cn(
+                        'rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors',
+                        buyerRole === opt.role
+                          ? 'border-primary bg-primary text-primary-foreground'
+                          : 'border-border bg-muted/35 text-foreground hover:bg-muted',
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setHasSpecificPain((v) => !v)}
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors',
+                    hasSpecificPain
+                      ? 'border-emerald-600/50 bg-emerald-500/12 text-emerald-800 dark:text-emerald-300'
+                      : 'border-border bg-muted/30 text-muted-foreground',
+                  )}
+                >
+                  {hasSpecificPain ? <CheckCircle2 className="size-3 shrink-0" aria-hidden="true" /> : null}
+                  <span>{hasSpecificPain ? 'Khách nêu rõ nhu cầu' : 'Chưa rõ nhu cầu cụ thể'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBudgetConfirmed((v) => !v)}
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors',
+                    budgetConfirmed
+                      ? 'border-emerald-600/50 bg-emerald-500/12 text-emerald-800 dark:text-emerald-300'
+                      : 'border-border bg-muted/30 text-muted-foreground',
+                  )}
+                >
+                  {budgetConfirmed ? <CheckCircle2 className="size-3 shrink-0" aria-hidden="true" /> : null}
+                  <span>{budgetConfirmed ? 'Ngân sách phù hợp' : 'Đang cân nhắc giá'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVatRequired((v) => !v)}
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors',
+                    vatRequired
+                      ? 'border-primary/50 bg-primary/12 text-primary'
+                      : 'border-border bg-muted/30 text-muted-foreground',
+                  )}
+                >
+                  {vatRequired ? <CheckCircle2 className="size-3 shrink-0" aria-hidden="true" /> : null}
+                  <span>{vatRequired ? 'Cần xuất hóa đơn VAT' : 'Không cần VAT'}</span>
+                </button>
+              </div>
+
+              <Input
+                value={leadNote}
+                onChange={(e) => setLeadNote(e.target.value)}
+                placeholder="Ghi chú thêm về khách hàng (tùy chọn)..."
+                className="h-8 text-xs"
               />
+
               <Button
                 type="button"
                 size="sm"
-                disabled={busy || !leadSummary.trim()}
+                disabled={busy}
                 onClick={() => void handleScoreLead()}
               >
-                Phân hạng Lead BANT
+                Chấm điểm &amp; Xem hướng chốt đơn
               </Button>
 
               {leadResult ? (
-                <div className="rounded-lg border bg-primary/5 p-3 text-xs">
-                  <div className="font-semibold">
-                    Hạng khách: {leadResult.tier} ({leadResult.total_score ?? 0} điểm)
+                <div className="rounded-lg border border-primary/30 bg-primary/6 p-3 text-xs">
+                  <div className="font-semibold text-foreground">
+                    Mức độ tiềm năng: {leadResult.tier} ({leadResult.total_score ?? 0}/100 điểm)
                   </div>
-                  <p className="mt-1 text-muted-foreground">{leadResult.next_action}</p>
+                  <p className="mt-1 text-muted-foreground">
+                    {leadResult.recommended_action || leadResult.next_action}
+                  </p>
                 </div>
               ) : null}
 
@@ -552,10 +960,10 @@ export function KnowledgeBackupPage({
                 {(ctx.v4State?.inbox_playbook ?? []).slice(0, 3).map((item) => (
                   <div key={item.code} className="rounded-lg border bg-muted/20 p-2.5">
                     <div className="font-medium text-foreground">
-                      Khách nói: &ldquo;{item.customer_says}&rdquo;
+                      Khi khách băn khoăn: &ldquo;{item.customer_says}&rdquo;
                     </div>
                     <div className="mt-1 text-muted-foreground">
-                      Mẫu đáp chuẩn: {item.reply_template}
+                      Gợi ý trả lời: {item.reply_template}
                     </div>
                   </div>
                 ))}

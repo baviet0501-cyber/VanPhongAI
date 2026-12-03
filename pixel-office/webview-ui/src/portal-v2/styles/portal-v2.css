@@ -90,6 +90,14 @@ body[data-vn-v2='true'] [data-slot='tooltip-content'] {
   /* Rebind shared Tailwind color aliases inside v2 portal so border-border & bg-accent match shadcn */
   --color-border: var(--border);
   --color-accent: var(--accent);
+  --org-line: oklch(0.76 0.025 256);
+  --org-line-active: oklch(0.48 0.18 264);
+  --org-flow-dispatch: oklch(0.54 0.2 252);
+  --org-flow-working: oklch(0.52 0.16 162);
+  --org-flow-blocked: oklch(0.64 0.17 65);
+  --org-card-exec: oklch(0.975 0.012 264);
+  --org-card-head: oklch(0.982 0.008 256);
+  --org-card-acting: oklch(0.985 0.018 80);
 
   font-family:
     'Be Vietnam Pro',
@@ -99,10 +107,12 @@ body[data-vn-v2='true'] [data-slot='tooltip-content'] {
     -apple-system,
     sans-serif;
   color: var(--foreground);
+  color-scheme: light;
   -webkit-font-smoothing: antialiased;
 }
 
 .vn-v2-portal.dark,
+body[data-vn-v2='true'][data-vn-v2-theme='dark'] .vn-v2-portal,
 body[data-vn-v2='true'][data-vn-v2-theme='dark'] [data-radix-popper-content-wrapper],
 body[data-vn-v2='true'][data-vn-v2-theme='dark'] [data-sidebar='sidebar'],
 body[data-vn-v2='true'][data-vn-v2-theme='dark'] [data-slot='sidebar'],
@@ -153,6 +163,15 @@ body[data-vn-v2='true'][data-vn-v2-theme='dark'] [data-slot='tooltip-content'] {
 
   --color-border: var(--border);
   --color-accent: var(--accent);
+  --org-line: oklch(0.42 0.045 262);
+  --org-line-active: oklch(0.7 0.17 264);
+  --org-flow-dispatch: oklch(0.76 0.16 218);
+  --org-flow-working: oklch(0.72 0.17 162);
+  --org-flow-blocked: oklch(0.78 0.17 70);
+  --org-card-exec: oklch(0.21 0.045 264);
+  --org-card-head: oklch(0.198 0.036 262);
+  --org-card-acting: oklch(0.205 0.038 72);
+  color-scheme: dark;
 }
 
 /* Override global `* { @apply font-pixel; }` inside Portal v2 & Radix Portals */
@@ -197,4 +216,48 @@ body[data-vn-v2='true'] [data-slot='tooltip-content'] * {
 .pixel-2d-stage .cozy-label-3d,
 .pixel-2d-stage .cozy-label-3d * {
   font-family: 'Be Vietnam Pro', 'Inter', 'Segoe UI', system-ui, sans-serif;
+}
+
+/* OrgChart 2D Event-Driven Task Flow Animations (GPU/Compositor-friendly, zero JS loop) */
+@keyframes vn-org-dash-flow {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes vn-org-card-arrival {
+  0% {
+    box-shadow: 0 0 0 0 oklch(0.68 0.17 252 / 0.55);
+  }
+  55% {
+    box-shadow: 0 0 0 6px oklch(0.68 0.17 252 / 0.2);
+  }
+  100% {
+    box-shadow: 0 0 0 0 oklch(0.68 0.17 252 / 0);
+  }
+}
+
+.vn-org-flow-working {
+  stroke-dasharray: 5 7;
+  animation: vn-org-dash-flow 1.8s linear infinite;
+}
+
+.vn-org-flow-dispatch {
+  stroke-dasharray: 6 6;
+  animation: vn-org-dash-flow 0.78s linear infinite;
+}
+
+.vn-org-card-dispatched {
+  animation: vn-org-card-arrival 1.4s ease-out 3;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vn-org-flow-working,
+  .vn-org-flow-dispatch,
+  .vn-org-card-dispatched {
+    animation: none !important;
+  }
 }

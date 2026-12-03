@@ -3,6 +3,7 @@ import { Badge } from '@v2/components/ui/badge.js';
 import { Button } from '@v2/components/ui/button.js';
 import { Card } from '@v2/components/ui/card.js';
 import { Textarea } from '@v2/components/ui/textarea.js';
+import { formatRoleDisplayName } from '@v2/lib/humanizeBusinessText.js';
 import { cn } from '@v2/lib/utils.js';
 import { Bot, Check, Loader2, Sparkles } from 'lucide-react';
 import { useState } from 'react';
@@ -79,14 +80,14 @@ export function DecisionResolverCard({
           <div>
             <div className="flex items-center gap-2">
               <span className="text-sm font-semibold text-foreground">
-                {batch.role_title || batch.role_slug}
+                {batch.role_title || formatRoleDisplayName(batch.role_slug)}
               </span>
               <Badge variant="default" className="text-[11px]">
-                Cần chủ quyết định
+                Xin ý kiến Chủ doanh nghiệp
               </Badge>
             </div>
             <p className="text-xs text-muted-foreground">
-              Claude Cowork đang tạm chờ phản hồi · Mã phiên: {batch.question_id}
+              Nhân sự AI đang tạm dừng bước này để chờ bạn chọn phương án · Mã: {batch.question_id}
             </p>
           </div>
         </div>

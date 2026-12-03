@@ -32,6 +32,7 @@ import {
   CredenzaTitle,
 } from '@v2/components/ui/credenza.js';
 import { Input } from '@v2/components/ui/input.js';
+import { PaginationBar } from '@v2/components/ui/pagination-bar.js';
 import { Popover, PopoverContent, PopoverTrigger } from '@v2/components/ui/popover.js';
 import { Separator } from '@v2/components/ui/separator.js';
 import {
@@ -45,8 +46,6 @@ import {
 import { cn } from '@v2/lib/utils.js';
 import {
   Check,
-  ChevronLeft,
-  ChevronRight,
   PlusCircle,
   Search,
   SlidersHorizontal,
@@ -335,9 +334,9 @@ export function EnterpriseDataTable<TData>({
         )}
       </div>
 
-      {/* Phase B (>= 672px Container): Full Enterprise Table */}
+      {/* Phase B (>= 672px Container): Full Enterprise Table with Horizontal Scroll Guard */}
       <div
-        className="hidden overflow-hidden rounded-xl border bg-card @2xl/table:block"
+        className="hidden overflow-x-auto rounded-xl border bg-card @2xl/table:block"
         data-testid="data-table-desktop-grid"
       >
         <Table>
@@ -359,7 +358,7 @@ export function EnterpriseDataTable<TData>({
               visibleRows.map((row) => (
                 <TableRow key={row.id}>
                   {row.getVisibleCells().map((cell) => (
-                    <TableCell key={cell.id} className="py-2.5 text-sm">
+                    <TableCell key={cell.id} className="py-2.5 text-sm whitespace-normal">
                       {flexRender(cell.column.columnDef.cell, cell.getContext())}
                     </TableCell>
                   ))}
@@ -379,35 +378,28 @@ export function EnterpriseDataTable<TData>({
         </Table>
       </div>
 
-      {table.getPageCount() > 1 ? (
-        <div className="flex items-center justify-between px-1 text-xs text-muted-foreground">
-          <span>
-            Trang {table.getState().pagination.pageIndex + 1} / {table.getPageCount()}
-          </span>
-          <div className="flex items-center gap-1.5">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-7 px-2"
-              disabled={!table.getCanPreviousPage()}
-              onClick={() => table.previousPage()}
-            >
-              <ChevronLeft className="size-3.5" /> Trước
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-7 px-2"
-              disabled={!table.getCanNextPage()}
-              onClick={() => table.nextPage()}
-            >
-              Sau <ChevronRight className="size-3.5" />
-            </Button>
-          </div>
-        </div>
-      ) : null}
+      {(() => {
+        const totalFiltered = table.getFilteredRowModel().rows.length;
+        const currPageIdx = table.getState().pagination.pageIndex;
+        const currSize = table.getState().pagination.pageSize;
+        const start = totalFiltered === 0 ? 0 : currPageIdx * currSize + 1;
+        const end = Math.min(totalFiltered, (currPageIdx + 1) * currSize);
+        return (
+          <PaginationBar
+            page={currPageIdx + 1}
+            totalPages={Math.max(1, table.getPageCount())}
+            totalItems={totalFiltered}
+            rangeStart={start}
+            rangeEnd={end}
+            pageSize={currSize}
+            pageSizeOptions={[10, 25, 50]}
+            unitLabel="dòng"
+            testId="data-table-pagination"
+            onPageChange={(nextP) => table.setPageIndex(nextP - 1)}
+            onPageSizeChange={(nextS) => table.setPageSize(nextS)}
+          />
+        );
+      })()}
 
       {/* Credenza Filter Drawer for Mobile & Compact Windows */}
       {facets.length > 0 ? (

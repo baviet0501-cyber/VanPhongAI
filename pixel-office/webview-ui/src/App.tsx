@@ -33,7 +33,7 @@ import { ConversationSidebar } from './conversations/ConversationSidebar.js';
 import { useConversationSidebar } from './conversations/useConversationSidebar.js';
 import { answerPendingQuestionApi } from './crm/crmApi.js';
 import { CrmAppShell } from './crm/CrmAppShell.js';
-import type { CrmSectionId, CrmViewLayout } from './crm/crmTypes.js';
+import type { CrmSectionId, CrmThemeMode, CrmViewLayout } from './crm/crmTypes.js';
 import { QuestionPickerModal } from './crm/questions/QuestionPickerModal.js';
 import {
   resolveDeskJumpViewMode,
@@ -129,6 +129,7 @@ function App() {
     pendingQuestions,
     setPendingQuestions,
     resolvedQuestionIds,
+    choreographyPulse,
     subagentTools,
     subagentCharacters,
     layoutReady,
@@ -202,6 +203,17 @@ function App() {
     }),
   );
   const [crmSection, setCrmSection] = useState<CrmSectionId>('overview');
+  const [crmTheme, setCrmTheme] = useState<CrmThemeMode>(() => {
+    try {
+      const saved =
+        typeof window !== 'undefined' && typeof window.localStorage?.getItem === 'function'
+          ? window.localStorage.getItem('vn_v2_theme')
+          : null;
+      return saved === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
+  });
   const [viewMode, setViewMode] = useState<OfficeViewMode>('flat');
   const [pipZoom, setPipZoom] = useState<number>(1);
   const pipPanRef = useRef({ x: 0, y: 0 });
@@ -909,10 +921,13 @@ function App() {
             <PortalV2App
               activeSection={crmSection}
               onSectionChange={setCrmSection}
+              theme={crmTheme}
+              onThemeChange={setCrmTheme}
               viewLayout={workspaceLayout}
               onViewLayoutChange={handleChangeWorkspaceLayout}
               wsPendingQuestions={pendingQuestions}
               wsResolvedQuestionIds={resolvedQuestionIds}
+              wsChoreographyPulse={choreographyPulse}
               onJumpToAgentDesk={handleJumpToAgentDesk}
             />
           }

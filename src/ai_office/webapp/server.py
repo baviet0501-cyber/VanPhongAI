@@ -21,7 +21,7 @@ import re
 from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -51,6 +51,13 @@ from ..company_backup import (
     sync_pending_backups_to_hub,
 )
 from ..copy_qa import verify_vietnamese_copy
+from ..finance_reconciliation import (
+    apply_ledger_adjustment,
+    chat_with_accountant,
+    export_finance_ledger_csv_bytes,
+    get_finance_ledger_snapshot,
+    import_bank_statement_csv_text,
+)
 from ..memory_store import OfficeMemoryStore
 from ..office_ops import (
     INBOX_OBJECTION_PLAYBOOK,
@@ -71,6 +78,15 @@ from ..security import (
     redact_secrets,
     require_red_lane_approval,
     sanitize_untrusted_web_content,
+)
+from ..skill_evolution import (
+    apply_skill_proposal_verdict,
+    classify_and_stage_skill_feedback,
+    ensure_skill_evolution_schema,
+    get_skill_detail,
+    list_skill_proposals,
+    rollback_skill_overlay,
+    validate_skill_slug,
 )
 from ..text_vn import nfc
 from ..wiki_sync import (
@@ -130,7 +146,7 @@ class DecisionEnqueueRequest(BaseModel):
     department: str = "marketing"
     proposal: str
     options: str = "A: DUYỆT / B: YÊU CẦU SỬA / C: BÁC BỎ"
-    lane: str = "🔴 Làn Đỏ"
+    lane: str = "Làn Đỏ"
 
 
 class CopyQARequest(BaseModel):
@@ -148,6 +164,7 @@ class CoachingRequest(BaseModel):
     ai_draft: str | None = None
     ceo_final: str | None = None
     force_promote: bool = False
+    skill_slug: str | None = None
 
 
 class SanitizeRequest(BaseModel):
@@ -208,7 +225,8 @@ class QuickCommandRequest(BaseModel):
 
 
 class CreateOrderRequest(BaseModel):
-    order_code: str
+    order_code: str = ""
+    customer_name: str = ""
     product_name: str
     amount_vnd: int
     customer_email_masked: str = "kh***@gmail.com"
@@ -225,6 +243,32 @@ class CostEntryRequest(BaseModel):
     agent_slug: str = "shared"
     cost_type: str = "fixed"
     note: str = ""
+
+
+class StatementCsvImportRequest(BaseModel):
+    csv_text: str
+    bank_code: str = "MB"
+
+
+class AccountantChatRequest(BaseModel):
+    message_text: str
+    sender_role: str = "owner"
+    sender_name: str = "Chủ doanh nghiệp"
+    linked_ref: str | None = None
+
+
+class LedgerAdjustmentApplyRequest(BaseModel):
+    decision: str = "apply"
+    proposal_message_id: int | None = None
+    target_type: str | None = None
+    target_ref: str | None = None
+    action_type: str | None = None
+    new_amount_vnd: int | None = None
+    matched_order_code: str | None = None
+    new_cost_group: str | None = None
+    accountant_note: str | None = None
+    reason: str = ""
+    actor_name: str = "Chủ doanh nghiệp"
 
 
 class InboxReplyRequest(BaseModel):
@@ -273,6 +317,25 @@ class WikiApproveRequest(BaseModel):
     page_name: str
     approver: str = "CEO"
     note: str = ""
+
+
+class SkillProposalCreateRequest(BaseModel):
+    skill_slug: str
+    proposed_bullet: str
+    target_section: str = "workflow_notes"
+    axis_label: str = "Đúng đề"
+    agent_slug: str = ""
+    reason_evidence: str = ""
+
+
+class SkillProposalVerdictRequest(BaseModel):
+    action: str
+    actor_name: str = "CEO"
+    note: str = ""
+
+
+class SkillRollbackRequest(BaseModel):
+    actor_name: str = "CEO"
 
 
 class OnboardingStepRequest(BaseModel):
@@ -355,25 +418,111 @@ def _parse_skill_frontmatter(raw_text: str, fallback_slug: str) -> tuple[str, st
     return name, description
 
 
-def _scan_workspace_skills(ws_root: Path, engine_root: Path) -> list[dict[str, Any]]:
+def _scan_workspace_skills(
+    ws_root: Path,
+    engine_root: Path,
+    conn: Any | None = None,
+) -> list[dict[str, Any]]:
     ws_skills_dir = ws_root / ".claude" / "skills"
     baseline_skills_dir = ws_root / "luu-tru" / "khuon-goc" / ".claude" / "skills"
-    fallback_dir = engine_root / "templates" / ".claude" / "skills"
 
-    source_dir = ws_skills_dir if ws_skills_dir.is_dir() else fallback_dir
-    if not source_dir.is_dir():
+    skill_files: list[tuple[str, Path, bool]] = []
+    seen_slugs: set[str] = set()
+    if ws_skills_dir.is_dir():
+        for skill_md in sorted(ws_skills_dir.glob("*/SKILL.md")):
+            slug = skill_md.parent.name
+            if slug not in seen_slugs:
+                seen_slugs.add(slug)
+                skill_files.append((slug, skill_md, True))
+    else:
+        fallback_dirs = [
+            engine_root / "templates" / ".claude" / "skills",
+            engine_root / "templates" / "skills",
+            *sorted((engine_root / "templates" / "modules").glob("*/skills")),
+        ]
+        for fb in fallback_dirs:
+            if not fb.is_dir():
+                continue
+            for skill_md in sorted(fb.glob("*/SKILL.md")):
+                slug = skill_md.parent.name
+                if slug not in seen_slugs:
+                    seen_slugs.add(slug)
+                    skill_files.append((slug, skill_md, False))
+
+    if not skill_files:
         return []
 
+    last_used_map: dict[str, str] = {}
+    reviews_map: dict[str, dict[str, Any]] = {}
+    golden_map: dict[str, int] = {}
+    overlay_ver_map: dict[str, int] = {}
+
+    if conn is not None:
+        ensure_skill_evolution_schema(conn)
+        for r in conn.execute(
+            "SELECT skill_name, MAX(updated_at) AS last_used FROM office_tasks WHERE skill_name IS NOT NULL AND skill_name != '' GROUP BY skill_name"
+        ).fetchall():
+            if r["skill_name"] and r["last_used"]:
+                last_used_map[str(r["skill_name"])] = str(r["last_used"])
+
+        axis_cols = (
+            ("a_yc", "Đúng đề"),
+            ("a_dk", "Đúng dữ kiện"),
+            ("a_th", "Đúng thương hiệu"),
+            ("a_ddn", "Dùng được ngay"),
+            ("a_tqh", "Đúng quyền hạn"),
+        )
+        for r in conn.execute(
+            """
+            SELECT t.skill_name AS skill_name,
+                   COUNT(*) AS cnt,
+                   SUM(pr.passed) AS passed_cnt,
+                   AVG(pr.total_score) AS avg_sc,
+                   AVG(pr.yeu_cau) AS a_yc,
+                   AVG(pr.du_kien) AS a_dk,
+                   AVG(pr.thuong_hieu) AS a_th,
+                   AVG(pr.dung_duoc_ngay) AS a_ddn,
+                   AVG(pr.trong_quyen_han) AS a_tqh
+              FROM peer_reviews pr
+              JOIN office_tasks t ON t.task_code = pr.task_code
+             WHERE t.skill_name IS NOT NULL AND t.skill_name != ''
+             GROUP BY t.skill_name
+            """
+        ).fetchall():
+            cnt = int(r["cnt"] or 0)
+            if cnt <= 0:
+                continue
+            passed_cnt = int(r["passed_cnt"] or 0)
+            weakest = min(axis_cols, key=lambda pair: float(r[pair[0]] or 0.0))[1]
+            reviews_map[str(r["skill_name"])] = {
+                "reviews_count": cnt,
+                "pass_rate_pct": round((passed_cnt * 100.0) / cnt, 1),
+                "avg_score": round(float(r["avg_sc"] or 0.0), 2),
+                "weakest_axis": weakest,
+            }
+
+        for r in conn.execute(
+            "SELECT skill_slug, COUNT(*) AS cnt FROM skill_golden_examples GROUP BY skill_slug"
+        ).fetchall():
+            golden_map[str(r["skill_slug"])] = int(r["cnt"] or 0)
+
+        for r in conn.execute(
+            "SELECT skill_slug, MAX(version_no) AS ver FROM skill_mutation_ledger GROUP BY skill_slug"
+        ).fetchall():
+            overlay_ver_map[str(r["skill_slug"])] = int(r["ver"] or 0)
+
+    now_utc = dt.datetime.now(dt.timezone.utc)
     items: list[dict[str, Any]] = []
-    for skill_md in sorted(source_dir.glob("*/SKILL.md")):
-        slug = skill_md.parent.name
+    for slug, skill_md, from_ws in skill_files:
         try:
             raw = nfc(skill_md.read_text(encoding="utf-8-sig")).replace("\r\n", "\n").replace("\r", "\n")
         except OSError:
             continue
         name, description = _parse_skill_frontmatter(raw, slug)
-        customized = False
-        if source_dir == ws_skills_dir:
+        base_modified = False
+        has_overlay = False
+        if from_ws:
+            has_overlay = (ws_skills_dir / slug / "rieng-cong-ty.md").is_file()
             base_file = baseline_skills_dir / slug / "SKILL.md"
             if base_file.is_file():
                 try:
@@ -382,18 +531,42 @@ def _scan_workspace_skills(ws_root: Path, engine_root: Path) -> list[dict[str, A
                         .replace("\r\n", "\n")
                         .replace("\r", "\n")
                     )
-                    customized = raw != base_raw
+                    base_modified = raw != base_raw
                 except OSError:
-                    customized = False
+                    base_modified = False
             else:
-                customized = True
+                base_modified = True
+
+        last_used = last_used_map.get(slug)
+        days_since: int | None = None
+        if last_used:
+            try:
+                parsed_ts = dt.datetime.fromisoformat(last_used.replace("Z", "+00:00"))
+                if parsed_ts.tzinfo is None:
+                    parsed_ts = parsed_ts.replace(tzinfo=dt.timezone.utc)
+                days_since = max(0, int((now_utc - parsed_ts).total_seconds() // 86400))
+            except ValueError:
+                days_since = None
+
+        rev_stats = reviews_map.get(slug) or {}
         items.append(
             {
                 "slug": slug,
                 "name": name,
                 "description": description,
-                "customized": customized,
-                "source": "workspace" if source_dir == ws_skills_dir else "engine_template",
+                "customized": bool(has_overlay or base_modified),
+                "has_overlay": has_overlay,
+                "base_modified": base_modified,
+                "overlay_version": overlay_ver_map.get(slug, 1 if has_overlay else 0) if has_overlay else 0,
+                "reviews_count": int(rev_stats.get("reviews_count", 0)),
+                "pass_rate_pct": rev_stats.get("pass_rate_pct"),
+                "avg_score": rev_stats.get("avg_score"),
+                "weakest_axis": rev_stats.get("weakest_axis"),
+                "golden_count": golden_map.get(slug, 0),
+                "last_used_at": last_used,
+                "days_since_used": days_since,
+                "is_stale_30d": bool(days_since is not None and days_since >= 30),
+                "source": "workspace" if from_ws else "engine_template",
             }
         )
     return items
@@ -702,6 +875,36 @@ def create_app(
             raise HTTPException(status_code=400, detail=res.get("error", "Cannot update decision"))
 
         resolved_did = str(res.get("decision_id") or req.decision_id).strip()
+        skill_proposal_sync: dict[str, Any] | None = None
+        if resolved_did.upper().startswith("RED-SKILL-"):
+            ensure_skill_evolution_schema(store.conn)
+            sp_row = store.conn.execute(
+                "SELECT proposal_code FROM skill_overlay_proposals WHERE UPPER(decision_id) = UPPER(?)",
+                (resolved_did,),
+            ).fetchone()
+            if sp_row is not None and act in {
+                "approve",
+                "approved",
+                "duyet",
+                "duyệt",
+                "reject",
+                "rejected",
+                "bac_bo",
+                "bác bỏ",
+                "huy",
+            }:
+                sp_act = "approve" if act in {"approve", "approved", "duyet", "duyệt"} else "reject"
+                skill_proposal_sync = apply_skill_proposal_verdict(
+                    store.conn,
+                    root,
+                    proposal_code=str(sp_row["proposal_code"]),
+                    action=sp_act,
+                    actor_name=req.actor_name,
+                    note=req.note,
+                    is_memory_db=store.is_memory_db,
+                    sync_blackboard=False,
+                )
+
         linked_rows = store.conn.execute(
             "SELECT task_code, status, requires_ops_handoff FROM office_tasks WHERE UPPER(decision_id) = UPPER(?) ORDER BY rowid ASC",
             (resolved_did,),
@@ -753,6 +956,7 @@ def create_app(
             "decisions": list_decisions(decisions_file),
             "synced_task": synced_tasks[0] if synced_tasks else None,
             "synced_tasks": synced_tasks,
+            "synced_skill_proposal": skill_proposal_sync,
             "ceo_copy_command": build_ceo_copy_command(f"Phán quyết {resolved_did}: {req.action}"),
         }
 
@@ -811,7 +1015,26 @@ def create_app(
 
     @app.post("/api/coaching/learn")
     def api_coaching_learn(req: CoachingRequest) -> dict[str, Any]:
-        return store.learn_from_feedback(
+        skill_proposal_res: dict[str, Any] | None = None
+        if req.skill_slug and str(req.skill_slug).strip():
+            try:
+                skill_proposal_res = classify_and_stage_skill_feedback(
+                    store.conn,
+                    root,
+                    skill_slug=req.skill_slug,
+                    proposed_bullet=req.rule_summary,
+                    trigger_source="coaching_rule",
+                    target_section="workflow_notes",
+                    agent_slug=req.department,
+                    reason_evidence="Chủ doanh nghiệp dạy chuẩn riêng qua Trung tâm Phê duyệt",
+                    is_memory_db=store.is_memory_db,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            if skill_proposal_res.get("route") in {"wiki_fact_redirect", "blocked_secret"}:
+                return skill_proposal_res
+
+        base_res = store.learn_from_feedback(
             department=req.department,
             rule_summary=req.rule_summary,
             pattern_key=req.pattern_key,
@@ -821,6 +1044,7 @@ def create_app(
             ceo_final=req.ceo_final,
             force_promote=req.force_promote,
         )
+        return {**base_res, "skill_proposal": skill_proposal_res}
 
     @app.post("/api/security/sanitize")
     def api_sanitize(req: SanitizeRequest) -> dict[str, Any]:
@@ -1291,13 +1515,12 @@ def create_app(
     def api_v4_submit_goal(req: SixLineGoalRequest) -> dict[str, Any]:
         effective_preset = nfc(req.preset_type or "").strip()
         if not effective_preset:
-            fb_row = ops_engine._find_roster_row("facebook-ads")
-            fb_active = fb_row is not None and int(fb_row["active"]) == 1
-            effective_preset = (
-                "core_6_video_chain"
-                if (ops_engine.roster_preset == "modular_v5" or not fb_active)
-                else "growth_video_chain"
-            )
+            if ops_engine.roster_preset == "modular_v5":
+                effective_preset = "hierarchical_3tier"
+            else:
+                fb_row = ops_engine._find_roster_row("facebook-ads")
+                fb_active = fb_row is not None and int(fb_row["active"]) == 1
+                effective_preset = "growth_video_chain" if fb_active else "core_6_video_chain"
         try:
             res = ops_engine.submit_six_line_goal(
                 muc_tieu=req.muc_tieu,
@@ -1390,21 +1613,30 @@ def create_app(
 
     @app.post("/api/v4/orders/create")
     def api_v4_create_order(req: CreateOrderRequest) -> dict[str, Any]:
+        raw_code = req.order_code.strip()
+        if not raw_code:
+            stamp = dt.datetime.now(dt.timezone.utc).strftime("%y%m%d%H%M%S")
+            raw_code = f"DH{stamp}"
         qr = generate_vietqr_checkout_payload(
             bank_bin_or_code=req.bank_code,
             account_number=req.account_number,
             account_holder=req.account_holder,
             amount_vnd=req.amount_vnd,
-            order_code=req.order_code,
+            order_code=raw_code,
         )
         ops_engine.create_pending_order(
             order_code=qr["order_code"],
+            customer_name=req.customer_name,
             product_name=req.product_name,
             amount_vnd=req.amount_vnd,
             customer_email_masked=req.customer_email_masked,
             source_channel=req.source_channel,
         )
-        return {**qr, "payment_status": "pending"}
+        return {
+            **qr,
+            "transfer_content": qr["transfer_memo"],
+            "payment_status": "pending",
+        }
 
     @app.post("/api/v4/webhooks/sepay")
     async def api_v4_sepay_webhook(
@@ -1435,6 +1667,56 @@ def create_app(
             note=req.note,
         )
         return ops_engine.compute_finance_and_bot_roi()
+
+    @app.get("/api/v4/finance/ledger")
+    def api_v4_finance_ledger() -> dict[str, Any]:
+        return get_finance_ledger_snapshot(ops_engine)
+
+    @app.post("/api/v4/finance/statement/import-csv")
+    def api_v4_finance_import_csv(req: StatementCsvImportRequest) -> dict[str, Any]:
+        return import_bank_statement_csv_text(
+            ops_engine,
+            csv_text=req.csv_text,
+            bank_code=req.bank_code,
+        )
+
+    @app.get("/api/v4/finance/statement/export.csv")
+    def api_v4_finance_export_csv() -> Response:
+        csv_bytes = export_finance_ledger_csv_bytes(ops_engine)
+        return Response(
+            content=csv_bytes,
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": 'attachment; filename="so-doi-soat-dong-tien.csv"'
+            },
+        )
+
+    @app.post("/api/v4/finance/accountant/chat")
+    def api_v4_finance_accountant_chat(req: AccountantChatRequest) -> dict[str, Any]:
+        return chat_with_accountant(
+            ops_engine,
+            message_text=req.message_text,
+            sender_role=req.sender_role,
+            sender_name=req.sender_name,
+            linked_ref=req.linked_ref,
+        )
+
+    @app.post("/api/v4/finance/adjustments/apply")
+    def api_v4_finance_apply_adjustment(req: LedgerAdjustmentApplyRequest) -> dict[str, Any]:
+        return apply_ledger_adjustment(
+            ops_engine,
+            decision=req.decision,
+            proposal_message_id=req.proposal_message_id,
+            target_type=req.target_type,
+            target_ref=req.target_ref,
+            action_type=req.action_type,
+            new_amount_vnd=req.new_amount_vnd,
+            matched_order_code=req.matched_order_code,
+            new_cost_group=req.new_cost_group,
+            accountant_note=req.accountant_note,
+            reason=req.reason,
+            actor_name=req.actor_name,
+        )
 
     @app.post("/api/v4/sales/draft-reply")
     def api_v4_draft_reply(req: InboxReplyRequest) -> dict[str, Any]:
@@ -1648,13 +1930,98 @@ def create_app(
     @app.get("/api/v4/skills")
     def api_v4_skills() -> dict[str, Any]:
         engine_root_dir = Path(__file__).resolve().parents[3]
-        skills = _scan_workspace_skills(root, engine_root_dir)
+        skills = _scan_workspace_skills(root, engine_root_dir, store.conn)
         return {
             "ok": True,
             "company_slug": resolve_company_identity(root)["company_slug"],
             "total": len(skills),
             "customized_count": sum(1 for item in skills if item.get("customized")),
+            "overlay_count": sum(1 for item in skills if item.get("has_overlay")),
+            "stale_30d_count": sum(1 for item in skills if item.get("is_stale_30d")),
             "skills": skills,
         }
+
+    @app.get("/api/v4/skills/proposals")
+    def api_v4_skill_proposals(status: str | None = None) -> dict[str, Any]:
+        proposals = list_skill_proposals(store.conn, status=status)
+        pending_count = sum(1 for p in proposals if p.get("status") == "pending")
+        return {
+            "ok": True,
+            "pending_count": pending_count,
+            "proposals": proposals,
+        }
+
+    @app.post("/api/v4/skills/proposals")
+    def api_v4_skill_proposals_create(req: SkillProposalCreateRequest) -> dict[str, Any]:
+        try:
+            return classify_and_stage_skill_feedback(
+                store.conn,
+                root,
+                skill_slug=req.skill_slug,
+                proposed_bullet=req.proposed_bullet,
+                trigger_source="owner_manual",
+                target_section=req.target_section,
+                axis_label=req.axis_label,
+                agent_slug=req.agent_slug,
+                reason_evidence=req.reason_evidence,
+                is_memory_db=store.is_memory_db,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/v4/skills/proposals/{proposal_code}/verdict")
+    def api_v4_skill_proposal_verdict(
+        proposal_code: str,
+        req: SkillProposalVerdictRequest,
+    ) -> dict[str, Any]:
+        try:
+            res = apply_skill_proposal_verdict(
+                store.conn,
+                root,
+                proposal_code=proposal_code,
+                action=req.action,
+                actor_name=req.actor_name,
+                note=req.note,
+                is_memory_db=store.is_memory_db,
+                sync_blackboard=True,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {**res, "decisions": list_decisions(decisions_file)}
+
+    @app.get("/api/v4/skills/{slug}")
+    def api_v4_skill_detail(slug: str) -> dict[str, Any]:
+        try:
+            clean_slug = validate_skill_slug(slug)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        engine_root_dir = Path(__file__).resolve().parents[3]
+        try:
+            detail = get_skill_detail(store.conn, root, engine_root_dir, skill_slug=clean_slug)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        name, description = _parse_skill_frontmatter(detail["skill_markdown"], clean_slug)
+        return {
+            **detail,
+            "name": name,
+            "description": description,
+        }
+
+    @app.post("/api/v4/skills/{slug}/rollback")
+    def api_v4_skill_rollback(slug: str, req: SkillRollbackRequest) -> dict[str, Any]:
+        try:
+            clean_slug = validate_skill_slug(slug)
+            return rollback_skill_overlay(
+                store.conn,
+                root,
+                skill_slug=clean_slug,
+                actor_name=req.actor_name,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     return app

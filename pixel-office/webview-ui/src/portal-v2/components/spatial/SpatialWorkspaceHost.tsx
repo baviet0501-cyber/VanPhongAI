@@ -113,15 +113,8 @@ export function SpatialWorkspaceHost({
 
   const mode = resolveSpatialHostMode(viewLayout, effectiveWidth, orientationOverride);
 
-  if (mode === 'crm_only') {
-    return (
-      <div className="h-full w-full overflow-hidden" data-spatial-host-mode="crm_only">
-        {crmContent}
-      </div>
-    );
-  }
-
-  const liveStageBlock = (
+  const liveStageBlock =
+    mode === 'crm_only' ? null : (
     <div
       ref={stageNodeRef}
       className="relative flex h-full w-full min-h-0 flex-1 flex-col overflow-hidden bg-slate-950 text-slate-100"
@@ -495,42 +488,51 @@ export function SpatialWorkspaceHost({
     );
   }
 
-  // ── Mode B & C: Docked Resizable Split (`split_horizontal` >=1024px | `split_vertical` 640-1023px) ──
-  const orientation = mode === 'split_horizontal' ? 'horizontal' : 'vertical';
+  // ── Mode B & C (+ Pure CRM): Stable Resizable Group so `crmContent` NEVER unmounts on CRM <-> Mini 2D/3D toggle ──
+  const orientation =
+    mode === 'split_vertical'
+      ? 'vertical'
+      : mode === 'crm_only' && effectiveWidth < 1024 && orientationOverride !== 'horizontal'
+        ? 'vertical'
+        : 'horizontal';
 
   return (
     <div className="h-full w-full overflow-hidden" data-spatial-host-mode={mode}>
       <Group orientation={orientation} className="h-full w-full">
         <Panel
           id="vn-crm-panel"
-          defaultSize={orientation === 'horizontal' ? '62%' : '60%'}
+          defaultSize={mode === 'crm_only' ? '100%' : orientation === 'horizontal' ? '62%' : '60%'}
           minSize="35%"
           className="h-full min-h-0 min-w-0 overflow-hidden"
         >
           {crmContent}
         </Panel>
 
-        <Separator
-          className={cn(
-            'vn-v2-portal group relative flex shrink-0 items-center justify-center bg-border transition-colors hover:bg-primary/40 focus-visible:outline-none',
-            orientation === 'horizontal' ? 'w-2 cursor-col-resize' : 'h-2 cursor-row-resize',
-          )}
-        >
-          {orientation === 'horizontal' ? (
-            <GripVertical className="size-3.5 text-muted-foreground group-hover:text-primary" />
-          ) : (
-            <GripHorizontal className="size-3.5 text-muted-foreground group-hover:text-primary" />
-          )}
-        </Separator>
+        {mode !== 'crm_only' ? (
+          <>
+            <Separator
+              className={cn(
+                'vn-v2-portal group relative flex shrink-0 items-center justify-center bg-border transition-colors hover:bg-primary/40 focus-visible:outline-none',
+                orientation === 'horizontal' ? 'w-2 cursor-col-resize' : 'h-2 cursor-row-resize',
+              )}
+            >
+              {orientation === 'horizontal' ? (
+                <GripVertical className="size-3.5 text-muted-foreground group-hover:text-primary" />
+              ) : (
+                <GripHorizontal className="size-3.5 text-muted-foreground group-hover:text-primary" />
+              )}
+            </Separator>
 
-        <Panel
-          id="vn-spatial-panel"
-          defaultSize={orientation === 'horizontal' ? '38%' : '40%'}
-          minSize="22%"
-          className="h-full min-h-0 min-w-0 overflow-hidden"
-        >
-          {liveStageBlock}
-        </Panel>
+            <Panel
+              id="vn-spatial-panel"
+              defaultSize={orientation === 'horizontal' ? '38%' : '40%'}
+              minSize="22%"
+              className="h-full min-h-0 min-w-0 overflow-hidden"
+            >
+              {liveStageBlock}
+            </Panel>
+          </>
+        ) : null}
       </Group>
     </div>
   );

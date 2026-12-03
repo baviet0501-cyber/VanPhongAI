@@ -56,7 +56,9 @@ Ghi quy tắc rút ra vào bảng "Quy tắc đã nhắc nhiều lần". Quy t�
 3. Điền `forms/de-xuat-skill.md`, lưu cùng thư mục.
 4. Sửa một skill đang dùng: giao hai phiếu thử cùng một đề cho vai giữ skill, một phiếu theo bản cũ, một phiếu dặn làm theo bản nháp ghi ở "Đầu vào". Cả hai phiếu dặn người chấm dùng danh sách kiểm của bản nháp. Bản mới cao hơn ít nhất 1 điểm mới đề xuất. Xong thì đặt hai phiếu thử `HUỶ`.
 5. Tạo phiếu `CHỜ DUYỆT`, gửi chủ tóm tắt theo mẫu dưới.
-6. Chủ duyệt đúng mã phiếu, làm theo thứ tự: sửa skill đang dùng thì chép bản cũ vào `luu-tru/skills/<tên>-<YYMMDD>/`; chép bản nháp vào `.claude/skills/<tên>/SKILL.md`, app hỏi quyền ghi thì chủ tự trả lời; thêm tên skill vào `skills:` trong hồ sơ của vai; cập nhật `so-ky-nang.md`, bảng nấc quyền của `bots.md` (nấc 1), bảng "Thương hiệu đã tự sửa" của `ops/phien-ban.md`; ghi một file trong `quyet-dinh/`; đặt phiếu `XONG`.
+6. Chủ duyệt đúng mã phiếu, làm theo thứ tự:
+   - **Nếu là tinh chỉnh một skill khởi điểm có bản gốc trong `luu-tru/khuon-goc/.claude/skills/<tên>/SKILL.md`:** giữ nguyên `SKILL.md` gốc để không cản trở `/nang-cap`; chép `rieng-cong-ty.md` cũ (nếu có) vào `luu-tru/skills/<tên>-rieng-<YYMMDD>/`; ghi quy tắc/dòng kiểm đã duyệt vào `.claude/skills/<tên>/rieng-cong-ty.md` (`<= 2.500 byte`, tối đa 3 lưu ý bước làm, 3 tiêu chí kiểm bổ sung, 2 ví dụ đạt thực tế đã ẩn thông tin cá nhân); ghi một file trong `quyet-dinh/`; đặt phiếu `XONG`.
+   - **Nếu là tạo skill mới hoàn toàn của riêng doanh nghiệp:** chép bản nháp vào `.claude/skills/<tên>/SKILL.md`, app hỏi quyền ghi thì chủ tự trả lời; thêm tên skill vào `skills:` trong hồ sơ của vai; cập nhật `so-ky-nang.md`, bảng nấc quyền của `bots.md` (nấc 1), bảng "Thương hiệu đã tự sửa" của `ops/phien-ban.md`; ghi một file trong `quyet-dinh/`; đặt phiếu `XONG`.
 7. Chủ từ chối: chuyển thư mục đề xuất vào `luu-tru/de-xuat/` kèm lý do, đặt phiếu `HUỶ`.
 
 ### Luồng C: Soát skill hằng tuần

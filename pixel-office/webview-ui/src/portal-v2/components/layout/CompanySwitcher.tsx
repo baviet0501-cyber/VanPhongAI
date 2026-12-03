@@ -13,6 +13,7 @@ import {
   SidebarMenuItem,
   useSidebar,
 } from '@v2/components/ui/sidebar.js';
+import { formatIndustryTemplateLabel } from '@v2/lib/humanizeBusinessText.js';
 import { Building2, Check, ChevronsUpDown, Sparkles } from 'lucide-react';
 
 export interface WorkspaceSummaryItem {
@@ -63,7 +64,9 @@ export function CompanySwitcher({
               <div className="grid flex-1 text-start text-sm leading-tight">
                 <span className="truncate font-semibold">{activeCompany.display_name}</span>
                 <span className="truncate text-xs text-muted-foreground">
-                  {switching ? 'Đang chuyển công ty...' : activeCompany.industry_template}
+                  {switching
+                    ? 'Đang chuyển công ty...'
+                    : formatIndustryTemplateLabel(activeCompany.industry_template)}
                 </span>
               </div>
               <ChevronsUpDown className="ms-auto size-4" />
@@ -93,8 +96,8 @@ export function CompanySwitcher({
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-sm font-medium">{ws.display_name}</div>
-                  <div className="truncate font-mono text-[11px] text-muted-foreground">
-                    {ws.slug} · {ws.industry_template}
+                  <div className="truncate text-[11px] text-muted-foreground">
+                    {formatIndustryTemplateLabel(ws.industry_template)}
                   </div>
                 </div>
                 {ws.slug === activeSlug ? <Check className="size-4 text-primary" /> : null}

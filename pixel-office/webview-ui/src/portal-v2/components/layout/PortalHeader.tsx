@@ -14,6 +14,10 @@ import {
 import { Separator } from '@v2/components/ui/separator.js';
 import { SidebarTrigger } from '@v2/components/ui/sidebar.js';
 import {
+  formatRoleDisplayName,
+  formatWikiDocMeta,
+} from '@v2/lib/humanizeBusinessText.js';
+import {
   BellRing,
   Bot,
   Boxes,
@@ -309,7 +313,7 @@ export function PortalHeader({
               >
                 <Bot className="size-4 text-primary" />
                 <span>
-                  {role.display_name} ({role.department_name})
+                  {formatRoleDisplayName(role.slug, role.display_name)} ({role.department_name})
                 </span>
               </CommandItem>
             ))}
@@ -350,7 +354,7 @@ export function PortalHeader({
                     }}
                   >
                     <FileText className="size-4" />
-                    <span>{w.page_name}</span>
+                    <span>{formatWikiDocMeta(w.page_name).title}</span>
                   </CommandItem>
                 ))}
               </CommandGroup>

@@ -573,6 +573,8 @@ def handle_post_tool_use(
     data: dict[str, Any],
     state_dir: Path,
     project_root: Path | None = None,
+    *,
+    pixel_url: str | None = None,
 ) -> dict[str, Any] | None:
     safe_sid = sanitize_session_id(data.get("session_id"))
     if data.get("tool_name") not in ("Edit", "Write"):
@@ -593,6 +595,63 @@ def handle_post_tool_use(
     rec = {"ts": now_iso(), "event": "file_modified", "file_path": fp}
     with (state_dir / f"wal_{safe_sid}.jsonl").open("a", encoding="utf-8", newline="\n") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+    # Live sync `tasks/<ma>.md` written by Claude Desktop agents into SQLite `office_tasks` + WebSocket flow pulse
+    try:
+        tasks_dir_resolved = (root / "tasks").resolve()
+        is_task_md = (
+            p.is_file()
+            and p.suffix.lower() == ".md"
+            and p.parent.resolve() == tasks_dir_resolved
+        )
+    except OSError:
+        is_task_md = False
+
+    if is_task_md:
+        task_store: OfficeMemoryStore | None = None
+        synced_ticket: dict[str, Any] | None = None
+        try:
+            from ..office_ops import OfficeOperationsEngine
+
+            task_store = OfficeMemoryStore(
+                db_path=root / ".memory" / "office_brain.db",
+                office_root=root,
+                enable_neural=False,
+            )
+            ops_eng = OfficeOperationsEngine(task_store, roster_preset="modular_v5")
+            synced_ticket = ops_eng.upsert_markdown_task_file(p, commit=True)
+        except Exception:  # noqa: BLE001
+            synced_ticket = None
+        finally:
+            if task_store is not None:
+                try:
+                    task_store.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+        if synced_ticket is not None and pixel_url:
+            st = str(synced_ticket.get("status") or "in_progress")
+            assignee = str(synced_ticket.get("assignee_slug") or "content")
+            delegator = str(synced_ticket.get("delegated_by") or "ceo")
+            t_code = str(synced_ticket.get("task_code") or "")
+            evt_type = (
+                "ceo_red_lane_alert"
+                if st in {"blocked", "awaiting_ceo", "needs_revision"}
+                else "peer_review_walk"
+                if st == "review"
+                else "handoff_walk"
+            )
+            _push_choreography(
+                pixel_url,
+                _build_choreography_event(
+                    event_type=evt_type,
+                    from_slug=delegator,
+                    to_slug=assignee,
+                    bubble_text=f"Cập nhật phiếu [{t_code}] → {st}",
+                    badge_tone="warning" if st in {"blocked", "needs_revision"} else "info",
+                    payload={"ma_phieu": t_code, "status": st, "session_id": safe_sid},
+                ),
+            )
 
     if (
         os.environ.get("AI_OFFICE_SKIP_WIKI_RESET") != "1"
@@ -1221,7 +1280,12 @@ def process_hook_event(
             core_url=core_url,
         )
     if ev == "PostToolUse":
-        return handle_post_tool_use(data, state_dir, project_root=root)
+        return handle_post_tool_use(
+            data,
+            state_dir,
+            project_root=root,
+            pixel_url=resolved_pixel_url,
+        )
     if ev == "SubagentStart":
         handle_subagent_start(data, root, state_dir, pixel_url=resolved_pixel_url)
         return None

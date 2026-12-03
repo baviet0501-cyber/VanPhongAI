@@ -111,5 +111,27 @@ describe('Stage 2 — Zero-Occlusion SpatialWorkspaceHost (Docked Split + Docume
     expect(mobileHtml).toContain('CRM_MOBILE_PANEL');
     expect(mobileHtml).toContain('DIORAMA_STAGE_3D');
     expect(mobileHtml).toContain('90%');
+
+    const crmOnlyHtml = renderToStaticMarkup(
+      <SpatialWorkspaceHost
+        viewLayout="crm"
+        viewMode="flat"
+        onToggleViewMode={vi.fn()}
+        onExpandFull={vi.fn()}
+        onCloseSpatial={vi.fn()}
+        pipZoom={1}
+        onChangePipZoom={vi.fn()}
+        dragMode3D="pan"
+        onChangeDragMode3D={vi.fn()}
+        onResetOverview={vi.fn()}
+        forceViewportWidth={1440}
+        renderInlineForSsr
+        crmContent={<div>CRM_PURE_DARK_SAFE</div>}
+        spatialStage={<div>HIDDEN_STAGE</div>}
+      />,
+    );
+    expect(crmOnlyHtml).toContain('data-spatial-host-mode="crm_only"');
+    expect(crmOnlyHtml).toContain('CRM_PURE_DARK_SAFE');
+    expect(crmOnlyHtml).not.toContain('HIDDEN_STAGE');
   });
 });

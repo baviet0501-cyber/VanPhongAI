@@ -246,6 +246,7 @@ def build_workflow_retrospective(
     ]
     model_eval = ops.compute_model_routing_recommendations()
     customized_skills = _find_customized_claude_files(store.office_root)
+    overlay_skills = [p for p in customized_skills if p.endswith("/rieng-cong-ty.md")]
     finance = ops.compute_finance_and_bot_roi()
 
     md_lines: list[str] = [
@@ -295,6 +296,8 @@ def build_workflow_retrospective(
         md_lines.append("- Không có sự cố tụt bậc.")
 
     md_lines.extend(["", "## 5. Các Tệp Quy Trình `.claude/{skills,agents}` Đã Tùy Biến Riêng", ""])
+    if overlay_skills:
+        md_lines.append(f"- Lớp phủ chuẩn riêng công ty (`rieng-cong-ty.md` an toàn nâng cấp): `{len(overlay_skills)}` kỹ năng")
     if customized_skills:
         for rel in customized_skills:
             md_lines.append(f"- `{rel}`")
@@ -324,6 +327,7 @@ def build_workflow_retrospective(
         "trust_demotions": demotions,
         "model_eval_summary": model_eval,
         "customized_skills": customized_skills,
+        "overlay_skills": overlay_skills,
         "report_markdown": report_md,
     }
 

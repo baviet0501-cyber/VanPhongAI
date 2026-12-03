@@ -2508,7 +2508,7 @@ def test_c2_goals_submit_defaults_to_core_6_on_modular_v5_and_i1_choreography(
         data = resp.json()
         assert data["ok"] is True
         assignees = [t["assignee_slug"] for t in data["tasks_created"]]
-        assert assignees == ["nghien-cuu", "content", "media", "social"]
+        assert assignees == ["leader", "nghien-cuu", "content", "media", "social"]
 
         # I1: choreography events resolve canonical modular_v5 IDs & preserve from_slug/to_slug
         ch_resp = client.post(

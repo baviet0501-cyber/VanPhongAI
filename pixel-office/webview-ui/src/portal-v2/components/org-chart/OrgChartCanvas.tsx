@@ -1,18 +1,22 @@
 /* eslint-disable react-refresh/only-export-components */
-// typescript ~5.9 / src/portal-v2/components/org-chart/OrgChartCanvas.tsx / Dual-Mode Paperclip OrgChart (Outline Tree <-> 2D Canvas + Pinch + MiniMap)
+// typescript ~5.9 / src/portal-v2/components/org-chart/OrgChartCanvas.tsx / Option A 3-Tier OrgChart (CEO -> Dept Head -> Specialist + WIP Guard)
 import { Badge } from '@v2/components/ui/badge.js';
 import { Button } from '@v2/components/ui/button.js';
 import { Label } from '@v2/components/ui/label.js';
 import { Switch } from '@v2/components/ui/switch.js';
 import { cn } from '@v2/lib/utils.js';
 import {
+  AlertTriangle,
   Bot,
   Compass,
+  Crown,
+  FolderKanban,
   ListTree,
   Map as MapIcon,
   Maximize2,
   Minus,
   Network,
+  Play,
   Plus,
   ShieldCheck,
 } from 'lucide-react';
@@ -24,13 +28,22 @@ import type {
   TrustRosterItem,
 } from '../../../vn/vnOfficeDrawerHelpers.js';
 import {
+  buildOrgConnectorGraph,
+  buildOrgTaskFlowOverlays,
   buildOrgTreeFromRoster,
   DEFAULT_ORG_GEOMETRY,
   flattenLayout,
   layoutOrganization,
-  routeReportingEdges,
+  type OrgFlowState,
 } from './orgChartLayout.js';
 import { OrgOutlineTree } from './OrgOutlineTree.js';
+
+function resolveFlowColorVar(state: OrgFlowState | undefined): string | null {
+  if (state === 'dispatch') return 'var(--org-flow-dispatch)';
+  if (state === 'blocked') return 'var(--org-flow-blocked)';
+  if (state === 'working') return 'var(--org-flow-working)';
+  return null;
+}
 
 export type OrgChartDisplayMode = 'outline' | 'canvas';
 
@@ -59,6 +72,8 @@ export interface OrgChartCanvasProps {
   defaultShowStandby?: boolean;
   busySlug?: string | null;
   forceViewMode?: OrgChartDisplayMode;
+  dispatchedSlugs?: ReadonlySet<string> | null;
+  dispatchPulseSeq?: number;
   onJumpToDesk?: (roleSlug: string, seatUid?: string) => void;
   onSelectRole?: (roleSlug: string) => void;
   onToggleRole?: (roleSlug: string, nextActive: boolean) => void;
@@ -71,6 +86,8 @@ export function OrgChartCanvas({
   defaultShowStandby = false,
   busySlug = null,
   forceViewMode,
+  dispatchedSlugs = null,
+  dispatchPulseSeq = 0,
   onJumpToDesk,
   onSelectRole,
   onToggleRole,
@@ -89,6 +106,44 @@ export function OrgChartCanvas({
     pan: { x: number; y: number };
   } | null>(null);
   const [dragging, setDragging] = useState<{ startX: number; startY: number } | null>(null);
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [localBurstSlugs, setLocalBurstSlugs] = useState<ReadonlySet<string> | null>(null);
+  const [localBurstSeq, setLocalBurstSeq] = useState(0);
+  const burstTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false,
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onChange = (ev: MediaQueryListEvent) => setPrefersReducedMotion(ev.matches);
+    mq.addEventListener?.('change', onChange);
+    return () => {
+      mq.removeEventListener?.('change', onChange);
+      if (burstTimerRef.current) clearTimeout(burstTimerRef.current);
+    };
+  }, []);
+
+  const triggerReplayBurst = useCallback(() => {
+    const slugs = new Set<string>();
+    for (const t of tasks) {
+      if (t.status === 'done' || t.status === 'cancelled') continue;
+      const s = (t.assignee_slug ?? '').trim().toLowerCase();
+      if (s && s !== 'ceo' && s !== 'chief-of-staff') {
+        slugs.add(s);
+      }
+    }
+    if (slugs.size === 0) return;
+    if (burstTimerRef.current) clearTimeout(burstTimerRef.current);
+    setLocalBurstSlugs(slugs);
+    setLocalBurstSeq((n) => n + 1);
+    burstTimerRef.current = setTimeout(() => {
+      setLocalBurstSlugs(null);
+    }, 4500);
+  }, [tasks]);
 
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchStartRef = useRef<{ dist: number; zoom: number } | null>(null);
@@ -130,10 +185,92 @@ export function OrgChartCanvas({
   );
 
   const allNodes = useMemo(() => flattenLayout(layout.roots), [layout.roots]);
-  const edges = useMemo(
-    () => routeReportingEdges(layout.roots, DEFAULT_ORG_GEOMETRY.rowGap),
+  const connectorGraph = useMemo(
+    () => buildOrgConnectorGraph(layout.roots, DEFAULT_ORG_GEOMETRY.rowGap),
     [layout.roots],
   );
+
+  const effectiveDispatchedSlugs = useMemo(() => {
+    if (!dispatchedSlugs && !localBurstSlugs) return null;
+    const merged = new Set<string>();
+    if (dispatchedSlugs) {
+      for (const s of dispatchedSlugs) merged.add(s);
+    }
+    if (localBurstSlugs) {
+      for (const s of localBurstSlugs) merged.add(s);
+    }
+    return merged.size > 0 ? merged : null;
+  }, [dispatchedSlugs, localBurstSlugs]);
+
+  const taskFlow = useMemo(
+    () =>
+      buildOrgTaskFlowOverlays(
+        layout.roots,
+        connectorGraph,
+        tasks,
+        effectiveDispatchedSlugs,
+      ),
+    [connectorGraph, effectiveDispatchedSlugs, layout.roots, tasks],
+  );
+
+  const hasAnyActiveTask = useMemo(
+    () =>
+      tasks.some(
+        (t) =>
+          t.status !== 'done' &&
+          t.status !== 'cancelled' &&
+          Boolean(t.assignee_slug) &&
+          t.assignee_slug.toLowerCase() !== 'ceo',
+      ),
+    [tasks],
+  );
+
+  const burstKey = `${dispatchPulseSeq}-${localBurstSeq}`;
+
+  const parentIdByChildId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const n of allNodes) {
+      for (const c of n.children) {
+        map.set(c.id, n.id);
+      }
+    }
+    return map;
+  }, [allNodes]);
+
+  const activeLineage = useMemo(() => {
+    const ancestorOverlayPaths: string[] = [];
+    const highlightedPortIds = new Set<string>();
+    if (!hoveredNodeId) {
+      return { ancestorOverlayPaths, highlightedPortIds };
+    }
+
+    // 1. Walk UP from hovered node to CEO: light up exact single-branch lineage + ports
+    let cur: string | undefined = hoveredNodeId;
+    while (cur) {
+      const edgeD = connectorGraph.edgePathByChildId[cur];
+      const pId = parentIdByChildId.get(cur);
+      if (edgeD && pId) {
+        ancestorOverlayPaths.push(edgeD);
+        highlightedPortIds.add(`in:${cur}`);
+        highlightedPortIds.add(`out:${pId}`);
+        highlightedPortIds.add(`junc:${pId}:r0`);
+      }
+      cur = pId;
+    }
+
+    // 2. Light up hovered node's own output + direct children's input ports
+    highlightedPortIds.add(`out:${hoveredNodeId}`);
+    for (const p of connectorGraph.ports) {
+      if (p.kind === 'junction' && p.nodeId === hoveredNodeId) {
+        highlightedPortIds.add(p.id);
+      }
+      if (p.kind === 'input' && parentIdByChildId.get(p.nodeId) === hoveredNodeId) {
+        highlightedPortIds.add(p.id);
+      }
+    }
+
+    return { ancestorOverlayPaths, highlightedPortIds };
+  }, [connectorGraph, hoveredNodeId, parentIdByChildId]);
 
   const computeCenteredCamera = useCallback(() => {
     const isPhoneWidth = viewport.width < 640;
@@ -155,14 +292,14 @@ export function OrgChartCanvas({
   if (allNodes.length === 0) {
     return (
       <div className="flex min-h-80 flex-col items-center justify-center rounded-xl border border-dashed bg-card p-8 text-center">
-        <Network className="mb-2 size-8 text-muted-foreground" />
+        <Network className="mb-2 size-8 text-muted-foreground" aria-hidden="true" />
         <p className="text-sm font-medium">Chưa có nhân sự AI nào được kích hoạt</p>
       </div>
     );
   }
 
   const canvasW = Math.max(layout.width, 960);
-  const canvasH = Math.max(layout.height, 580);
+  const canvasH = Math.max(layout.height, 560);
   const miniMapScale = 148 / canvasW;
   const miniMapW = 148;
   const miniMapH = Math.max(68, Math.round(canvasH * miniMapScale));
@@ -173,10 +310,9 @@ export function OrgChartCanvas({
       className="flex flex-col overflow-hidden rounded-xl border bg-muted/20 select-none"
       data-testid="v2-org-chart-canvas"
     >
-      {/* Unified Adaptive Top Bar: Mode Switcher + Standby Toggle + Zoom/MiniMap */}
+      {/* Unified Adaptive Top Bar: Mode Switcher + 3-Tier Legend + Standby Toggle + Zoom/MiniMap */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-card/95 px-3 py-2">
         <div className="flex flex-wrap items-center gap-2.5">
-          {/* Dual-Mode Switcher (Outline Tree <-> 2D Canvas) */}
           <div
             role="group"
             aria-label="Chế độ xem cây tổ chức"
@@ -189,7 +325,7 @@ export function OrgChartCanvas({
               className="h-7 gap-1 px-2 text-xs"
               onClick={() => setManualMode('outline')}
             >
-              <ListTree className="size-3.5" />
+              <ListTree className="size-3.5" aria-hidden="true" />
               <span>Danh sách gọn</span>
             </Button>
             <Button
@@ -199,7 +335,7 @@ export function OrgChartCanvas({
               className="h-7 gap-1 px-2 text-xs"
               onClick={() => setManualMode('canvas')}
             >
-              <Network className="size-3.5" />
+              <Network className="size-3.5" aria-hidden="true" />
               <span>Sơ đồ 2D</span>
             </Button>
           </div>
@@ -220,10 +356,59 @@ export function OrgChartCanvas({
               </Label>
             </div>
           ) : null}
+
+          <span className="hidden text-[11px] text-muted-foreground 2xl:inline">
+            Luồng chuẩn 3 tầng: 01. CEO → Trưởng phòng nhận &amp; chia việc → Chuyên viên thực thi
+            (tối đa 2 việc/người)
+          </span>
+
+          {displayMode === 'canvas' && (taskFlow.activeAgentCount > 0 || taskFlow.blockedAgentCount > 0) ? (
+            <div
+              className="hidden items-center gap-2 rounded-md border bg-muted/40 px-2 py-0.5 text-[11px] md:inline-flex"
+              data-testid="org-task-flow-legend"
+            >
+              {taskFlow.activeAgentCount > 0 ? (
+                <span className="inline-flex items-center gap-1.5 text-foreground">
+                  <span
+                    className="size-2 rounded-full"
+                    style={{ backgroundColor: 'var(--org-flow-working)' }}
+                    aria-hidden="true"
+                  />
+                  Đang nhận việc ({taskFlow.activeAgentCount})
+                </span>
+              ) : null}
+              {taskFlow.blockedAgentCount > 0 ? (
+                <span className="inline-flex items-center gap-1.5 text-foreground">
+                  <span
+                    className="size-2 rounded-full"
+                    style={{ backgroundColor: 'var(--org-flow-blocked)' }}
+                    aria-hidden="true"
+                  />
+                  Chờ duyệt ({taskFlow.blockedAgentCount})
+                </span>
+              ) : null}
+            </div>
+          ) : null}
         </div>
 
         {displayMode === 'canvas' ? (
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1.5">
+            {hasAnyActiveTask ? (
+              <Button
+                type="button"
+                variant={effectiveDispatchedSlugs ? 'default' : 'outline'}
+                size="sm"
+                className="h-7 gap-1 px-2.5 text-xs"
+                data-testid="org-replay-task-flow-btn"
+                title="Mô phỏng lại đường truyền giao việc từ 01. CEO xuống các Trưởng phòng & Chuyên viên đang nhận nhiệm vụ"
+                onClick={triggerReplayBurst}
+              >
+                <Play className="size-3 fill-current" aria-hidden="true" />
+                <span className="hidden sm:inline">
+                  {effectiveDispatchedSlugs ? 'Đang truyền việc...' : 'Phát luồng việc'}
+                </span>
+              </Button>
+            ) : null}
             <div className="flex items-center gap-0.5 rounded-lg border bg-background px-1 py-0.5">
               <Button
                 type="button"
@@ -238,7 +423,7 @@ export function OrgChartCanvas({
                   })
                 }
               >
-                <Minus className="size-3.5" />
+                <Minus className="size-3.5" aria-hidden="true" />
               </Button>
               <span className="min-w-10 text-center text-xs font-medium tabular-nums">
                 {Math.round(zoom * 100)}%
@@ -256,7 +441,7 @@ export function OrgChartCanvas({
                   })
                 }
               >
-                <Plus className="size-3.5" />
+                <Plus className="size-3.5" aria-hidden="true" />
               </Button>
               <Button
                 type="button"
@@ -266,7 +451,7 @@ export function OrgChartCanvas({
                 title="Căn giữa & vừa khung"
                 onClick={() => setUserCamera(null)}
               >
-                <Maximize2 className="size-3.5" />
+                <Maximize2 className="size-3.5" aria-hidden="true" />
               </Button>
             </div>
 
@@ -278,7 +463,7 @@ export function OrgChartCanvas({
               title="Ẩn / Hiện bản đồ thu nhỏ MiniMap"
               onClick={() => setShowMiniMap((prev) => !prev)}
             >
-              <MapIcon className="size-3.5" />
+              <MapIcon className="size-3.5" aria-hidden="true" />
             </Button>
           </div>
         ) : null}
@@ -298,7 +483,7 @@ export function OrgChartCanvas({
       ) : (
         <div
           ref={containerRef}
-          className="relative min-h-120 w-full flex-1 touch-none overflow-hidden md:min-h-165"
+          className="relative min-h-120 w-full flex-1 touch-none overflow-hidden md:min-h-156"
           onDoubleClick={() => setUserCamera(null)}
           onPointerDown={(e) => {
             if ((e.target as HTMLElement).closest('button, [role="switch"], label')) return;
@@ -364,70 +549,274 @@ export function OrgChartCanvas({
               transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
             }}
           >
-            <svg width={canvasW} height={canvasH} className="pointer-events-none absolute inset-0">
-              {edges.map((edge) => (
+            {/* 1. Deduplicated Bus-Bar Orthogonal Connectors + Event-Driven Task Flow (z-0 behind opaque cards) */}
+            <svg width={canvasW} height={canvasH} className="pointer-events-none absolute inset-0 z-0">
+              {connectorGraph.segments.map((seg) => {
+                const isDirectSubBus = hoveredNodeId !== null && seg.parentId === hoveredNodeId;
+                return (
+                  <path
+                    key={seg.id}
+                    d={seg.d}
+                    fill="none"
+                    stroke={isDirectSubBus ? 'var(--org-line-active)' : 'var(--org-line)'}
+                    strokeWidth={isDirectSubBus ? 2.5 : 2}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className="transition-colors duration-150"
+                  />
+                );
+              })}
+
+              {/* Event-Driven Task Flow Overlays: Dispatch Burst / Active Working / Blocked */}
+              {taskFlow.edges.map((edge) => {
+                const flowColor = resolveFlowColorVar(edge.state) ?? 'var(--org-flow-working)';
+                if (edge.state === 'blocked') {
+                  return (
+                    <path
+                      key={`flow-blocked-${edge.childId}`}
+                      data-testid={`org-flow-edge-${edge.childId}`}
+                      data-flow-state="blocked"
+                      d={edge.d}
+                      fill="none"
+                      stroke={flowColor}
+                      strokeWidth={2.4}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  );
+                }
+
+                if (edge.state === 'dispatch') {
+                  const hopDelay = edge.hopIndex === 0 ? '0s' : '0.78s';
+                  return (
+                    <g
+                      key={`flow-dispatch-${burstKey}-${edge.childId}`}
+                      data-testid={`org-flow-edge-${edge.childId}`}
+                      data-flow-state="dispatch"
+                    >
+                      <path
+                        d={edge.d}
+                        fill="none"
+                        stroke={flowColor}
+                        strokeOpacity={0.35}
+                        strokeWidth={2.6}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                      <path
+                        d={edge.d}
+                        fill="none"
+                        stroke={flowColor}
+                        strokeWidth={2.4}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        className="vn-org-flow-dispatch"
+                      />
+                      {!prefersReducedMotion ? (
+                        <>
+                          <circle r={6.5} fill={flowColor} fillOpacity={0.24}>
+                            <animateMotion
+                              dur="1.15s"
+                              begin={hopDelay}
+                              repeatCount="3"
+                              path={edge.d}
+                            />
+                          </circle>
+                          <circle r={3.6} fill={flowColor}>
+                            <animateMotion
+                              dur="1.15s"
+                              begin={hopDelay}
+                              repeatCount="3"
+                              path={edge.d}
+                            />
+                          </circle>
+                        </>
+                      ) : null}
+                    </g>
+                  );
+                }
+
+                // Steady `working` state (`in_progress` / ready `todo`)
+                const hopDelay = edge.hopIndex === 0 ? '0s' : '1.05s';
+                return (
+                  <g
+                    key={`flow-working-${edge.childId}`}
+                    data-testid={`org-flow-edge-${edge.childId}`}
+                    data-flow-state="working"
+                  >
+                    <path
+                      d={edge.d}
+                      fill="none"
+                      stroke={flowColor}
+                      strokeOpacity={0.28}
+                      strokeWidth={2.2}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    <path
+                      d={edge.d}
+                      fill="none"
+                      stroke={flowColor}
+                      strokeWidth={2.15}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      className="vn-org-flow-working"
+                    />
+                    {!prefersReducedMotion ? (
+                      <circle r={3} fill={flowColor}>
+                        <animateMotion
+                          dur="2.8s"
+                          begin={hopDelay}
+                          repeatCount="indefinite"
+                          path={edge.d}
+                        />
+                      </circle>
+                    ) : null}
+                  </g>
+                );
+              })}
+
+              {activeLineage.ancestorOverlayPaths.map((d, idx) => (
                 <path
-                  key={`${edge.parent.id}->${edge.child.id}`}
-                  d={edge.path}
+                  key={`active-lineage-${idx}`}
+                  d={d}
                   fill="none"
-                  stroke="var(--border)"
-                  strokeWidth={2}
+                  stroke="var(--org-line-active)"
+                  strokeWidth={2.5}
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 />
               ))}
+
+              {connectorGraph.ports
+                .filter((p) => p.kind === 'junction')
+                .map((port) => {
+                  const isHighlighted = activeLineage.highlightedPortIds.has(port.id);
+                  const flowColor = resolveFlowColorVar(taskFlow.portStates[port.id]);
+                  return (
+                    <circle
+                      key={port.id}
+                      cx={port.x}
+                      cy={port.y}
+                      r={3}
+                      fill={
+                        isHighlighted
+                          ? 'var(--org-line-active)'
+                          : (flowColor ?? 'var(--org-line)')
+                      }
+                    />
+                  );
+                })}
             </svg>
 
             {allNodes.map((node) => {
               const isExec = node.meta.tierType === 'executive';
-              const isDept = node.meta.tierType === 'department';
+              const isDeptHead = node.meta.tierType === 'department_head';
+              const isActingDept = node.meta.tierType === 'acting_department';
               const isActive = node.meta.active !== false;
-              const isBusy = busySlug === node.meta.slug;
+              const isHovered = hoveredNodeId === node.id;
+              const nodeFlowState = taskFlow.nodeStates[node.id];
+              const isBusy =
+                busySlug === node.meta.slug ||
+                (Boolean(node.meta.standbyHeadSlug) && busySlug === node.meta.standbyHeadSlug);
+              const directCount = node.meta.activeTaskCount ?? 0;
+              const queuedCount = node.meta.queuedTaskCount ?? 0;
+              const subCount = node.meta.subordinateTaskCount ?? 0;
 
               return (
                 <div
                   key={node.id}
+                  data-testid={`org-node-${node.id}`}
+                  data-flow-state={nodeFlowState ?? 'idle'}
+                  onMouseEnter={() => setHoveredNodeId(node.id)}
+                  onMouseLeave={() => setHoveredNodeId((prev) => (prev === node.id ? null : prev))}
                   style={{
                     left: node.x,
                     top: node.y,
                     width: node.width,
-                    minHeight: node.height,
+                    height: node.height,
+                    backgroundColor: isExec
+                      ? 'var(--org-card-exec)'
+                      : isDeptHead
+                        ? 'var(--org-card-head)'
+                        : isActingDept
+                          ? 'var(--org-card-acting)'
+                          : 'var(--card)',
                   }}
                   className={cn(
-                    'absolute flex flex-col justify-between rounded-xl border bg-card p-3 shadow-xs transition-shadow hover:shadow-md',
-                    isExec && 'border-primary/60 bg-primary/5 ring-1 ring-primary/20',
-                    isDept && 'border-border bg-secondary/45',
-                    !isActive && 'border-dashed bg-muted/30 opacity-80 hover:opacity-100',
+                    'absolute z-10 flex flex-col justify-between overflow-hidden rounded-xl border p-3 shadow-sm transition-all duration-150',
+                    isExec && 'border-primary/65 ring-1 ring-primary/25',
+                    isDeptHead && 'border-primary/40',
+                    isActingDept && 'border-amber-500/45',
+                    nodeFlowState === 'working' && 'border-emerald-500/50',
+                    nodeFlowState === 'blocked' && 'border-amber-500/65',
+                    nodeFlowState === 'dispatch' && 'vn-org-card-dispatched border-sky-400/80',
+                    isHovered && 'border-primary shadow-md',
+                    !isActive && 'border-dashed opacity-85 hover:opacity-100',
                   )}
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-start gap-1.5">
-                        <Bot className="mt-0.5 size-3.5 shrink-0 text-primary" />
-                        <span className="text-[13.5px] font-semibold leading-snug wrap-break-word text-foreground">
-                          {node.name}
+                  <div className="space-y-1.5">
+                    {/* Department Ribbon on Tier-2 Cards (Option A: Department + Head Unified!) */}
+                    {(isDeptHead || isActingDept || isExec) && (
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span
+                          className={cn(
+                            'inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold tracking-wide uppercase',
+                            isExec
+                              ? 'bg-primary/15 text-primary'
+                              : isActingDept
+                                ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                                : 'bg-primary/12 text-primary',
+                          )}
+                        >
+                          {isExec ? (
+                            <Crown className="size-2.5 shrink-0" aria-hidden="true" />
+                          ) : (
+                            <FolderKanban className="size-2.5 shrink-0" aria-hidden="true" />
+                          )}
+                          <span>{node.meta.departmentName}</span>
                         </span>
-                      </div>
-                      <p className="mt-1 pl-5 text-xs leading-snug wrap-break-word text-muted-foreground">
-                        {node.role}
-                      </p>
-                    </div>
 
-                    {node.meta.model ? (
-                      <Badge
-                        variant="secondary"
-                        className="shrink-0 px-1.5 py-0 text-[10px] uppercase"
-                      >
-                        {node.meta.model}
-                      </Badge>
-                    ) : null}
+                        {node.meta.model ? (
+                          <Badge
+                            variant="secondary"
+                            className="shrink-0 px-1.5 py-0 text-[10px] uppercase"
+                          >
+                            {node.meta.model}
+                          </Badge>
+                        ) : null}
+                      </div>
+                    )}
+
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-start gap-1.5">
+                          <Bot className="mt-0.5 size-3.5 shrink-0 text-primary" aria-hidden="true" />
+                          <span className="text-[13.5px] font-semibold leading-snug wrap-break-word text-foreground">
+                            {node.name}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 pl-5 text-[11.5px] leading-snug wrap-break-word text-muted-foreground">
+                          {node.role}
+                        </p>
+                      </div>
+
+                      {!isDeptHead && !isActingDept && !isExec && node.meta.model ? (
+                        <Badge
+                          variant="secondary"
+                          className="shrink-0 px-1.5 py-0 text-[10px] uppercase"
+                        >
+                          {node.meta.model}
+                        </Badge>
+                      ) : null}
+                    </div>
                   </div>
 
                   <div className="mt-2 flex items-center justify-between gap-1.5 border-t pt-2">
-                    <div className="flex items-center gap-1.5 text-xs">
-                      {isActive && node.meta.trustLevel !== undefined ? (
+                    <div className="flex min-w-0 items-center gap-1 text-xs">
+                      {isActive && !isActingDept && node.meta.trustLevel !== undefined ? (
                         <Badge variant="outline" className="shrink-0 gap-1 px-1.5 py-0 text-[11px]">
-                          <ShieldCheck className="size-3 text-primary" />
+                          <ShieldCheck className="size-3 text-primary" aria-hidden="true" />
                           Lv.{node.meta.trustLevel}
                         </Badge>
                       ) : null}
@@ -436,12 +825,34 @@ export function OrgChartCanvas({
                         <span className="whitespace-nowrap text-[11px] text-muted-foreground">
                           Dự bị
                         </span>
-                      ) : (node.meta.activeTaskCount ?? 0) > 0 ? (
+                      ) : node.meta.wipOverloaded ? (
+                        <Badge
+                          variant="destructive"
+                          className="shrink-0 gap-1 whitespace-nowrap px-1.5 py-0 text-[10.5px]"
+                        >
+                          <AlertTriangle className="size-2.5" aria-hidden="true" />
+                          Quá tải ({directCount} việc)
+                        </Badge>
+                      ) : directCount > 0 ? (
                         <Badge
                           variant="default"
                           className="shrink-0 whitespace-nowrap px-1.5 py-0 text-[11px]"
                         >
-                          {node.meta.activeTaskCount} việc
+                          {directCount} việc
+                        </Badge>
+                      ) : queuedCount > 0 ? (
+                        <Badge
+                          variant="secondary"
+                          className="shrink-0 whitespace-nowrap px-1.5 py-0 text-[10.5px]"
+                        >
+                          Chờ lượt ({queuedCount})
+                        </Badge>
+                      ) : subCount > 0 ? (
+                        <Badge
+                          variant="secondary"
+                          className="shrink-0 whitespace-nowrap px-1.5 py-0 text-[10.5px]"
+                        >
+                          Giám sát {subCount} việc
                         </Badge>
                       ) : (
                         <span className="whitespace-nowrap text-[11px] text-muted-foreground">
@@ -450,56 +861,111 @@ export function OrgChartCanvas({
                       )}
                     </div>
 
-                    {!isDept ? (
-                      <div className="flex shrink-0 items-center gap-1">
-                        {isActive ? (
-                          <>
-                            {onSelectRole ? (
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                className="h-6 px-2 text-[11px]"
-                                onClick={() => onSelectRole(node.meta.slug)}
-                              >
-                                Chi tiết
-                              </Button>
-                            ) : null}
-                            {onJumpToDesk ? (
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                className="h-6 shrink-0 gap-1 whitespace-nowrap px-2 text-[11px]"
-                                onClick={() => onJumpToDesk(node.meta.slug, node.meta.seatUid)}
-                              >
-                                <Compass className="size-3" />
-                                Bàn 2D/3D
-                              </Button>
-                            ) : null}
-                          </>
-                        ) : onToggleRole ? (
+                    <div className="flex shrink-0 items-center gap-1">
+                      {isActingDept ? (
+                        node.meta.standbyHeadSlug && onToggleRole ? (
                           <Button
                             type="button"
                             variant="outline"
                             size="sm"
                             disabled={isBusy}
-                            className="h-6 shrink-0 gap-1 whitespace-nowrap border-primary/40 px-2 text-[11px] text-primary"
-                            onClick={() => onToggleRole(node.meta.slug, true)}
+                            title={
+                              node.meta.standbyHeadName
+                                ? `Bật ${node.meta.standbyHeadName} làm Trưởng phòng`
+                                : 'Bật Trưởng phòng chuyên trách'
+                            }
+                            className="h-6 shrink-0 gap-1 whitespace-nowrap border-amber-500/50 bg-background/80 px-2 text-[11px] text-amber-800 hover:bg-amber-500/15 dark:text-amber-300"
+                            onClick={() =>
+                              onToggleRole(node.meta.standbyHeadSlug!, true)
+                            }
                           >
-                            <Plus className="size-3" />
-                            Bật vai
+                            <Plus className="size-3" aria-hidden="true" />
+                            Bật Trưởng phòng
                           </Button>
-                        ) : null}
-                      </div>
-                    ) : null}
+                        ) : null
+                      ) : isActive ? (
+                        <>
+                          {onSelectRole ? (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="h-6 px-2 text-[11px]"
+                              onClick={() => onSelectRole(node.meta.slug)}
+                            >
+                              Chi tiết
+                            </Button>
+                          ) : null}
+                          {onJumpToDesk ? (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-6 shrink-0 gap-1 whitespace-nowrap px-2 text-[11px]"
+                              onClick={() => onJumpToDesk(node.meta.slug, node.meta.seatUid)}
+                            >
+                              <Compass className="size-3" aria-hidden="true" />
+                              Bàn 2D/3D
+                            </Button>
+                          ) : null}
+                        </>
+                      ) : onToggleRole ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={isBusy}
+                          className="h-6 shrink-0 gap-1 whitespace-nowrap border-primary/40 px-2 text-[11px] text-primary"
+                          onClick={() => onToggleRole(node.meta.slug, true)}
+                        >
+                          <Plus className="size-3" aria-hidden="true" />
+                          Bật vai
+                        </Button>
+                      ) : null}
+                    </div>
                   </div>
                 </div>
               );
             })}
+
+            {/* 3. Crisp Connection Port Handles (z-20 anchored cleanly on exact top/bottom card borders) */}
+            <svg width={canvasW} height={canvasH} className="pointer-events-none absolute inset-0 z-20">
+              {connectorGraph.ports
+                .filter((p) => p.kind !== 'junction')
+                .map((port) => {
+                  const isHighlighted = activeLineage.highlightedPortIds.has(port.id);
+                  const flowColor = resolveFlowColorVar(taskFlow.portStates[port.id]);
+                  const strokeColor = isHighlighted
+                    ? 'var(--org-line-active)'
+                    : (flowColor ?? 'var(--org-line)');
+                  if (port.kind === 'output') {
+                    return (
+                      <circle
+                        key={port.id}
+                        cx={port.x}
+                        cy={port.y}
+                        r={4.2}
+                        fill="var(--card)"
+                        stroke={strokeColor}
+                        strokeWidth={2}
+                      />
+                    );
+                  }
+                  return (
+                    <circle
+                      key={port.id}
+                      cx={port.x}
+                      cy={port.y}
+                      r={3.4}
+                      fill="var(--card)"
+                      stroke={strokeColor}
+                      strokeWidth={2}
+                    />
+                  );
+                })}
+            </svg>
           </div>
 
-          {/* Corner MiniMap (prc5/react-zoom-pan-pinch pattern) */}
           {showMiniMap ? (
             <div
               data-testid="org-chart-minimap"
@@ -518,11 +984,13 @@ export function OrgChartCanvas({
                     fill={
                       n.meta.tierType === 'executive'
                         ? 'var(--primary)'
-                        : n.meta.tierType === 'department'
-                          ? 'var(--muted-foreground)'
-                          : 'var(--chart-1)'
+                        : n.meta.tierType === 'department_head'
+                          ? 'var(--chart-2)'
+                          : n.meta.tierType === 'acting_department'
+                            ? 'var(--chart-3)'
+                            : 'var(--chart-1)'
                     }
-                    opacity={n.meta.active === false ? 0.35 : 0.75}
+                    opacity={n.meta.active === false ? 0.35 : 0.8}
                   />
                 ))}
                 <rect

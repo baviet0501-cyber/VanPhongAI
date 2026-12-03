@@ -5,6 +5,12 @@ import {
   OrgChartCanvas,
 } from '@v2/components/org-chart/OrgChartCanvas.js';
 import {
+  buildOrgConnectorGraph,
+  buildOrgTaskFlowOverlays,
+  buildOrgTreeFromRoster,
+  layoutOrganization,
+} from '@v2/components/org-chart/orgChartLayout.js';
+import {
   OrgOutlineTree,
   resolveDefaultOrgDisplayMode,
 } from '@v2/components/org-chart/OrgOutlineTree.js';
@@ -161,5 +167,219 @@ describe('Stage 4 — Dual-Mode OrgChart (Outline <-> 2D Canvas + MiniMap + Pinc
     const wikiHtml = renderToStaticMarkup(<KnowledgeBackupPage ctx={ctx} />);
     expect(wikiHtml).toContain('data-testid="wiki-mobile-picker-btn"');
     expect(wikiHtml).toContain('@3xl/main:grid-cols-12');
+  });
+
+  it('builds Option A 3-tier OrgChart (CEO -> Dept Head -> Specialist) with zero duplicate boxes, headless fallback, and WIP guard', () => {
+    const roster = [
+      {
+        slug: 'ceo',
+        display_name: '01. CEO / Trợ Lý Điều Hành',
+        department_name: 'Ban Điều Hành',
+        is_department_head: true,
+        tier: 'core',
+        model: 'opus',
+        active: true,
+      },
+      {
+        slug: 'leader',
+        display_name: '02. Trưởng Phòng Chiến Lược',
+        department_name: 'Chiến lược & Nội dung',
+        is_department_head: true,
+        tier: 'core',
+        model: 'opus',
+        active: true,
+      },
+      {
+        slug: 'nghien-cuu',
+        display_name: '03. Nghiên Cứu Thị Trường',
+        department_name: 'Chiến lược & Nội dung',
+        is_department_head: false,
+        tier: 'core',
+        model: 'opus',
+        active: true,
+      },
+      {
+        slug: 'content',
+        display_name: '04. Content & Kịch Bản',
+        department_name: 'Chiến lược & Nội dung',
+        is_department_head: false,
+        tier: 'core',
+        model: 'sonnet',
+        active: true,
+      },
+      {
+        slug: 'media',
+        display_name: '05. Thiết Kế & Media',
+        department_name: 'Hình ảnh & Video',
+        is_department_head: true,
+        tier: 'core',
+        model: 'sonnet',
+        active: true,
+      },
+      {
+        slug: 'san-pham-dao-tao',
+        display_name: '11. Sản Phẩm & Đào Tạo',
+        department_name: 'Kinh doanh',
+        is_department_head: true,
+        tier: 'module',
+        model: 'opus',
+        active: false,
+      },
+      {
+        slug: 'sale-cskh',
+        display_name: '12. Chốt Sale & CSKH',
+        department_name: 'Kinh doanh',
+        is_department_head: false,
+        tier: 'module',
+        model: 'sonnet',
+        active: true,
+      },
+      {
+        slug: 'ads',
+        display_name: 'ads',
+        department_name: 'Kinh doanh',
+        is_department_head: false,
+        tier: 'module',
+        model: 'sonnet',
+        active: true,
+      },
+    ];
+
+    const tasks = [
+      {
+        task_code: 'T100-P1',
+        goal_title: 'Mục tiêu Tết',
+        title: '[Điều phối Chiến lược & Nội dung] Phân việc',
+        assignee_slug: 'leader',
+        reviewer_slug: 'ceo',
+        status: 'in_progress',
+        ticket_type: 'phong',
+      },
+      {
+        task_code: 'T100-1',
+        goal_title: 'Mục tiêu Tết',
+        title: 'Quét nỗi đau khách hàng',
+        assignee_slug: 'nghien-cuu',
+        reviewer_slug: 'leader',
+        status: 'in_progress',
+        ticket_type: 'con',
+        parent_task_code: 'T100-P1',
+      },
+      {
+        task_code: 'T201',
+        goal_title: 'Bài 1',
+        title: 'Bài 1',
+        assignee_slug: 'content',
+        reviewer_slug: 'leader',
+        status: 'in_progress',
+      },
+      {
+        task_code: 'T202',
+        goal_title: 'Bài 2',
+        title: 'Bài 2',
+        assignee_slug: 'content',
+        reviewer_slug: 'leader',
+        status: 'in_progress',
+      },
+      {
+        task_code: 'T203',
+        goal_title: 'Bài 3',
+        title: 'Bài 3',
+        assignee_slug: 'content',
+        reviewer_slug: 'leader',
+        status: 'in_progress',
+      },
+    ];
+
+    const roots = buildOrgTreeFromRoster(roster, [], tasks, false);
+    expect(roots).toHaveLength(1);
+    const tier2 = roots[0]!.reports;
+    expect(tier2).toHaveLength(3);
+
+    // 1. Chiến lược & Nội dung: `leader` promoted directly to Tier 2, NOT duplicated in reports!
+    const strategyNode = tier2.find((n) => n.meta.departmentName === 'Chiến lược & Nội dung')!;
+    expect(strategyNode.id).toBe('role:leader');
+    expect(strategyNode.meta.tierType).toBe('department_head');
+    expect(strategyNode.meta.activeTaskCount).toBe(0); // Umbrella phong T100-P1 counted as coordination, not personal WIP!
+    expect(strategyNode.meta.coordTaskCount).toBe(1);
+    expect(strategyNode.reports.map((r) => r.meta.slug)).toEqual(['nghien-cuu', 'content']);
+    expect(strategyNode.reports.find((r) => r.meta.slug === 'content')?.meta.wipOverloaded).toBe(
+      true,
+    );
+
+    // 2. Hình ảnh & Video: 1-person head `media` sits at Tier 2 with ZERO duplicate child box!
+    const mediaNode = tier2.find((n) => n.meta.departmentName === 'Hình ảnh & Video')!;
+    expect(mediaNode.id).toBe('role:media');
+    expect(mediaNode.reports).toHaveLength(0);
+
+    // 3. Kinh doanh (head standby): renders Acting-Supervisor Hub with standbyHeadSlug + humanized `ads`!
+    const salesNode = tier2.find((n) => n.meta.departmentName === 'Kinh doanh')!;
+    expect(salesNode.meta.tierType).toBe('acting_department');
+    expect(salesNode.meta.standbyHeadSlug).toBe('san-pham-dao-tao');
+    expect(salesNode.reports.map((r) => r.name)).toEqual([
+      '12. Chốt Sale & CSKH',
+      'Chuyên viên Quảng cáo (Ads)',
+    ]);
+
+    // 4. Deduplicated Bus-Bar Connector Graph: CEO emits 1 trunk + 1 bracket + 1 center drop (zero duplicate overlapping trunks!)
+    const layout = layoutOrganization(roots, { width: 1440, height: 900 });
+    const conn = buildOrgConnectorGraph(layout.roots);
+    const ceoTrunks = conn.segments.filter((s) => s.id === 'trunk:role:ceo');
+    const ceoBrackets = conn.segments.filter((s) => s.id === 'bracket:role:ceo:r0');
+    expect(ceoTrunks).toHaveLength(1);
+    expect(ceoBrackets).toHaveLength(1);
+    expect(conn.ports.some((p) => p.id === 'out:role:ceo' && p.kind === 'output')).toBe(true);
+    expect(conn.ports.some((p) => p.id === 'junc:role:ceo:r0' && p.kind === 'junction')).toBe(
+      true,
+    );
+
+    // 5. Event-Driven Task Flow Overlays: deduplicates CEO->leader trunk across `nghien-cuu` + `content`, leaves idle `Kinh doanh` untouched, and promotes `dispatch` burst cleanly
+    const steadyFlow = buildOrgTaskFlowOverlays(layout.roots, conn, tasks, null);
+    expect(steadyFlow.activeAgentCount).toBe(2); // `nghien-cuu` + `content` (umbrella `leader` T100-P1 skipped)
+    expect(
+      steadyFlow.edges.filter((e) => e.childId === 'role:leader' && e.hopIndex === 0),
+    ).toHaveLength(1);
+    expect(
+      steadyFlow.edges.some(
+        (e) => e.childId === 'role:nghien-cuu' && e.hopIndex === 1 && e.state === 'working',
+      ),
+    ).toBe(true);
+    expect(steadyFlow.edges.some((e) => e.childId === 'dept:Kinh doanh')).toBe(false);
+
+    const dispatchFlow = buildOrgTaskFlowOverlays(
+      layout.roots,
+      conn,
+      [
+        ...tasks,
+        {
+          task_code: 'T300',
+          goal_title: 'Quảng cáo Tết',
+          title: 'Xin duyệt ngân sách',
+          assignee_slug: 'media',
+          reviewer_slug: 'ceo',
+          status: 'blocked',
+        },
+      ],
+      new Set(['ads']),
+    );
+    expect(dispatchFlow.nodeStates['role:ads']).toBe('dispatch');
+    expect(dispatchFlow.nodeStates['role:media']).toBe('blocked');
+    expect(
+      dispatchFlow.edges.find((e) => e.childId === 'dept:Kinh doanh')?.state,
+    ).toBe('dispatch');
+
+    const flowCanvasHtml = renderToStaticMarkup(
+      <OrgChartCanvas
+        roster={roster}
+        trustRoster={[]}
+        tasks={tasks}
+        dispatchedSlugs={new Set(['nghien-cuu'])}
+        dispatchPulseSeq={1}
+        forceViewMode="canvas"
+      />,
+    );
+    expect(flowCanvasHtml).toContain('data-testid="org-replay-task-flow-btn"');
+    expect(flowCanvasHtml).toContain('data-flow-state="dispatch"');
+    expect(flowCanvasHtml).toContain('data-flow-state="working"');
   });
 });

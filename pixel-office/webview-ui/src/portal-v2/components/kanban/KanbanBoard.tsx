@@ -20,6 +20,11 @@ import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-
 import { CSS } from '@dnd-kit/utilities';
 import { Badge } from '@v2/components/ui/badge.js';
 import { Button } from '@v2/components/ui/button.js';
+import {
+  PaginationBar,
+  useClientPagination,
+} from '@v2/components/ui/pagination-bar.js';
+import { formatRoleDisplayName } from '@v2/lib/humanizeBusinessText.js';
 import { cn } from '@v2/lib/utils.js';
 import {
   Award,
@@ -31,9 +36,12 @@ import {
   GripVertical,
   Link2,
   Lock,
+  PauseCircle,
+  PlayCircle,
   RotateCcw,
   ShieldCheck,
   UserCheck,
+  Zap,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
@@ -226,12 +234,12 @@ export function classifyKanbanDropIntent(
         kind: 'direct_move',
         taskCode: task.task_code,
         targetColumn: 'pending',
-        dropHint: '⏸ Thả để tạm đưa về hàng đợi Mới giao',
+        dropHint: 'Thả để tạm đưa về hàng đợi Mới giao',
       };
     }
     return {
       kind: 'blocked',
-      dropHint: '↩ Kéo vào "Đang làm & Nháp" nếu muốn trả AI sửa bài',
+      dropHint: 'Kéo vào "Đang làm & Nháp" nếu muốn trả AI sửa bài',
       reason:
         'Phiếu đã qua giai đoạn nháp không trả thẳng về Mới giao — hãy kéo vào cột "Đang làm & Nháp" để yêu cầu AI chỉnh sửa lại.',
     };
@@ -243,13 +251,13 @@ export function classifyKanbanDropIntent(
       return {
         kind: 'request_revision',
         task,
-        dropHint: '↩ Thả để Trả bài bắt AI sửa lại',
+        dropHint: 'Thả để trả bài cho AI sửa lại theo ý bạn',
       };
     }
     if (isUpstreamDependencyLocked(task, allTasks)) {
       return {
         kind: 'blocked',
-        dropHint: `⛓ Đang chờ ${task.depends_on_code} hoàn tất`,
+        dropHint: `Đang chờ phiếu ${task.depends_on_code} hoàn tất trước`,
         reason: `Khóa thứ tự dây chuyền: Phiếu ${task.task_code} phụ thuộc vào ${task.depends_on_code} (chưa Hoàn tất). Đội AI sẽ tự mở khóa ngay khi bước trước xong.`,
       };
     }
@@ -257,7 +265,7 @@ export function classifyKanbanDropIntent(
       kind: 'direct_move',
       taskCode: task.task_code,
       targetColumn: 'in_progress',
-      dropHint: '▶ Thả để mở khóa cho AI bắt đầu làm ngay',
+      dropHint: 'Thả để mở khóa cho AI bắt đầu làm ngay',
     };
   }
 
@@ -266,13 +274,13 @@ export function classifyKanbanDropIntent(
     if (!hasDraft && srcRank < 2) {
       return {
         kind: 'blocked',
-        dropHint: '🔒 Cổng AI tự đẩy khi nộp bản nháp',
-        reason: `Cổng Tự Chấm AI: Phiếu ${task.task_code} do Nhân sự AI (${task.assignee_slug}) tự đẩy sang cột này sau khi nộp bản nháp vượt kiểm định chống văn mẫu.`,
+        dropHint: 'Cổng tự động khi Nhân sự AI nộp bản nháp',
+        reason: `Cổng Tự Chấm AI: Phiếu ${task.task_code} do ${formatRoleDisplayName(task.assignee_slug)} tự đẩy sang cột này sau khi nộp bản nháp vượt kiểm định chống văn mẫu.`,
       };
     }
     return {
       kind: 'blocked',
-      dropHint: '🔒 Cổng chấm chéo do Trưởng phòng AI giữ',
+      dropHint: 'Cổng chấm chéo do Trưởng phòng AI giữ',
       reason:
         'Cột "Đã chấm chéo 5×2" do Trưởng phòng AI chấm tự động — muốn trả bài sửa hãy kéo sang "Đang làm & Nháp".',
     };
@@ -284,7 +292,7 @@ export function classifyKanbanDropIntent(
       kind: 'open_gate_modal',
       task,
       gateMode: 'ops_url',
-      dropHint: '🔗 Thả để Dán URL thật & Nghiệm thu đóng phiếu',
+      dropHint: 'Thả để dán đường dẫn bài thật & đóng phiếu',
     };
   }
 
@@ -293,7 +301,7 @@ export function classifyKanbanDropIntent(
       kind: 'open_gate_modal',
       task,
       gateMode: 'ceo_verdict',
-      dropHint: '✓ Thả để Mở cổng Chủ Duyệt & Mở khóa bước kế',
+      dropHint: 'Thả để mở cổng Chủ duyệt & mở khóa bước kế',
     };
   }
 
@@ -301,7 +309,7 @@ export function classifyKanbanDropIntent(
     kind: 'open_gate_modal',
     task,
     gateMode: 'ceo_override',
-    dropHint: '⚡ Thả để Mở cổng Duyệt đặc cách của Chủ',
+    dropHint: 'Thả để mở cổng Duyệt đặc cách của Chủ',
   };
 }
 
@@ -377,6 +385,22 @@ function TaskPipelineBadges({
   );
 }
 
+function DropIntentIcon({ intent }: { intent: KanbanDropIntent }) {
+  if (intent.kind === 'noop') return null;
+  if (intent.kind === 'blocked') return <Lock className="size-3 shrink-0" />;
+  if (intent.kind === 'request_revision') return <RotateCcw className="size-3 shrink-0" />;
+  if (intent.kind === 'direct_move') {
+    return intent.targetColumn === 'pending' ? (
+      <PauseCircle className="size-3 shrink-0" />
+    ) : (
+      <PlayCircle className="size-3 shrink-0" />
+    );
+  }
+  if (intent.gateMode === 'ops_url') return <Link2 className="size-3 shrink-0" />;
+  if (intent.gateMode === 'ceo_override') return <Zap className="size-3 shrink-0" />;
+  return <CheckCircle2 className="size-3 shrink-0" />;
+}
+
 function TaskCardVisual({
   task,
   overlay = false,
@@ -412,16 +436,16 @@ function TaskCardVisual({
         {task.title}
       </div>
       <div className="mt-2 flex items-center gap-1 border-t pt-2 text-xs text-muted-foreground">
-        <UserCheck className="size-3" />
-        <span>
-          {task.assignee_slug}
-          {task.reviewer_slug ? ` → ${task.reviewer_slug}` : ''}
+        <UserCheck className="size-3 shrink-0" />
+        <span className="min-w-0 wrap-break-word">
+          {formatRoleDisplayName(task.assignee_name || task.assignee_slug)}
+          {task.reviewer_slug ? ` → ${formatRoleDisplayName(task.reviewer_slug)}` : ''}
         </span>
       </div>
       {overlay && dropIntent && dropIntent.kind !== 'noop' ? (
         <div
           className={cn(
-            'mt-2 rounded-md border px-2 py-1 text-center text-[11px] font-semibold',
+            'mt-2 flex items-center justify-center gap-1.5 rounded-md border px-2 py-1 text-center text-[11px] font-semibold',
             dropIntent.kind === 'blocked' &&
               'border-slate-400/60 bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200',
             dropIntent.kind === 'request_revision' &&
@@ -430,7 +454,8 @@ function TaskCardVisual({
               'border-primary/50 bg-primary text-primary-foreground',
           )}
         >
-          {dropIntent.dropHint}
+          <DropIntentIcon intent={dropIntent} />
+          <span>{dropIntent.dropHint}</span>
         </div>
       ) : null}
     </div>
@@ -512,10 +537,12 @@ function SortableTaskCard({
       ) : null}
 
       <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5 border-t pt-2 text-xs text-muted-foreground">
-        <span className="inline-flex items-center gap-1">
-          <UserCheck className="size-3" />
-          {task.assignee_slug}
-          {task.reviewer_slug ? ` → ${task.reviewer_slug}` : ''}
+        <span className="inline-flex min-w-0 items-center gap-1">
+          <UserCheck className="size-3 shrink-0" />
+          <span className="wrap-break-word">
+            {formatRoleDisplayName(task.assignee_slug)}
+            {task.reviewer_slug ? ` → ${formatRoleDisplayName(task.reviewer_slug)}` : ''}
+          </span>
         </span>
 
         <div
@@ -615,6 +642,7 @@ function DroppableKanbanColumn({
   const isAllowedHover =
     hovered &&
     (activeDropIntent?.kind === 'direct_move' || activeDropIntent?.kind === 'open_gate_modal');
+  const colPage = useClientPagination(column.tasks, 8);
 
   return (
     <div
@@ -646,7 +674,7 @@ function DroppableKanbanColumn({
       {hovered && activeDropIntent && activeDropIntent.kind !== 'noop' ? (
         <div
           className={cn(
-            'mb-2 rounded-lg border px-2 py-1.5 text-center text-[11px] font-medium',
+            'mb-2 flex items-center justify-center gap-1.5 rounded-lg border px-2 py-1.5 text-center text-[11px] font-medium',
             isBlockedHover &&
               'border-dashed border-slate-400/70 bg-background/80 text-muted-foreground',
             isRevisionHover &&
@@ -654,15 +682,16 @@ function DroppableKanbanColumn({
             isAllowedHover && 'border-primary/50 bg-primary/12 text-primary',
           )}
         >
-          {activeDropIntent.dropHint}
+          <DropIntentIcon intent={activeDropIntent} />
+          <span>{activeDropIntent.dropHint}</span>
         </div>
       ) : null}
 
       <SortableContext
-        items={column.tasks.map((t) => t.task_code)}
+        items={colPage.pageItems.map((t) => t.task_code)}
         strategy={verticalListSortingStrategy}
       >
-        <div className="flex flex-1 flex-col gap-2">
+        <div className="flex max-h-144 flex-1 flex-col gap-2 overflow-y-auto pr-0.5">
           {column.tasks.length === 0 ? (
             <div className="flex flex-1 items-center justify-center rounded-lg border border-dashed p-3 text-center text-xs text-muted-foreground">
               {column.id === 'peer_reviewed'
@@ -672,7 +701,7 @@ function DroppableKanbanColumn({
                   : 'Chưa có phiếu ở chặng này'}
             </div>
           ) : (
-            column.tasks.map((task) => (
+            colPage.pageItems.map((task) => (
               <SortableTaskCard
                 key={task.task_code}
                 task={task}
@@ -685,6 +714,21 @@ function DroppableKanbanColumn({
           )}
         </div>
       </SortableContext>
+
+      {colPage.totalPages > 1 ? (
+        <PaginationBar
+          compact
+          page={colPage.page}
+          totalPages={colPage.totalPages}
+          totalItems={colPage.totalItems}
+          rangeStart={colPage.rangeStart}
+          rangeEnd={colPage.rangeEnd}
+          unitLabel="phiếu"
+          className="mt-2"
+          testId={`kanban-col-pagination-${column.id}`}
+          onPageChange={colPage.setPage}
+        />
+      ) : null}
     </div>
   );
 }

@@ -34,6 +34,8 @@ export interface OfficeTaskItem {
   review_score?: number | null;
   requires_ceo_approval: number;
   ticket_type?: string;
+  parent_task_code?: string | null;
+  delegated_by?: string;
   skill_name?: string | null;
   requires_ops_handoff?: number | boolean;
   ops_evidence_url?: string | null;

@@ -159,6 +159,12 @@ interface ExtensionMessageState {
   pendingQuestions: VnPendingQuestionBatch[];
   setPendingQuestions: React.Dispatch<React.SetStateAction<VnPendingQuestionBatch[]>>;
   resolvedQuestionIds: ReadonlySet<string>;
+  choreographyPulse: {
+    seq: number;
+    eventType?: string;
+    fromSlug?: string | null;
+    toSlug?: string | null;
+  } | null;
   subagentTools: Record<number, Record<string, ToolActivity[]>>;
   subagentCharacters: SubagentCharacter[];
   layoutReady: boolean;
@@ -255,6 +261,12 @@ export function useExtensionMessages(
   const [rosterSyncSeq, setRosterSyncSeq] = useState(0);
   const [pendingQuestions, setPendingQuestions] = useState<VnPendingQuestionBatch[]>([]);
   const [resolvedQuestionIds, setResolvedQuestionIds] = useState<ReadonlySet<string>>(new Set());
+  const [choreographyPulse, setChoreographyPulse] = useState<{
+    seq: number;
+    eventType?: string;
+    fromSlug?: string | null;
+    toSlug?: string | null;
+  } | null>(null);
   const markSeenActivity = (id: number) =>
     setAgentSeenActivity((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
   const [subagentTools, setSubagentTools] = useState<
@@ -1066,6 +1078,7 @@ export function useExtensionMessages(
         setAgentContextUsed(id, msg.contextTokens as number, msg.maxContextTokens as number);
       } else if (msg.type === 'vnChoreography') {
         const ev = (msg.event ?? {}) as {
+          event_type?: string;
           from_slug?: string | null;
           to_slug?: string | null;
           from_agent_id?: number;
@@ -1074,6 +1087,12 @@ export function useExtensionMessages(
           bubble_text?: string;
           badge_tone?: 'info' | 'success' | 'warning' | 'danger';
         };
+        setChoreographyPulse((prev) => ({
+          seq: (prev?.seq ?? 0) + 1,
+          eventType: ev.event_type,
+          fromSlug: ev.from_slug ?? null,
+          toSlug: ev.to_slug ?? null,
+        }));
         const fromId =
           os.findAgentIdBySlug(ev.from_slug) ??
           (typeof ev.from_agent_id === 'number' && os.characters.has(ev.from_agent_id)
@@ -1206,6 +1225,7 @@ export function useExtensionMessages(
     pendingQuestions,
     setPendingQuestions,
     resolvedQuestionIds,
+    choreographyPulse,
     subagentTools,
     subagentCharacters,
     layoutReady,

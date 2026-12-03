@@ -1353,3 +1353,123 @@ def test_i2_modular_finance_roi_and_m3_m4_m5_m6_m7_m9_hardening(tmp_path: Path) 
     finally:
         store.close()
 
+
+def test_hierarchical_3tier_goal_rollup_and_wip_load_balancing(tmp_path: Path) -> None:
+    store = OfficeMemoryStore(office_root=tmp_path, enable_neural=False, sync_wiki=False)
+    try:
+        ops = OfficeOperationsEngine(store, roster_preset="modular_v5")
+        # Enable headless department roles (`sale-cskh` + custom `ads` in Kinh doanh WITHOUT enabling `san-pham-dao-tao`)
+        ops.enable_role("sale-cskh")
+        ops.enable_role("ads", department_name="Kinh doanh", is_department_head=False, display_name="ads")
+
+        # 1. Raw lowercase custom role display_name (`ads`) is automatically humanized in get_roster()
+        roster_by_slug = {r["slug"]: r for r in ops.get_roster(active_only=True)}
+        assert roster_by_slug["ads"]["display_name"] == "Chuyên Viên Quảng Cáo (Ads)"
+
+        # 2. Submit `hierarchical_3tier` goal spanning headed (`Chiến lược & Nội dung`), 1-person (`Hình ảnh & Video`),
+        #    and headless (`Kinh doanh`) departments -> ZERO crash, 1 task per specialist, proper `phong` -> `con` + `le` fallback!
+        res = ops.submit_six_line_goal(
+            muc_tieu="Mở bán Hộp Quà Tết kèm kịch bản chốt sale inbox và chạy thử quảng cáo tin nhắn",
+            han="3 ngày",
+            ngan_sach_vnd=1_500_000,
+            rang_buoc="Đúng giá niêm yết Wiki",
+            xong_khi="Đạt >= 8/10 chấm chéo và có link bài đăng",
+            can_toi_duyet="Ngân sách quảng cáo và bài chốt cuối",
+            preset_type="hierarchical_3tier",
+        )
+        assert res["ok"] is True
+        assert res["delegation_mode"] == "hierarchical_3tier"
+        tasks = res["tasks_created"]
+
+        # Umbrella `phong` ticket created for `leader` (Chiến lược & Nội dung)
+        phong_umbrella = [t for t in tasks if t["ticket_type"] == "phong" and t["assignee_slug"] == "leader"]
+        assert len(phong_umbrella) == 1
+        umbrella_code = phong_umbrella[0]["task_code"]
+
+        # `nghien-cuu`, `content`, `social` receive `con` tickets delegated by `leader` under `umbrella_code`
+        con_tickets = [t for t in tasks if t["ticket_type"] == "con"]
+        assert {t["assignee_slug"] for t in con_tickets} == {"nghien-cuu", "content", "social"}
+        for ct in con_tickets:
+            assert ct["delegated_by"] == "leader"
+            assert ct["parent_task_code"] == umbrella_code
+
+        # Single-person `Hình ảnh & Video` (`media`) receives 1 `phong` ticket with ZERO duplicate child ticket
+        media_tickets = [t for t in tasks if t["assignee_slug"] == "media"]
+        assert len(media_tickets) == 1
+        assert media_tickets[0]["ticket_type"] == "phong"
+
+        # Headless `Kinh doanh` specialists (`sale-cskh`, `ads`) safely fall back to `le` delegated by `ceo`
+        le_tickets = [t for t in tasks if t["ticket_type"] == "le"]
+        assert {t["assignee_slug"] for t in le_tickets} == {"sale-cskh", "ads"}
+
+        # Every production specialist received AT MOST 1 execution ticket (zero task hoarding!)
+        exec_assignees = [
+            t["assignee_slug"] for t in tasks if t["task_code"] != umbrella_code
+        ]
+        assert len(exec_assignees) == len(set(exec_assignees))
+
+        # 3. Auto-rollup: when all 3 `con` children of `umbrella_code` complete, `umbrella_code` auto-rolls up to `done`!
+        for ct in con_tickets:
+            c_code = ct["task_code"]
+            ops.submit_peer_review(
+                task_code=c_code,
+                yeu_cau=2,
+                du_kien=2,
+                thuong_hieu=2,
+                dung_duoc_ngay=2,
+                trong_quyen_han=2,
+            )
+            st = str(
+                store.conn.execute("SELECT status FROM office_tasks WHERE task_code = ?", (c_code,)).fetchone()[0]
+            )
+            if st == "awaiting_ceo":
+                v_res = ops.apply_ceo_approval_to_task(c_code, verdict="DUYỆT")
+                st = v_res["status"]
+            if st == "awaiting_ops":
+                ops.complete_ops_handoff(c_code, evidence_url="https://facebook.com/brand/post-1")
+
+        umbrella_status = str(
+            store.conn.execute(
+                "SELECT status FROM office_tasks WHERE task_code = ?",
+                (umbrella_code,),
+            ).fetchone()[0]
+        )
+        assert umbrella_status == "done"
+
+        # 4. WIP cap (`max_concurrent_wip=2`) & `select_least_loaded_role` prevent overloading 1 agent
+        ops.enable_role("seeding")
+        t_a = ops.create_delegated_task(
+            title="Bài viết 1",
+            assignee_slug="seeding",
+            delegated_by="ceo",
+            ticket_type="le",
+            auto_queue_on_wip_cap=True,
+            max_concurrent_wip=2,
+        )
+        t_b = ops.create_delegated_task(
+            title="Bài viết 2",
+            assignee_slug="seeding",
+            delegated_by="ceo",
+            ticket_type="le",
+            auto_queue_on_wip_cap=True,
+            max_concurrent_wip=2,
+        )
+        t_c = ops.create_delegated_task(
+            title="Bài viết 3 vượt trần WIP",
+            assignee_slug="seeding",
+            delegated_by="ceo",
+            ticket_type="le",
+            auto_queue_on_wip_cap=True,
+            max_concurrent_wip=2,
+        )
+        assert t_a["status"] == "in_progress"
+        assert t_b["status"] == "in_progress"
+        assert t_c["status"] == "not_started"
+        assert t_c["queued_by_wip_cap"] is True
+        assert t_c["depends_on_code"] == t_b["task_code"]
+        # `social` now has 0 open tasks whereas `seeding` has 3 -> least-loaded picks `social`!
+        assert ops.select_least_loaded_role(["seeding", "social"]) == "social"
+    finally:
+        store.close()
+
+

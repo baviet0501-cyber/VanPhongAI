@@ -227,6 +227,21 @@ def record_coaching_feedback(
             with soul_file.open("a", encoding="utf-8") as sf:
                 sf.write(f"- **[SOUL-{phash[:8]} | {today}]** {lesson_body}\n")
 
+    # Sync to canonical `wiki/so-bai-hoc.md` (closing v4 Coaching <-> v5 Agent Wiki split)
+    from .skill_evolution import sync_lesson_to_wiki_so_bai_hoc
+
+    sync_lesson_to_wiki_so_bai_hoc(
+        office_root,
+        lesson_date=today,
+        error_summary=rule_nfc,
+        task_code="chưa có dữ liệu",
+        role_slug=dept,
+        impact=f"Huấn luyện trực tiếp ({occurrences} lần)",
+        root_cause="Danh sách kiểm chưa bắt được lỗi",
+        fix_target=f"`departments/{dept}/LESSONS_LEARNED.md` (#{lesson_id})",
+        approved_date=today,
+    )
+
     store.conn.commit()
     return {
         "ok": True,

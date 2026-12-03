@@ -934,6 +934,19 @@ class OfficeMemoryStore:
             for p in pinned_rows:
                 sections.append(f"- [{p['category']}] {p['title']}: {p['content']}")
 
+        if not self.is_memory_db:
+            from .skill_evolution import collect_department_overlay_digest
+
+            overlay_digest = collect_department_overlay_digest(
+                self.conn,
+                self.office_root,
+                department=dept,
+                max_chars=900,
+            )
+            if overlay_digest:
+                sections.append("\n[4. Chuẩn riêng công ty theo Kỹ năng (rieng-cong-ty.md)]")
+                sections.append(overlay_digest)
+
         brief = "\n".join(sections)
         if len(brief) > max_chars:
             brief = brief[: max_chars - 70] + "\n...(đã giới hạn token <= 8.500 ký tự; gọi `memory_recall` để tra cứu)..."

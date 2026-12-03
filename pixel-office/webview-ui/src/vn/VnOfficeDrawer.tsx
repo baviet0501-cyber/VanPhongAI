@@ -1,8 +1,18 @@
 import './vn-hud.css';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { StationDrawerTab } from '../office/diorama/DioramaCanvas.js';
+import { useClientPagination } from '../portal-v2/components/ui/pagination-bar.js';
+import {
+  formatRoleDisplayName,
+  formatRosterPresetLabel,
+  formatSkillDisplayName,
+  formatTaskStatusMeta,
+  formatWikiDocMeta,
+  parseDaily21hDigest,
+  parseDecisionForOwner,
+} from '../portal-v2/lib/humanizeBusinessText.js';
 import {
   type BotRoiRow,
   buildOpsHandoffPayload,
@@ -45,6 +55,32 @@ export interface VnOfficeDrawerProps {
   rosterSyncSeq?: number;
 }
 
+function formatQuickCommandOutput(data: Record<string, unknown>): string {
+  const lines: string[] = [];
+  if (typeof data.summary === 'string' && data.summary.trim()) {
+    lines.push(data.summary.trim());
+  }
+  if (typeof data.message === 'string' && data.message.trim()) {
+    lines.push(data.message.trim());
+  }
+  if (Array.isArray(data.lines_3)) {
+    for (const row of data.lines_3) {
+      if (typeof row === 'string' && row.trim()) lines.push(`• ${row.trim()}`);
+    }
+  }
+  if (typeof data.formatted_text === 'string' && data.formatted_text.trim()) {
+    lines.push(data.formatted_text.trim());
+  }
+  if (lines.length > 0) return lines.join('\n');
+
+  const fallbackEntries = Object.entries(data)
+    .filter(([k, v]) => k !== 'ok' && (typeof v === 'string' || typeof v === 'number'))
+    .map(([k, v]) => `• ${k}: ${String(v)}`);
+  return fallbackEntries.length > 0
+    ? fallbackEntries.join('\n')
+    : 'Đã thực hiện lệnh nhanh thành công.';
+}
+
 function trustPillTone(level: number): 'success' | 'info' | 'warning' | 'neutral' {
   if (level >= 4) return 'success';
   if (level === 3) return 'info';
@@ -80,6 +116,66 @@ const QUICK_COMMANDS = [
   'Duyệt gì hôm nay?',
   'Tổng kết tuần',
 ] as const;
+
+function VnDrawerPager({
+  page,
+  totalPages,
+  rangeStart,
+  rangeEnd,
+  totalItems,
+  unitLabel,
+  testId,
+  onPageChange,
+}: {
+  page: number;
+  totalPages: number;
+  rangeStart: number;
+  rangeEnd: number;
+  totalItems: number;
+  unitLabel: string;
+  testId: string;
+  onPageChange: (nextPage: number) => void;
+}) {
+  if (totalPages <= 1) return null;
+  return (
+    <div
+      data-testid={testId}
+      className="vn-card"
+      style={{
+        marginTop: 8,
+        padding: '6px 8px',
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+      }}
+    >
+      <span className="vn-muted">
+        {rangeStart}–{rangeEnd} / {totalItems} {unitLabel}
+      </span>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <button
+          type="button"
+          disabled={page <= 1}
+          onClick={() => onPageChange(page - 1)}
+          className="vn-btn"
+        >
+          Trước
+        </button>
+        <span className="vn-muted">
+          {page}/{totalPages}
+        </span>
+        <button
+          type="button"
+          disabled={page >= totalPages}
+          onClick={() => onPageChange(page + 1)}
+          className="vn-btn"
+        >
+          Sau
+        </button>
+      </div>
+    </div>
+  );
+}
 
 export function VnOfficeDrawer({
   tab,
@@ -316,7 +412,7 @@ export function VnOfficeDrawer({
       body: JSON.stringify({ command_text: cmdText }),
     });
     const data = (await res.json()) as Record<string, unknown>;
-    setQuickCmdResult(JSON.stringify(data, null, 2));
+    setQuickCmdResult(formatQuickCommandOutput(data));
   };
 
   const handleSubmitSixLineGoal = async () => {
@@ -614,6 +710,11 @@ export function VnOfficeDrawer({
   const modelDist = summarizeModelDistribution(effectiveModelRoster);
   const wikiPages = v4State?.wiki_status ?? [];
   const approvedWikiCount = wikiPages.filter((w) => w.approval_status === 'ĐÃ DUYỆT').length;
+  const drawerDecisions = useMemo(() => v4State?.decisions ?? [], [v4State?.decisions]);
+  const drawerTasks = useMemo(() => v4State?.tasks ?? [], [v4State?.tasks]);
+  const decisionsPager = useClientPagination(drawerDecisions, 5);
+  const tasksPager = useClientPagination(drawerTasks, 8);
+  const memPager = useClientPagination(memResults, 6);
 
   return (
     <div data-testid="vn-office-drawer" className="vn-drawer-shell">
@@ -626,9 +727,23 @@ export function VnOfficeDrawer({
             data-testid="btn-close-vn-drawer"
             onClick={onClose}
             title="Đóng bảng điều hành"
+            aria-label="Đóng bảng điều hành"
             className="vn-drawer-close"
           >
-            ✕
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M18 6 6 18" />
+              <path d="m6 6 12 12" />
+            </svg>
           </button>
         </div>
         <div className="vn-drawer-tabs" role="tablist">
@@ -668,24 +783,35 @@ export function VnOfficeDrawer({
                 </span>
               </div>
               <div className="vn-stack">
-                {(v4State?.decisions ?? []).length === 0 && (
+                {drawerDecisions.length === 0 && (
                   <p className="vn-muted" style={{ margin: 0 }}>
                     Hiện không có tờ trình Làn Đỏ nào chờ duyệt.
                   </p>
                 )}
-                {(v4State?.decisions ?? []).map((d) => {
+                {decisionsPager.pageItems.map((d) => {
                   const stMeta = decisionStateMeta(d.state);
+                  const parsed = parseDecisionForOwner(d);
                   return (
                     <div key={d.id} className="vn-card">
                       <div className="vn-card-row">
                         <span className="vn-card-title">
-                          {d.id} · {d.department.toUpperCase()}
+                          {parsed.departmentLabel} · <span className="vn-muted">{d.id}</span>
                         </span>
                         <span className="vn-pill" data-tone={stMeta.tone}>
                           {stMeta.label}
                         </span>
                       </div>
-                      <p style={{ margin: 0 }}>{d.proposal}</p>
+                      <p style={{ margin: 0 }}>{parsed.cleanTitle}</p>
+                      {(parsed.budgetAmount || parsed.stopLossAmount) && (
+                        <div className="vn-chip-list">
+                          {parsed.budgetAmount && (
+                            <span className="vn-chip">Mức đề xuất: {parsed.budgetAmount}</span>
+                          )}
+                          {parsed.stopLossAmount && (
+                            <span className="vn-chip">Ngưỡng cắt lỗ: {parsed.stopLossAmount}</span>
+                          )}
+                        </div>
+                      )}
                       {d.state === 'pending' && (
                         <div className="vn-btn-row">
                           <button
@@ -711,6 +837,16 @@ export function VnOfficeDrawer({
                   );
                 })}
               </div>
+              <VnDrawerPager
+                page={decisionsPager.page}
+                totalPages={decisionsPager.totalPages}
+                rangeStart={decisionsPager.rangeStart}
+                rangeEnd={decisionsPager.rangeEnd}
+                totalItems={decisionsPager.totalItems}
+                unitLabel="đề xuất"
+                testId="vn-drawer-decisions-pager"
+                onPageChange={decisionsPager.setPage}
+              />
             </div>
 
             <div>
@@ -728,7 +864,9 @@ export function VnOfficeDrawer({
                     className="vn-card"
                   >
                     <div className="vn-card-row">
-                      <span className="vn-card-title">{r.display_name}</span>
+                      <span className="vn-card-title">
+                        {formatRoleDisplayName(r.agent_slug, r.display_name)}
+                      </span>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                         {r.model && (
                           <span className="vn-pill">{formatModelTierLabel(r.model)}</span>
@@ -739,8 +877,8 @@ export function VnOfficeDrawer({
                       </div>
                     </div>
                     <div className="vn-card-row vn-muted">
-                      <span>Chuỗi &gt;= 8/10: {r.consecutive_pass_streak}/10</span>
-                      <span>Chấm chéo: {r.peer_reviewer}</span>
+                      <span>Chuỗi đạt chuẩn: {r.consecutive_pass_streak}/10</span>
+                      <span>Chấm chéo: {formatRoleDisplayName(r.peer_reviewer)}</span>
                     </div>
                     {((r.skills && r.skills.length > 0) ||
                       (r.skills_in_training_count ?? 0) > 0) && (
@@ -750,7 +888,7 @@ export function VnOfficeDrawer({
                           const skillLevel = resolveSkillTrustLevel(r, skill);
                           return (
                             <span key={skillName} className="vn-chip">
-                              {skillName} · Lv.{skillLevel}
+                              {formatSkillDisplayName(skillName)} · Lv.{skillLevel}
                             </span>
                           );
                         })}
@@ -820,7 +958,7 @@ export function VnOfficeDrawer({
                             className="vn-muted"
                             style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 }}
                           >
-                            <span>Phụ trách: {step.owner_role}</span>
+                            <span>Phụ trách: {formatRoleDisplayName(step.owner_role)}</span>
                             <span
                               className="vn-pill"
                               data-tone={onboardingPillTone(step.status)}
@@ -851,7 +989,9 @@ export function VnOfficeDrawer({
                     4. Đội Hình Mô-đun ({activeRosterCount}/{effectiveRoster.length} Vai)
                   </h3>
                   {v4State?.roster_preset && (
-                    <span className="vn-pill">{v4State.roster_preset}</span>
+                    <span className="vn-pill">
+                      {formatRosterPresetLabel(v4State.roster_preset)}
+                    </span>
                   )}
                 </div>
                 <div className="vn-stack">
@@ -869,9 +1009,12 @@ export function VnOfficeDrawer({
                       >
                         <div className="vn-card-row">
                           <div style={{ minWidth: 0, flex: 1 }}>
-                            <div className="vn-card-title">{role.display_name}</div>
+                            <div className="vn-card-title">
+                              {formatRoleDisplayName(role.slug, role.display_name)}
+                            </div>
                             <div className="vn-muted" style={{ marginTop: 2 }}>
-                              {role.department_name} · {role.tier} ·{' '}
+                              {role.department_name} ·{' '}
+                              {role.tier === 'core' ? 'Vai lõi' : 'Vai mở rộng'} ·{' '}
                               {formatModelTierLabel(role.model)}
                             </div>
                           </div>
@@ -899,7 +1042,8 @@ export function VnOfficeDrawer({
                           <div className="vn-chip-list">
                             {(role.default_skills ?? []).slice(0, 4).map((skill) => (
                               <span key={skill} className="vn-chip">
-                                {skill} · Lv.{resolveSkillTrustLevel(matchedTrust, skill)}
+                                {formatSkillDisplayName(skill)} · Lv.
+                                {resolveSkillTrustLevel(matchedTrust, skill)}
                               </span>
                             ))}
                           </div>
@@ -1006,9 +1150,12 @@ export function VnOfficeDrawer({
             <div>
               <div className="vn-section-head">
                 <h3 className="vn-section-title">3. Bảng Việc &amp; Chấm Chéo (&gt;= 8/10)</h3>
+                <span className="vn-pill" data-tone="info">
+                  {drawerTasks.length} phiếu
+                </span>
               </div>
               <div className="vn-stack">
-                {(v4State?.tasks ?? []).slice(0, 12).map((t) => (
+                {tasksPager.pageItems.map((t) => (
                   <div key={t.task_code} className="vn-card">
                     <div className="vn-card-row" style={{ alignItems: 'flex-start' }}>
                       <span className="vn-card-title">
@@ -1024,16 +1171,15 @@ export function VnOfficeDrawer({
                               : 'info'
                         }
                       >
-                        {t.status}
+                        {formatTaskStatusMeta(t.status).label}
                       </span>
                     </div>
                     <div className="vn-card-row vn-muted" style={{ flexWrap: 'wrap' }}>
                       <span>
-                        Làm: {t.assignee_name}
-                        {t.skill_name ? ` · [${t.skill_name}]` : ''}
+                        Làm: {formatRoleDisplayName(t.assignee_slug, t.assignee_name)}
                       </span>
                       <span>
-                        Chấm: {t.reviewer_slug} ({t.review_score ?? '—'}/10)
+                        Kiểm tra: {formatRoleDisplayName(t.reviewer_slug)} ({t.review_score ?? '—'}/10)
                       </span>
                     </div>
                     {t.ops_evidence_url && (
@@ -1099,14 +1245,48 @@ export function VnOfficeDrawer({
                   </div>
                 ))}
               </div>
+              <VnDrawerPager
+                page={tasksPager.page}
+                totalPages={tasksPager.totalPages}
+                rangeStart={tasksPager.rangeStart}
+                rangeEnd={tasksPager.rangeEnd}
+                totalItems={tasksPager.totalItems}
+                unitLabel="phiếu"
+                testId="vn-drawer-tasks-pager"
+                onPageChange={tasksPager.setPage}
+              />
             </div>
 
-            {v4State?.daily_21h_report && (
-              <div className="vn-card">
-                <div className="vn-card-title">Báo Cáo Tối 21:00</div>
-                <pre className="vn-pre">{v4State.daily_21h_report.formatted_text}</pre>
-              </div>
-            )}
+            {v4State?.daily_21h_report && (() => {
+              const digest = parseDaily21hDigest(v4State.daily_21h_report);
+              return (
+                <div className="vn-card">
+                  <div className="vn-card-title">Bản Tin Tổng Kết 21:00</div>
+                  <div className="vn-stack" style={{ gap: 6, marginTop: 6 }}>
+                    <div className="vn-muted">
+                      <strong>Hoàn thành hôm nay:</strong>{' '}
+                      {digest.doneToday.length > 0 ? digest.doneToday.join(' · ') : 'Đang triển khai'}
+                    </div>
+                    <div className="vn-muted">
+                      <strong>Đang vướng:</strong>{' '}
+                      {digest.blockers.length > 0 ? digest.blockers.join(' · ') : 'Không có'}
+                    </div>
+                    <div className="vn-muted">
+                      <strong>Chờ Chủ duyệt:</strong>{' '}
+                      {digest.awaitingApproval.length > 0
+                        ? digest.awaitingApproval.join(' · ')
+                        : 'Không có'}
+                    </div>
+                    <div className="vn-muted">
+                      <strong>Ưu tiên tiếp theo:</strong>{' '}
+                      {digest.tomorrowPlan.length > 0
+                        ? digest.tomorrowPlan.join(' · ')
+                        : 'Chưa có đầu việc'}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
           </>
         )}
 
@@ -1163,7 +1343,7 @@ export function VnOfficeDrawer({
               </label>
 
               <div className="vn-stack">
-                {memResults.map((m) => (
+                {memPager.pageItems.map((m) => (
                   <div key={m.id} className="vn-card">
                     <div className="vn-card-row">
                       <span className="vn-card-title">
@@ -1179,6 +1359,16 @@ export function VnOfficeDrawer({
                   </div>
                 ))}
               </div>
+              <VnDrawerPager
+                page={memPager.page}
+                totalPages={memPager.totalPages}
+                rangeStart={memPager.rangeStart}
+                rangeEnd={memPager.rangeEnd}
+                totalItems={memPager.totalItems}
+                unitLabel="bản ghi"
+                testId="vn-drawer-memory-pager"
+                onPageChange={memPager.setPage}
+              />
             </div>
 
             <div>
@@ -1229,9 +1419,11 @@ export function VnOfficeDrawer({
                       >
                         <div className="vn-card-row">
                           <div style={{ minWidth: 0, flex: 1 }}>
-                            <div className="vn-card-title">wiki/{w.page_name}</div>
+                            <div className="vn-card-title">
+                              {formatWikiDocMeta(w.page_name).title}
+                            </div>
                             <div className="vn-muted" style={{ marginTop: 2 }}>
-                              Chủ trang: {w.owner_role}
+                              Chủ trang: {formatRoleDisplayName(w.owner_role)}
                               {w.missing_data_count > 0
                                 ? ` · Thiếu ${w.missing_data_count} mục`
                                 : ''}
@@ -1345,7 +1537,9 @@ export function VnOfficeDrawer({
                   <div key={b.agent_slug} className="vn-card">
                     <div className="vn-card-row">
                       <div>
-                        <div className="vn-card-title">{b.display_name}</div>
+                        <div className="vn-card-title">
+                          {formatRoleDisplayName(b.agent_slug, b.display_name)}
+                        </div>
                         <div className="vn-muted">
                           Xong: {b.done_tasks} việc · Tiết kiệm: {b.hours_saved}h
                         </div>
@@ -1405,8 +1599,8 @@ export function VnOfficeDrawer({
               <div data-testid="v5-model-eval-table" className="vn-stack">
                 {effectiveModelRecs.length === 0 ? (
                   <div className="vn-card vn-muted">
-                    Chưa có đề xuất điều chỉnh model (cần &gt;= 5 phiếu chấm mù/kỹ năng để đề xuất
-                    nâng bậc hoặc &gt;= 10 phiếu đạt &gt;= 9/10 để chạy thử hạ bậc).
+                    Chưa có đề xuất điều chỉnh gói AI (cần từ 5 phiếu chấm chéo/kỹ năng để đề xuất
+                    nâng bậc hoặc từ 10 phiếu đạt 9/10 trở lên để chạy thử hạ bậc).
                   </div>
                 ) : (
                   effectiveModelRecs.map((rec) => {
@@ -1420,7 +1614,8 @@ export function VnOfficeDrawer({
                       >
                         <div className="vn-card-row">
                           <span className="vn-card-title">
-                            {rec.agent_slug} · {rec.skill_name}
+                            {formatRoleDisplayName(rec.agent_slug)} ·{' '}
+                            {formatSkillDisplayName(rec.skill_name)}
                           </span>
                           <span className="vn-pill" data-tone={isUpgrade ? 'warning' : 'success'}>
                             {isUpgrade ? 'Nâng bậc' : 'Thử hạ bậc'}
@@ -1428,7 +1623,7 @@ export function VnOfficeDrawer({
                         </div>
                         <div className="vn-card-row vn-muted">
                           <span>
-                            {formatModelTierLabel(rec.current_model)} -&gt;{' '}
+                            {formatModelTierLabel(rec.current_model)} →{' '}
                             <strong>{formatModelTierLabel(rec.recommended_model)}</strong>
                           </span>
                           <span>
