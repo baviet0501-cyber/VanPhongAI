@@ -31,6 +31,13 @@ from .geo_publisher import OmnichannelRepurposer
 from .memory_store import OfficeMemoryStore
 from .office_ops import OfficeOperationsEngine, run_three_team_acceptance_tests
 from .paperclip_validator import validate_paperclip_package
+from .tunnel import (
+    ensure_standalone_token,
+    get_tunnel_status,
+    merged_tunnel_env,
+    notify_ceo_tunnel_url,
+    run_tunnel_supervisor,
+)
 
 
 def _resolve_root() -> Path:
@@ -48,9 +55,12 @@ def run_doctor(root: Path) -> dict[str, Any]:
     team_tests = run_three_team_acceptance_tests()
     pixel_cli_built = (root / "pixel-office" / "dist" / "cli.js").exists()
     pixel_webview_built = (root / "pixel-office" / "dist" / "webview" / "index.html").exists()
+    tunnel_systemd_ok = (root / "deploy" / "vps" / "systemd" / "ai-office-tunnel.service").exists()
+    tunnel_setup_ok = (root / "deploy" / "vps" / "zero-trust" / "setup-cloudflare-tunnel.sh").exists()
+    tunnel_st = get_tunnel_status()
 
     checks = {
-        "version": "4.0.0",
+        "version": "4.1.0",
         "python_version": sys.version.split()[0],
         "office_root": str(root),
         "neural_vec_enabled": st["neural_vec_enabled"],
@@ -59,6 +69,9 @@ def run_doctor(root: Path) -> dict[str, Any]:
         "trust_ladder_count": len(ops.get_trust_roster()),
         "team_acceptance_tests_ok": team_tests["ok"],
         "pixel_2d_3d_office_built": pixel_cli_built and pixel_webview_built,
+        "cloudflare_tunnel_ready": tunnel_systemd_ok and tunnel_setup_ok,
+        "cloudflared_installed": tunnel_st["cloudflared_installed"],
+        "cloudflare_tunnel_running": tunnel_st["running"],
         "handbooks_count": len(docs_files),
         "anti_amnesia_hook_installed": hooks_ok,
         "paperclip_manifest_valid": paperclip_check["ok"],
@@ -78,9 +91,10 @@ def run_doctor(root: Path) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="ai-office", description="VN AI Office OS v4.0 CLI (2D/3D + 9 Elite Staff)")
+    parser = argparse.ArgumentParser(prog="ai-office", description="VN AI Office OS v4.1 CLI (2D/3D + 9 Elite Staff + Cloudflare Tunnel)")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
+    sub.add_parser("init", help="Khởi tạo cơ sở dữ liệu bộ nhớ SQLite WAL, danh bạ 9 nhân sự & khóa truy cập Web")
     sub.add_parser("doctor", help="Kiểm tra sức khỏe toàn diện hệ thống, Neural Memory, 9 Nhân sự & 2D/3D Office")
     sub.add_parser("verify-team", help="Chạy tự động 3 Bài Test Nghiệm Thu Đội (Giao việc, Chống bịa, Quyền hạn)")
 
@@ -141,8 +155,56 @@ def main(argv: list[str] | None = None) -> int:
     p_serve.add_argument("--host", default="127.0.0.1")
     p_serve.add_argument("--port", type=int, default=8080)
 
+    p_tunnel = sub.add_parser(
+        "tunnel",
+        help="Quản lý Cloudflare Tunnel (Quick *.trycloudflare.com & Named Domain + thông báo Telegram/Lark)",
+    )
+    p_tunnel.add_argument(
+        "action",
+        nargs="?",
+        default="url",
+        choices=["url", "status", "notify", "run"],
+        help="Hành động: url (in link kèm ?token=), status, notify (bắn lại về Telegram/Lark), run (chạy daemon)",
+    )
+    p_tunnel.add_argument(
+        "--mode",
+        default="auto",
+        choices=["auto", "quick", "named"],
+        help="Chế độ chạy khi action=run (mặc định: auto theo biến môi trường)",
+    )
+    p_tunnel.add_argument("--upstream", default=None, help="Địa chỉ nội bộ Web Office (mặc định http://127.0.0.1:3100)")
+    p_tunnel.add_argument("--cloudflared-bin", default="cloudflared", help="Đường dẫn binary cloudflared")
+    p_tunnel.add_argument("--no-notify", action="store_true", help="Không gửi thông báo Telegram/Lark khi khởi chạy")
+    p_tunnel.add_argument("--print-token", action="store_true", help="Luôn in link kèm ?token= ra stdout kể cả non-TTY")
+    p_tunnel.add_argument("--json", action="store_true", help="In kết quả dạng JSON")
+
+    p_turl = sub.add_parser("tunnel-url", help="In ngay link HTTPS Cloudflare Tunnel đầy đủ kèm ?token=... của CEO")
+    p_turl.add_argument("--json", action="store_true", help="In kết quả dạng JSON")
+
     args = parser.parse_args(argv)
     root = _resolve_root()
+
+    if args.cmd == "init":
+        store = OfficeMemoryStore(office_root=root, enable_neural=True)
+        ops = OfficeOperationsEngine(store)
+        roster_len = len(ops.get_trust_roster())
+        st = store.stats()
+        store.close()
+        ensure_standalone_token()
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "office_root": str(root),
+                    "trust_roster_seeded": roster_len,
+                    "neural_vec_enabled": st["neural_vec_enabled"],
+                    "standalone_token_ready": True,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
 
     if args.cmd == "doctor":
         res = run_doctor(root)
@@ -262,6 +324,54 @@ def main(argv: list[str] | None = None) -> int:
 
         uvicorn.run(create_app(office_root=root), host=args.host, port=args.port, log_level="info")
         return 0
+
+    if args.cmd in ("tunnel", "tunnel-url"):
+        action = "url" if args.cmd == "tunnel-url" else args.action
+        if action == "run":
+            return run_tunnel_supervisor(
+                mode_arg=args.mode,
+                upstream_url=args.upstream,
+                cloudflared_bin=args.cloudflared_bin,
+                notify=not args.no_notify,
+                print_token_url=True if args.print_token else None,
+            )
+
+        status = get_tunnel_status(cloudflared_bin=getattr(args, "cloudflared_bin", "cloudflared"))
+        if action == "status":
+            print(json.dumps(status, ensure_ascii=False, indent=2))
+            return 0 if status["ok"] else 1
+
+        if action == "url":
+            if getattr(args, "json", False):
+                print(json.dumps(status, ensure_ascii=False, indent=2))
+                return 0 if status["privileged_url"] else 1
+            if status["privileged_url"]:
+                print(status["privileged_url"])
+                return 0
+            sys.stderr.write(
+                "[AI Office Tunnel] Hiện chưa có Cloudflare Tunnel nào đang chạy.\n"
+                "  • Bật dịch vụ nền 24/7:  sudo systemctl start ai-office-tunnel\n"
+                "  • Hoặc chạy thử ngay:    make tunnel-quick\n"
+                "  • Cấu hình tên miền/bot: sudo bash deploy/vps/zero-trust/setup-cloudflare-tunnel.sh\n"
+            )
+            return 1
+
+        if action == "notify":
+            if not status["privileged_url"] or not status["public_url"] or not status["hostname"]:
+                sys.stderr.write(
+                    "[AI Office Tunnel] Chưa có URL Cloudflare Tunnel đang hoạt động để gửi thông báo.\n"
+                )
+                return 1
+            res = notify_ceo_tunnel_url(
+                privileged_url=status["privileged_url"],
+                public_url=status["public_url"],
+                mode=status["mode"],
+                hostname=status["hostname"],
+                sepay_webhook_url=status["sepay_webhook_url"] or "",
+                env=merged_tunnel_env(),
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0 if res["ok"] else 1
 
     return 1
 

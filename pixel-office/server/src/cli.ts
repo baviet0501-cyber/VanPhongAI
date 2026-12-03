@@ -31,7 +31,6 @@ import {
   MIN_PORT,
   PTY_HOST_SCRIPT,
   TERMINAL_DISABLED_BY_FLAG_REASON,
-  WILDCARD_HOSTNAMES,
 } from './constants.js';
 import { FileStateAdapter } from './fileStateAdapter.js';
 import {
@@ -51,7 +50,7 @@ import { RemotePtySessions, startPtyHostProcess } from './terminal/remotePtySess
 import { reattachTerminalAgents } from './terminal/standaloneAgentLauncher.js';
 import type { TerminalSessions } from './terminal/terminalSessions.js';
 import { seedNineEliteStaffIfEmpty } from './vnOfficeBridge.js';
-import { isLoopbackHost, normalizeHostname } from './wsAuth.js';
+import { isLoopbackHost, normalizeAllowedHostPattern } from './wsAuth.js';
 
 // ── Argument parsing ──────────────────────────────────────────
 
@@ -110,8 +109,8 @@ export function parseArgs(argv: string[]): CliArgs {
       i++;
     } else if (argv[i] === '--allowed-host') {
       const raw = argv[i + 1];
-      const name = normalizeHostname(raw);
-      if (name === null || (WILDCARD_HOSTNAMES as readonly string[]).includes(name)) {
+      const name = normalizeAllowedHostPattern(raw);
+      if (name === null) {
         throw new CliArgsError(
           raw === undefined
             ? 'Missing value for --allowed-host: expected a host name, e.g. my-mac.tailnet.ts.net.'
@@ -138,9 +137,8 @@ export function parseArgs(argv: string[]): CliArgs {
 Options:
   --port, -p <number>   Port to listen on (default: OS-assigned ephemeral port)
   --host <string>       Host to bind to (default: 127.0.0.1)
-  --allowed-host <name> Also accept the tokened URL at this host name, e.g. a
-                        reverse proxy's (Tailscale Serve). Repeatable. Without
-                        it, only localhost and a specific --host are privileged
+  --allowed-host <name> Also accept the tokened URL at this host name or suffix
+                        (e.g. office.example.com, .trycloudflare.com). Repeatable
   --rotate-token        Replace the server token. Every URL that carried the
                         old one (bookmarks, other devices) stops working
   --no-terminal         Disable the embedded terminal (watch agents only; no
@@ -155,6 +153,36 @@ Options:
     }
   }
   return args;
+}
+
+/**
+ * Resolve extra allowed hosts from `AI_OFFICE_ALLOWED_HOSTS` (comma/space separated)
+ * and `CLOUDFLARE_TUNNEL_HOSTNAME` so systemd units can wire Cloudflare / Tailscale
+ * hostnames via `/etc/ai-office/cloudflare-tunnel.env` without editing unit files.
+ */
+export function resolveEnvAllowedHosts(env: NodeJS.ProcessEnv = process.env): string[] {
+  const rawItems: string[] = [];
+  const rawList = env['AI_OFFICE_ALLOWED_HOSTS'] ?? '';
+  if (rawList.trim()) {
+    rawItems.push(...rawList.split(/[,;\s]+/));
+  }
+  const cfHost = (env['CLOUDFLARE_TUNNEL_HOSTNAME'] ?? '').trim();
+  if (cfHost) {
+    rawItems.push(cfHost);
+  }
+  const result: string[] = [];
+  for (const item of rawItems) {
+    const cleaned = item
+      .trim()
+      .replace(/^https?:\/\//i, '')
+      .replace(/\/.*$/, '');
+    if (!cleaned) continue;
+    const normalized = normalizeAllowedHostPattern(cleaned);
+    if (normalized !== null && !result.includes(normalized)) {
+      result.push(normalized);
+    }
+  }
+  return result;
 }
 
 // ── Hooks consent ─────────────────────────────────────────────
@@ -336,7 +364,9 @@ async function main(): Promise<void> {
     }
     const seededCount = seedNineEliteStaffIfEmpty(store, path.dirname(packageRoot));
     if (seededCount > 0) {
-      console.log(`[VN AI Office] Seeded ${seededCount} canonical Vietnamese Elite Staff into office`);
+      console.log(
+        `[VN AI Office] Seeded ${seededCount} canonical Vietnamese Elite Staff into office`,
+      );
     }
 
     // Wire hook events: HTTP POST -> runtime -> hookEventHandler -> agents
@@ -419,6 +449,7 @@ async function main(): Promise<void> {
       console.log('[Pixel Agents] Assets reloaded (external directory change)');
     };
 
+    const effectiveAllowedHosts = [...args.allowedHosts, ...resolveEnvAllowedHosts()];
     const config = await server.start({
       store,
       runtime,
@@ -431,7 +462,7 @@ async function main(): Promise<void> {
       onReloadAssets,
       ptyManager,
       packageRoot,
-      allowedHosts: args.allowedHosts,
+      allowedHosts: effectiveAllowedHosts,
       rotateToken: args.rotateToken,
     });
     currentConfig = { port: config.port, token: config.token };

@@ -8,6 +8,7 @@ Type=simple
 User=__APP_USER__
 WorkingDirectory=__REPO_DIR__
 EnvironmentFile=-/etc/ai-office/claude-oauth.env
+EnvironmentFile=-/etc/ai-office/cloudflare-tunnel.env
 Environment="PYTHONUNBUFFERED=1"
 ExecStart=__REPO_DIR__/bin/ai-office serve --host 127.0.0.1 --port 8080
 Restart=always

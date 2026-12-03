@@ -22,7 +22,7 @@ import type { ServerConfig, StandaloneAccess } from './serverConfig.js';
 import { isServerConfig, isServerTarget, sameStandaloneAccess } from './serverConfig.js';
 import { loadOrCreateStandaloneToken } from './serverToken.js';
 import type { TerminalSessions } from './terminal/terminalSessions.js';
-import { normalizeHostname } from './wsAuth.js';
+import { normalizeAllowedHostPattern } from './wsAuth.js';
 
 export type { ServerConfig } from './serverConfig.js';
 
@@ -325,7 +325,9 @@ export class PixelAgentsServer {
  *  so `--allowed-host A --allowed-host b` and `--allowed-host B --allowed-host a`
  *  describe the same server. */
 function normalizedAllowedHosts(hosts: readonly string[]): string[] {
-  const names = hosts.map((h) => normalizeHostname(h)).filter((h): h is string => h !== null);
+  const names = hosts
+    .map((h) => normalizeAllowedHostPattern(h))
+    .filter((h): h is string => h !== null);
   return [...new Set(names)].sort();
 }
 

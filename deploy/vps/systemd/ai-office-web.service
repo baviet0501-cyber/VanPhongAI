@@ -8,6 +8,7 @@ Type=simple
 User=__APP_USER__
 WorkingDirectory=__REPO_DIR__
 EnvironmentFile=-/etc/ai-office/claude-oauth.env
+EnvironmentFile=-/etc/ai-office/cloudflare-tunnel.env
 Environment="AI_OFFICE_PYTHON_URL=http://127.0.0.1:8080"
 Environment="AI_OFFICE_STRICT_AUTH=1"
 Environment="AI_OFFICE_CLAUDE_20X_ONLY=1"

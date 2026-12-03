@@ -50,31 +50,38 @@
 
 ## 3. Khởi Chạy Nhanh (Local hoặc VPS Ubuntu 24.04 Treo 24/7)
 
-### Cách A: Triển khai tự động lên VPS Ubuntu 24.04 LTS treo 24/7
+### Cách A: Triển khai tự động lên VPS Ubuntu 24.04 LTS treo 24/7 + Mở Link Cloudflare Tunnel
 ```bash
-# 1. Cài đặt trọn gói Python Core (:8080), Build 2D/3D Web Office (:3100), zram & systemd
+# 1. Cài đặt trọn gói Python Core (:8080), Build 2D/3D Web Office (:3100), cloudflared, zram & systemd
 bash deploy/vps/install-vps.sh
 
 # 2. Nạp OAuth Token 1 năm của gói Claude Max 20x (tự động chặn ANTHROPIC_API_KEY)
 sudo bash deploy/vps/setup-claude-20x-token.sh
 
-# 3. Khởi động dịch vụ bất tử 24/7 (tmux -L ai-office + KillMode=process)
-sudo systemctl start ai-office-core ai-office-web ai-office-maintenance.timer ai-office-cron.timer
+# 3. Khởi động dịch vụ bất tử 24/7 + Cloudflare Tunnel (mặc định mở sẵn Quick Tunnel *.trycloudflare.com)
+sudo systemctl start ai-office-core ai-office-web ai-office-tunnel ai-office-maintenance.timer ai-office-cron.timer
 
-# 4. Mở truy cập từ xa Zero-Trust (không mở port public trên tường lửa VPS)
-bash deploy/vps/zero-trust/tailscale-serve.sh
+# 4. In ngay link HTTPS đầy đủ kèm ?token=... để mở trên điện thoại / laptop
+make tunnel-url
+
+# 5. (Tuỳ chọn) Đổi sang Named Tunnel tên miền riêng 24/7 hoặc bật tự động bắn link mới về Telegram / Lark
+sudo bash deploy/vps/zero-trust/setup-cloudflare-tunnel.sh
 ```
 
-### Cách B: Chạy kiểm chứng nhanh bằng `Makefile`
+### Cách B: Chạy kiểm chứng & quản lý Tunnel nhanh bằng `Makefile`
 ```bash
-make doctor          # Kiểm tra sức khỏe toàn diện 9 nhân sự, SQLite WAL, cổng SePay & 2D/3D dist
+make doctor          # Kiểm tra sức khỏe toàn diện 9 nhân sự, SQLite WAL, Tunnel & 2D/3D dist
 make verify-team     # Chạy 3 bài test nghiệm thu phối hợp 9 nhân sự + cầu chì Lv.1-5
 make serve-core      # Khởi chạy Singleton Python Core tại 127.0.0.1:8080
 make serve-office    # Khởi chạy Văn Phòng Sống 2D Pixel + 3D Voxel tại 127.0.0.1:3100
+make tunnel-url      # In ngay link HTTPS Cloudflare Tunnel kèm ?token=... để bấm mở
+make tunnel-status   # Xem trạng thái chi tiết Cloudflare Tunnel, SePay Webhook & thông báo Bot
+make tunnel-quick    # Chạy trực tiếp Quick Tunnel (*.trycloudflare.com) foreground không cần systemd
+make tunnel-notify   # Chủ động bắn lại link hiện tại (kèm ?token=...) về Telegram / Lark của CEO
 ```
 
 ### Điền 1 trang thông tin doanh nghiệp duy nhất
-Mở [`CURRENT_RULES.md`](file:///home/antigravity/ai-office-starter-kit/CURRENT_RULES.md) để cập nhật mục tiêu 90 ngày, chân dung khách hàng (ICP), bảng giá chuẩn và quy tắc xưng hô thương hiệu. Toàn bộ tri thức, sổ cái đơn hàng, sổ bài học (`ops/LESSONS_BOOK.md`) và wiki (`wiki/`) đều lưu **100% nội bộ trên VPS của bạn** (SQLite WAL + Markdown thuần, không đẩy dữ liệu ra Notion hay bên thứ ba).
+Mở [`CURRENT_RULES.md`](./CURRENT_RULES.md) để cập nhật mục tiêu 90 ngày, chân dung khách hàng (ICP), bảng giá chuẩn và quy tắc xưng hô thương hiệu. Toàn bộ tri thức, sổ cái đơn hàng, sổ bài học (`ops/LESSONS_BOOK.md`) và wiki (`wiki/`) đều lưu **100% nội bộ trên VPS của bạn** (SQLite WAL + Markdown thuần, không đẩy dữ liệu ra Notion hay bên thứ ba).
 
 ---
 
@@ -82,6 +89,7 @@ Mở [`CURRENT_RULES.md`](file:///home/antigravity/ai-office-starter-kit/CURRENT
 
 ### Trụ cột 1 — Lõi Bộ Nhớ, Độ Tin Cậy & Kế Toán Thực Chiến (`src/ai_office/`)
 - `src/ai_office/office_ops.py` — Động cơ vận hành 9 nhân sự, Thang tự chủ `Lv.1..Lv.5`, Cầu chì hạ cấp ban đêm, Chấm chéo ngược chiều `5×2 = 10`, Goal 6 dòng, 6 lệnh nhanh CEO & ROI từng bot.
+- `src/ai_office/tunnel.py` — Trình giám sát Cloudflare Tunnel (`Quick *.trycloudflare.com` & `Named Domain`), đồng bộ khóa phiên `standalone-token` và tự động đẩy link mới về Telegram / Lark của CEO.
 - `src/ai_office/bridges/sepay_bridge.py` — Cầu nối `VietQR` + xác thực webhook `SePay` an toàn thời gian hằng, đối soát 3 nguyên tắc kế toán sắt & 4 tín hiệu sống còn trang thanh toán.
 - `src/ai_office/memory_store.py` — Bộ nhớ đa thời gian lai `VN-FTS5` + `sqlite-vec` + lọc `VERIFIED` vs `HYPOTHESIS` + đồng bộ Markdown `wiki/`.
 - `src/ai_office/coaching.py` — Huấn luyện AI từ bản sửa bài (`Diff-Coaching` `N >= 2` và tự động thăng cấp lỗi lặp `N >= 3 -> SOUL_EVOLVED_RULES.md`).
@@ -93,5 +101,5 @@ Mở [`CURRENT_RULES.md`](file:///home/antigravity/ai-office-starter-kit/CURRENT
 - `pixel-office/webview-ui/src/vn/VnTopControlBar.tsx` & `VnOfficeDrawer.tsx` — Thanh điều khiển chuyển `2D <-> 3D`, đổi kiểu nhân vật 3D và 4 ngăn tủ điều hành (`Bàn CEO & Lv.1-5`, `Trợ Lý & Tasks`, `Tủ Hồ Sơ VN`, `Kế Toán & ROI`).
 
 ### Trụ cột 3 — Hạ Tầng Treo VPS Linux 24/7 (`deploy/vps/` & `docs/01..14`)
-- `deploy/vps/` — Trọn bộ `install-vps.sh`, `setup-claude-20x-token.sh`, `tmux.conf`, 6 tệp `systemd/*.{service,timer}` và cấu hình Zero-Trust (`tailscale-serve.sh`, `Caddyfile`, `cloudflare-tunnel.yml`).
+- `deploy/vps/` — Trọn bộ `install-vps.sh`, `setup-claude-20x-token.sh`, `tmux.conf`, 7 tệp `systemd/*.{service,timer}` (gồm `ai-office-tunnel.service`) và cấu hình Zero-Trust (`setup-cloudflare-tunnel.sh`, `tailscale-serve.sh`, `Caddyfile`, `cloudflare-tunnel.yml`).
 - `docs/01..14` — 14 cẩm nang nghiên cứu & kiểm toán thực nghiệm đầy đủ bằng tiếng Việt (bao gồm kiểm toán 12 dự án chuyển đổi `2D Pixel -> 3D` tại `docs/14`).

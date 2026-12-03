@@ -70,6 +70,7 @@ export function registerTerminalRoutes(app: FastifyInstance, options: TerminalRo
         request.headers.host,
         options.token,
         options.allowedHostnames,
+        request.headers.cookie,
       );
       if (verdict === 'bad-token') {
         socket.close(WS_CLOSE_UNAUTHORIZED, 'unauthorized');

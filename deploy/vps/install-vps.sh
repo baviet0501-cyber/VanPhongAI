@@ -27,12 +27,12 @@ if command -v apt-get >/dev/null 2>&1; then
   fi
 fi
 
-echo "==> [2/6] Thiết lập môi trường Python Core v4.0 (:8080)..."
+echo "==> [2/6] Thiết lập môi trường Python Core v4.1 (:8080)..."
 if [ ! -d "${REPO_DIR}/.venv" ]; then
   python3 -m venv "${REPO_DIR}/.venv"
 fi
 "${REPO_DIR}/.venv/bin/pip" install --upgrade pip -q
-"${REPO_DIR}/.venv/bin/pip" install -e "${REPO_DIR}" -q
+"${REPO_DIR}/.venv/bin/pip" install -e "${REPO_DIR}[neural,web]" -q
 "${REPO_DIR}/bin/ai-office" init
 
 echo "==> [3/6] Build giao diện Văn Phòng Sống 2D + 3D Voxel (:3100)..."
@@ -81,7 +81,14 @@ EOF
   chown "${APP_USER}:${APP_USER}" "${APP_HOME}/.pixel-agents/config.json" || true
 fi
 
-echo "==> [5/6] Thiết lập thư mục bảo mật /etc/ai-office & systemd units..."
+echo "==> [5/6] Cài đặt cloudflared, thiết lập /etc/ai-office & systemd units 24/7..."
+chmod +x "${REPO_DIR}/deploy/vps/setup-claude-20x-token.sh" \
+         "${REPO_DIR}/deploy/vps/run-scheduled-ops.sh" \
+         "${REPO_DIR}/deploy/vps/zero-trust/tailscale-serve.sh" \
+         "${REPO_DIR}/deploy/vps/zero-trust/setup-cloudflare-tunnel.sh"
+
+bash "${REPO_DIR}/deploy/vps/zero-trust/setup-cloudflare-tunnel.sh" --install-only || true
+
 sudo mkdir -p /etc/ai-office
 sudo chmod 0700 /etc/ai-office
 if [ ! -f /etc/ai-office/claude-oauth.env ]; then
@@ -96,20 +103,38 @@ EOF'
   sudo chmod 0600 /etc/ai-office/claude-oauth.env
 fi
 
-chmod +x "${REPO_DIR}/deploy/vps/setup-claude-20x-token.sh" \
-         "${REPO_DIR}/deploy/vps/run-scheduled-ops.sh" \
-         "${REPO_DIR}/deploy/vps/zero-trust/tailscale-serve.sh"
+if [ ! -f /etc/ai-office/cloudflare-tunnel.env ]; then
+  sudo bash -c 'cat > /etc/ai-office/cloudflare-tunnel.env <<EOF
+# Cấu hình Cloudflare Tunnel 24/7 (Quick *.trycloudflare.com hoặc Named Domain)
+# Chạy: sudo ./deploy/vps/zero-trust/setup-cloudflare-tunnel.sh để đổi tên miền hoặc gắn Telegram/Lark
+CLOUDFLARE_TUNNEL_MODE=quick
+CLOUDFLARE_TUNNEL_UPSTREAM=http://127.0.0.1:3100
+CLOUDFLARE_TUNNEL_PROTOCOL=http2
+CLOUDFLARE_TUNNEL_HOSTNAME=
+CLOUDFLARE_TUNNEL_TOKEN=
+CLOUDFLARE_WEBHOOK_HOSTNAME=
+AI_OFFICE_ALLOWED_HOSTS=.trycloudflare.com
+
+TELEGRAM_BOT_TOKEN=
+TELEGRAM_CEO_CHAT_ID=
+TELEGRAM_ALLOWED_USER_IDS=
+LARK_WEBHOOK_URL=
+LARK_WEBHOOK_SECRET=
+EOF'
+  sudo chmod 0600 /etc/ai-office/cloudflare-tunnel.env
+fi
 
 if command -v systemctl >/dev/null 2>&1 && [ -d /etc/systemd/system ]; then
-  for unit in ai-office-core.service ai-office-web.service ai-office-maintenance.service ai-office-maintenance.timer ai-office-cron.service ai-office-cron.timer; do
+  for unit in ai-office-core.service ai-office-web.service ai-office-tunnel.service ai-office-maintenance.service ai-office-maintenance.timer ai-office-cron.service ai-office-cron.timer; do
     sed -e "s|__REPO_DIR__|${REPO_DIR}|g" -e "s|__APP_USER__|${APP_USER}|g" \
       "${REPO_DIR}/deploy/vps/systemd/${unit}" | sudo tee "/etc/systemd/system/${unit}" >/dev/null
   done
   sudo systemctl daemon-reload
-  sudo systemctl enable ai-office-core.service ai-office-web.service ai-office-maintenance.timer ai-office-cron.timer || true
+  sudo systemctl enable ai-office-core.service ai-office-web.service ai-office-tunnel.service ai-office-maintenance.timer ai-office-cron.timer || true
 fi
 
 echo "==> [6/6] Hoàn tất cài đặt! Bước tiếp theo:"
 echo "  1. Nạp token Claude Max 20x (1 năm):  sudo ${REPO_DIR}/deploy/vps/setup-claude-20x-token.sh"
-echo "  2. Bật dịch vụ 24/7:                 sudo systemctl start ai-office-core ai-office-web ai-office-maintenance.timer ai-office-cron.timer"
-echo "  3. Mở cổng Zero-Trust Tailscale/CF:   ${REPO_DIR}/deploy/vps/zero-trust/tailscale-serve.sh"
+echo "  2. Bật toàn bộ dịch vụ + Tunnel 24/7: sudo systemctl start ai-office-core ai-office-web ai-office-tunnel ai-office-maintenance.timer ai-office-cron.timer"
+echo "  3. Lấy ngay link HTTPS kèm ?token=:   make tunnel-url"
+echo "  4. Đổi sang tên miền riêng / Bot báo: sudo ${REPO_DIR}/deploy/vps/zero-trust/setup-cloudflare-tunnel.sh"
