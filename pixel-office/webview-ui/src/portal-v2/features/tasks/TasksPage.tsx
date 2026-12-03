@@ -398,7 +398,7 @@ export function TasksPage({ ctx }: { ctx: PortalV2Context }) {
   const selectedStatusMeta = selectedTask ? formatTaskStatusMeta(selectedTask.status) : null;
 
   return (
-    <div className="space-y-4" data-testid="v2-tasks-page">
+    <div className="space-y-3" data-testid="v2-tasks-page">
       {guardBanner ? (
         <div
           role="status"
@@ -423,7 +423,7 @@ export function TasksPage({ ctx }: { ctx: PortalV2Context }) {
         </div>
       ) : null}
 
-      <Tabs defaultValue="kanban" className="space-y-4">
+      <Tabs defaultValue="kanban" className="space-y-3">
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
           <TabsList className="min-w-0">
             <TabsTrigger value="kanban" className="gap-1.5 text-xs">

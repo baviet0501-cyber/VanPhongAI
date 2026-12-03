@@ -154,9 +154,9 @@ export function OverviewPage({ ctx }: { ctx: PortalV2Context }) {
   };
 
   return (
-    <div className="space-y-5" data-testid="v2-overview-page">
+    <div className="space-y-4" data-testid="v2-overview-page">
       {/* 4 Executive KPI Cards (@container/main responsive 2x2 <-> 4-col) */}
-      <div className="grid grid-cols-2 gap-3 @3xl/main:grid-cols-4 @3xl/main:gap-4">
+      <div className="grid grid-cols-2 gap-3.5 @3xl/main:grid-cols-4 @3xl/main:gap-4">
         <Card className="py-3.5 @xl/main:py-4">
           <CardHeader className="flex flex-row items-center justify-between px-4 pb-1 @xl/main:px-6">
             <CardTitle className="text-xs font-medium text-muted-foreground">
@@ -273,8 +273,8 @@ export function OverviewPage({ ctx }: { ctx: PortalV2Context }) {
 
       {/* Main Analytics + Handoff Grid */}
       <div className="grid gap-4 @4xl/main:grid-cols-7">
-        <Card className="py-4 @4xl/main:col-span-4">
-          <CardHeader className="pb-2">
+        <Card className="py-3.5 @4xl/main:col-span-4">
+          <CardHeader className="pb-1.5">
             <CardTitle className="text-sm font-semibold">
               Khối lượng Công việc &amp; Nhân sự AI theo 6 Phòng ban
             </CardTitle>
@@ -283,7 +283,7 @@ export function OverviewPage({ ctx }: { ctx: PortalV2Context }) {
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <div className="h-60 w-full">
+            <div className="h-44 w-full">
               <ResponsiveContainer
                 width="100%"
                 height="100%"

@@ -259,9 +259,10 @@ export function PortalV2App({
     };
   }, []);
 
-  // Sync body attribute so Radix Portals (Dialogs, Sheets, Dropdowns, Tooltips) inherit v2 spacing & theme
+  // Sync html & body attributes so desktop high-density root scale & Radix Portals inherit v2 tokens
   useEffect(() => {
     if (typeof document === 'undefined') return;
+    document.documentElement.setAttribute('data-vn-v2', 'true');
     document.body.setAttribute('data-vn-v2', 'true');
     document.body.setAttribute('data-vn-v2-theme', theme);
     try {
@@ -272,6 +273,7 @@ export function PortalV2App({
       // ignore storage errors
     }
     return () => {
+      document.documentElement.removeAttribute('data-vn-v2');
       document.body.removeAttribute('data-vn-v2');
       document.body.removeAttribute('data-vn-v2-theme');
     };
@@ -549,79 +551,81 @@ export function PortalV2App({
 
           <main
             ref={mainScrollRef}
-            className="@container/main flex-1 overflow-y-auto p-3 pb-20 sm:p-5 md:pb-5"
+            className="@container/main flex-1 overflow-y-auto p-3.5 pb-20 sm:px-5 sm:py-3.5 md:pb-3.5"
           >
-            {ceoCommandNotice ? (
-              <div
-                className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/30 bg-primary/8 px-4 py-3 text-sm"
-                data-testid="crm-ceo-channel-banner"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="font-semibold text-foreground">{ceoCommandNotice.message}</div>
-                  <div className="truncate font-mono text-xs text-muted-foreground">
-                    {ceoCommandNotice.cmd}
+            <div className="mx-auto w-full max-w-380">
+              {ceoCommandNotice ? (
+                <div
+                  className="mb-3.5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/30 bg-primary/8 px-4 py-2.5 text-sm"
+                  data-testid="crm-ceo-channel-banner"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="font-semibold text-foreground">{ceoCommandNotice.message}</div>
+                    <div className="truncate font-mono text-xs text-muted-foreground">
+                      {ceoCommandNotice.cmd}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-8 gap-1.5 text-xs"
+                      data-testid="crm-jump-org-flow-btn"
+                      onClick={() => {
+                        setActiveSection('departments');
+                        if (lastDispatchedSlugsRef.current.size > 0) {
+                          triggerDispatchBurst(lastDispatchedSlugsRef.current);
+                        } else {
+                          const activeSlugs = new Set<string>();
+                          for (const t of v4State?.tasks ?? []) {
+                            if (t.status === 'done' || t.status === 'cancelled') continue;
+                            const s = (t.assignee_slug ?? '').trim().toLowerCase();
+                            if (s && s !== 'ceo' && s !== 'chief-of-staff') activeSlugs.add(s);
+                          }
+                          triggerDispatchBurst(activeSlugs);
+                        }
+                      }}
+                    >
+                      <Network className="size-3.5" />
+                      Xem luồng giao việc (Sơ đồ 2D)
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="h-8 gap-1.5 text-xs"
+                      onClick={() => void copyCeoCommand()}
+                    >
+                      <Copy className="size-3.5" />
+                      {ceoCommandNotice.copied ? 'Đã sao chép!' : 'Sao chép lệnh ＠[CEO]'}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="size-8"
+                      onClick={() => setCeoCommandNotice(null)}
+                    >
+                      <X className="size-3.5" />
+                    </Button>
                   </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="h-8 gap-1.5 text-xs"
-                    data-testid="crm-jump-org-flow-btn"
-                    onClick={() => {
-                      setActiveSection('departments');
-                      if (lastDispatchedSlugsRef.current.size > 0) {
-                        triggerDispatchBurst(lastDispatchedSlugsRef.current);
-                      } else {
-                        const activeSlugs = new Set<string>();
-                        for (const t of v4State?.tasks ?? []) {
-                          if (t.status === 'done' || t.status === 'cancelled') continue;
-                          const s = (t.assignee_slug ?? '').trim().toLowerCase();
-                          if (s && s !== 'ceo' && s !== 'chief-of-staff') activeSlugs.add(s);
-                        }
-                        triggerDispatchBurst(activeSlugs);
-                      }
-                    }}
-                  >
-                    <Network className="size-3.5" />
-                    Xem luồng giao việc (Sơ đồ 2D)
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    className="h-8 gap-1.5 text-xs"
-                    onClick={() => void copyCeoCommand()}
-                  >
-                    <Copy className="size-3.5" />
-                    {ceoCommandNotice.copied ? 'Đã sao chép!' : 'Sao chép lệnh ＠[CEO]'}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="size-8"
-                    onClick={() => setCeoCommandNotice(null)}
-                  >
-                    <X className="size-3.5" />
-                  </Button>
-                </div>
-              </div>
-            ) : null}
+              ) : null}
 
-            {activeSection === 'overview' ? (
-              <OverviewPage ctx={ctx} />
-            ) : activeSection === 'departments' ? (
-              <WorkforcePage ctx={ctx} />
-            ) : activeSection === 'tasks' ? (
-              <TasksPage ctx={ctx} />
-            ) : activeSection === 'approvals' ? (
-              <ApprovalsPage ctx={ctx} />
-            ) : activeSection === 'reports' ? (
-              <FinanceReportsPage ctx={ctx} />
-            ) : (
-              <KnowledgeBackupPage ctx={ctx} />
-            )}
+              {activeSection === 'overview' ? (
+                <OverviewPage ctx={ctx} />
+              ) : activeSection === 'departments' ? (
+                <WorkforcePage ctx={ctx} />
+              ) : activeSection === 'tasks' ? (
+                <TasksPage ctx={ctx} />
+              ) : activeSection === 'approvals' ? (
+                <ApprovalsPage ctx={ctx} />
+              ) : activeSection === 'reports' ? (
+                <FinanceReportsPage ctx={ctx} />
+              ) : (
+                <KnowledgeBackupPage ctx={ctx} />
+              )}
+            </div>
           </main>
 
           <MobileBottomNav

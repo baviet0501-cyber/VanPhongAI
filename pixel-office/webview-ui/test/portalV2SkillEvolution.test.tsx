@@ -9,6 +9,7 @@ import {
   type SkillDetailPayload,
   type SkillOverlayProposalItem,
 } from '@v2/api/portalApi.js';
+import { ExecutiveMarkdownReader } from '@v2/components/markdown/ExecutiveMarkdownReader.js';
 import { ApprovalsPage } from '@v2/features/approvals/ApprovalsPage.js';
 import { KnowledgeBackupPage } from '@v2/features/knowledge-backup/KnowledgeBackupPage.js';
 import {
@@ -317,5 +318,49 @@ describe('Portal v2 — Company Skill Overlay & Governed Evolution', () => {
         toSlug: null,
       }),
     ).toBeNull();
+  });
+
+  it('renders wiki/ho-so-doanh-nghiep.md as a clean Executive Document without raw Markdown noise', () => {
+    const sampleHoSo = `# Hồ sơ doanh nghiệp
+
+- Chủ trang (\`owner_role\`): \`ceo\` (CEO / Điều Hành)
+- Trạng thái: CHƯA DUYỆT
+- Cập nhật: chưa có dữ liệu
+
+Trang này dài tối đa một trang. Chi tiết nằm ở các trang riêng trong \`wiki/\`.
+
+## 1. Doanh nghiệp
+
+- Tên thương hiệu: Trà Việt Cổ Thụ
+- Bán gì, trong một câu: chưa có dữ liệu
+
+## 2. Sản phẩm chính và giá
+
+chưa có dữ liệu. Chi tiết: \`wiki/san-pham.md\`.
+
+## 6. Kênh và nguồn lực
+
+| Kênh | Đang có chưa | Người vận hành |
+|---|---|---|
+| chưa có dữ liệu | | |
+`;
+    const html = renderToStaticMarkup(
+      <ExecutiveMarkdownReader
+        markdown={sampleHoSo}
+        documentPath="wiki/ho-so-doanh-nghiep.md"
+        onNavigatePath={() => undefined}
+        knownSkillSlugs={new Set(['bai-dang-mang-xa-hoi'])}
+      />,
+    );
+
+    expect(html).not.toContain('owner_role');
+    expect(html).not.toContain('## 1.');
+    expect(html).toContain('01. CEO Điều hành');
+    expect(html).toContain('Chờ chủ xác nhận');
+    expect(html).toContain('Sổ tay doanh nghiệp');
+    expect(html).toContain('Trà Việt Cổ Thụ');
+    expect(html).toContain('Chưa cập nhật');
+    expect(html).toContain('Danh mục Sản phẩm &amp; Bảng giá');
+    expect(html).toContain('<table');
   });
 });

@@ -27,7 +27,11 @@ describe('Portal v2 CSS isolation vs 2D Pixel canvas', () => {
     expect(fs.existsSync(portalCssPath)).toBe(true);
     const portalCss = fs.readFileSync(portalCssPath, 'utf8');
     expect(portalCss).toContain('.vn-v2-portal');
+    expect(portalCss).toContain("html[data-vn-v2='true']");
+    expect(portalCss).toContain('font-size: 16px');
     expect(portalCss).toContain('--spacing: 0.25rem');
+    expect(portalCss).toContain('--text-xs: 0.8125rem');
+    expect(portalCss).toContain('line-height: 1.58');
     expect(portalCss).toContain('.pixel-2d-stage');
     expect(portalCss).toContain("'FS Pixel Sans'");
   });

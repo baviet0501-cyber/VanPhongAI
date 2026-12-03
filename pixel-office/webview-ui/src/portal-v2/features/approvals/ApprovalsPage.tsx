@@ -252,9 +252,9 @@ export function ApprovalsPage({ ctx }: { ctx: PortalV2Context }) {
           </TabsTrigger>
         </TabsList>
 
-        <TabsContent value="needs_you" className="space-y-5">
+        <TabsContent value="needs_you" className="space-y-3.5">
           {/* 1. Claude Cowork AskUserQuestion Queue */}
-          <div className="space-y-3">
+          <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-foreground">
                 1. Câu hỏi Nhân sự AI đang chờ bạn chọn hướng ({ctx.pendingQuestions.length})
@@ -265,7 +265,7 @@ export function ApprovalsPage({ ctx }: { ctx: PortalV2Context }) {
             </div>
 
             {ctx.pendingQuestions.length === 0 ? (
-              <Card className="border-dashed py-6 text-center text-xs text-muted-foreground">
+              <Card className="border-dashed py-3 text-center text-xs text-muted-foreground">
                 Hiện không có câu hỏi nào đang chờ bạn trả lời.
               </Card>
             ) : (
@@ -299,7 +299,7 @@ export function ApprovalsPage({ ctx }: { ctx: PortalV2Context }) {
           </div>
 
           {/* 2. Red-Lane Proposals */}
-          <div className="space-y-3">
+          <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="space-y-0.5">
                 <h2 className="text-sm font-semibold text-foreground">
@@ -323,7 +323,7 @@ export function ApprovalsPage({ ctx }: { ctx: PortalV2Context }) {
             </div>
 
             {filteredPendingDecisions.length === 0 ? (
-              <Card className="border-dashed py-6 text-center text-xs text-muted-foreground">
+              <Card className="border-dashed py-3 text-center text-xs text-muted-foreground">
                 {normDecisionQuery
                   ? 'Không có đề xuất chờ duyệt nào khớp từ khóa.'
                   : 'Không có đề xuất chi tiêu hay đăng bài nào đang chờ duyệt.'}
@@ -359,7 +359,7 @@ export function ApprovalsPage({ ctx }: { ctx: PortalV2Context }) {
           </div>
 
           {/* 3. Company Skill Overlay Evolution Proposals */}
-          <div className="space-y-3" data-testid="skill-evolution-proposals-section">
+          <div className="space-y-2" data-testid="skill-evolution-proposals-section">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="space-y-0.5">
                 <h2 className="text-sm font-semibold text-foreground">
@@ -376,7 +376,7 @@ export function ApprovalsPage({ ctx }: { ctx: PortalV2Context }) {
             </div>
 
             {pendingSkillProposals.length === 0 ? (
-              <Card className="border-dashed py-5 text-center text-xs text-muted-foreground">
+              <Card className="border-dashed py-3 text-center text-xs text-muted-foreground">
                 Chưa có đề xuất tinh chỉnh kỹ năng nào đang chờ bạn duyệt.
               </Card>
             ) : (

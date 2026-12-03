@@ -182,7 +182,7 @@ export function WorkspaceFileTree({
   }
 
   return (
-    <div role="tree" aria-label={ariaLabel} className="space-y-0.5 py-1">
+    <div role="tree" aria-label={ariaLabel} className="space-y-1 py-1.5">
       {visibleNodes.map(({ node, depth }, idx) => {
         const expanded = node.kind === 'dir' && expandedDirs.has(node.path);
         const selected = node.kind === 'file' && node.path === selectedFile;
@@ -206,7 +206,7 @@ export function WorkspaceFileTree({
             onClick={() => (node.kind === 'dir' ? onToggleDir(node.path) : onSelectFile(node.path))}
             onKeyDown={(e) => handleKeyDown(e, idx, node)}
             className={cn(
-              'flex min-h-8 cursor-pointer items-center justify-between gap-2 rounded-md pr-2.5 text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              'flex min-h-9.5 cursor-pointer items-center justify-between gap-2.5 rounded-lg py-1.5 pr-2.5 text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
               selected
                 ? 'bg-primary/12 font-medium text-primary'
                 : 'text-muted-foreground hover:bg-accent hover:text-foreground',

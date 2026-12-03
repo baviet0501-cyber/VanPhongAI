@@ -650,7 +650,7 @@ function DroppableKanbanColumn({
       ref={setNodeRef}
       data-testid={`kanban-col-${column.id}`}
       className={cn(
-        'flex min-h-104 w-68 shrink-0 snap-start flex-col overflow-hidden rounded-xl border bg-muted/35 p-2.5 transition-all @[920px]/main:w-auto @[920px]/main:min-w-0 @[920px]/main:shrink',
+        'flex min-h-88 w-68 shrink-0 snap-start flex-col overflow-hidden rounded-xl border bg-muted/35 p-2.5 transition-all @[920px]/main:h-[calc(100dvh-14.75rem)] @[920px]/main:w-auto @[920px]/main:min-w-0 @[920px]/main:shrink',
         isAllowedHover && 'border-primary bg-primary/8 ring-2 ring-primary/25',
         isRevisionHover && 'border-amber-500 bg-amber-500/10 ring-2 ring-amber-500/30',
         isBlockedHover && 'border-dashed border-slate-400 bg-slate-500/6 opacity-85',
@@ -691,7 +691,7 @@ function DroppableKanbanColumn({
         items={colPage.pageItems.map((t) => t.task_code)}
         strategy={verticalListSortingStrategy}
       >
-        <div className="flex max-h-144 flex-1 flex-col gap-2 overflow-y-auto pr-0.5">
+        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-0.5">
           {column.tasks.length === 0 ? (
             <div className="flex flex-1 items-center justify-center rounded-lg border border-dashed p-3 text-center text-xs text-muted-foreground">
               {column.id === 'peer_reviewed'

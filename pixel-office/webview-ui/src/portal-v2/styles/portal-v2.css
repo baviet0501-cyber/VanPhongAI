@@ -24,7 +24,16 @@
   font-display: swap;
 }
 
-/* Standard SaaS 4px spacing, rem typography & Light theme tokens for Portal v2 AND Radix portals */
+/* Reset pixel-office's `html { font-size: 22px }` (`137.5%` game zoom in index.css) back to
+   the true 100% Web Standard `16px` root (`1rem = 16px`) whenever Portal v2 is active! */
+html[data-vn-v2='true'] {
+  font-size: 16px;
+}
+
+/* Balanced Executive Typography & 4px/8px Breathing-Room Grid (`taste-skill` VISUAL_DENSITY=5 +
+   `ui-ux-pro-max` 1.58 Vietnamese diacritic line-height + Be Vietnam Pro optical scale):
+   Keeps true 16px root (`--spacing: 0.25rem` = 4px) so cards/lists never crowd together,
+   while harmonizing text between 13px captions, 14px UI body, 15px card titles, and 24px KPIs. */
 .vn-v2-portal,
 body[data-vn-v2='true'] [data-radix-popper-content-wrapper],
 body[data-vn-v2='true'] [data-sidebar='sidebar'],
@@ -42,16 +51,16 @@ body[data-vn-v2='true'] [data-slot='select-content'],
 body[data-vn-v2='true'] [data-slot='popover-content'],
 body[data-vn-v2='true'] [data-slot='tooltip-content'] {
   --spacing: 0.25rem;
-  --text-2xs: 0.6875rem;
-  --text-xs: 0.75rem;
-  --text-sm: 0.875rem;
-  --text-base: 0.9375rem;
-  --text-lg: 1.125rem;
-  --text-xl: 1.25rem;
-  --text-2xl: 1.5rem;
-  --text-3xl: 1.875rem;
-  --text-4xl: 2.25rem;
-  --text-5xl: 3rem;
+  --text-2xs: 0.75rem;    /* 12px — micro badges */
+  --text-xs: 0.8125rem;   /* 13px — secondary labels, metadata, captions */
+  --text-sm: 0.875rem;    /* 14px — primary UI body, menus, buttons, documents */
+  --text-base: 0.9375rem; /* 15px — card titles & emphasized lead text */
+  --text-lg: 1.125rem;    /* 18px — section headings */
+  --text-xl: 1.25rem;     /* 20px — dialog & page headings */
+  --text-2xl: 1.375rem;   /* 22px — executive KPI figures (fits multi-word VN stats on 1 line) */
+  --text-3xl: 1.75rem;    /* 28px */
+  --text-4xl: 2.125rem;
+  --text-5xl: 2.75rem;
 
   --radius: 0.625rem;
   --background: oklch(0.99 0.002 247.858);
@@ -106,6 +115,8 @@ body[data-vn-v2='true'] [data-slot='tooltip-content'] {
     system-ui,
     -apple-system,
     sans-serif;
+  font-size: var(--text-sm);
+  line-height: 1.58;
   color: var(--foreground);
   color-scheme: light;
   -webkit-font-smoothing: antialiased;
@@ -211,6 +222,7 @@ body[data-vn-v2='true'] [data-slot='tooltip-content'] * {
   --color-border: #4a4a6a;
   --color-accent: #6030ff;
   font-family: 'FS Pixel Sans', sans-serif;
+  font-size: 22px;
 }
 
 .pixel-2d-stage .cozy-label-3d,

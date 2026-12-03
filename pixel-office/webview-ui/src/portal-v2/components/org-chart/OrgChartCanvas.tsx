@@ -96,7 +96,7 @@ export function OrgChartCanvas({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [viewport, setViewport] = useState(() => ({
     width: typeof window !== 'undefined' ? Math.max(320, window.innerWidth - 64) : 1160,
-    height: 680,
+    height: typeof window !== 'undefined' ? Math.max(380, window.innerHeight - 190) : 560,
   }));
   const [manualMode, setManualMode] = useState<OrgChartDisplayMode | null>(null);
   const [showStandby, setShowStandby] = useState(defaultShowStandby);
@@ -149,20 +149,29 @@ export function OrgChartCanvas({
   const pinchStartRef = useRef<{ dist: number; zoom: number } | null>(null);
 
   useEffect(() => {
-    const el = outerRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
+    const outerEl = outerRef.current;
+    if (!outerEl || typeof ResizeObserver === 'undefined') return;
     const updateSize = () => {
-      const rect = el.getBoundingClientRect();
-      if (rect.width > 100) {
+      const outerRect = outerEl.getBoundingClientRect();
+      const stageRect = containerRef.current?.getBoundingClientRect();
+      if (outerRect.width > 100) {
         setViewport((prev) => ({
-          width: Math.round(rect.width),
-          height: rect.height > 120 ? Math.round(rect.height) : prev.height,
+          width: Math.round(outerRect.width),
+          height:
+            stageRect && stageRect.height > 160
+              ? Math.round(stageRect.height)
+              : outerRect.height > 200
+                ? Math.round(outerRect.height - 46)
+                : prev.height,
         }));
       }
     };
     updateSize();
     const ro = new ResizeObserver(updateSize);
-    ro.observe(el);
+    ro.observe(outerEl);
+    if (containerRef.current) {
+      ro.observe(containerRef.current);
+    }
     return () => ro.disconnect();
   }, []);
 
@@ -310,8 +319,8 @@ export function OrgChartCanvas({
       className="flex flex-col overflow-hidden rounded-xl border bg-muted/20 select-none"
       data-testid="v2-org-chart-canvas"
     >
-      {/* Unified Adaptive Top Bar: Mode Switcher + 3-Tier Legend + Standby Toggle + Zoom/MiniMap */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-card/95 px-3 py-2">
+      {/* Unified Single-Row Top Bar: Mode Switcher + Standby Toggle + Flow Legend + Zoom/MiniMap */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-card/95 px-3 py-1.5">
         <div className="flex flex-wrap items-center gap-2.5">
           <div
             role="group"
@@ -356,11 +365,6 @@ export function OrgChartCanvas({
               </Label>
             </div>
           ) : null}
-
-          <span className="hidden text-[11px] text-muted-foreground 2xl:inline">
-            Luồng chuẩn 3 tầng: 01. CEO → Trưởng phòng nhận &amp; chia việc → Chuyên viên thực thi
-            (tối đa 2 việc/người)
-          </span>
 
           {displayMode === 'canvas' && (taskFlow.activeAgentCount > 0 || taskFlow.blockedAgentCount > 0) ? (
             <div
@@ -483,7 +487,7 @@ export function OrgChartCanvas({
       ) : (
         <div
           ref={containerRef}
-          className="relative min-h-120 w-full flex-1 touch-none overflow-hidden md:min-h-156"
+          className="relative h-[calc(100dvh-12.75rem)] min-h-88 w-full touch-none overflow-hidden"
           onDoubleClick={() => setUserCamera(null)}
           onPointerDown={(e) => {
             if ((e.target as HTMLElement).closest('button, [role="switch"], label')) return;

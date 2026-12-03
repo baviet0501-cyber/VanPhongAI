@@ -311,8 +311,8 @@ export function WorkforcePage({
   const skillsPage = useClientPagination(filteredSkills, 12);
 
   return (
-    <div className="space-y-4" data-testid="v2-workforce-page">
-      <Tabs defaultValue={defaultTab} className="space-y-4">
+    <div className="space-y-3" data-testid="v2-workforce-page">
+      <Tabs defaultValue={defaultTab} className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <TabsList>
             <TabsTrigger value="org_chart" className="gap-1.5 text-xs">

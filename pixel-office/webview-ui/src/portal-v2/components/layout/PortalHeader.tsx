@@ -94,7 +94,7 @@ export function PortalHeader({
 
   return (
     <>
-      <header className="@container/header sticky top-0 z-30 flex h-13 shrink-0 items-center justify-between gap-1.5 border-b bg-background/95 px-2 backdrop-blur sm:h-14 sm:gap-2.5 sm:px-4">
+      <header className="@container/header sticky top-0 z-30 flex h-13 shrink-0 items-center justify-between gap-2 border-b bg-background/95 px-3 backdrop-blur sm:h-13.5 sm:gap-2.5 sm:px-6">
         <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
           <SidebarTrigger className="size-8 shrink-0" />
           <Separator orientation="vertical" className="hidden h-4 shrink-0 @md/header:block" />
@@ -123,7 +123,7 @@ export function PortalHeader({
             variant="outline"
             size="sm"
             onClick={() => onCommandOpenChange(true)}
-            className="hidden h-8 w-36 justify-between text-xs text-muted-foreground @5xl/header:inline-flex"
+            className="hidden h-8 w-44 justify-between px-2.5 text-xs text-muted-foreground @5xl/header:inline-flex"
           >
             <span className="inline-flex items-center gap-1.5">
               <Search className="size-3.5" />

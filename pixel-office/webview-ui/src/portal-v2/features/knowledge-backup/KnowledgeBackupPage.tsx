@@ -13,6 +13,7 @@ import {
   type FileTreeBadge,
   WorkspaceFileTree,
 } from '@v2/components/file-tree/WorkspaceFileTree.js';
+import { ExecutiveMarkdownReader } from '@v2/components/markdown/ExecutiveMarkdownReader.js';
 import { Badge } from '@v2/components/ui/badge.js';
 import { Button } from '@v2/components/ui/button.js';
 import {
@@ -96,6 +97,7 @@ export function KnowledgeBackupPage({
     return new Set(['wiki']);
   });
   const [wikiContent, setWikiContent] = useState<string>('');
+  const [docViewMode, setDocViewMode] = useState<'reader' | 'raw'>('reader');
   const [skillDetail, setSkillDetail] = useState<SkillDetailPayload | null>(initialSkillDetail);
   const [skillViewTab, setSkillViewTab] = useState<'overlay' | 'base' | 'history'>('overlay');
   const [newSkillNote, setNewSkillNote] = useState('');
@@ -218,12 +220,30 @@ export function KnowledgeBackupPage({
     });
   };
 
+  const handleNavigateDocPath = (targetPath: string) => {
+    setSelectedPath(targetPath);
+    if (targetPath.startsWith('wiki/')) {
+      setExpandedDirs((prev) => new Set(prev).add('wiki'));
+    } else if (targetPath.startsWith('.claude/skills/')) {
+      const slug = targetPath.split('/')[2] ?? '';
+      setExpandedDirs((prev) => {
+        const next = new Set(prev);
+        next.add('.claude');
+        next.add('.claude/skills');
+        if (slug) next.add(`.claude/skills/${slug}`);
+        return next;
+      });
+    }
+  };
+
   const handleApproveWiki = async () => {
     if (!selectedPath.startsWith('wiki/')) return;
     const pageName = selectedPath.slice('wiki/'.length);
     setBusy(true);
     try {
       await postJson('/api/v4/wiki/approve', { page_name: pageName, approver: 'CEO' });
+      const refreshed = await fetchWikiPageContent(pageName);
+      if (refreshed?.content) setWikiContent(refreshed.content);
       await ctx.onRefresh();
     } finally {
       setBusy(false);
@@ -310,6 +330,10 @@ export function KnowledgeBackupPage({
   const selectedSkillTitle = selectedSkill
     ? formatSkillDisplayName(selectedSkill.slug, selectedSkill.name)
     : null;
+  const knownSkillSlugs = useMemo(
+    () => new Set(ctx.skillsCatalog.map((s) => s.slug)),
+    [ctx.skillsCatalog],
+  );
   const docMeta = formatWikiDocMeta(selectedPath);
 
   const handleProposeSkillOverlay = async () => {
@@ -359,39 +383,34 @@ export function KnowledgeBackupPage({
   };
 
   return (
-    <div className="space-y-4" data-testid="v2-knowledge-backup-page">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-card px-4 py-2.5 text-xs">
-        <div className="flex items-center gap-2">
-          <Archive className="size-4 text-primary" aria-hidden="true" />
-          <span className="font-medium text-foreground">
-            Sổ tay Doanh nghiệp: {wikiPages.length} tài liệu chuẩn · {snapshots.length} bản sao lưu
-            an toàn (.zip)
-          </span>
-        </div>
-        {snapshots[0] ? (
-          <Badge variant={snapshots[0].sync_status === 'synced' ? 'default' : 'secondary'}>
-            Bản gần nhất: {snapshots[0].bundle_filename}
-          </Badge>
-        ) : (
-          <span className="text-muted-foreground">Chưa tạo bản sao lưu đầu tiên</span>
-        )}
-      </div>
+    <div className="space-y-3" data-testid="v2-knowledge-backup-page">
+      <Tabs defaultValue={defaultTab} className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <TabsList>
+            <TabsTrigger value="wiki_tree" className="gap-1.5 text-xs">
+              <FolderTree className="size-3.5" aria-hidden="true" />
+              Sổ Tay &amp; Tài Liệu Chuẩn ({wikiPages.length})
+            </TabsTrigger>
+            <TabsTrigger value="backup_hub" className="gap-1.5 text-xs">
+              <Archive className="size-3.5" aria-hidden="true" />
+              Sao Lưu Dữ Liệu ({snapshots.length})
+            </TabsTrigger>
+            <TabsTrigger value="memory_sales" className="gap-1.5 text-xs">
+              <MessageSquareQuote className="size-3.5" aria-hidden="true" />
+              Tra Cứu Nhanh &amp; Chấm Điểm Khách
+            </TabsTrigger>
+          </TabsList>
 
-      <Tabs defaultValue={defaultTab} className="space-y-4">
-        <TabsList>
-          <TabsTrigger value="wiki_tree" className="gap-1.5 text-xs">
-            <FolderTree className="size-3.5" aria-hidden="true" />
-            Sổ Tay &amp; Tài Liệu Chuẩn
-          </TabsTrigger>
-          <TabsTrigger value="backup_hub" className="gap-1.5 text-xs">
-            <Archive className="size-3.5" aria-hidden="true" />
-            Sao Lưu Dữ Liệu ({snapshots.length})
-          </TabsTrigger>
-          <TabsTrigger value="memory_sales" className="gap-1.5 text-xs">
-            <MessageSquareQuote className="size-3.5" aria-hidden="true" />
-            Tra Cứu Nhanh &amp; Chấm Điểm Khách
-          </TabsTrigger>
-        </TabsList>
+          <div className="hidden items-center gap-2 text-xs xl:flex">
+            {snapshots[0] ? (
+              <Badge variant={snapshots[0].sync_status === 'synced' ? 'default' : 'secondary'}>
+                Bản sao lưu gần nhất: {snapshots[0].bundle_filename}
+              </Badge>
+            ) : (
+              <span className="text-muted-foreground">Chưa tạo bản sao lưu đầu tiên</span>
+            )}
+          </div>
+        </div>
 
         {/* Tab 1: Company Handbook + Markdown Inspector */}
         <TabsContent value="wiki_tree" className="space-y-3 @3xl/main:space-y-0">
@@ -419,8 +438,8 @@ export function KnowledgeBackupPage({
           </div>
 
           <div className="grid gap-4 @3xl/main:grid-cols-12">
-            <Card className="hidden py-3 @3xl/main:col-span-4 @3xl/main:flex">
-              <CardHeader className="px-4 pb-2">
+            <Card className="hidden py-3.5 @3xl/main:col-span-4 @3xl/main:flex @3xl/main:h-[calc(100dvh-9.75rem)] @3xl/main:overflow-hidden">
+              <CardHeader className="shrink-0 px-4 pb-1.5">
                 <CardTitle className="flex items-center gap-1.5 text-sm font-semibold">
                   <BookOpenCheck className="size-4 text-primary" aria-hidden="true" />
                   Tủ Tài Liệu Doanh Nghiệp
@@ -429,7 +448,7 @@ export function KnowledgeBackupPage({
                   Chọn một tài liệu bên dưới để đọc nội dung và xác nhận thông tin chuẩn cho đội AI.
                 </CardDescription>
               </CardHeader>
-              <CardContent className="max-h-116 overflow-y-auto px-2">
+              <CardContent className="min-h-0 flex-1 overflow-y-auto px-2">
                 <WorkspaceFileTree
                   nodes={treeNodes}
                   selectedFile={selectedPath}
@@ -442,8 +461,8 @@ export function KnowledgeBackupPage({
               </CardContent>
             </Card>
 
-            <Card className="py-4 @3xl/main:col-span-8">
-              <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 pb-2">
+            <Card className="py-3.5 @3xl/main:col-span-8 @3xl/main:h-[calc(100dvh-9.75rem)] @3xl/main:overflow-hidden">
+              <CardHeader className="flex shrink-0 flex-row flex-wrap items-center justify-between gap-2 pb-1.5">
                 <div>
                   <CardTitle className="text-base font-semibold text-foreground">
                     {selectedSkillTitle ?? docMeta.title}
@@ -451,38 +470,78 @@ export function KnowledgeBackupPage({
                   <CardDescription className="mt-0.5 text-xs">
                     {selectedSkill
                       ? `Quy trình nghiệp vụ · ${selectedSkill.customized ? 'Đã chỉnh riêng cho công ty' : 'Bản chuẩn'}`
-                      : docMeta.subtitle}{' '}
-                    · <span className="font-mono text-[11px] opacity-75">{selectedPath}</span>
+                      : docMeta.subtitle}
+                    {docViewMode === 'raw' ? (
+                      <>
+                        {' '}
+                        · <span className="font-mono text-[11px] opacity-75">{selectedPath}</span>
+                      </>
+                    ) : null}
                   </CardDescription>
                 </div>
-                {selectedPath.startsWith('wiki/') ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={busy}
-                    onClick={() => void handleApproveWiki()}
-                    className="gap-1.5"
+                <div className="flex flex-wrap items-center gap-2">
+                  <div
+                    className="inline-flex rounded-lg border bg-muted/30 p-0.5 text-xs"
+                    role="group"
+                    aria-label="Chế độ hiển thị tài liệu"
                   >
-                    <CheckCircle2 className="size-3.5" aria-hidden="true" />
-                    Xác nhận thông tin chuẩn
-                  </Button>
-                ) : selectedSkill && activeSkillDetail?.can_rollback ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={busy}
-                    onClick={() => void handleRollbackSkillOverlay()}
-                    className="gap-1.5 text-xs"
-                  >
-                    <RotateCcw className="size-3.5" aria-hidden="true" />
-                    Khôi phục bản trước
-                  </Button>
-                ) : null}
+                    <button
+                      type="button"
+                      data-testid="doc-mode-reader"
+                      onClick={() => setDocViewMode('reader')}
+                      className={cn(
+                        'rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors',
+                        docViewMode === 'reader'
+                          ? 'bg-background text-foreground shadow-xs'
+                          : 'text-muted-foreground hover:text-foreground',
+                      )}
+                    >
+                      Bản dễ đọc
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="doc-mode-raw"
+                      onClick={() => setDocViewMode('raw')}
+                      className={cn(
+                        'rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors',
+                        docViewMode === 'raw'
+                          ? 'bg-background text-foreground shadow-xs'
+                          : 'text-muted-foreground hover:text-foreground',
+                      )}
+                    >
+                      Xem mã gốc
+                    </button>
+                  </div>
+
+                  {selectedPath.startsWith('wiki/') ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => void handleApproveWiki()}
+                      className="gap-1.5"
+                    >
+                      <CheckCircle2 className="size-3.5" aria-hidden="true" />
+                      Xác nhận thông tin chuẩn
+                    </Button>
+                  ) : selectedSkill && activeSkillDetail?.can_rollback ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => void handleRollbackSkillOverlay()}
+                      className="gap-1.5 text-xs"
+                    >
+                      <RotateCcw className="size-3.5" aria-hidden="true" />
+                      Khôi phục bản trước
+                    </Button>
+                  ) : null}
+                </div>
               </CardHeader>
-              <CardContent className="space-y-3">
+              <CardContent className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden">
                 {selectedSkill ? (
-                  <div className="space-y-3" data-testid="skill-full-inspector">
+                  <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden" data-testid="skill-full-inspector">
                     <div className="flex flex-wrap items-center gap-1.5">
                       {(
                         [
@@ -516,13 +575,26 @@ export function KnowledgeBackupPage({
                     </div>
 
                     {skillViewTab === 'overlay' ? (
-                      <div className="space-y-3">
-                        <pre className="max-h-72 overflow-auto rounded-lg border bg-muted/30 p-3.5 text-xs leading-relaxed whitespace-pre-wrap text-foreground">
-                          {activeSkillDetail?.overlay_markdown ||
-                            `# ${selectedSkillTitle}\n\nChưa có lưu ý riêng cho công ty. Đội AI đang thực hiện theo bản chuẩn gốc (bấm sang thẻ "Quy trình chuẩn gốc" để đọc đầy đủ 10 mục).`}
-                        </pre>
+                      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden">
+                        {docViewMode === 'reader' ? (
+                          <ExecutiveMarkdownReader
+                            markdown={
+                              activeSkillDetail?.overlay_markdown ||
+                              `# ${selectedSkillTitle}\n\nChưa có lưu ý riêng cho công ty. Đội AI đang thực hiện theo bản chuẩn gốc (bấm sang thẻ **Quy trình chuẩn gốc** để đọc đầy đủ 10 mục).`
+                            }
+                            documentPath={selectedPath}
+                            onNavigatePath={handleNavigateDocPath}
+                            knownSkillSlugs={knownSkillSlugs}
+                            className="min-h-0 flex-1"
+                          />
+                        ) : (
+                          <pre className="min-h-0 flex-1 overflow-auto rounded-lg border bg-muted/30 p-3.5 text-xs leading-relaxed whitespace-pre-wrap text-foreground">
+                            {activeSkillDetail?.overlay_markdown ||
+                              `# ${selectedSkillTitle}\n\nChưa có lưu ý riêng cho công ty. Đội AI đang thực hiện theo bản chuẩn gốc (bấm sang thẻ "Quy trình chuẩn gốc" để đọc đầy đủ 10 mục).`}
+                          </pre>
+                        )}
 
-                        <div className="space-y-2 rounded-lg border bg-muted/20 p-3 text-xs">
+                        <div className="shrink-0 space-y-2 rounded-lg border bg-muted/20 p-3 text-xs">
                           <div className="font-semibold text-foreground">
                             Thêm lưu ý riêng cho kỹ năng này
                           </div>
@@ -568,12 +640,25 @@ export function KnowledgeBackupPage({
                         </div>
                       </div>
                     ) : skillViewTab === 'base' ? (
-                      <pre className="max-h-104 overflow-auto rounded-lg border bg-muted/30 p-3.5 text-xs leading-relaxed whitespace-pre-wrap text-foreground">
-                        {activeSkillDetail?.skill_markdown ||
-                          `# ${selectedSkillTitle}\n\n${selectedSkill.description}`}
-                      </pre>
+                      docViewMode === 'reader' ? (
+                        <ExecutiveMarkdownReader
+                          markdown={
+                            activeSkillDetail?.skill_markdown ||
+                            `# ${selectedSkillTitle}\n\n${selectedSkill.description}`
+                          }
+                          documentPath={selectedPath}
+                          onNavigatePath={handleNavigateDocPath}
+                          knownSkillSlugs={knownSkillSlugs}
+                          className="min-h-0 flex-1"
+                        />
+                      ) : (
+                        <pre className="min-h-0 flex-1 overflow-auto rounded-lg border bg-muted/30 p-3.5 text-xs leading-relaxed whitespace-pre-wrap text-foreground">
+                          {activeSkillDetail?.skill_markdown ||
+                            `# ${selectedSkillTitle}\n\n${selectedSkill.description}`}
+                        </pre>
+                      )
                     ) : (
-                      <div className="space-y-2 text-xs">
+                      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto text-xs">
                         {(activeSkillDetail?.ledger_history ?? []).length === 0 ? (
                           <div className="rounded-lg border border-dashed p-4 text-center text-muted-foreground">
                             Kỹ năng này chưa có lịch sử chỉnh sửa nào.
@@ -599,8 +684,21 @@ export function KnowledgeBackupPage({
                       </div>
                     )}
                   </div>
+                ) : docViewMode === 'reader' ? (
+                  <ExecutiveMarkdownReader
+                    markdown={
+                      selectedPath === 'HO-SO-CAI-TIEN-LUONG.md'
+                        ? ctx.retrospective?.report_markdown ||
+                          '# Báo cáo cải tiến\n\nBáo cáo cải tiến sẽ tự tổng hợp khi đội AI vận hành.'
+                        : wikiContent || '# Tài liệu\n\nChọn một tài liệu ở danh sách bên trái để xem nội dung.'
+                    }
+                    documentPath={selectedPath}
+                    onNavigatePath={handleNavigateDocPath}
+                    knownSkillSlugs={knownSkillSlugs}
+                    className="min-h-0 flex-1"
+                  />
                 ) : (
-                  <pre className="max-h-104 overflow-auto rounded-lg border bg-muted/30 p-3.5 text-xs leading-relaxed whitespace-pre-wrap text-foreground">
+                  <pre className="min-h-0 flex-1 overflow-auto rounded-lg border bg-muted/30 p-3.5 text-xs leading-relaxed whitespace-pre-wrap text-foreground">
                     {selectedPath === 'HO-SO-CAI-TIEN-LUONG.md'
                       ? ctx.retrospective?.report_markdown ||
                         '# Báo cáo cải tiến sẽ tự tổng hợp khi đội AI vận hành.'

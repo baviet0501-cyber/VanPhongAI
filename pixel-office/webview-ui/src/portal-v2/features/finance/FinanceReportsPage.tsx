@@ -527,7 +527,7 @@ export function FinanceReportsPage({ ctx }: { ctx: PortalV2Context }) {
   }, [linkedTarget, openOrders]);
 
   return (
-    <div className="space-y-5" data-testid="v2-finance-page">
+    <div className="space-y-3.5" data-testid="v2-finance-page">
       {csvImportBanner ? (
         <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-800 dark:text-emerald-200">
           <div className="flex items-center gap-2">
@@ -1287,7 +1287,7 @@ export function FinanceReportsPage({ ctx }: { ctx: PortalV2Context }) {
                   Tự động cập nhật khi khớp sao kê hoặc điều chỉnh chi phí
                 </span>
               </div>
-              <div className="h-44 w-full">
+              <div className="h-36 w-full">
                 <ResponsiveContainer
                   width="100%"
                   height="100%"
@@ -1397,7 +1397,7 @@ export function FinanceReportsPage({ ctx }: { ctx: PortalV2Context }) {
           <CardContent className="flex flex-1 flex-col justify-between gap-3">
             {/* Message Stream */}
             <div
-              className="max-h-104 min-h-68 space-y-2.5 overflow-y-auto rounded-xl border bg-muted/20 p-3"
+              className="max-h-72 min-h-52 space-y-2.5 overflow-y-auto rounded-xl border bg-muted/20 p-3"
               data-testid="finance-accountant-messages"
             >
               {messages.map((m) => {
