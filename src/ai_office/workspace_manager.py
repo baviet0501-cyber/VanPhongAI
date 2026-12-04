@@ -82,6 +82,31 @@ def get_runtime_secret_env_path() -> Path:
     return secrets_dir / "_runtime.env"
 
 
+def _unescape_env_quoted(val: str) -> str:
+    out: list[str] = []
+    i = 0
+    n = len(val)
+    while i < n:
+        ch = val[i]
+        if ch == "\\" and i + 1 < n and val[i + 1] in ('"', "\\", "n", "r"):
+            nxt = val[i + 1]
+            if nxt == "n":
+                out.append("\n")
+            elif nxt == "r":
+                out.append("\r")
+            else:
+                out.append(nxt)
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _escape_env_quoted(val: str) -> str:
+    return str(val).replace("\\", "\\\\").replace('"', '\\"').replace("\r", "").replace("\n", "\\n")
+
+
 def load_company_secrets(slug: str) -> dict[str, str]:
     """Parse `KEY=VALUE` lines from `<registry_dir>/secrets/<slug>.env`, ignoring blanks and `#` comments."""
     secret_path = get_company_secret_env_path(slug)
@@ -101,10 +126,53 @@ def load_company_secrets(slug: str) -> dict[str, str]:
         if not key:
             continue
         val = val.strip()
-        if len(val) >= 2 and ((val[0] == '"' and val[-1] == '"') or (val[0] == "'" and val[-1] == "'")):
+        if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+            val = _unescape_env_quoted(val[1:-1])
+        elif len(val) >= 2 and val[0] == "'" and val[-1] == "'":
             val = val[1:-1]
         secrets[key] = val
     return secrets
+
+
+def write_company_secrets(slug: str, secrets: dict[str, str]) -> Path:
+    """
+    Atomically write `<registry_dir>/secrets/<slug>.env` with `0o600` permissions (no `0644` window on POSIX)
+    and escaped double-quoted values.
+    """
+    secret_path = get_company_secret_env_path(slug)
+    secret_path.parent.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        try:
+            os.chmod(secret_path.parent, 0o700)
+        except OSError:
+            pass
+
+    lines = [f"# External secrets for {slug} (stored strictly outside workspace)"]
+    for key in sorted(secrets):
+        clean_k = str(key).strip()
+        if not clean_k:
+            continue
+        lines.append(f'{clean_k}="{_escape_env_quoted(str(secrets[key]))}"')
+    payload = ("\n".join(lines) + "\n").encode("utf-8")
+
+    tmp_path = secret_path.with_name(f"{secret_path.name}.{os.getpid()}.tmp")
+    fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+        if os.name != "nt":
+            try:
+                os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
+        os.replace(tmp_path, secret_path)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+    return secret_path
 
 
 def _registry_file_path() -> Path:

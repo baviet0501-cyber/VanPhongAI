@@ -734,3 +734,157 @@ def test_fastapi_backup_github_endpoints_and_cli_restore_roundtrip(
         assert (ws_restored / ".memory" / "office_brain.db").is_file()
     finally:
         srv.shutdown()
+
+
+def test_p0_sepay_fail_closed_secrets_escape_clear_and_full_vps_restore_integrity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+    from ai_office.github_backup import (
+        restore_company_from_github,
+        save_github_backup_config,
+        sync_company_to_github,
+    )
+    from ai_office.webapp.server import create_app
+    from ai_office.workspace_manager import (
+        init_company_workspace,
+        load_company_secrets,
+        write_company_secrets,
+    )
+
+    ai_home = tmp_path / "ai-home"
+    monkeypatch.setenv("AI_OFFICE_HOME", str(ai_home))
+    monkeypatch.delenv("SEPAY_WEBHOOK_API_KEY", raising=False)
+
+    # 1. Secrets escaping + clear token
+    write_company_secrets("cty-p0", {"SPECIAL_VAL": 'ab"cd\\ef', "SEPAY_WEBHOOK_API_KEY": "sepay-per-co-1"})
+    loaded = load_company_secrets("cty-p0")
+    assert loaded["SPECIAL_VAL"] == 'ab"cd\\ef'
+    save_github_backup_config("cty-p0", github_repo="khach/kho-cty", github_token="ghp_testtoken123456789012345")
+    assert load_company_secrets("cty-p0")["AI_OFFICE_GITHUB_TOKEN"] == "ghp_testtoken123456789012345"
+    save_github_backup_config("cty-p0", github_repo="", clear_token=True)
+    assert "AI_OFFICE_GITHUB_TOKEN" not in load_company_secrets("cty-p0")
+
+    # 2. SePay fail-closed (no dev-sepay-local-key) + per-company secret lookup
+    engine_root = Path(__file__).resolve().parents[1]
+    ws_src = tmp_path / "cty-p0"
+    init_company_workspace(
+        slug="cty-p0",
+        display_name="Công Ty P0",
+        workspace_path=ws_src,
+        industry_template="ban-hang-online",
+        engine_root=engine_root,
+    )
+    # Remove SEPAY_WEBHOOK_API_KEY first -> dev-sepay-local-key MUST be rejected with 401!
+    write_company_secrets("cty-p0", {})
+    app = create_app(office_root=ws_src, enable_neural=False, seed_if_empty=False)
+    client = TestClient(app)
+    forged = client.post(
+        "/api/v4/sepay/webhook",
+        headers={"Authorization": "Apikey dev-sepay-local-key"},
+        json={"id": "TX-FORGE", "transferAmount": 500000},
+    )
+    assert forged.status_code == 401
+
+    # Configure per-company SEPAY_WEBHOOK_API_KEY in secrets/cty-p0.env -> accepted dynamically!
+    write_company_secrets("cty-p0", {"SEPAY_WEBHOOK_API_KEY": "sepay-cty-p0-secret"})
+    authed = client.post(
+        "/api/v4/sepay/webhook",
+        headers={"Authorization": "Apikey sepay-cty-p0-secret"},
+        json={"id": "TX-REAL", "content": "khach chuyen khoan", "transferAmount": 500000},
+    )
+    assert authed.status_code == 200
+    app.state.store.close()
+
+    # 3. Restore-github: CLAUDE.md + workspaces.json + .mcp.json + superseded status + non-mangled phone + learning tables + O(changed) blob fetches
+    state = _MockGitHubState()
+    blob_get_counter = {"count": 0}
+    srv = _start_mock_github_server(state)
+    orig_do_get = srv.RequestHandlerClass.do_GET
+
+    def _counting_get(self):  # type: ignore[no-untyped-def]
+        if "/git/blobs/" in self.path:
+            blob_get_counter["count"] += 1
+        return orig_do_get(self)
+
+    srv.RequestHandlerClass.do_GET = _counting_get  # type: ignore[method-assign]
+    base = f"http://127.0.0.1:{srv.server_port}"
+    tok = "github_pat_11ABCDEFG0123456789abcdef_XYZ0123456789abcdefghij"
+
+    try:
+        store = OfficeMemoryStore(db_path=ws_src / ".memory" / "office_brain.db", office_root=ws_src, enable_neural=False)
+        ensure_skill_evolution_schema(store.conn)
+        ops = OfficeOperationsEngine(store)
+
+        # Memory v1 at 03:00 with real hotline/STK & subject_key
+        store.remember(
+            department="sales",
+            subject_key="policy:hotline",
+            title="Hotline CSKH cũ",
+            content="Gọi tổng đài 0912345678 hoặc STK 19034567890123",
+            confidence_tier="VERIFIED",
+        )
+        store.conn.execute(
+            """
+            INSERT INTO coaching_lessons (department, rule_summary, wrong_pattern, right_pattern, diff_excerpt, created_at)
+            VALUES ('sales', 'Báo giá kèm VAT', 'Giá 100k', 'Giá 100k (đã gồm VAT)', '', '2026-12-04T03:00:00+00:00')
+            """
+        )
+        store.conn.commit()
+        save_github_backup_config("cty-p0", github_repo="khach/kho-cty", github_token=tok)
+
+        # 03:00 sync with Release .zip
+        sync_company_to_github(store, ops, include_release_zip=True, api_base=base, uploads_base=base)
+
+        # 16:00 daytime supersede of policy:hotline (tree-only sync!)
+        store.remember(
+            department="sales",
+            subject_key="policy:hotline",
+            title="Hotline CSKH mới 16h",
+            content="Gọi ngay 0988777666",
+            confidence_tier="VERIFIED",
+        )
+        sync_company_to_github(store, ops, include_release_zip=False, api_base=base, uploads_base=base)
+        store.close()
+
+        # Simulate brand-new VPS2 with empty AI_OFFICE_HOME!
+        ai_home_vps2 = tmp_path / "ai-home-vps2"
+        monkeypatch.setenv("AI_OFFICE_HOME", str(ai_home_vps2))
+        ws_vps2 = tmp_path / "vps2-cty-p0"
+        blob_get_counter["count"] = 0
+
+        res_vps2 = restore_company_from_github(
+            ws_vps2, github_repo="khach/kho-cty", github_token=tok, api_base=base
+        )
+        assert res_vps2["ok"] is True
+        # O(changed) blob download: unchanged wiki/skills/agents from Release .zip must NOT be re-downloaded (< 10 blobs fetched instead of 100+!)
+        assert blob_get_counter["count"] < 12
+
+        # Registered in workspaces.json as active_company + CLAUDE.md + .mcp.json + .claude/settings.json present
+        reg_vps2 = json.loads((ai_home_vps2 / "workspaces.json").read_text(encoding="utf-8"))
+        assert reg_vps2["active_company"] == "cty-p0"
+        assert (ws_vps2 / "CLAUDE.md").is_file()
+        assert (ws_vps2 / ".mcp.json").is_file()
+        assert (ws_vps2 / ".claude" / "settings.json").is_file()
+
+        # Verify superseded memory is NOT active AND real digits were NOT overwritten with <SDT>!
+        st_vps2 = OfficeMemoryStore(db_path=ws_vps2 / ".memory" / "office_brain.db", office_root=ws_vps2, enable_neural=False)
+        active_hotlines = st_vps2.conn.execute(
+            "SELECT title, content, status, valid_until FROM memories WHERE subject_key = 'policy:hotline' AND (valid_until IS NULL OR valid_until = '')"
+        ).fetchall()
+        assert len(active_hotlines) == 1
+        assert active_hotlines[0]["title"] == "Hotline CSKH mới 16h"
+        assert "0988777666" in active_hotlines[0]["content"]
+        assert "<SDT>" not in active_hotlines[0]["content"]
+        st_vps2.close()
+
+        # Also verify learning tables (`coaching_lessons`) restore even when Release .zip is missing!
+        state.assets.clear()
+        ws_vps3 = tmp_path / "vps3-no-zip"
+        restore_company_from_github(ws_vps3, github_repo="khach/kho-cty", github_token=tok, api_base=base)
+        st_vps3 = OfficeMemoryStore(db_path=ws_vps3 / ".memory" / "office_brain.db", office_root=ws_vps3, enable_neural=False)
+        lessons_cnt = st_vps3.conn.execute("SELECT COUNT(*) FROM coaching_lessons").fetchone()[0]
+        assert lessons_cnt == 1
+        st_vps3.close()
+    finally:
+        srv.shutdown()

@@ -1238,10 +1238,16 @@ describe('vnOfficeBridge: dynamic active roster sync & visualProfile plumbing', 
 
     it('blocks unauthenticated Cloudflare Tunnel HTTP /api/* & /media/* requests while allowing cookie/Bearer auth and SePay webhook', async () => {
       let lastAuthHeader: string | undefined;
+      let lastRawBody = '';
       const mockPy = http.createServer((req, res) => {
         lastAuthHeader = req.headers['authorization'];
-        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ ok: true, url: req.url }));
+        const chunks: Buffer[] = [];
+        req.on('data', (chunk: Buffer) => chunks.push(chunk));
+        req.on('end', () => {
+          lastRawBody = Buffer.concat(chunks).toString('utf8');
+          res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: true, url: req.url }));
+        });
       });
       await new Promise<void>((resolve) => mockPy.listen(0, '127.0.0.1', resolve));
       const addr = mockPy.address();
@@ -1354,18 +1360,22 @@ describe('vnOfficeBridge: dynamic active roster sync & visualProfile plumbing', 
         });
         expect(csrfAttempt.statusCode).toBe(403);
 
-        // 6. SePay webhook POST /api/v4/sepay/webhook passes through with its own Apikey header
+        // 6. SePay webhook POST /api/v4/sepay/webhook preserves exact raw JSON bytes for HMAC
+        const rawSepayPayload = '{\n  "id" : "TX-1",\n  "transferAmount" : 3900000\n}\n';
         const sepayRes = await app.inject({
           method: 'POST',
           url: '/api/v4/sepay/webhook',
           headers: {
             ...cfHeaders,
+            'content-type': 'application/json',
             authorization: 'Apikey sepay-bank-key-999',
+            'x-sepay-signature': 'deadbeef1234',
           },
-          payload: { id: 'TX-1', transferAmount: 3900000 },
+          payload: rawSepayPayload,
         });
         expect(sepayRes.statusCode).toBe(200);
         expect(lastAuthHeader).toBe('Apikey sepay-bank-key-999');
+        expect(lastRawBody).toBe(rawSepayPayload);
       } finally {
         if (prevPyUrl === undefined) {
           delete process.env['AI_OFFICE_PYTHON_URL'];

@@ -14,6 +14,20 @@ if exist "%ENGINE_ROOT%\.venv\Scripts\python.exe" (
   goto :run_py
 )
 
+if defined AI_OFFICE_HOME (
+  if exist "%AI_OFFICE_HOME%\venv\Scripts\python.exe" (
+    set "PY_CMD=%AI_OFFICE_HOME%\venv\Scripts\python.exe"
+    goto :run_py
+  )
+)
+
+if defined LOCALAPPDATA (
+  if exist "%LOCALAPPDATA%\ai-office\venv\Scripts\python.exe" (
+    set "PY_CMD=%LOCALAPPDATA%\ai-office\venv\Scripts\python.exe"
+    goto :run_py
+  )
+)
+
 if defined AI_OFFICE_PYTHON (
   if exist "%AI_OFFICE_PYTHON%" (
     set "PY_CMD=%AI_OFFICE_PYTHON%"

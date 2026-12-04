@@ -32,9 +32,9 @@ from .security import redact_secrets
 from .text_vn import nfc, slugify_vn
 from .workspace_manager import (
     SCHEMA_VERSION,
-    get_company_secret_env_path,
     load_company_secrets,
     resolve_registry_dir,
+    write_company_secrets,
 )
 
 _LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -359,7 +359,7 @@ def _iter_safe_workspace_files(office_root: Path) -> list[tuple[str, bytes]]:
     root = Path(office_root).resolve()
     collected: list[tuple[str, bytes]] = []
 
-    for single_name in ("company.json", "CURRENT_RULES.md"):
+    for single_name in ("company.json", "CURRENT_RULES.md", "CLAUDE.md"):
         fp = root / single_name
         if fp.is_file():
             raw = redact_secrets(nfc(fp.read_text(encoding="utf-8-sig"))).encode("utf-8")
@@ -526,19 +526,20 @@ def save_backup_hub_config(
     *,
     hub_url: str,
     hub_token: str | None = None,
+    clear_token: bool = False,
 ) -> dict[str, Any]:
     validated_url = validate_hub_url(hub_url)
-    secret_path = get_company_secret_env_path(company_slug)
     existing = load_company_secrets(company_slug)
-    existing["AI_OFFICE_BACKUP_HUB_URL"] = validated_url
-    if hub_token is not None and str(hub_token).strip():
+    if validated_url:
+        existing["AI_OFFICE_BACKUP_HUB_URL"] = validated_url
+    else:
+        existing.pop("AI_OFFICE_BACKUP_HUB_URL", None)
+    if clear_token:
+        existing.pop("AI_OFFICE_BACKUP_HUB_TOKEN", None)
+    elif hub_token is not None and str(hub_token).strip():
         existing["AI_OFFICE_BACKUP_HUB_TOKEN"] = nfc(str(hub_token)).strip()
 
-    lines = [f"# External secrets for {company_slug} (stored strictly outside workspace)"]
-    for key in sorted(existing):
-        safe_val = str(existing[key]).replace("\n", "").replace("\r", "")
-        lines.append(f'{key}="{safe_val}"')
-    secret_path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    write_company_secrets(company_slug, existing)
 
     has_tok = bool(existing.get("AI_OFFICE_BACKUP_HUB_TOKEN", "").strip())
     return {

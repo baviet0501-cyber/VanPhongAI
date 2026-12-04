@@ -1390,70 +1390,87 @@ export function registerVnOfficeBridgeRoutes(
   });
 
   // 4. Seamless Reverse Proxy for `/api/v4/*` and `/api/*` Python Core routes
-  app.route({
-    method: ['GET', 'POST', 'PUT', 'DELETE'],
-    url: '/api/*',
-    handler: async (request: FastifyRequest, reply: FastifyReply) => {
-      const rawUrl = request.raw.url ?? request.url;
-      if (!isProxiedPath(rawUrl)) {
-        reply.code(404).send({ ok: false, error: 'Unknown API endpoint' });
-        return;
-      }
-      const authCheck = verifyBridgeHttpPrivilege(
-        request,
-        rawUrl,
-        serverToken,
-        effectiveAllowedHosts,
-      );
-      if (!authCheck.ok) {
-        reply.code(authCheck.status).send({ ok: false, error: authCheck.error });
-        return;
-      }
-      const targetUrl = `${pythonBaseUrl}${rawUrl}`;
-      try {
-        const headers: Record<string, string> = {};
-        const ct = request.headers['content-type'];
-        if (typeof ct === 'string') {
-          headers['content-type'] = ct;
-        }
-        const auth = request.headers['authorization'];
-        if (typeof auth === 'string') {
-          headers['authorization'] = auth;
-        }
-        const sepaySig = request.headers['x-sepay-signature'];
-        if (typeof sepaySig === 'string') {
-          headers['x-sepay-signature'] = sepaySig;
-        }
+  // Encapsulated with a raw Buffer parser so byte-exact payloads (e.g. SePay HMAC `x-sepay-signature`) are preserved.
+  app.register(async (proxyScope) => {
+    proxyScope.removeAllContentTypeParsers();
+    proxyScope.addContentTypeParser(
+      '*',
+      { parseAs: 'buffer' },
+      (_req: FastifyRequest, body: Buffer, done: (err: Error | null, value?: Buffer) => void) => {
+        done(null, body);
+      },
+    );
 
-        const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
-        const bodyPayload =
-          hasBody && request.body !== undefined
-            ? typeof request.body === 'string'
-              ? request.body
-              : JSON.stringify(request.body)
-            : undefined;
-
-        const upstream = await fetch(targetUrl, {
-          method: request.method,
-          headers,
-          body: bodyPayload,
-        });
-        const respBuf = Buffer.from(await upstream.arrayBuffer());
-        const upstreamCt =
-          upstream.headers.get('content-type') ?? 'application/json; charset=utf-8';
-        const disp = upstream.headers.get('content-disposition');
-        let rep = reply.code(upstream.status).header('content-type', upstreamCt);
-        if (disp) {
-          rep = rep.header('content-disposition', disp);
+    proxyScope.route({
+      method: ['GET', 'POST', 'PUT', 'DELETE'],
+      url: '/api/*',
+      handler: async (request: FastifyRequest, reply: FastifyReply) => {
+        const rawUrl = request.raw.url ?? request.url;
+        if (!isProxiedPath(rawUrl)) {
+          reply.code(404).send({ ok: false, error: 'Unknown API endpoint' });
+          return;
         }
-        rep.send(respBuf);
-      } catch (err) {
-        reply.code(502).send({
-          ok: false,
-          error: 'Python AI Office Core (:8080) unavailable',
-          detail: err instanceof Error ? err.message : String(err),
-        });
-      }
-    },
+        const authCheck = verifyBridgeHttpPrivilege(
+          request,
+          rawUrl,
+          serverToken,
+          effectiveAllowedHosts,
+        );
+        if (!authCheck.ok) {
+          reply.code(authCheck.status).send({ ok: false, error: authCheck.error });
+          return;
+        }
+        const targetUrl = `${pythonBaseUrl}${rawUrl}`;
+        try {
+          const headers: Record<string, string> = {};
+          const ct = request.headers['content-type'];
+          if (typeof ct === 'string') {
+            headers['content-type'] = ct;
+          }
+          const auth = request.headers['authorization'];
+          if (typeof auth === 'string') {
+            headers['authorization'] = auth;
+          }
+          const sepaySig = request.headers['x-sepay-signature'];
+          if (typeof sepaySig === 'string') {
+            headers['x-sepay-signature'] = sepaySig;
+          }
+
+          const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
+          let bodyPayload: BodyInit | undefined;
+          if (hasBody && request.body !== undefined && request.body !== null) {
+            if (Buffer.isBuffer(request.body)) {
+              bodyPayload =
+                request.body.length > 0 ? new Uint8Array(request.body) : undefined;
+            } else if (typeof request.body === 'string') {
+              bodyPayload = request.body;
+            } else {
+              bodyPayload = JSON.stringify(request.body);
+            }
+          }
+
+          const upstream = await fetch(targetUrl, {
+            method: request.method,
+            headers,
+            body: bodyPayload,
+          });
+          const respBuf = Buffer.from(await upstream.arrayBuffer());
+          const upstreamCt =
+            upstream.headers.get('content-type') ?? 'application/json; charset=utf-8';
+          const disp = upstream.headers.get('content-disposition');
+          let rep = reply.code(upstream.status).header('content-type', upstreamCt);
+          if (disp) {
+            rep = rep.header('content-disposition', disp);
+          }
+          rep.send(respBuf);
+        } catch (err) {
+          reply.code(502).send({
+            ok: false,
+            error: 'Python AI Office Core (:8080) unavailable',
+            detail: err instanceof Error ? err.message : String(err),
+          });
+        }
+      },
+    });
   });
 }

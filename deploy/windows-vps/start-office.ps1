@@ -209,25 +209,55 @@ if (-not $SkipPixel) {
     if (-not (Test-Path -LiteralPath $pixelEntry -PathType Leaf)) {
         Write-Host "[start] CẢNH BÁO: Chưa có $pixelEntry. Chạy 'npm --prefix pixel-office run build' hoặc 'cai-dat.ps1 -Phan pixel-office' để bật Văn phòng 2D/3D."
     } else {
+        $nodeExe = $null
         $nodeCmd = Get-Command 'node' -ErrorAction SilentlyContinue | Where-Object { $_.Source -notmatch '\\WindowsApps\\' } | Select-Object -First 1
-        if ($null -eq $nodeCmd) {
-            Write-Host "[start] CẢNH BÁO: Không tìm thấy node trên PATH; bỏ qua Pixel Office (:$PixelPort)."
+        if ($null -ne $nodeCmd) {
+            $nodeExe = $nodeCmd.Source
+        } else {
+            $portableNode = Join-Path (Join-Path (Join-Path $AiOfficeHome 'tools') 'node') 'node.exe'
+            if (Test-Path -LiteralPath $portableNode -PathType Leaf) {
+                $nodeExe = $portableNode
+            }
+        }
+        if (-not $nodeExe) {
+            Write-Host "[start] CẢNH BÁO: Không tìm thấy node trên PATH hoặc tools\node\node.exe; bỏ qua Pixel Office (:$PixelPort)."
         } else {
             $prevPyUrl = $env:AI_OFFICE_PYTHON_URL
+            $prevStrict = $env:AI_OFFICE_STRICT_AUTH
+            $prev20x = $env:AI_OFFICE_CLAUDE_20X_ONLY
+            $prevAllowed = $env:AI_OFFICE_ALLOWED_HOSTS
             try {
+                $hostSet = New-Object 'System.Collections.Generic.List[string]'
+                [void]$hostSet.Add('.trycloudflare.com')
+                foreach ($hk in 'AI_OFFICE_ALLOWED_HOSTS', 'CLOUDFLARE_TUNNEL_HOSTNAME', 'CLOUDFLARE_WEBHOOK_HOSTNAME') {
+                    if ($secretMap.ContainsKey($hk) -and -not [string]::IsNullOrWhiteSpace($secretMap[$hk])) {
+                        foreach ($part in ($secretMap[$hk] -split ',')) {
+                            $trimmed = $part.Trim()
+                            if ($trimmed -and -not $hostSet.Contains($trimmed)) {
+                                [void]$hostSet.Add($trimmed)
+                            }
+                        }
+                    }
+                }
                 $env:AI_OFFICE_PYTHON_URL = ("http://127.0.0.1:{0}" -f $CorePort)
+                $env:AI_OFFICE_STRICT_AUTH = '1'
+                $env:AI_OFFICE_CLAUDE_20X_ONLY = '1'
+                $env:AI_OFFICE_ALLOWED_HOSTS = ($hostSet -join ',')
                 $pixelArgs = @($pixelEntry, '--host', $BindHost, '--port', [string]$PixelPort)
                 Write-Host ("[start] Khởi chạy Pixel Office 2D/3D (:{0})..." -f $PixelPort)
                 $pixelPid = Start-DetachedOfficeProcess `
                     -PythonExe $pyInfo.Exe `
                     -PythonPrefix $pyInfo.Prefix `
-                    -FilePath $nodeCmd.Source `
+                    -FilePath $nodeExe `
                     -ArgumentList $pixelArgs `
                     -WorkingDirectory $workspacePath `
                     -StdoutPath $pixelOutLog `
                     -StderrPath $pixelErrLog
             } finally {
                 if ($null -ne $prevPyUrl) { $env:AI_OFFICE_PYTHON_URL = $prevPyUrl } else { Remove-Item Env:AI_OFFICE_PYTHON_URL -ErrorAction SilentlyContinue }
+                if ($null -ne $prevStrict) { $env:AI_OFFICE_STRICT_AUTH = $prevStrict } else { Remove-Item Env:AI_OFFICE_STRICT_AUTH -ErrorAction SilentlyContinue }
+                if ($null -ne $prev20x) { $env:AI_OFFICE_CLAUDE_20X_ONLY = $prev20x } else { Remove-Item Env:AI_OFFICE_CLAUDE_20X_ONLY -ErrorAction SilentlyContinue }
+                if ($null -ne $prevAllowed) { $env:AI_OFFICE_ALLOWED_HOSTS = $prevAllowed } else { Remove-Item Env:AI_OFFICE_ALLOWED_HOSTS -ErrorAction SilentlyContinue }
             }
 
             Start-Sleep -Milliseconds 1200

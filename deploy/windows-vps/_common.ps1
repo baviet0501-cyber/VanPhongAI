@@ -111,6 +111,10 @@ function Resolve-AiOfficePython {
     if (Test-Path -LiteralPath $venvWin -PathType Leaf) {
         return [pscustomobject]@{ Exe = $venvWin; Prefix = @() }
     }
+    $homeVenvWin = Join-Path (Join-Path (Join-Path (Get-AiOfficeHome) 'venv') 'Scripts') 'python.exe'
+    if (Test-Path -LiteralPath $homeVenvWin -PathType Leaf) {
+        return [pscustomobject]@{ Exe = $homeVenvWin; Prefix = @() }
+    }
     if ($env:AI_OFFICE_PYTHON -and (Test-Path -LiteralPath $env:AI_OFFICE_PYTHON -PathType Leaf)) {
         return [pscustomobject]@{ Exe = $env:AI_OFFICE_PYTHON; Prefix = @() }
     }
@@ -195,7 +199,16 @@ function Import-AiOfficeSecretEnv {
         if ($val.Length -ge 2) {
             $first = $val[0]
             $last = $val[$val.Length - 1]
-            if (($first -eq '"' -and $last -eq '"') -or ($first -eq "'" -and $last -eq "'")) {
+            if ($first -eq '"' -and $last -eq '"') {
+                $inner = $val.Substring(1, $val.Length - 2)
+                $val = [regex]::Replace($inner, '\\(["\\nr])', {
+                    param($m)
+                    $ch = $m.Groups[1].Value
+                    if ($ch -eq 'n') { return "`n" }
+                    if ($ch -eq 'r') { return "`r" }
+                    return $ch
+                })
+            } elseif ($first -eq "'" -and $last -eq "'") {
                 $val = $val.Substring(1, $val.Length - 2)
             }
         }

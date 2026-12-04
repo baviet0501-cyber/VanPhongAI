@@ -136,8 +136,10 @@ export async function saveBackupConfigApi(
     github_repo?: string;
     github_token?: string | null;
     github_branch?: string;
+    clear_github_token?: boolean;
     hub_url?: string;
     hub_token?: string | null;
+    clear_hub_token?: boolean;
   },
   fetchImpl: typeof fetch = fetch,
 ) {
@@ -159,9 +161,11 @@ export async function saveBackupConfigApi(
           ? normalizeNfc(payload.github_token.trim())
           : null,
       github_branch: payload.github_branch ? normalizeNfc(payload.github_branch.trim()) : 'main',
+      clear_github_token: Boolean(payload.clear_github_token),
       hub_url: payload.hub_url ? normalizeNfc(payload.hub_url.trim()) : '',
       hub_token:
         payload.hub_token && payload.hub_token.trim() ? normalizeNfc(payload.hub_token.trim()) : null,
+      clear_hub_token: Boolean(payload.clear_hub_token),
     },
     fetchImpl,
   );

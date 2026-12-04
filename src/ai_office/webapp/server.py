@@ -410,9 +410,11 @@ class BrandSurveySubmitRequest(BaseModel):
 class BackupConfigRequest(BaseModel):
     hub_url: str = ""
     hub_token: str | None = None
+    clear_hub_token: bool = False
     github_repo: str | None = None
     github_token: str | None = None
     github_branch: str = "main"
+    clear_github_token: bool = False
 
 
 class BackupGithubTestRequest(BaseModel):
@@ -1940,7 +1942,14 @@ def create_app(
         authorization: str | None = Header(default=None),
         x_sepay_signature: str | None = Header(default=None),
     ) -> dict[str, Any]:
-        expected_key = os.environ.get("SEPAY_WEBHOOK_API_KEY", "dev-sepay-local-key")
+        from ..workspace_manager import load_company_secrets
+
+        slug = resolve_company_identity(root)["company_slug"]
+        company_secrets = load_company_secrets(slug)
+        expected_key = (
+            company_secrets.get("SEPAY_WEBHOOK_API_KEY", "").strip()
+            or os.environ.get("SEPAY_WEBHOOK_API_KEY", "").strip()
+        )
         raw = await request.body()
         if not verify_sepay_webhook_auth(
             authorization_header=authorization,
@@ -2084,20 +2093,22 @@ def create_app(
         slug = resolve_company_identity(root)["company_slug"]
         out: dict[str, Any] = {"ok": True, "company_slug": slug}
         try:
-            if req.hub_url or req.hub_token is not None:
+            if req.hub_url or req.hub_token is not None or req.clear_hub_token:
                 out.update(
                     save_backup_hub_config(
                         slug,
                         hub_url=req.hub_url,
                         hub_token=req.hub_token,
+                        clear_token=req.clear_hub_token,
                     )
                 )
-            if req.github_repo is not None or req.github_token is not None:
+            if req.github_repo is not None or req.github_token is not None or req.clear_github_token:
                 gh_cfg = save_github_backup_config(
                     slug,
                     github_repo=req.github_repo or "",
                     github_token=req.github_token,
                     github_branch=req.github_branch,
+                    clear_token=req.clear_github_token,
                 )
                 out.update(gh_cfg)
             out["status"] = get_backup_hub_status(store, company_slug=slug)
@@ -2149,10 +2160,13 @@ def create_app(
         try:
             res = sync_pending_backups_to_hub(store, company_slug=slug)
             gh_res = sync_company_to_github(store, ops_engine, company_slug=slug, include_release_zip=True)
-            return {**res, "github_sync": gh_res}
+            return {
+                **res,
+                "github_sync": gh_res,
+                "status": get_backup_hub_status(store, company_slug=slug),
+            }
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return {**res, "status": get_backup_hub_status(store, company_slug=slug)}
 
     @app.get("/api/v4/backup/download/{snapshot_id}")
     def api_v4_backup_download(snapshot_id: str) -> FileResponse:

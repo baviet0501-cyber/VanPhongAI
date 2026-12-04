@@ -464,6 +464,30 @@ export function KnowledgeBackupPage({
     }
   };
 
+  const handleDisconnectGithub = async () => {
+    setBusy(true);
+    setBackupWarn('');
+    setBackupNotice('');
+    try {
+      const res = await saveBackupConfigApi({
+        github_repo: '',
+        github_branch: githubBranch,
+        clear_github_token: true,
+        hub_url: hubUrl,
+      });
+      if (!res.ok) {
+        setBackupWarn(res.data.detail || 'Không thể gỡ mã kết nối GitHub.');
+        return;
+      }
+      setGithubRepo('');
+      setGithubToken('');
+      setBackupNotice('Đã gỡ mã kết nối và ngắt liên kết kho GitHub.');
+      await ctx.onRefresh();
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleCreateSnapshot = async (syncNow: boolean) => {
     setBusy(true);
     setBackupWarn('');
@@ -1303,6 +1327,17 @@ export function KnowledgeBackupPage({
                 >
                   Lưu cài đặt
                 </Button>
+                {ctx.backupStatus?.github?.token_configured ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void handleDisconnectGithub()}
+                  >
+                    Gỡ mã kết nối
+                  </Button>
+                ) : null}
                 <Button
                   type="button"
                   size="sm"

@@ -165,7 +165,7 @@ def _collect_safe_tree_workspace_files(office_root: Path) -> dict[str, bytes]:
     files: dict[str, bytes] = {}
     cutoff_ts = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=_LOG_RETENTION_DAYS)).timestamp()
 
-    for single_name in ("company.json", "CURRENT_RULES.md"):
+    for single_name in ("company.json", "CURRENT_RULES.md", "CLAUDE.md"):
         fp = root / single_name
         if fp.is_file():
             cleaned = redact_secrets(nfc(fp.read_text(encoding="utf-8-sig"))).replace("\r\n", "\n")
@@ -389,12 +389,24 @@ def _export_company_ledger_files(conn: sqlite3.Connection) -> dict[str, bytes]:
         ("accountant_messages", "id ASC"),
     )
     ops_tables = (
+        ("memories", "id ASC"),
         ("office_tasks", "id ASC"),
         ("office_roster", "slug ASC"),
         ("trust_ladder", "agent_slug ASC"),
         ("skill_trust_levels", "agent_slug ASC, skill_name ASC"),
         ("onboarding_steps", "step_number ASC"),
         ("handoffs", "department ASC"),
+    )
+    learning_tables = (
+        ("coaching_lessons", "id ASC"),
+        ("coaching_candidates", "pattern_hash ASC"),
+        ("skill_golden_examples", "id ASC"),
+        ("skill_overlay_proposals", "id ASC"),
+        ("skill_mutation_ledger", "id ASC"),
+        ("skill_rejected_hashes", "proposal_hash ASC"),
+        ("peer_reviews", "id ASC"),
+        ("model_eval_ledger", "id ASC"),
+        ("office_questions", "question_id ASC"),
     )
 
     fin_rows: list[dict[str, Any]] = []
@@ -410,12 +422,21 @@ def _export_company_ledger_files(conn: sqlite3.Connection) -> dict[str, bytes]:
         if not _table_exists(conn, tbl):
             continue
         for r in conn.execute(f"SELECT * FROM {tbl} ORDER BY {order_clause}").fetchall():
-            row_dict = {k: _clean_ledger_val(r[k]) for k in r.keys()}
+            row_dict = {k: _clean_ledger_val(r[k]) for k in r.keys() if k != "norm_blob"}
             ops_rows.append({"_table": tbl, "row": row_dict})
+
+    learn_rows: list[dict[str, Any]] = []
+    for tbl, order_clause in learning_tables:
+        if not _table_exists(conn, tbl):
+            continue
+        for r in conn.execute(f"SELECT * FROM {tbl} ORDER BY {order_clause}").fetchall():
+            row_dict = {k: _clean_ledger_val(r[k]) for k in r.keys()}
+            learn_rows.append({"_table": tbl, "row": row_dict})
 
     return {
         "company-ledger/finance_ledger.jsonl": _jsonl_bytes(fin_rows),
         "company-ledger/operations_state.jsonl": _jsonl_bytes(ops_rows),
+        "company-ledger/learning_state.jsonl": _jsonl_bytes(learn_rows),
     }
 
 
@@ -512,11 +533,13 @@ import zipfile
 from .company_backup import _online_sqlite_backup_bytes
 from .skill_evolution import ensure_skill_evolution_schema
 from .text_vn import fold_vn
+from .wiki_sync import sync_all_wiki_pages
 from .workspace_manager import (
     SCHEMA_VERSION,
-    get_company_secret_env_path,
+    init_company_workspace,
     load_company_secrets,
     resolve_registry_dir,
+    write_company_secrets,
 )
 
 _BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]{1,80}$")
@@ -535,6 +558,7 @@ _MANAGED_REMOTE_PREFIXES: tuple[str, ...] = (
 )
 _RESTORABLE_LEDGER_TABLES: frozenset[str] = frozenset(
     {
+        "memories",
         "orders_ledger",
         "bank_statement_lines",
         "ledger_adjustments",
@@ -546,6 +570,15 @@ _RESTORABLE_LEDGER_TABLES: frozenset[str] = frozenset(
         "skill_trust_levels",
         "onboarding_steps",
         "handoffs",
+        "coaching_lessons",
+        "coaching_candidates",
+        "skill_golden_examples",
+        "skill_overlay_proposals",
+        "skill_mutation_ledger",
+        "skill_rejected_hashes",
+        "peer_reviews",
+        "model_eval_ledger",
+        "office_questions",
     }
 )
 
@@ -676,30 +709,27 @@ def ensure_github_sync_schema(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
-def _write_company_secrets(company_slug: str, secrets: dict[str, str]) -> None:
-    secret_path = get_company_secret_env_path(company_slug)
-    lines = [f"# External secrets for {company_slug} (stored strictly outside workspace)"]
-    for key in sorted(secrets):
-        safe_val = str(secrets[key]).replace("\n", "").replace("\r", "")
-        lines.append(f'{key}="{safe_val}"')
-    secret_path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
-
-
 def save_github_backup_config(
     company_slug: str,
     *,
     github_repo: str,
     github_token: str | None = None,
     github_branch: str = "main",
+    clear_token: bool = False,
 ) -> dict[str, Any]:
     repo_clean = parse_github_repo_slug(github_repo) if str(github_repo or "").strip() else ""
     branch_clean = _validate_branch_name(github_branch)
     existing = load_company_secrets(company_slug)
-    existing["AI_OFFICE_GITHUB_REPO"] = repo_clean
+    if repo_clean:
+        existing["AI_OFFICE_GITHUB_REPO"] = repo_clean
+    else:
+        existing.pop("AI_OFFICE_GITHUB_REPO", None)
     existing["AI_OFFICE_GITHUB_BRANCH"] = branch_clean
-    if github_token is not None and str(github_token).strip():
+    if clear_token:
+        existing.pop("AI_OFFICE_GITHUB_TOKEN", None)
+    elif github_token is not None and str(github_token).strip():
         existing["AI_OFFICE_GITHUB_TOKEN"] = nfc(str(github_token)).strip()
-    _write_company_secrets(company_slug, existing)
+    write_company_secrets(company_slug, existing)
 
     has_tok = bool(existing.get("AI_OFFICE_GITHUB_TOKEN", "").strip())
     return {
@@ -1330,7 +1360,7 @@ def sync_company_to_github(
 
 
 def _safe_target_path(ws_root: Path, rel_posix: str) -> Path | None:
-    clean = rel_posix.strip().lstrip("/")
+    clean = rel_posix.replace("\\", "/").strip().lstrip("/")
     if not clean or ".." in clean.split("/") or clean.startswith(".git/"):
         return None
     target = (ws_root / clean).resolve()
@@ -1346,8 +1376,13 @@ def _replay_jsonl_into_store(
     conn = store.conn
     replayed_ledger = 0
     replayed_memories = 0
+    saw_ledger_memories = False
 
-    for ledger_file in ("company-ledger/finance_ledger.jsonl", "company-ledger/operations_state.jsonl"):
+    for ledger_file in (
+        "company-ledger/finance_ledger.jsonl",
+        "company-ledger/operations_state.jsonl",
+        "company-ledger/learning_state.jsonl",
+    ):
         raw = tree_map.get(ledger_file)
         if not raw:
             continue
@@ -1363,6 +1398,14 @@ def _replay_jsonl_into_store(
                 str(c["name"]) for c in conn.execute(f"PRAGMA table_info({tbl})").fetchall()
             }
             filtered = {k: v for k, v in row_dict.items() if k in valid_cols}
+            if tbl == "memories" and "norm_blob" in valid_cols:
+                title = str(filtered.get("title") or "")
+                content = str(filtered.get("content") or "")
+                tags = str(filtered.get("tags") or "")
+                subj = str(filtered.get("subject_key") or "")
+                filtered["norm_blob"] = fold_vn(f"{title} {content} {tags} {subj}").strip()
+                saw_ledger_memories = True
+                replayed_memories += 1
             if not filtered:
                 continue
             cols_sql = ", ".join(filtered.keys())
@@ -1371,10 +1414,12 @@ def _replay_jsonl_into_store(
                 f"INSERT OR REPLACE INTO {tbl} ({cols_sql}) VALUES ({placeholders})",
                 tuple(filtered.values()),
             )
-            replayed_ledger += 1
+            if tbl != "memories":
+                replayed_ledger += 1
 
+    # Legacy fallback ONLY if `operations_state.jsonl` had no `memories` rows
     dom_raw = tree_map.get("ai-learning/domain_knowledge.jsonl")
-    if dom_raw and _table_exists(conn, "memories"):
+    if not saw_ledger_memories and dom_raw and _table_exists(conn, "memories"):
         mem_cols = {str(c["name"]) for c in conn.execute("PRAGMA table_info(memories)").fetchall()}
         existing_ids = {int(r[0]) for r in conn.execute("SELECT id FROM memories").fetchall()}
         for ln in dom_raw.decode("utf-8").splitlines():
@@ -1411,13 +1456,15 @@ def restore_company_from_github(
     github_repo: str,
     github_token: str | None = None,
     github_branch: str = "main",
+    engine_root: Path | None = None,
     api_base: str = "https://api.github.com",
 ) -> dict[str, Any]:
     """
     2-Tier VPS Disaster Recovery:
     1. Downloads & extracts `vps-migrate-*.zip` from Release `latest-backup` if available (restoring hot B-tree `.db`).
-    2. Pulls latest `main` tree via GitHub API, writes workspace Markdown/JSON files, and replays `company-ledger/*.jsonl`
-       + `ai-learning/domain_knowledge.jsonl` into `.memory/office_brain.db` (rebuilding DB from scratch if Release zip is absent).
+    2. Diffs remote `main` tree against extracted local files (`O(changed)` blob fetches), provisions `workspaces.json`,
+       `.mcp.json`, `.claude/settings.json` for the new VPS `engine_root`, replays `company-ledger/*.jsonl`, and runs
+       `sync_all_wiki_pages` so bi-temporal supersession and real company contacts remain 100% intact.
     """
     import io
 
@@ -1426,6 +1473,7 @@ def restore_company_from_github(
     branch = _validate_branch_name(github_branch)
     ws_root = Path(workspace_path).expanduser().resolve()
     ws_root.mkdir(parents=True, exist_ok=True)
+    eng_root = Path(engine_root).expanduser().resolve() if engine_root else Path(__file__).resolve().parents[2]
 
     token = nfc(str(github_token or "")).strip()
     if not token:
@@ -1435,6 +1483,7 @@ def restore_company_from_github(
         raise ValueError("Cần cung cấp mã Token GitHub để khôi phục dữ liệu.")
 
     used_release_zip = False
+    extracted_zip_map: dict[str, bytes] = {}
     rel_code, rel_data, _ = _github_request(
         f"{api_root}/repos/{repo}/releases/tags/latest-backup",
         token=token,
@@ -1461,22 +1510,26 @@ def restore_company_from_github(
                     for member in zf.infolist():
                         if member.is_dir():
                             continue
-                        dest = _safe_target_path(ws_root, member.filename)
+                        raw_member = zf.read(member.filename)
+                        norm_rel = member.filename.replace("\\", "/").strip().lstrip("/")
+                        extracted_zip_map[norm_rel] = raw_member
+                        if norm_rel.startswith(("ai-learning/", "company-ledger/")) or norm_rel in ("README.md", "manifest.json"):
+                            continue
+                        dest = _safe_target_path(ws_root, norm_rel)
                         if dest is None:
                             continue
                         dest.parent.mkdir(parents=True, exist_ok=True)
-                        dest.write_bytes(zf.read(member.filename))
+                        dest.write_bytes(raw_member)
                 db_candidate = ws_root / ".memory" / "office_brain.db"
                 if db_candidate.is_file():
                     chk_conn = sqlite3.connect(str(db_candidate))
                     try:
-                        # Check non-virtual tables cleanly without requiring sqlite_vec loaded
                         chk_conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
                         used_release_zip = True
                     finally:
                         chk_conn.close()
 
-    # Tier 2: Fetch latest branch tree & replay deltas
+    # Tier 2: Fetch latest branch tree & download ONLY missing/changed blobs (`O(changed)`)
     ref_code, ref_data, _ = _github_request(
         f"{api_root}/repos/{repo}/git/ref/heads/{branch}",
         token=token,
@@ -1505,21 +1558,70 @@ def restore_company_from_github(
         if item.get("type") != "blob" or not item.get("path") or not item.get("sha"):
             continue
         rel_p = str(item["path"])
-        b_code, b_data, _ = _github_request(
-            f"{api_root}/repos/{repo}/git/blobs/{item['sha']}",
-            token=token,
-            method="GET",
-        )
-        if not (200 <= b_code < 300):
-            continue
-        raw_bytes = base64.b64decode(str(b_data.get("content") or ""))
+        expected_sha = str(item["sha"])
+
+        # Reuse local/zip bytes if Git blob SHA-1 already matches!
+        cached_bytes: bytes | None = None
+        if rel_p in extracted_zip_map and compute_git_blob_sha1(extracted_zip_map[rel_p]) == expected_sha:
+            cached_bytes = extracted_zip_map[rel_p]
+        else:
+            dest_existing = _safe_target_path(ws_root, rel_p)
+            if dest_existing is not None and dest_existing.is_file():
+                disk_bytes = dest_existing.read_bytes()
+                if compute_git_blob_sha1(disk_bytes) == expected_sha:
+                    cached_bytes = disk_bytes
+
+        if cached_bytes is not None:
+            raw_bytes = cached_bytes
+        else:
+            b_code, b_data, _ = _github_request(
+                f"{api_root}/repos/{repo}/git/blobs/{expected_sha}",
+                token=token,
+                method="GET",
+            )
+            if not (200 <= b_code < 300):
+                continue
+            raw_bytes = base64.b64decode(str(b_data.get("content") or ""))
+
         fetched_tree[rel_p] = raw_bytes
         if not rel_p.startswith(("ai-learning/", "company-ledger/")) and rel_p not in ("README.md", "manifest.json"):
             dest = _safe_target_path(ws_root, rel_p)
             if dest is not None:
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(raw_bytes)
+                if not dest.is_file() or dest.read_bytes() != raw_bytes:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(raw_bytes)
                 restored_files_count += 1
+
+    # Provision VPS-specific files (`workspaces.json`, `.mcp.json`, `.claude/settings.json`, missing templates)
+    raw_company_cfg: dict[str, Any] = {}
+    cfg_file = ws_root / "company.json"
+    if cfg_file.is_file():
+        try:
+            raw_company_cfg = json.loads(cfg_file.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            raw_company_cfg = {}
+    ident_restored = resolve_company_identity(ws_root)
+    slug_final = ident_restored["company_slug"]
+    enabled_mods = [str(m) for m in (raw_company_cfg.get("enabled_modules") or []) if str(m).strip()]
+    preset_final = str(raw_company_cfg.get("roster_preset") or "modular_v5")
+
+    if (eng_root / "templates").is_dir():
+        init_company_workspace(
+            slug=slug_final,
+            display_name=ident_restored["display_name"],
+            workspace_path=ws_root,
+            industry_template=ident_restored["industry_template"],
+            engine_root=eng_root,
+            roster_preset=preset_final,
+            enabled_modules=enabled_mods,
+        )
+        # Restore exact `company.json` custom overrides (e.g. model overrides) while updating `engine_root`
+        if raw_company_cfg:
+            raw_company_cfg["engine_root"] = str(eng_root)
+            cfg_file.write_text(
+                nfc(json.dumps(raw_company_cfg, ensure_ascii=False, indent=2) + "\n"),
+                encoding="utf-8",
+            )
 
     (ws_root / ".memory").mkdir(parents=True, exist_ok=True)
     store = OfficeMemoryStore(db_path=ws_root / ".memory" / "office_brain.db", office_root=ws_root, enable_neural=False)
@@ -1527,11 +1629,11 @@ def restore_company_from_github(
         ensure_skill_evolution_schema(store.conn)
         ops = OfficeOperationsEngine(store)
         replay_stats = _replay_jsonl_into_store(store, fetched_tree)
+        sync_all_wiki_pages(store)
         ops._sync_tasks_markdown()
     finally:
         store.close()
 
-    slug_final = resolve_company_identity(ws_root)["company_slug"]
     save_github_backup_config(slug_final, github_repo=repo, github_token=token, github_branch=branch)
 
     return {
