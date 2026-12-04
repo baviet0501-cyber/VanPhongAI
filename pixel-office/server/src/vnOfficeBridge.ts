@@ -1126,7 +1126,10 @@ function verifyBridgeHttpPrivilege(
 ): { ok: true } | { ok: false; status: number; error: string } {
   const pathname = rawUrl.split('?', 1)[0] ?? '';
   // SePay bank transfer webhook carries its own SEPAY_WEBHOOK_API_KEY / HMAC verified by Python Core
-  if (request.method === 'POST' && pathname === '/api/v4/sepay/webhook') {
+  if (
+    request.method === 'POST' &&
+    (pathname === '/api/v4/sepay/webhook' || pathname === '/api/v4/webhooks/sepay')
+  ) {
     return { ok: true };
   }
 

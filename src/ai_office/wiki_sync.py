@@ -57,6 +57,60 @@ PINNED_CANONICAL_WIKI_PAGES: frozenset[str] = frozenset(
     }
 )
 
+LIVING_LOG_WIKI_PAGES: frozenset[str] = frozenset(
+    {
+        "ngan-hang-hook.md",
+        "bang-chung.md",
+        "so-bai-hoc.md",
+    }
+)
+
+STEP4_CORE_WIKI_ORDER: tuple[str, ...] = (
+    "san-pham.md",
+    "nguon-nghien-cuu.md",
+    "khach-hang.md",
+    "doi-thu.md",
+    "thuong-hieu.md",
+    "bo-nhan-dien.md",
+    "faq-da-duyet.md",
+    "kenh-tai-nguyen.md",
+    "tuyen-noi-dung.md",
+)
+
+WIKI_DRAFT_SKILL_MAP: dict[str, str | None] = {
+    "ho-so-doanh-nghiep.md": "phong-van-thuong-hieu",
+    "san-pham.md": None,
+    "nguon-nghien-cuu.md": "quet-noi-dau",
+    "khach-hang.md": "chan-dung-khach-hang",
+    "doi-thu.md": "ho-so-doi-thu",
+    "thuong-hieu.md": "chien-luoc-thuong-hieu",
+    "bo-nhan-dien.md": "bo-nhan-dien-thuong-hieu",
+    "faq-da-duyet.md": None,
+    "kenh-tai-nguyen.md": "thiet-lap-kenh",
+    "tuyen-noi-dung.md": "tuyen-noi-dung",
+    "ngan-hang-hook.md": None,
+    "bang-chung.md": None,
+    "so-bai-hoc.md": "vong-doi-skill",
+}
+
+WIKI_PAGE_TITLES_VI: dict[str, str] = {
+    "ho-so-doanh-nghiep.md": "Hồ sơ Doanh nghiệp",
+    "thuong-hieu.md": "Chiến lược & Định vị Thương hiệu",
+    "bo-nhan-dien.md": "Bộ Nhận diện Hình ảnh & Màu sắc",
+    "san-pham.md": "Danh mục Sản phẩm & Bảng giá",
+    "khach-hang.md": "Chân dung Khách hàng Mục tiêu",
+    "doi-thu.md": "Hồ sơ Đối thủ Cạnh tranh",
+    "nguon-nghien-cuu.md": "Nguồn Dữ liệu & Nghiên cứu Thị trường",
+    "faq-da-duyet.md": "Câu hỏi Thường gặp Đã duyệt (FAQ)",
+    "bang-chung.md": "Kho Bằng chứng & Số liệu Thực tế",
+    "ngan-hang-hook.md": "Ngân hàng Câu mở đầu (Hook)",
+    "kenh-tai-nguyen.md": "Kênh Truyền thông & Tài nguyên số",
+    "tuyen-noi-dung.md": "Tuyến Nội dung Chủ lực",
+    "so-bai-hoc.md": "Sổ Bài học Vận hành Đúc kết",
+}
+
+_ENGINE_TEMPLATES_WIKI_DIR = Path(__file__).resolve().parents[2] / "templates" / "wiki"
+
 CURRENT_RULES_SYNC_PAGES: tuple[tuple[str, str], ...] = (
     ("ho-so-doanh-nghiep.md", "Hồ sơ doanh nghiệp"),
     ("san-pham.md", "Sản phẩm & Bảng giá"),
@@ -81,6 +135,116 @@ _APPROVAL_HISTORY_HEADING_RE = re.compile(
 )
 _NEXT_H2_RE = re.compile(r"^##[ \t]+", flags=re.MULTILINE)
 _MISSING_DATA_RE = re.compile(r"chưa\s+có\s+dữ\s+liệu", flags=re.IGNORECASE)
+_META_HEADER_LINE_RE = re.compile(
+    r"^[ \t]*(?:[-*>][ \t]+)?\*{0,2}(?:Chủ\s+trang|Trạng\s+thái|Cập\s+nhật)\b[^\n]*$",
+    flags=re.IGNORECASE,
+)
+_INTERVIEW_SECTION_RE = re.compile(
+    r"(^##[ \t]+Từ\s+buổi\s+phỏng\s+vấn[ \t]*\n(?:.*?\n)*?)(?=-+[ \t]*chưa\s+có\s+dữ\s+liệu)",
+    flags=re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _strip_approval_history_section(text_nfc: str) -> str:
+    m = _APPROVAL_HISTORY_HEADING_RE.search(text_nfc)
+    if not m:
+        return text_nfc
+    after = text_nfc[m.end() :]
+    next_h2 = _NEXT_H2_RE.search(after)
+    if next_h2:
+        return text_nfc[: m.start()] + after[next_h2.start() :]
+    return text_nfc[: m.start()]
+
+
+def _load_template_baseline_lines(page_name: str, office_root: Path | str | None = None) -> set[str]:
+    lines: set[str] = set()
+    candidates = [_ENGINE_TEMPLATES_WIKI_DIR / page_name]
+    if office_root is not None:
+        candidates.append(Path(office_root) / "luu-tru" / "khuon-goc" / "wiki" / page_name)
+    for cand in candidates:
+        if cand.is_file():
+            try:
+                raw, _ = _read_markdown_nfc(cand)
+                for ln in _strip_approval_history_section(raw).splitlines():
+                    stripped = ln.strip()
+                    if stripped:
+                        lines.add(stripped)
+            except OSError:
+                continue
+    return lines
+
+
+def has_substantive_wiki_content(
+    page_name: str,
+    text_nfc: str,
+    office_root: Path | str | None = None,
+) -> bool:
+    """Return True iff `text_nfc` contains real company facts beyond template boilerplate and `chưa có dữ liệu`."""
+    canonical_name = _normalize_canonical_page_name(page_name)
+    baseline_lines = _load_template_baseline_lines(canonical_name, office_root)
+    body = _strip_approval_history_section(nfc(text_nfc))
+    alnum_count = 0
+
+    for raw_line in body.splitlines():
+        s = raw_line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if _META_HEADER_LINE_RE.match(s) or _STATUS_LINE_RE.match(s):
+            continue
+        if s in baseline_lines:
+            continue
+        # Remove template missing-data placeholders and Markdown punctuation/labels
+        cleaned = _MISSING_DATA_RE.sub("", s)
+        # Handle bullet labels like `- Tên thương hiệu: chưa có dữ liệu` where prefix matches template structure
+        if ":" in s and _MISSING_DATA_RE.search(s.split(":", 1)[1]):
+            prefix_as_blank = f"{s.split(':', 1)[0]}: chưa có dữ liệu"
+            if prefix_as_blank in baseline_lines or not _MISSING_DATA_RE.sub("", s.split(":", 1)[1]).strip():
+                continue
+        cleaned = re.sub(r"[|\-:*`_>\[\]()\s]+", "", cleaned)
+        if not cleaned:
+            continue
+        alnum_count += sum(1 for ch in cleaned if ch.isalnum())
+        if alnum_count >= 3:
+            return True
+    return False
+
+
+def resolve_effective_wiki_assignee(page_name: str, active_roles: set[str] | None = None) -> str:
+    canonical_name = _normalize_canonical_page_name(page_name)
+    owner = CANONICAL_WIKI_PAGES[canonical_name]
+    if active_roles is None or owner in active_roles:
+        return owner
+    if owner in {"san-pham-dao-tao", "sale-cskh", "social"} and "ceo" in active_roles:
+        return "ceo"
+    return owner
+
+
+def count_active_desktop_sessions(office_root: Path | str) -> dict[str, Any]:
+    """Parse `ops/so-phien.md` to report active fixed Claude Desktop chats (`local_...` rows marked `ĐANG DÙNG`)."""
+    so_phien = Path(office_root) / "ops" / "so-phien.md"
+    if not so_phien.is_file():
+        return {"exists": False, "active_count": 0, "roles": []}
+    try:
+        text_nfc, _ = _read_markdown_nfc(so_phien)
+    except OSError:
+        return {"exists": False, "active_count": 0, "roles": []}
+
+    # Stop before `## Đoạn chat đã lưu trữ`
+    archived_idx = text_nfc.find("## Đoạn chat đã lưu trữ")
+    active_section = text_nfc[:archived_idx] if archived_idx != -1 else text_nfc
+    roles: list[str] = []
+    for line in active_section.splitlines():
+        s = line.strip()
+        if not s.startswith("|") or "---" in s:
+            continue
+        cells = [c.strip().strip("`") for c in s.strip("|").split("|")]
+        if len(cells) < 8:
+            continue
+        role_val, addr_val, status_val = cells[2], cells[3], cells[7].upper()
+        if "ĐANG DÙNG" in status_val and addr_val and "chưa có dữ liệu" not in addr_val.lower():
+            if role_val and role_val not in roles:
+                roles.append(role_val)
+    return {"exists": True, "active_count": len(roles), "roles": roles}
 
 
 def _memory_department_for_role(role_slug: str) -> str:
@@ -441,6 +605,11 @@ def approve_canonical_wiki_page(
 
     owner_role = CANONICAL_WIKI_PAGES[canonical_name]
     normalized_text, _ = _read_markdown_nfc(page_path)
+    if not has_substantive_wiki_content(canonical_name, normalized_text, store.office_root):
+        raise ValueError(
+            f"Trang `{canonical_name}` hiện đang trống (chưa có dữ liệu thực tế). "
+            "Hãy điền thông tin hoặc bấm Giao AI soạn trước khi xác nhận chuẩn."
+        )
 
     clean_approver = re.sub(r"\s+", " ", nfc(approver)).strip() or "CEO"
     clean_note = re.sub(r"\s+", " ", nfc(note)).strip()
@@ -480,32 +649,210 @@ def approve_canonical_wiki_page(
     }
 
 
-def list_canonical_wiki_status(office_root: Path | str) -> list[dict[str, Any]]:
-    """Scan all 13 canonical `wiki/*.md` pages and report existence, approval status, and missing-data count."""
+def save_canonical_wiki_page(
+    store: OfficeMemoryStore,
+    page_name: str,
+    content: str,
+    *,
+    editor_role: str = "ceo",
+    approve_immediately: bool = False,
+    approver: str = "CEO",
+    note: str = "",
+) -> dict[str, Any]:
+    """Save edited Markdown to `wiki/<page_name>` (UTF-8 NFC, LF), resetting to `CHƯA DUYỆT` or approving immediately."""
+    canonical_name = _normalize_canonical_page_name(page_name)
+    wiki_dir = store.office_root / "wiki"
+    wiki_dir.mkdir(parents=True, exist_ok=True)
+    page_path = wiki_dir / canonical_name
+    if page_path.exists() and not is_canonical_wiki_page(page_path, store.office_root):
+        raise ValueError(f"Invalid canonical wiki target: {page_path}")
+
+    normalized_content = nfc(content).replace("\r\n", "\n").replace("\r", "\n")
+    if not normalized_content.endswith("\n"):
+        normalized_content += "\n"
+
+    if approve_immediately and not has_substantive_wiki_content(
+        canonical_name, normalized_content, store.office_root
+    ):
+        raise ValueError(
+            f"Trang `{canonical_name}` chưa có nội dung thực tế để xác nhận chuẩn."
+        )
+
+    _write_markdown_nfc(page_path, normalized_content)
+    ingest_res = ingest_canonical_wiki_page(
+        store,
+        page_path,
+        editor_role=editor_role,
+        reset_unapproved=True,
+    )
+    if approve_immediately:
+        return approve_canonical_wiki_page(
+            store,
+            canonical_name,
+            approver=approver,
+            note=note or "Cập nhật và xác nhận trực tiếp trên Web",
+        )
+    return ingest_res
+
+
+def preseed_wiki_drafts_from_survey(
+    store: OfficeMemoryStore,
+    *,
+    products: str = "chưa có dữ liệu",
+    customer: str = "chưa có dữ liệu",
+    why_us: str = "chưa có dữ liệu",
+    competitors: str = "chưa có dữ liệu",
+    channels: str = "chưa có dữ liệu",
+    taboo: str = "chưa có dữ liệu",
+    today: str | None = None,
+) -> list[str]:
+    """Seed initial `CHƯA DUYỆT` (`pending_review`) drafts into empty child wiki pages from non-blank survey answers."""
+    stamp = today or dt.date.today().isoformat()
+    wiki_dir = store.office_root / "wiki"
+    wiki_dir.mkdir(parents=True, exist_ok=True)
+
+    def _is_filled(val: str) -> bool:
+        clean = nfc(val or "").strip()
+        return bool(clean) and clean.lower() != "chưa có dữ liệu"
+
+    seeds: list[tuple[str, list[str]]] = []
+    if _is_filled(products) or _is_filled(taboo):
+        bullets: list[str] = []
+        if _is_filled(products):
+            bullets.append(f"- Sản phẩm & mức giá chủ cung cấp: {nfc(products).strip()}")
+        if _is_filled(taboo):
+            bullets.append(f"- Lưu ý / điều cấm từ chủ: {nfc(taboo).strip()}")
+        seeds.append(("san-pham.md", bullets))
+
+    if _is_filled(customer):
+        seeds.append(("khach-hang.md", [f"- Chủ kể lại nhóm khách hàng mục tiêu: {nfc(customer).strip()}"]))
+
+    if _is_filled(why_us) or _is_filled(taboo):
+        bullets_th: list[str] = []
+        if _is_filled(why_us):
+            bullets_th.append(f"- Lý do khách chọn thương hiệu: {nfc(why_us).strip()}")
+        if _is_filled(taboo):
+            bullets_th.append(f"- Điều cấm & quy định ngành: {nfc(taboo).strip()}")
+        seeds.append(("thuong-hieu.md", bullets_th))
+
+    if _is_filled(competitors):
+        seeds.append(("doi-thu.md", [f"- Đối thủ chính chủ nêu trong khảo sát: {nfc(competitors).strip()}"]))
+
+    if _is_filled(channels):
+        seeds.append(("kenh-tai-nguyen.md", [f"- Kênh & ngân sách dự kiến từ khảo sát: {nfc(channels).strip()}"]))
+
+    seeded_pages: list[str] = []
+    for page_name, bullet_lines in seeds:
+        target = wiki_dir / page_name
+        if not target.is_file():
+            tpl = _ENGINE_TEMPLATES_WIKI_DIR / page_name
+            if tpl.is_file():
+                _write_markdown_nfc(target, tpl.read_text(encoding="utf-8-sig"))
+            else:
+                continue
+        if not is_canonical_wiki_page(target, store.office_root):
+            continue
+        existing_nfc, _ = _read_markdown_nfc(target)
+        if _extract_approval_status(existing_nfc) == STATUS_APPROVED:
+            continue
+        if has_substantive_wiki_content(page_name, existing_nfc, store.office_root):
+            continue
+
+        joined_bullets = "\n".join(bullet_lines)
+        updated = re.sub(
+            r"^(-[ \t]*Cập\s+nhật[ \t]*:[ \t]*).*$",
+            rf"\g<1>{stamp}",
+            existing_nfc,
+            count=1,
+            flags=re.IGNORECASE | re.MULTILINE,
+        )
+        if "## Từ buổi phỏng vấn" in updated:
+            updated = re.sub(
+                r"(##[ \t]+Từ\s+buổi\s+phỏng\s+vấn.*?\n\n?)-[ \t]*chưa\s+có\s+dữ\s+liệu",
+                lambda m: f"{m.group(1)}{joined_bullets}",
+                updated,
+                count=1,
+                flags=re.IGNORECASE | re.DOTALL,
+            )
+        else:
+            # Insert a dedicated `## Từ buổi phỏng vấn` block right before the first `## ` section
+            first_h2 = _NEXT_H2_RE.search(updated)
+            interview_block = f"## Từ buổi phỏng vấn\n\n{joined_bullets}\n\n"
+            if first_h2:
+                updated = updated[: first_h2.start()] + interview_block + updated[first_h2.start() :]
+            else:
+                updated = updated.rstrip() + f"\n\n{interview_block}"
+
+        _write_markdown_nfc(target, updated)
+        ingest_canonical_wiki_page(store, target, editor_role="ceo", reset_unapproved=True)
+        seeded_pages.append(page_name)
+
+    return seeded_pages
+
+
+def list_canonical_wiki_status(
+    office_root: Path | str,
+    *,
+    active_roles: set[str] | None = None,
+    open_wiki_tasks: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Scan all 13 canonical `wiki/*.md` pages and report 4-state lifecycle, assignee, and substantive status."""
     wiki_dir = Path(office_root) / "wiki"
+    task_map = open_wiki_tasks or {}
     statuses: list[dict[str, Any]] = []
     for page_name, owner_role in CANONICAL_WIKI_PAGES.items():
+        is_living = page_name in LIVING_LOG_WIKI_PAGES
+        eff_assignee = resolve_effective_wiki_assignee(page_name, active_roles)
+        skill_name = WIKI_DRAFT_SKILL_MAP.get(page_name)
+        active_task = task_map.get(page_name)
         page_path = wiki_dir / page_name
         if not is_canonical_wiki_page(page_path, office_root) or not page_path.is_file():
             statuses.append(
                 {
                     "page_name": page_name,
+                    "title_vi": WIKI_PAGE_TITLES_VI.get(page_name, page_name),
                     "owner_role": owner_role,
+                    "effective_assignee": eff_assignee,
+                    "skill_name": skill_name,
                     "exists": False,
                     "approval_status": STATUS_MISSING,
                     "missing_data_count": 0,
+                    "has_substantive_content": False,
+                    "is_living_log": is_living,
+                    "active_task_code": active_task,
+                    "content_state": "drafting" if active_task else ("living_empty" if is_living else "empty_template"),
                 }
             )
             continue
 
         text_nfc, _ = _read_markdown_nfc(page_path)
+        approval_st = _extract_approval_status(text_nfc)
+        has_content = has_substantive_wiki_content(page_name, text_nfc, office_root)
+        if approval_st == STATUS_APPROVED:
+            content_state = "approved"
+        elif active_task:
+            content_state = "drafting"
+        elif has_content:
+            content_state = "pending_review"
+        elif is_living:
+            content_state = "living_empty"
+        else:
+            content_state = "empty_template"
+
         statuses.append(
             {
                 "page_name": page_name,
+                "title_vi": WIKI_PAGE_TITLES_VI.get(page_name, page_name),
                 "owner_role": owner_role,
+                "effective_assignee": eff_assignee,
+                "skill_name": skill_name,
                 "exists": True,
-                "approval_status": _extract_approval_status(text_nfc),
+                "approval_status": approval_st,
                 "missing_data_count": len(_MISSING_DATA_RE.findall(text_nfc)),
+                "has_substantive_content": has_content,
+                "is_living_log": is_living,
+                "active_task_code": active_task,
+                "content_state": content_state,
             }
         )
     return statuses

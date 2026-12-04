@@ -91,12 +91,20 @@ from ..skill_evolution import (
 from ..text_vn import nfc
 from ..wiki_sync import (
     CANONICAL_WIKI_PAGES,
+    STEP4_CORE_WIKI_ORDER,
+    WIKI_DRAFT_SKILL_MAP,
+    WIKI_PAGE_TITLES_VI,
     _extract_approval_status,
     _normalize_canonical_page_name,
     _read_markdown_nfc,
     approve_canonical_wiki_page,
+    count_active_desktop_sessions,
+    has_substantive_wiki_content,
     ingest_canonical_wiki_page,
     list_canonical_wiki_status,
+    preseed_wiki_drafts_from_survey,
+    resolve_effective_wiki_assignee,
+    save_canonical_wiki_page,
 )
 from ..workspace_manager import (
     list_registered_companies,
@@ -317,6 +325,20 @@ class WikiApproveRequest(BaseModel):
     page_name: str
     approver: str = "CEO"
     note: str = ""
+
+
+class WikiSaveRequest(BaseModel):
+    page_name: str
+    content: str
+    approve_immediately: bool = False
+    approver: str = "CEO"
+    note: str = ""
+
+
+class WikiDraftRequest(BaseModel):
+    page_name: str | None = None
+    batch_empty_core: bool = False
+    instruction_note: str = ""
 
 
 class SkillProposalCreateRequest(BaseModel):
@@ -1067,6 +1089,28 @@ def create_app(
 
     # ── v4.0 Unified Living Office Endpoints (9 Staff, Trust Ladder, Kanban, SePay, Choreography) ──
 
+    def _collect_open_wiki_tasks() -> dict[str, str]:
+        open_map: dict[str, str] = {}
+        rows = store.conn.execute(
+            """
+            SELECT task_code, title, constraints_text
+              FROM office_tasks
+             WHERE status IN ('not_started', 'in_progress')
+             ORDER BY rowid DESC
+            """
+        ).fetchall()
+        for r in rows:
+            blob = f"{r['title'] or ''}\n{r['constraints_text'] or ''}"
+            for cname in CANONICAL_WIKI_PAGES:
+                if f"wiki/{cname}" in blob or f"[WIKI:{cname}]" in blob:
+                    open_map.setdefault(cname, str(r["task_code"]))
+        return open_map
+
+    def _current_wiki_statuses() -> list[dict[str, Any]]:
+        active_set = {str(r["slug"]) for r in ops_engine.get_roster(active_only=True)}
+        open_map = _collect_open_wiki_tasks()
+        return list_canonical_wiki_status(root, active_roles=active_set, open_wiki_tasks=open_map)
+
     @app.get("/api/v4/state")
     def api_v4_state(since_choreo_id: int = 0) -> dict[str, Any]:
         decisions = list_decisions(decisions_file)
@@ -1087,7 +1131,8 @@ def create_app(
             "knowledge_audit": ops_engine.audit_knowledge_gaps_and_conflicts(),
             "inbox_playbook": list(INBOX_OBJECTION_PLAYBOOK),
             "onboarding": ops_engine.get_onboarding_progress(),
-            "wiki_status": list_canonical_wiki_status(root),
+            "wiki_status": _current_wiki_statuses(),
+            "desktop_sessions": count_active_desktop_sessions(root),
             "model_eval_recommendations": ops_engine.compute_model_routing_recommendations(),
             "choreography": ops_engine.list_recent_choreography(since_id=since_choreo_id),
         }
@@ -1273,7 +1318,195 @@ def create_app(
             "page_name": canonical_name,
             "owner_role": CANONICAL_WIKI_PAGES[canonical_name],
             "status": _extract_approval_status(content_nfc),
+            "has_substantive_content": has_substantive_wiki_content(canonical_name, content_nfc, root),
             "content": content_nfc,
+        }
+
+    @app.put("/api/v4/wiki/page")
+    def api_v4_wiki_save(req: WikiSaveRequest) -> dict[str, Any]:
+        try:
+            res = save_canonical_wiki_page(
+                store,
+                req.page_name,
+                req.content,
+                editor_role="ceo",
+                approve_immediately=req.approve_immediately,
+                approver=req.approver,
+                note=req.note,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        event_kind = "wiki_approved" if req.approve_immediately else "wiki_updated_on_web"
+        msg = (
+            f"[WEB-CRM] Chủ đã cập nhật và XÁC NHẬN CHUẨN trang `wiki/{res['page_name']}`."
+            if req.approve_immediately
+            else f"[WEB-CRM] Chủ vừa chỉnh sửa bản nháp trang `wiki/{res['page_name']}` trên Web."
+        )
+        enqueue_channel_notification(
+            store.conn,
+            event_kind=event_kind,
+            content_text=msg,
+            meta={"page_name": res["page_name"]},
+        )
+        return {**res, "pages": _current_wiki_statuses()}
+
+    @app.post("/api/v4/wiki/request-draft")
+    def api_v4_wiki_request_draft(req: WikiDraftRequest) -> dict[str, Any]:
+        statuses = _current_wiki_statuses()
+        by_name = {item["page_name"]: item for item in statuses}
+        active_set = {str(r["slug"]) for r in ops_engine.get_roster(active_only=True)}
+        open_map = _collect_open_wiki_tasks()
+
+        target_pages: list[str] = []
+        if req.page_name:
+            try:
+                target_pages.append(_normalize_canonical_page_name(req.page_name))
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        elif req.batch_empty_core:
+            for cname in STEP4_CORE_WIKI_ORDER:
+                info = by_name.get(cname)
+                if info and info["content_state"] == "empty_template":
+                    target_pages.append(cname)
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail="Cần chỉ định `page_name` hoặc bật `batch_empty_core=true`.",
+            )
+
+        clean_note = nfc(req.instruction_note or "").strip()
+        created_tasks: list[dict[str, Any]] = []
+        reused_existing = False
+
+        for cname in target_pages:
+            if cname in open_map:
+                existing_code = open_map[cname]
+                reused_existing = True
+                row = store.conn.execute(
+                    "SELECT task_code, title, assignee_slug, status FROM office_tasks WHERE task_code = ?",
+                    (existing_code,),
+                ).fetchone()
+                if row is not None:
+                    created_tasks.append(dict(row))
+                continue
+
+            assignee = resolve_effective_wiki_assignee(cname, active_set)
+            skill_slug = WIKI_DRAFT_SKILL_MAP.get(cname)
+            title_vi = WIKI_PAGE_TITLES_VI.get(cname, cname)
+            task_title = nfc(f"Soạn nháp Sổ tay: {title_vi} (wiki/{cname})")
+            constraints = nfc(
+                f"[WIKI:{cname}] Đọc wiki/ho-so-doanh-nghiep.md và cập nhật bản nháp vào wiki/{cname} "
+                f"(giữ nguyên Trạng thái: CHƯA DUYỆT để trình chủ duyệt trên Web)."
+                + (f" Lưu ý từ chủ: {clean_note}" if clean_note else "")
+            )
+
+            delegator = "chief-of-staff" if ops_engine.roster_preset == "legacy_9_elite" else "ceo"
+            if assignee == delegator:
+                stamp = dt.datetime.now(dt.timezone.utc).strftime("%y%m%d%H%M")
+                stem = cname.removesuffix(".md")[:12].upper()
+                candidate_code = f"WK-{stem}-{stamp}"
+                seq = 2
+                while store.conn.execute(
+                    "SELECT 1 FROM office_tasks WHERE task_code = ?",
+                    (candidate_code,),
+                ).fetchone():
+                    candidate_code = f"WK-{stem}-{stamp}-{seq}"
+                    seq += 1
+                now_ts = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
+                store.conn.execute(
+                    """
+                    INSERT INTO office_tasks (
+                        task_code, goal_title, title, assignee_slug, reviewer_slug, delegated_by,
+                        delegation_depth, depends_on_code, status, requires_ceo_approval, action_type,
+                        deadline_str, budget_vnd, constraints_text, done_criteria,
+                        ticket_type, parent_task_code, skill_name, requires_ops_handoff,
+                        handoff_note, campaign_shared_brief_path, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, 'ceo', 'owner', 0, NULL, 'in_progress', 1, 'standard_work',
+                              '24h', 0, ?, 'Điền đầy đủ dữ kiện thật vào trang wiki và trình chủ duyệt',
+                              'le', NULL, ?, 0, '', NULL, ?, ?)
+                    """,
+                    (
+                        candidate_code,
+                        nfc("Bước 4: Hoàn thiện Sổ tay Doanh nghiệp"),
+                        task_title,
+                        assignee,
+                        constraints,
+                        skill_slug,
+                        now_ts,
+                        now_ts,
+                    ),
+                )
+                store.conn.commit()
+                ops_engine._sync_tasks_markdown()
+                created_tasks.append(
+                    {
+                        "task_code": candidate_code,
+                        "title": task_title,
+                        "assignee_slug": assignee,
+                        "status": "in_progress",
+                    }
+                )
+            else:
+                created = ops_engine.create_delegated_task(
+                    goal_title="Bước 4: Hoàn thiện Sổ tay Doanh nghiệp",
+                    title=task_title,
+                    assignee_slug=assignee,
+                    delegated_by=delegator,
+                    requires_ceo_approval=True,
+                    action_type="standard_work",
+                    deadline_str="24h",
+                    constraints_text=constraints,
+                    done_criteria="Điền đầy đủ dữ kiện thật vào trang wiki và trình chủ duyệt",
+                    ticket_type="le",
+                    skill_name=skill_slug,
+                    auto_queue_on_wip_cap=True,
+                )
+                created_tasks.append(
+                    {
+                        "task_code": created["task_code"],
+                        "title": task_title,
+                        "assignee_slug": assignee,
+                        "status": created["status"],
+                    }
+                )
+
+            ops_engine.emit_choreography(
+                event_type="handoff_walk",
+                from_slug="ceo",
+                to_slug=assignee if assignee != "ceo" else None,
+                target_station="memory-cabinet" if assignee == "ceo" else None,
+                bubble_text=f"Giao soạn Sổ tay: {title_vi}",
+                badge_tone="info",
+            )
+
+        if created_tasks and not reused_existing:
+            summary_items = ", ".join(
+                f"{t['task_code']} -> `{t['assignee_slug']}`" for t in created_tasks
+            )
+            page_list_str = ", ".join(f"wiki/{p}" for p in target_pages)
+            outbox_text = nfc(
+                f"[WEB-CRM] Chủ yêu cầu soạn nháp Sổ tay ({page_list_str}) — Phiếu: {summary_items}. "
+                "＠[CEO] tra `ops/so-phien.md` và nhắn địa chỉ `local_...` của đúng khung chat nhân sự phụ trách "
+                "cập nhật trực tiếp file `wiki/*.md` (giữ `Trạng thái: CHƯA DUYỆT`) để đồng bộ lên Web trình chủ duyệt."
+                + (f" Ghi chú của chủ: {clean_note}" if clean_note else "")
+            )
+            enqueue_channel_notification(
+                store.conn,
+                event_kind="wiki_draft_requested",
+                content_text=outbox_text,
+                meta={
+                    "pages": ",".join(target_pages),
+                    "first_task_code": created_tasks[0]["task_code"],
+                },
+            )
+
+        return {
+            "ok": True,
+            "tasks": created_tasks,
+            "reused_existing": reused_existing,
+            "desktop_sessions": count_active_desktop_sessions(root),
+            "pages": _current_wiki_statuses(),
         }
 
     @app.post("/api/v4/questions/enqueue")
@@ -1358,6 +1591,21 @@ def create_app(
         )
         interview_path.write_text(interview_md, encoding="utf-8", newline="\n")
 
+        user_text_fields = (
+            brand,
+            pitch,
+            customer,
+            products,
+            why_us,
+            competitors,
+            channels,
+            goal_90,
+            taboo,
+            work_prefs,
+        )
+        has_any_survey_fact = any(val != "chưa có dữ liệu" for val in user_text_fields)
+        effective_industry_line = industry if has_any_survey_fact else "chưa có dữ liệu"
+
         wiki_dir = root / "wiki"
         wiki_dir.mkdir(parents=True, exist_ok=True)
         ho_so_path = wiki_dir / "ho-so-doanh-nghiep.md"
@@ -1369,7 +1617,7 @@ def create_app(
             "## 1. Doanh nghiệp\n\n"
             f"- Tên thương hiệu: {brand}\n"
             f"- Bán gì, trong một câu: {pitch}\n"
-            f"- Mẫu ngành: {industry}\n\n"
+            f"- Mẫu ngành: {effective_industry_line}\n\n"
             "## 2. Sản phẩm chính và giá\n\n"
             f"{products}\n\n"
             "## 3. Khách hàng mục tiêu\n\n"
@@ -1392,8 +1640,19 @@ def create_app(
         ho_so_path.write_text(ho_so_md, encoding="utf-8", newline="\n")
         ingest_canonical_wiki_page(store, ho_so_path, editor_role="ceo")
 
+        preseeded_pages = preseed_wiki_drafts_from_survey(
+            store,
+            products=products,
+            customer=customer,
+            why_us=why_us,
+            competitors=competitors,
+            channels=channels,
+            taboo=taboo,
+            today=today,
+        )
+
         wiki_approved = False
-        if req.approve_wiki:
+        if req.approve_wiki and has_substantive_wiki_content("ho-so-doanh-nghiep.md", ho_so_md, root):
             approve_canonical_wiki_page(
                 store,
                 "ho-so-doanh-nghiep.md",
@@ -1404,7 +1663,14 @@ def create_app(
             enqueue_channel_notification(
                 store.conn,
                 event_kind="wiki_approved",
-                content_text=f"[WEB-CRM] Hồ sơ thương hiệu `{brand}` đã được chủ khởi tạo và DUYỆT.",
+                content_text=(
+                    f"[WEB-CRM] Hồ sơ thương hiệu `{brand}` đã được chủ khởi tạo và DUYỆT."
+                    + (
+                        f" Đã tách sẵn nháp chờ duyệt cho: {', '.join(preseeded_pages)}."
+                        if preseeded_pages
+                        else ""
+                    )
+                ),
                 meta={"page_name": "ho-so-doanh-nghiep.md"},
             )
 
@@ -1439,6 +1705,7 @@ def create_app(
         return {
             "ok": True,
             "wiki_approved": wiki_approved,
+            "preseeded_pages": preseeded_pages,
             "enabled_modules": enabled_roles,
             "onboarding": ops_engine.get_onboarding_progress(),
             "ceo_copy_command": build_ceo_copy_command(
@@ -1448,7 +1715,11 @@ def create_app(
 
     @app.get("/api/v4/wiki/status")
     def api_v4_wiki_status() -> dict[str, Any]:
-        return {"ok": True, "pages": list_canonical_wiki_status(root)}
+        return {
+            "ok": True,
+            "pages": _current_wiki_statuses(),
+            "desktop_sessions": count_active_desktop_sessions(root),
+        }
 
     @app.get("/api/v4/onboarding")
     def api_v4_onboarding() -> dict[str, Any]:
@@ -1644,6 +1915,7 @@ def create_app(
         }
 
     @app.post("/api/v4/webhooks/sepay")
+    @app.post("/api/v4/sepay/webhook")
     async def api_v4_sepay_webhook(
         request: Request,
         authorization: str | None = Header(default=None),
