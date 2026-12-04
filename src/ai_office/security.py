@@ -31,7 +31,13 @@ class RedLaneApprovalRequiredError(PermissionError):
 SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"sk-ant-[a-zA-Z0-9_-]{12,}"), "«REDACTED_ANTHROPIC_TOKEN»"),
     (re.compile(r"sk-(?:proj-)?[a-zA-Z0-9_-]{20,}"), "«REDACTED_OPENAI_KEY»"),
+    (re.compile(r"github_pat_[A-Za-z0-9_]{22,}"), "«REDACTED_GITHUB_TOKEN»"),
     (re.compile(r"gh[pousr]_[A-Za-z0-9_]{20,}"), "«REDACTED_GITHUB_TOKEN»"),
+    (re.compile(r"glpat-[A-Za-z0-9_-]{20,}"), "«REDACTED_GITLAB_TOKEN»"),
+    (
+        re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
+        "«REDACTED_JWT_TOKEN»",
+    ),
     (re.compile(r"xox[baprs]-[A-Za-z0-9-]{15,}"), "«REDACTED_SLACK_TOKEN»"),
     (re.compile(r"\b\d{8,12}:[A-Za-z0-9_-]{30,}\b"), "«REDACTED_TELEGRAM_BOT_TOKEN»"),
     (
@@ -43,6 +49,10 @@ SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
         r"\1=«REDACTED_SECRET»",
     ),
 ]
+
+_PII_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_PII_VN_PHONE_RE = re.compile(r"(?<!\w)(?:\+84|84|0)[35789]\d{8}(?!\d)")
+_PII_BANK_ACCT_RE = re.compile(r"(?<!\d)\d{9,19}(?!\d)")
 
 HIDDEN_STYLE_RE = re.compile(
     r"(?:display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0+)?\b|"
@@ -68,6 +78,18 @@ def redact_secrets(text: str) -> str:
     out = nfc(text)
     for rx, replacement in SECRET_PATTERNS:
         out = rx.sub(replacement, out)
+    return out
+
+
+def deidentify_training_text(text: str) -> str:
+    """
+    Scrub both credentials and customer PII (emails, VN phone numbers, 9-19 digit bank/card numbers)
+    for `ai-learning/*.jsonl` compliance with Vietnam Law on Personal Data Protection 91/2025/QH15.
+    """
+    out = redact_secrets(text)
+    out = _PII_EMAIL_RE.sub("<EMAIL>", out)
+    out = _PII_VN_PHONE_RE.sub("<SDT>", out)
+    out = _PII_BANK_ACCT_RE.sub("<SO_TK>", out)
     return out
 
 
