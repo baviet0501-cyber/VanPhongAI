@@ -12,6 +12,7 @@ import {
   fetchV4State,
   fetchWorkflowRetrospective,
   fetchWorkspacesApi,
+  resolveWikiContentState,
   type SkillCatalogItem,
   type SkillOverlayProposalItem,
   switchWorkspaceApi,
@@ -105,6 +106,7 @@ export interface PortalV2Context {
   onNotifyCeoCommand: (cmd: string, message?: string) => void;
   onNavigateSection: (section: CrmSectionId) => void;
   onOpenSkillDoc?: (skillSlug: string) => void;
+  onOpenWikiDoc?: (pageName: string) => void;
   onJumpToAgentDesk: (roleSlug: string, seatUid?: string) => void;
   onAnswerQuestion: (
     questionId: string,
@@ -466,10 +468,25 @@ export function PortalV2App({
     [setActiveSection],
   );
 
+  const handleOpenWikiDoc = useCallback(
+    (pageName: string) => {
+      const clean = pageName.startsWith('wiki/') ? pageName : `wiki/${pageName}`;
+      setSelectedKnowledgePath(clean);
+      setActiveSection('knowledge_sales');
+    },
+    [setActiveSection],
+  );
+
   const effectiveRoster = fullRoster.length > 0 ? fullRoster : (v4State?.roster ?? []);
   const activeRolesCount = effectiveRoster.filter((r) => r.active !== false).length;
   const openTasksCount = (v4State?.tasks ?? []).filter((t) => t.status !== 'done').length;
   const pendingDecisionsCount = v4State?.pending_decisions_count ?? 0;
+  const pendingWikiReviewCount = useMemo(
+    () =>
+      (v4State?.wiki_status ?? []).filter((w) => resolveWikiContentState(w) === 'pending_review')
+        .length,
+    [v4State?.wiki_status],
+  );
 
   const ctx: PortalV2Context = {
     v4State,
@@ -489,6 +506,7 @@ export function PortalV2App({
     onNotifyCeoCommand: notifyCeoCommand,
     onNavigateSection: setActiveSection,
     onOpenSkillDoc: handleOpenSkillDoc,
+    onOpenWikiDoc: handleOpenWikiDoc,
     onJumpToAgentDesk,
     onAnswerQuestion: handleAnswerQuestion,
   };
@@ -523,7 +541,8 @@ export function PortalV2App({
           badges={{
             activeRolesCount,
             openTasksCount,
-            attentionCount: pendingDecisionsCount + mergedPendingQuestions.length,
+            attentionCount:
+              pendingDecisionsCount + pendingWikiReviewCount + mergedPendingQuestions.length,
           }}
         />
 
@@ -538,7 +557,7 @@ export function PortalV2App({
             onRefresh={() => void refreshAll()}
             pendingQuestionsCount={mergedPendingQuestions.length}
             onOpenQuestionModal={() => setQuestionModalMinimized(false)}
-            pendingDecisionsCount={pendingDecisionsCount}
+            pendingDecisionsCount={pendingDecisionsCount + pendingWikiReviewCount}
             onOpenApprovals={() => setActiveSection('approvals')}
             commandOpen={commandOpen}
             onCommandOpenChange={setCommandOpen}

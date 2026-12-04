@@ -1,11 +1,15 @@
 // typescript ~5.9 / src/portal-v2/features/approvals/ApprovalsPage.tsx / Non-Tech Approval Center + Copy QA + Guided AI Coaching
 import {
+  fetchWikiPageContent,
   normalizeNfc,
   postJson,
+  requestWikiDraftApi,
   resolveSkillProposalApi,
+  resolveWikiContentState,
 } from '@v2/api/portalApi.js';
 import { DecisionResolverCard } from '@v2/components/decisions/DecisionResolverCard.js';
 import { RedLaneApprovalCard } from '@v2/components/decisions/RedLaneApprovalCard.js';
+import { ExecutiveMarkdownReader } from '@v2/components/markdown/ExecutiveMarkdownReader.js';
 import { Badge } from '@v2/components/ui/badge.js';
 import { Button } from '@v2/components/ui/button.js';
 import {
@@ -26,12 +30,15 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@v2/components/ui/tabs
 import { Textarea } from '@v2/components/ui/textarea.js';
 import {
   formatDepartmentLabel,
+  formatRoleDisplayName,
   formatSkillDisplayName,
+  formatWikiDocMeta,
 } from '@v2/lib/humanizeBusinessText.js';
 import { cn } from '@v2/lib/utils.js';
 import type { PortalV2Context } from '@v2/PortalV2App.js';
 import {
   ArrowRight,
+  BookOpenCheck,
   CheckCircle2,
   GraduationCap,
   Search,
@@ -70,6 +77,18 @@ export function ApprovalsPage({ ctx }: { ctx: PortalV2Context }) {
   const [coachMsg, setCoachMsg] = useState('');
   const [coachWarnMsg, setCoachWarnMsg] = useState('');
   const [decisionSearch, setDecisionSearch] = useState('');
+  const [previewWikiMap, setPreviewWikiMap] = useState<Record<string, string>>({});
+  const [openWikiPreviewName, setOpenWikiPreviewName] = useState<string | null>(null);
+  const [reviseWikiName, setReviseWikiName] = useState<string | null>(null);
+  const [reviseWikiNote, setReviseWikiNote] = useState('');
+
+  const pendingWikiReviews = useMemo(
+    () =>
+      (ctx.v4State?.wiki_status ?? []).filter(
+        (w) => resolveWikiContentState(w) === 'pending_review',
+      ),
+    [ctx.v4State?.wiki_status],
+  );
 
   const pendingSkillProposals = useMemo(
     () => (ctx.skillProposals ?? []).filter((p) => p.status === 'pending'),
@@ -129,6 +148,54 @@ export function ApprovalsPage({ ctx }: { ctx: PortalV2Context }) {
     setBusy(true);
     try {
       await resolveSkillProposalApi(proposalCode, action);
+      await ctx.onRefresh();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleWikiPreview = async (pageName: string) => {
+    if (openWikiPreviewName === pageName) {
+      setOpenWikiPreviewName(null);
+      return;
+    }
+    setOpenWikiPreviewName(pageName);
+    if (!previewWikiMap[pageName]) {
+      const res = await fetchWikiPageContent(pageName);
+      if (res?.content) {
+        setPreviewWikiMap((prev) => ({ ...prev, [pageName]: res.content }));
+      }
+    }
+  };
+
+  const handleApproveWikiFromCenter = async (pageName: string) => {
+    setBusy(true);
+    try {
+      const res = await postJson<{ ceo_copy_command?: string }>('/api/v4/wiki/approve', {
+        page_name: pageName,
+        approver: 'CEO',
+      });
+      if (res.ok && res.data.ceo_copy_command) {
+        ctx.onNotifyCeoCommand(
+          res.data.ceo_copy_command,
+          `Đã xác nhận chuẩn trang ${formatWikiDocMeta(pageName).title}`,
+        );
+      }
+      await ctx.onRefresh();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReviseWikiFromCenter = async (pageName: string) => {
+    setBusy(true);
+    try {
+      await requestWikiDraftApi({
+        page_name: pageName,
+        instruction_note: reviseWikiNote,
+      });
+      setReviseWikiName(null);
+      setReviseWikiNote('');
       await ctx.onRefresh();
     } finally {
       setBusy(false);
@@ -240,7 +307,11 @@ export function ApprovalsPage({ ctx }: { ctx: PortalV2Context }) {
           <TabsTrigger value="needs_you" className="gap-1.5 text-xs">
             <Sparkles className="size-3.5" aria-hidden="true" />
             Cần Bạn Quyết Định (
-            {ctx.pendingQuestions.length + pendingSkillProposals.length + pendingDecisions.length})
+            {ctx.pendingQuestions.length +
+              pendingSkillProposals.length +
+              pendingDecisions.length +
+              pendingWikiReviews.length}
+            )
           </TabsTrigger>
           <TabsTrigger value="copy_qa" className="gap-1.5 text-xs">
             <ShieldCheck className="size-3.5" aria-hidden="true" />
@@ -483,6 +554,136 @@ export function ApprovalsPage({ ctx }: { ctx: PortalV2Context }) {
                   onPageChange={skillProposalsPage.setPage}
                   onPageSizeChange={skillProposalsPage.setPageSize}
                 />
+              </div>
+            )}
+          </div>
+
+          {/* 4. Enterprise Wiki Handbook Drafts Pending Owner Confirmation */}
+          <div className="space-y-2" data-testid="wiki-pending-reviews-section">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <h2 className="text-sm font-semibold text-foreground">
+                  4. Sổ tay Doanh nghiệp chờ bạn xác nhận chuẩn ({pendingWikiReviews.length})
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  Chỉ hiển thị những trang đã có dữ liệu nháp thực tế (tự động ẩn các trang mẫu còn trống).
+                </p>
+              </div>
+            </div>
+
+            {pendingWikiReviews.length === 0 ? (
+              <Card className="border-dashed py-3 text-center text-xs text-muted-foreground">
+                Hiện không có bản nháp Sổ tay nào đang chờ xác nhận.
+              </Card>
+            ) : (
+              <div className="space-y-3">
+                {pendingWikiReviews.map((wiki) => {
+                  const meta = formatWikiDocMeta(wiki.page_name);
+                  const roleLabel = formatRoleDisplayName(
+                    wiki.effective_assignee || wiki.owner_role,
+                  );
+                  const isPreviewOpen = openWikiPreviewName === wiki.page_name;
+                  const isRevising = reviseWikiName === wiki.page_name;
+                  return (
+                    <Card key={wiki.page_name} className="py-3.5">
+                      <CardHeader className="pb-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <BookOpenCheck className="size-4 text-primary" aria-hidden="true" />
+                            <span className="text-sm font-semibold text-foreground">
+                              {meta.title}
+                            </span>
+                            <Badge
+                              variant="outline"
+                              className="border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-700 dark:text-amber-300"
+                            >
+                              Chờ duyệt
+                            </Badge>
+                            <Badge variant="secondary" className="text-[11px]">
+                              Phụ trách: {roleLabel}
+                            </Badge>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="h-7 text-xs"
+                              onClick={() => void handleToggleWikiPreview(wiki.page_name)}
+                            >
+                              {isPreviewOpen ? 'Thu gọn bản nháp' : 'Xem nhanh nội dung'}
+                            </Button>
+                            {ctx.onOpenWikiDoc ? (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="h-7 gap-1 text-xs"
+                                onClick={() => ctx.onOpenWikiDoc?.(wiki.page_name)}
+                              >
+                                <span>Mở trang tài liệu</span>
+                                <ArrowRight className="size-3" aria-hidden="true" />
+                              </Button>
+                            ) : null}
+                          </div>
+                        </div>
+                      </CardHeader>
+                      <CardContent className="space-y-2.5 text-xs">
+                        {isPreviewOpen ? (
+                          <ExecutiveMarkdownReader
+                            markdown={
+                              previewWikiMap[wiki.page_name] || '# Đang tải nội dung bản nháp...'
+                            }
+                            documentPath={`wiki/${wiki.page_name}`}
+                            className="max-h-72"
+                          />
+                        ) : null}
+                        {isRevising ? (
+                          <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 p-2">
+                            <Input
+                              value={reviseWikiNote}
+                              onChange={(e) => setReviseWikiNote(e.target.value)}
+                              placeholder={`Ghi điểm cần sửa cho ${roleLabel}...`}
+                              className="h-8 min-w-52 flex-1 text-xs"
+                            />
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={busy}
+                              onClick={() => void handleReviseWikiFromCenter(wiki.page_name)}
+                              className="h-8 text-xs"
+                            >
+                              Gửi yêu cầu sửa lại
+                            </Button>
+                          </div>
+                        ) : null}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={busy}
+                            onClick={() => void handleApproveWikiFromCenter(wiki.page_name)}
+                            className="gap-1.5"
+                          >
+                            <CheckCircle2 className="size-3.5" aria-hidden="true" />
+                            Xác nhận chuẩn
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={busy}
+                            onClick={() =>
+                              setReviseWikiName(isRevising ? null : wiki.page_name)
+                            }
+                          >
+                            Yêu cầu AI viết lại
+                          </Button>
+                        </div>
+                      </CardContent>
+                    </Card>
+                  );
+                })}
               </div>
             )}
           </div>

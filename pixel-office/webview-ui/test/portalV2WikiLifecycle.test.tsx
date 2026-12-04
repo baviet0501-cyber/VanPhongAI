@@ -1,4 +1,5 @@
 // typescript ~5.9 / pixel-office/webview-ui/test/portalV2WikiLifecycle.test.tsx / vitest TDD suite for 4-state Wiki Lifecycle
+import { ApprovalsPage } from '@v2/features/approvals/ApprovalsPage.js';
 import { KnowledgeBackupPage } from '@v2/features/knowledge-backup/KnowledgeBackupPage.js';
 import type { PortalV2Context } from '@v2/PortalV2App.js';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -154,5 +155,23 @@ describe('Portal v2 — 4-State Enterprise Wiki Lifecycle in KnowledgeBackupPage
     expect(html).toContain('Xác nhận thông tin chuẩn');
     expect(html).toContain('Sửa trực tiếp');
     expect(html).toContain('Nhờ AI viết lại');
+  });
+
+  it('surfaces ONLY pending_review wiki drafts inside ApprovalsPage Cần Bạn Quyết Định while ignoring empty_template, living_empty, drafting, and approved pages', () => {
+    const ctx = buildWikiLifecycleContext('wiki/khach-hang.md');
+    ctx.onOpenWikiDoc = vi.fn();
+    const html = renderToStaticMarkup(<ApprovalsPage ctx={ctx} />);
+
+    // Total count in Cần Bạn Quyết Định includes the 1 pending_review wiki page (`khach-hang.md`)
+    expect(html).toContain('Cần Bạn Quyết Định (1)');
+    expect(html).toContain('Sổ tay Doanh nghiệp chờ bạn xác nhận chuẩn (1)');
+    expect(html).toContain('Chân dung Khách hàng Mục tiêu');
+    expect(html).toContain('Xác nhận chuẩn');
+    expect(html).toContain('Mở trang tài liệu');
+
+    // Must NOT list approved (`Hồ sơ Doanh nghiệp`), empty_template (`Danh mục Sản phẩm`), drafting (`Hồ sơ Đối thủ`), or living_empty (`Sổ Bài học`)
+    expect(html).not.toContain('Danh mục Sản phẩm &amp; Bảng giá');
+    expect(html).not.toContain('Hồ sơ Đối thủ Cạnh tranh');
+    expect(html).not.toContain('Sổ Bài học Vận hành Đúc kết');
   });
 });
