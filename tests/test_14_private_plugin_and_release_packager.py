@@ -439,6 +439,7 @@ def test_package_release_builds_clean_commercial_zip_without_leaks(tmp_path: Pat
         ".claude-plugin/marketplace.json",
         ".claude-plugin/plugin.json",
         "CAI-DAT-NHANH.cmd",
+        "Makefile",
         "README.md",
         "THIRD-PARTY-NOTICES.md",
         "LICENSES/Apache-2.0.txt",
@@ -446,6 +447,9 @@ def test_package_release_builds_clean_commercial_zip_without_leaks(tmp_path: Pat
         "bin/ai-office.cmd",
         "src/ai_office/cli.py",
         "mcp/office_memory_mcp.py",
+        "deploy/vps/install-vps.sh",
+        "deploy/vps/systemd/ai-office-tunnel.service",
+        "deploy/vps/zero-trust/setup-cloudflare-tunnel.sh",
         "deploy/windows-vps/cai-dat.ps1",
         "deploy/windows-vps/cai-dat.sh",
         "templates/LUAT-CHUNG.md",
@@ -462,6 +466,8 @@ def test_package_release_builds_clean_commercial_zip_without_leaks(tmp_path: Pat
         assert req in rel_entries, f"Missing required commercial release file in zip: {req}"
 
     for exec_entry in (
+        "deploy/vps/install-vps.sh",
+        "deploy/vps/zero-trust/setup-cloudflare-tunnel.sh",
         "deploy/windows-vps/cai-dat.sh",
         "bin/ai-office",
         "bin/ai-office-python.sh",
@@ -487,6 +493,7 @@ def _make_minimal_fake_repo(base: Path) -> Path:
     repo = base / "fake_repo"
     files = {
         "CAI-DAT-NHANH.cmd": "@echo off\r\n",
+        "Makefile": "install:\n\tbash deploy/vps/install-vps.sh\n",
         "README.md": "# Test\n",
         "THIRD-PARTY-NOTICES.md": "Apache-2.0\n",
         "pyproject.toml": '[project]\nname = "vanphongai"\nversion = "5.0.0"\n',
@@ -508,6 +515,9 @@ def _make_minimal_fake_repo(base: Path) -> Path:
         "src/ai_office/cli.py": "def main():\n    return 0\n",
         "mcp/office_memory_mcp.py": "#!/usr/bin/env python3\n",
         "templates/LUAT-CHUNG.md": "# Luat chung\n",
+        "deploy/vps/install-vps.sh": "#!/usr/bin/env bash\n",
+        "deploy/vps/systemd/ai-office-tunnel.service": "[Unit]\nDescription=Tunnel\n",
+        "deploy/vps/zero-trust/setup-cloudflare-tunnel.sh": "#!/usr/bin/env bash\n",
         "deploy/windows-vps/cai-dat.ps1": "# ps1\n",
         "deploy/windows-vps/cai-dat.sh": "#!/usr/bin/env bash\n",
         "pixel-office/package.json": '{"name": "pixel-office"}\n',

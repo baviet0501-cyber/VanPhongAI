@@ -20,7 +20,17 @@ import { agentCreatedMessage } from './agentMessages.js';
 import { createAgentState } from './agentState.js';
 import type { AgentStateStore } from './agentStateStore.js';
 import type { AgentState, AgentVisualProfile } from './types.js';
-import { isLoopbackHost } from './wsAuth.js';
+import {
+  bearerTokenValid,
+  cookieTokenValid,
+  isAllowedWebSocketOrigin,
+  isHostnameAllowed,
+  isLoopbackHost,
+  normalizeHostname,
+  privilegedHostnames,
+  standaloneTokenValid,
+  timingSafeStringEqual,
+} from './wsAuth.js';
 
 export const VN_STAFF_SESSION_PREFIX = 'vn-staff-';
 
@@ -331,6 +341,7 @@ export interface RosterSyncResult {
 export interface VnOfficeBridgeOptions {
   workspaceRoot?: string;
   pythonBaseUrl?: string;
+  allowedHostnames?: ReadonlySet<string>;
 }
 
 const VALID_ROLE_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -1090,6 +1101,65 @@ function isProxiedPath(url: string): boolean {
   return PROXIED_PREFIXES.some((prefix) => url === prefix || url.startsWith(prefix));
 }
 
+function resolveDefaultBridgeAllowedHosts(): ReadonlySet<string> {
+  const extra: string[] = [];
+  const rawList = process.env['AI_OFFICE_ALLOWED_HOSTS'];
+  if (rawList) {
+    for (const part of rawList.split(/[,\s]+/)) {
+      const trimmed = part.trim();
+      if (trimmed) extra.push(trimmed);
+    }
+  }
+  const cfHost = process.env['CLOUDFLARE_TUNNEL_HOSTNAME']?.trim();
+  if (cfHost) {
+    const cleanCf = cfHost.replace(/^https?:\/\//i, '').split('/')[0]?.trim();
+    if (cleanCf) extra.push(cleanCf);
+  }
+  return privilegedHostnames('127.0.0.1', extra);
+}
+
+function verifyBridgeHttpPrivilege(
+  request: FastifyRequest,
+  rawUrl: string,
+  serverToken: string,
+  allowedHostnames: ReadonlySet<string>,
+): { ok: true } | { ok: false; status: number; error: string } {
+  const pathname = rawUrl.split('?', 1)[0] ?? '';
+  // SePay bank transfer webhook carries its own SEPAY_WEBHOOK_API_KEY / HMAC verified by Python Core
+  if (request.method === 'POST' && pathname === '/api/v4/sepay/webhook') {
+    return { ok: true };
+  }
+
+  const strictAuth = process.env['AI_OFFICE_STRICT_AUTH'] === '1';
+  const requiresPrivilege = strictAuth || !isDirectLoopbackRequest(request);
+  if (!requiresPrivilege) {
+    return { ok: true };
+  }
+
+  if (!isHostnameAllowed(normalizeHostname(request.headers.host), allowedHostnames)) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Untrusted Host header: add domain to --allowed-host or AI_OFFICE_ALLOWED_HOSTS',
+    };
+  }
+  if (!isAllowedWebSocketOrigin(request.headers.origin, request.headers.host)) {
+    return { ok: false, status: 403, error: 'Cross-origin API request forbidden' };
+  }
+  if (
+    !bearerTokenValid(request.headers.authorization, serverToken) &&
+    !cookieTokenValid(request.headers.cookie, serverToken) &&
+    !standaloneTokenValid(rawUrl, serverToken)
+  ) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Unauthorized: open the tokenized CEO URL (?token=...) first',
+    };
+  }
+  return { ok: true };
+}
+
 export function registerVnOfficeBridgeRoutes(
   app: FastifyInstance,
   store: AgentStateStore,
@@ -1102,12 +1172,21 @@ export function registerVnOfficeBridgeRoutes(
     'http://127.0.0.1:8080'
   ).replace(/\/+$/, '');
   const workspaceRoot = options?.workspaceRoot ?? process.cwd();
+  const effectiveAllowedHosts = options?.allowedHostnames ?? resolveDefaultBridgeAllowedHosts();
 
   // 1. One-time URL token -> HttpOnly session cookie exchange for VPS browsers
   app.post('/api/auth/session-cookie', async (request: FastifyRequest, reply: FastifyReply) => {
+    if (!isHostnameAllowed(normalizeHostname(request.headers.host), effectiveAllowedHosts)) {
+      reply.code(403).send({ ok: false, error: 'Untrusted Host header' });
+      return;
+    }
+    if (!isAllowedWebSocketOrigin(request.headers.origin, request.headers.host)) {
+      reply.code(403).send({ ok: false, error: 'Cross-origin session exchange forbidden' });
+      return;
+    }
     const body = (request.body ?? {}) as { token?: string };
     const provided = typeof body.token === 'string' ? body.token : '';
-    if (!provided || provided !== serverToken) {
+    if (!provided || !serverToken || !timingSafeStringEqual(provided, serverToken)) {
       reply.code(401).send({ ok: false, error: 'Invalid server token' });
       return;
     }
@@ -1116,7 +1195,7 @@ export function registerVnOfficeBridgeRoutes(
       `pa_session=${encodeURIComponent(serverToken)}`,
       'Path=/',
       'HttpOnly',
-      'SameSite=Strict',
+      'SameSite=Lax',
       'Max-Age=2592000',
       ...(isHttps ? ['Secure'] : []),
     ];
@@ -1292,7 +1371,20 @@ export function registerVnOfficeBridgeRoutes(
 
   // Proxy only BeVietnamPro-* from Python Core so @fastify/static serves FSPixelSansUnicode-Regular.ttf
   app.get('/fonts/BeVietnamPro*', proxyAssetGet);
-  app.get('/media/*', proxyAssetGet);
+  app.get('/media/*', async (request: FastifyRequest, reply: FastifyReply) => {
+    const rawUrl = request.raw.url ?? request.url;
+    const authCheck = verifyBridgeHttpPrivilege(
+      request,
+      rawUrl,
+      serverToken,
+      effectiveAllowedHosts,
+    );
+    if (!authCheck.ok) {
+      reply.code(authCheck.status).send({ ok: false, error: authCheck.error });
+      return;
+    }
+    await proxyAssetGet(request, reply);
+  });
 
   // 4. Seamless Reverse Proxy for `/api/v4/*` and `/api/*` Python Core routes
   app.route({
@@ -1302,6 +1394,16 @@ export function registerVnOfficeBridgeRoutes(
       const rawUrl = request.raw.url ?? request.url;
       if (!isProxiedPath(rawUrl)) {
         reply.code(404).send({ ok: false, error: 'Unknown API endpoint' });
+        return;
+      }
+      const authCheck = verifyBridgeHttpPrivilege(
+        request,
+        rawUrl,
+        serverToken,
+        effectiveAllowedHosts,
+      );
+      if (!authCheck.ok) {
+        reply.code(authCheck.status).send({ ok: false, error: authCheck.error });
         return;
       }
       const targetUrl = `${pythonBaseUrl}${rawUrl}`;

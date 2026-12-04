@@ -1,4 +1,5 @@
 // typescript ~5.9 / pixel-office/webview-ui/src/crm/crmApi.ts / Typed REST client for :8080 via :3100 proxy
+import { serverToken } from '../transport/serverToken.js';
 import type {
   BackupHubStatusPayload,
   ExtendedV4State,
@@ -12,9 +13,21 @@ export function normalizeNfc(value: string): string {
   return value.normalize('NFC');
 }
 
-async function getJson<T>(url: string, fetchImpl: typeof fetch = fetch): Promise<T | null> {
+export function buildStandaloneAuthHeaders(
+  extra?: Record<string, string>,
+): Record<string, string> | undefined {
+  if (!serverToken && !extra) return undefined;
+  const headers: Record<string, string> = { ...(extra ?? {}) };
+  if (serverToken && !headers['Authorization']) {
+    headers['Authorization'] = `Bearer ${serverToken}`;
+  }
+  return headers;
+}
+
+export async function getJson<T>(url: string, fetchImpl: typeof fetch = fetch): Promise<T | null> {
   try {
-    const res = await fetchImpl(url, { method: 'GET' });
+    const headers = buildStandaloneAuthHeaders();
+    const res = await fetchImpl(url, headers ? { method: 'GET', headers } : { method: 'GET' });
     if (!res.ok) return null;
     return (await res.json()) as T;
   } catch {
@@ -30,7 +43,7 @@ export async function postJson<T extends Record<string, unknown>>(
   try {
     const res = await fetchImpl(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildStandaloneAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(payload),
     });
     const data = (await res.json().catch(() => ({}))) as T;

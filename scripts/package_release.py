@@ -33,6 +33,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 ROOT_FILES: tuple[str, ...] = (
     "CAI-DAT-NHANH.cmd",
+    "Makefile",
     "README.md",
     "THIRD-PARTY-NOTICES.md",
     "pyproject.toml",
@@ -46,6 +47,7 @@ INCLUDE_DIRS: tuple[str, ...] = (
     "src",
     "mcp",
     "templates",
+    "deploy/vps",
     "deploy/windows-vps",
 )
 
@@ -57,6 +59,7 @@ REQUIRED_PREFLIGHT_FILES: tuple[str, ...] = (
     ".claude-plugin/marketplace.json",
     ".claude-plugin/plugin.json",
     "CAI-DAT-NHANH.cmd",
+    "Makefile",
     "README.md",
     "THIRD-PARTY-NOTICES.md",
     "pyproject.toml",
@@ -75,6 +78,7 @@ REQUIRED_AUDIT_ENTRIES: tuple[str, ...] = (
     ".claude-plugin/marketplace.json",
     ".claude-plugin/plugin.json",
     "CAI-DAT-NHANH.cmd",
+    "Makefile",
     "README.md",
     "THIRD-PARTY-NOTICES.md",
     "LICENSES/Apache-2.0.txt",
@@ -83,6 +87,9 @@ REQUIRED_AUDIT_ENTRIES: tuple[str, ...] = (
     "bin/ai-office.cmd",
     "src/ai_office/cli.py",
     "mcp/office_memory_mcp.py",
+    "deploy/vps/install-vps.sh",
+    "deploy/vps/systemd/ai-office-tunnel.service",
+    "deploy/vps/zero-trust/setup-cloudflare-tunnel.sh",
     "deploy/windows-vps/cai-dat.ps1",
     "deploy/windows-vps/cai-dat.sh",
     "templates/LUAT-CHUNG.md",

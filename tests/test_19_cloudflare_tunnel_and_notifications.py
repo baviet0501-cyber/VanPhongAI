@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -66,20 +68,66 @@ def test_named_tunnel_keeps_token_out_of_process_argv(tmp_path: Path) -> None:
         build_cloudflared_command(mode="named", env={})
 
 
+def _find_working_bash() -> str | None:
+    candidates: list[str] = []
+    if os.name == "nt":
+        for env_key in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+            base = os.environ.get(env_key)
+            if not base:
+                continue
+            for rel in (r"Git\bin\bash.exe", r"Git\usr\bin\bash.exe"):
+                cand = Path(base) / rel
+                if cand.is_file():
+                    candidates.append(str(cand))
+    which_bash = shutil.which("bash")
+    if which_bash and "system32" not in which_bash.lower() and "windowsapps" not in which_bash.lower():
+        candidates.append(which_bash)
+    for exe in candidates:
+        try:
+            probe = subprocess.run([exe, "-c", "true"], capture_output=True, timeout=10, check=False)
+            if probe.returncode == 0:
+                return exe
+        except OSError:
+            continue
+    return None
+
+
+def _write_mock_cloudflared(tmp_path: Path) -> Path:
+    py_script = tmp_path / "mock_cf_emit.py"
+    py_script.write_text(
+        "import sys\n"
+        "lines = [\n"
+        "    'INF Requesting new quick Tunnel on https://api.trycloudflare.com...',\n"
+        "    'INF +--------------------------------------------------------------------------------------------+',\n"
+        "    'INF |  https://lotus-breeze-saigon-2026.trycloudflare.com                                        |',\n"
+        "    'INF +--------------------------------------------------------------------------------------------+',\n"
+        "    'INF Registered tunnel connection connIndex=0 ip=198.41.200.13 location=sin08',\n"
+        "]\n"
+        "for ln in lines:\n"
+        "    sys.stdout.write(ln + '\\n')\n"
+        "    sys.stdout.flush()\n",
+        encoding="utf-8",
+    )
+    if os.name == "nt":
+        wrapper = tmp_path / "mock-cloudflared.cmd"
+        wrapper.write_text(
+            f'@echo off\r\n"{sys.executable}" "{py_script}" %*\r\n',
+            encoding="utf-8",
+        )
+        return wrapper
+    wrapper = tmp_path / "mock-cloudflared"
+    wrapper.write_text(
+        f'#!/usr/bin/env bash\nexec "{sys.executable}" "{py_script}" "$@"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+    return wrapper
+
+
 def test_quick_tunnel_supervisor_persists_0600_state_and_notifies_telegram_and_lark(
     tmp_path: Path,
 ) -> None:
-    mock_cf = tmp_path / "mock-cloudflared"
-    mock_cf.write_text(
-        "#!/usr/bin/env bash\n"
-        "echo 'INF Requesting new quick Tunnel on https://api.trycloudflare.com...'\n"
-        "echo 'INF +--------------------------------------------------------------------------------------------+'\n"
-        "echo 'INF |  https://lotus-breeze-saigon-2026.trycloudflare.com                                        |'\n"
-        "echo 'INF +--------------------------------------------------------------------------------------------+'\n"
-        "echo 'INF Registered tunnel connection connIndex=0 ip=198.41.200.13 location=sin08'\n",
-        encoding="utf-8",
-    )
-    mock_cf.chmod(0o755)
+    mock_cf = _write_mock_cloudflared(tmp_path)
 
     captured_posts: list[tuple[str, dict[str, Any]]] = []
 
@@ -109,8 +157,9 @@ def test_quick_tunnel_supervisor_persists_0600_state_and_notifies_telegram_and_l
     tok_file = tmp_path / ".pixel-agents" / "standalone-token"
     state_file = tmp_path / ".pixel-agents" / "cloudflare-tunnel.json"
     assert tok_file.exists() and state_file.exists()
-    assert stat.S_IMODE(tok_file.stat().st_mode) == 0o600
-    assert stat.S_IMODE(state_file.stat().st_mode) == 0o600
+    if os.name != "nt":
+        assert stat.S_IMODE(tok_file.stat().st_mode) == 0o600
+        assert stat.S_IMODE(state_file.stat().st_mode) == 0o600
 
     tok = tok_file.read_text(encoding="utf-8").strip()
     expected_priv_url = f"https://lotus-breeze-saigon-2026.trycloudflare.com/?token={tok}"
@@ -154,21 +203,27 @@ def test_cli_init_tunnel_url_and_vps_scripts_syntax(tmp_path: Path) -> None:
     systemd_unit = REPO_ROOT / "deploy" / "vps" / "systemd" / "ai-office-tunnel.service"
     assert setup_script.exists() and systemd_unit.exists()
 
-    for script in (setup_script, install_script):
-        chk = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True, check=False)
-        assert chk.returncode == 0, f"Bash syntax error in {script}: {chk.stderr}"
+    bash_bin = _find_working_bash()
+    if bash_bin:
+        for script in (setup_script, install_script):
+            chk = subprocess.run([bash_bin, "-n", str(script)], capture_output=True, text=True, check=False)
+            assert chk.returncode == 0, f"Bash syntax error in {script}: {chk.stderr}"
 
     env = {
         **os.environ,
         "HOME": str(tmp_path),
+        "USERPROFILE": str(tmp_path),
         "CLOUDFLARE_TUNNEL_HOSTNAME": "office.vanphongai.vn",
     }
+    cli_entry = REPO_ROOT / "bin" / ("ai-office.cmd" if os.name == "nt" else "ai-office")
     url_proc = subprocess.run(
-        [str(REPO_ROOT / "bin" / "ai-office"), "tunnel-url"],
+        [str(cli_entry), "tunnel-url"],
         cwd=str(REPO_ROOT),
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     assert url_proc.returncode == 0, url_proc.stderr
@@ -176,11 +231,13 @@ def test_cli_init_tunnel_url_and_vps_scripts_syntax(tmp_path: Path) -> None:
     assert printed.startswith("https://office.vanphongai.vn/?token=")
 
     json_proc = subprocess.run(
-        [str(REPO_ROOT / "bin" / "ai-office"), "tunnel", "status"],
+        [str(cli_entry), "tunnel", "status"],
         cwd=str(REPO_ROOT),
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     assert json_proc.returncode == 0, json_proc.stderr

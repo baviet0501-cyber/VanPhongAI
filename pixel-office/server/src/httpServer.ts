@@ -35,9 +35,12 @@ import { registerVnOfficeBridgeRoutes } from './vnOfficeBridge.js';
 import {
   bearerTokenValid,
   isAllowedWebSocketOrigin,
+  isHostnameAllowed,
+  normalizeHostname,
   privilegedHostnames,
   redactTokenQuery,
   standaloneHandshakeVerdict,
+  standaloneTokenValid,
 } from './wsAuth.js';
 
 /** Options for creating the HTTP + WebSocket server. */
@@ -100,8 +103,54 @@ export async function createHttpServer(options: HttpServerOptions): Promise<Http
     bodyLimit: MAX_HOOK_BODY_SIZE,
   });
 
-  await app.register(fastifyCors, { origin: true });
+  const host = options.host ?? '127.0.0.1';
+  const allowedHostnames = privilegedHostnames(host, options.allowedHosts ?? []);
+
+  await app.register(
+    fastifyCors,
+    options.embedded
+      ? { origin: true }
+      : {
+          credentials: true,
+          origin: (origin, cb) => {
+            if (!origin) {
+              cb(null, true);
+              return;
+            }
+            try {
+              const parsed = new URL(origin);
+              cb(null, isHostnameAllowed(normalizeHostname(parsed.hostname), allowedHostnames));
+            } catch {
+              cb(null, false);
+            }
+          },
+        },
+  );
   await app.register(fastifyWebsocket);
+
+  // Automatically mint HttpOnly `pa_session` cookie on initial `GET /?token=<UUID>` load
+  // under an allowed Host so subsequent `/api/*`, `/media/*`, and CSV downloads carry
+  // privilege immediately without racing an async JS fetch.
+  if (!options.embedded) {
+    app.addHook('onRequest', async (request, reply) => {
+      if (
+        request.method === 'GET' &&
+        standaloneTokenValid(request.url, options.token) &&
+        isHostnameAllowed(normalizeHostname(request.headers.host), allowedHostnames)
+      ) {
+        const isHttps = request.headers['x-forwarded-proto'] === 'https';
+        const cookieAttrs = [
+          `pa_session=${encodeURIComponent(options.token)}`,
+          'Path=/',
+          'HttpOnly',
+          'SameSite=Lax',
+          'Max-Age=2592000',
+          ...(isHttps ? ['Secure'] : []),
+        ];
+        reply.header('Set-Cookie', cookieAttrs.join('; '));
+      }
+    });
+  }
 
   // Static SPA serving (standalone mode only)
   if (!options.embedded && options.staticDir) {
@@ -117,9 +166,6 @@ export async function createHttpServer(options: HttpServerOptions): Promise<Http
 
   // ── Routes ──────────────────────────────────────────────────
 
-  const host = options.host ?? '127.0.0.1';
-  const allowedHostnames = privilegedHostnames(host, options.allowedHosts ?? []);
-
   registerHealthRoute(app);
   registerHookRoute(app, options);
   registerUsageRoute(app, options);
@@ -132,6 +178,7 @@ export async function createHttpServer(options: HttpServerOptions): Promise<Http
   if (!options.embedded) {
     registerVnOfficeBridgeRoutes(app, options.store, options.token, {
       workspaceRoot: options.packageRoot ? path.dirname(options.packageRoot) : process.cwd(),
+      allowedHostnames,
     });
   }
 

@@ -3,12 +3,14 @@ import type { WorkspaceSummaryItem } from '@v2/components/layout/CompanySwitcher
 
 import {
   answerPendingQuestionApi,
+  buildStandaloneAuthHeaders,
   fetchBackupHubStatus,
   fetchFullRoster,
   fetchOverviewData,
   fetchV4State,
   fetchWikiPageContent,
   fetchWorkflowRetrospective,
+  getJson,
   normalizeNfc,
   postJson,
   recallMemoriesApi,
@@ -16,12 +18,14 @@ import {
 
 export {
   answerPendingQuestionApi,
+  buildStandaloneAuthHeaders,
   fetchBackupHubStatus,
   fetchFullRoster,
   fetchOverviewData,
   fetchV4State,
   fetchWikiPageContent,
   fetchWorkflowRetrospective,
+  getJson,
   normalizeNfc,
   postJson,
   recallMemoriesApi,
@@ -157,13 +161,7 @@ export function extractSeatUid(vp?: Record<string, unknown>): string | undefined
 export async function fetchWorkspacesApi(
   fetchImpl: typeof fetch = fetch,
 ): Promise<WorkspacesPayload | null> {
-  try {
-    const res = await fetchImpl('/api/v4/workspaces', { method: 'GET' });
-    if (!res.ok) return null;
-    return (await res.json()) as WorkspacesPayload;
-  } catch {
-    return null;
-  }
+  return getJson<WorkspacesPayload>('/api/v4/workspaces', fetchImpl);
 }
 
 export async function switchWorkspaceApi(slug: string, fetchImpl: typeof fetch = fetch) {
@@ -177,29 +175,23 @@ export async function switchWorkspaceApi(slug: string, fetchImpl: typeof fetch =
 export async function fetchSkillsCatalogApi(
   fetchImpl: typeof fetch = fetch,
 ): Promise<SkillCatalogItem[]> {
-  try {
-    const res = await fetchImpl('/api/v4/skills', { method: 'GET' });
-    if (!res.ok) return [];
-    const data = (await res.json()) as { ok?: boolean; skills?: SkillCatalogItem[] };
-    return Array.isArray(data.skills) ? data.skills : [];
-  } catch {
-    return [];
-  }
+  const data = await getJson<{ ok?: boolean; skills?: SkillCatalogItem[] }>(
+    '/api/v4/skills',
+    fetchImpl,
+  );
+  return Array.isArray(data?.skills) ? data.skills : [];
 }
 
 export async function fetchSkillProposalsApi(
   status?: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<SkillOverlayProposalItem[]> {
-  try {
-    const qs = status ? `?status=${encodeURIComponent(status)}` : '';
-    const res = await fetchImpl(`/api/v4/skills/proposals${qs}`, { method: 'GET' });
-    if (!res.ok) return [];
-    const data = (await res.json()) as { ok?: boolean; proposals?: SkillOverlayProposalItem[] };
-    return Array.isArray(data.proposals) ? data.proposals : [];
-  } catch {
-    return [];
-  }
+  const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+  const data = await getJson<{ ok?: boolean; proposals?: SkillOverlayProposalItem[] }>(
+    `/api/v4/skills/proposals${qs}`,
+    fetchImpl,
+  );
+  return Array.isArray(data?.proposals) ? data.proposals : [];
 }
 
 export async function createSkillProposalApi(
@@ -263,13 +255,7 @@ export async function fetchSkillDetailApi(
   slug: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<SkillDetailPayload | null> {
-  try {
-    const res = await fetchImpl(`/api/v4/skills/${encodeURIComponent(slug)}`, { method: 'GET' });
-    if (!res.ok) return null;
-    return (await res.json()) as SkillDetailPayload;
-  } catch {
-    return null;
-  }
+  return getJson<SkillDetailPayload>(`/api/v4/skills/${encodeURIComponent(slug)}`, fetchImpl);
 }
 
 export async function rollbackSkillOverlayApi(
@@ -292,13 +278,7 @@ export async function rollbackSkillOverlayApi(
 export async function fetchSafetyAuditApi(
   fetchImpl: typeof fetch = fetch,
 ): Promise<SafetyAuditPayload | null> {
-  try {
-    const res = await fetchImpl('/api/v4/audit/safety', { method: 'GET' });
-    if (!res.ok) return null;
-    return (await res.json()) as SafetyAuditPayload;
-  } catch {
-    return null;
-  }
+  return getJson<SafetyAuditPayload>('/api/v4/audit/safety', fetchImpl);
 }
 
 export interface BankStatementLineItem {
@@ -409,11 +389,5 @@ export interface FinanceLedgerSnapshot {
 export async function fetchFinanceLedgerApi(
   fetchImpl: typeof fetch = fetch,
 ): Promise<FinanceLedgerSnapshot | null> {
-  try {
-    const res = await fetchImpl('/api/v4/finance/ledger', { method: 'GET' });
-    if (!res.ok) return null;
-    return (await res.json()) as FinanceLedgerSnapshot;
-  } catch {
-    return null;
-  }
+  return getJson<FinanceLedgerSnapshot>('/api/v4/finance/ledger', fetchImpl);
 }

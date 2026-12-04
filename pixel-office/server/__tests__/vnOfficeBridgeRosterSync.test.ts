@@ -1235,5 +1235,146 @@ describe('vnOfficeBridge: dynamic active roster sync & visualProfile plumbing', 
         await app.close();
       }
     });
+
+    it('blocks unauthenticated Cloudflare Tunnel HTTP /api/* & /media/* requests while allowing cookie/Bearer auth and SePay webhook', async () => {
+      let lastAuthHeader: string | undefined;
+      const mockPy = http.createServer((req, res) => {
+        lastAuthHeader = req.headers['authorization'];
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: true, url: req.url }));
+      });
+      await new Promise<void>((resolve) => mockPy.listen(0, '127.0.0.1', resolve));
+      const addr = mockPy.address();
+      if (!addr || typeof addr === 'string') {
+        mockPy.close();
+        throw new Error('Failed to bind mock Python server');
+      }
+      const prevPyUrl = process.env['AI_OFFICE_PYTHON_URL'];
+      process.env['AI_OFFICE_PYTHON_URL'] = `http://127.0.0.1:${addr.port}`;
+
+      const secretTok = 'cf-ceo-secret-token-2026';
+      const { app } = await createHttpServer({
+        embedded: false,
+        host: '127.0.0.1',
+        port: 0,
+        token: secretTok,
+        store,
+        staticDir: tmpDir,
+        packageRoot: path.join(tmpDir, 'pixel-office'),
+        allowedHosts: ['.trycloudflare.com', 'office.congty.vn'],
+      });
+
+      fs.writeFileSync(path.join(tmpDir, 'index.html'), '<!doctype html><title>VN AI Office</title>');
+
+      try {
+        const cfHeaders = {
+          host: 'lotus-saigon.trycloudflare.com',
+          'x-forwarded-for': '203.0.113.88',
+          'x-forwarded-proto': 'https',
+        };
+
+        // 1. Stranger hitting /api/v4/state or /api/decisions/verdict or /media/* without token -> 401
+        const unauthState = await app.inject({
+          method: 'GET',
+          url: '/api/v4/state',
+          headers: cfHeaders,
+        });
+        expect(unauthState.statusCode).toBe(401);
+
+        const unauthVerdict = await app.inject({
+          method: 'POST',
+          url: '/api/decisions/verdict',
+          headers: cfHeaders,
+          payload: { decision_id: 'DEC-1', action: 'approve' },
+        });
+        expect(unauthVerdict.statusCode).toBe(401);
+
+        const unauthMedia = await app.inject({
+          method: 'GET',
+          url: '/media/test.png',
+          headers: cfHeaders,
+        });
+        expect(unauthMedia.statusCode).toBe(401);
+
+        // 2. Untrusted Host is rejected with 403 even with valid Bearer token
+        const badHost = await app.inject({
+          method: 'GET',
+          url: '/api/v4/state',
+          headers: {
+            host: 'evil.example.com',
+            'x-forwarded-for': '203.0.113.88',
+            authorization: `Bearer ${secretTok}`,
+          },
+        });
+        expect(badHost.statusCode).toBe(403);
+
+        // 3. Initial GET /?token=<UUID> over Cloudflare Tunnel automatically mints HttpOnly Secure pa_session cookie
+        const htmlLoad = await app.inject({
+          method: 'GET',
+          url: `/?token=${secretTok}`,
+          headers: cfHeaders,
+        });
+        expect(htmlLoad.statusCode).toBe(200);
+        const setCookie = String(htmlLoad.headers['set-cookie'] ?? '');
+        expect(setCookie).toContain(`pa_session=${secretTok}`);
+        expect(setCookie).toContain('HttpOnly');
+        expect(setCookie).toContain('SameSite=Lax');
+        expect(setCookie).toContain('Secure');
+
+        // 4. Subsequent API & CSV requests succeed with EITHER pa_session cookie OR Bearer header
+        const authedCookie = await app.inject({
+          method: 'GET',
+          url: '/api/v4/finance/statement/export.csv',
+          headers: { ...cfHeaders, cookie: `pa_session=${secretTok}` },
+        });
+        expect(authedCookie.statusCode).toBe(200);
+
+        const authedBearer = await app.inject({
+          method: 'POST',
+          url: '/api/decisions/verdict',
+          headers: {
+            ...cfHeaders,
+            origin: 'https://lotus-saigon.trycloudflare.com',
+            authorization: `Bearer ${secretTok}`,
+          },
+          payload: { decision_id: 'DEC-1', action: 'approve' },
+        });
+        expect(authedBearer.statusCode).toBe(200);
+
+        // 5. Cross-origin CSRF attempt is rejected with 403 even if cookie is present
+        const csrfAttempt = await app.inject({
+          method: 'POST',
+          url: '/api/decisions/verdict',
+          headers: {
+            ...cfHeaders,
+            origin: 'https://evil-attacker.example',
+            cookie: `pa_session=${secretTok}`,
+          },
+          payload: { decision_id: 'DEC-1', action: 'approve' },
+        });
+        expect(csrfAttempt.statusCode).toBe(403);
+
+        // 6. SePay webhook POST /api/v4/sepay/webhook passes through with its own Apikey header
+        const sepayRes = await app.inject({
+          method: 'POST',
+          url: '/api/v4/sepay/webhook',
+          headers: {
+            ...cfHeaders,
+            authorization: 'Apikey sepay-bank-key-999',
+          },
+          payload: { id: 'TX-1', transferAmount: 3900000 },
+        });
+        expect(sepayRes.statusCode).toBe(200);
+        expect(lastAuthHeader).toBe('Apikey sepay-bank-key-999');
+      } finally {
+        if (prevPyUrl === undefined) {
+          delete process.env['AI_OFFICE_PYTHON_URL'];
+        } else {
+          process.env['AI_OFFICE_PYTHON_URL'] = prevPyUrl;
+        }
+        await app.close();
+        await new Promise<void>((resolve) => mockPy.close(() => resolve()));
+      }
+    });
   });
 });

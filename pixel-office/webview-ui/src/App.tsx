@@ -277,7 +277,10 @@ function App() {
   const refreshV4State = useCallback(async () => {
     if (!isBrowserRuntime || import.meta.env.DEV || isE2E) return;
     try {
-      const resp = await fetch('/api/v4/state');
+      const resp = await fetch(
+        '/api/v4/state',
+        serverToken ? { headers: { Authorization: `Bearer ${serverToken}` } } : undefined,
+      );
       if (!resp.ok) return;
       const data = (await resp.json()) as V4StateSnapshot & {
         choreography?: Array<{
@@ -356,7 +359,10 @@ function App() {
     try {
       const resp = await fetch('/api/v4/choreography/emit', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(serverToken ? { Authorization: `Bearer ${serverToken}` } : {}),
+        },
         body: JSON.stringify({
           event_type: 'memory_cabinet_walk',
           from_slug: 'nghien-cuu',

@@ -268,8 +268,9 @@ describe('PortalV2App & 6 Enterprise AI-Workforce Modules', () => {
     expect(financeHtml).toContain('VietQR');
 
     const kbHtml = renderToStaticMarkup(<KnowledgeBackupPage ctx={ctx} />);
-    expect(kbHtml).toContain('ho-so-doanh-nghiep.md');
-    expect(kbHtml).toContain('tra-viet-snap-20261202.zip');
+    expect(kbHtml).toContain('Hồ sơ Doanh nghiệp');
+    expect(kbHtml).toContain('Bản dễ đọc');
+    expect(kbHtml).toContain('Sao Lưu Dữ Liệu (1)');
   });
 
   it('renders PortalV2App shell with spatial switchers and suppresses WS-resolved questions', () => {

@@ -35,12 +35,21 @@ fi
 "${REPO_DIR}/.venv/bin/pip" install -e "${REPO_DIR}[neural,web]" -q
 "${REPO_DIR}/bin/ai-office" init
 
-echo "==> [3/6] Build giao diện Văn Phòng Sống 2D + 3D Voxel (:3100)..."
-npm --prefix "${REPO_DIR}/pixel-office" install
-if [ -f "${REPO_DIR}/pixel-office/node_modules/esbuild/install.js" ]; then
-  node "${REPO_DIR}/pixel-office/node_modules/esbuild/install.js" || true
+echo "==> [3/6] Cài đặt / Build giao diện Văn Phòng Sống 2D + 3D Voxel (:3100)..."
+if [ -f "${REPO_DIR}/pixel-office/esbuild.js" ] && [ -d "${REPO_DIR}/pixel-office/server" ]; then
+  npm --prefix "${REPO_DIR}/pixel-office" install
+  if [ -f "${REPO_DIR}/pixel-office/node_modules/esbuild/install.js" ]; then
+    node "${REPO_DIR}/pixel-office/node_modules/esbuild/install.js" || true
+  fi
+  (cd "${REPO_DIR}/pixel-office" && node esbuild.js --production && npm run build:webview)
+elif [ -f "${REPO_DIR}/pixel-office/dist/cli.js" ] && [ -f "${REPO_DIR}/pixel-office/dist/webview/index.html" ]; then
+  echo "  -> Đã phát hiện bản đóng gói sẵn (pixel-office/dist): cài gói runtime gọn nhẹ (--omit=dev)..."
+  npm --prefix "${REPO_DIR}/pixel-office" install --omit=dev --workspaces=false --no-save \
+    || npm --prefix "${REPO_DIR}/pixel-office" install --omit=dev --ignore-scripts --workspaces=false --no-save
+else
+  echo "Lỗi: Thiếu cả mã nguồn pixel-office lẫn bản đóng gói sẵn pixel-office/dist!" >&2
+  exit 1
 fi
-npm --prefix "${REPO_DIR}/pixel-office" run build
 
 echo "==> [4/6] Cấu hình mặc định ~/.pixel-agents/config.json (Hiện nhãn 9 Nhân Sự & 5 Khu Vực)..."
 mkdir -p "${APP_HOME}/.pixel-agents"
