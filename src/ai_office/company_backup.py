@@ -333,6 +333,8 @@ def build_workflow_retrospective(
 
 
 def _online_sqlite_backup_bytes(src_conn: sqlite3.Connection) -> bytes:
+    if src_conn.in_transaction:
+        src_conn.commit()
     fd, tmp_name = tempfile.mkstemp(prefix="ai_office_bkp_", suffix=".db")
     import os
 
@@ -570,6 +572,8 @@ def get_backup_hub_status(
         """,
         (slug,),
     ).fetchall()
+    from .github_backup import get_github_backup_status
+
     return {
         "ok": True,
         "company_slug": slug,
@@ -577,6 +581,7 @@ def get_backup_hub_status(
         "hub_configured": bool(hub_url),
         "token_configured": has_tok,
         "token_masked": "••••••••" if has_tok else "",
+        "github": get_github_backup_status(store, company_slug=slug),
         "snapshots": [dict(r) for r in rows],
     }
 

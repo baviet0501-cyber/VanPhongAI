@@ -170,3 +170,478 @@ def test_export_ai_learning_separates_gold_from_ledger_and_drops_noise(tmp_path:
     assert "eSIM Nhật 7 ngày" in ledger_txt
 
     store.close()
+
+
+class _MockGitHubState:
+    def __init__(self, *, token_exp_header: str = "") -> None:
+        self.token_exp_header = token_exp_header
+        self.commits: dict[str, dict] = {}
+        self.trees: dict[str, dict[str, bytes]] = {}
+        self.blobs: dict[str, bytes] = {}
+        self.branch_heads: dict[str, str] = {}
+        self.releases: dict[str, dict] = {}
+        self.assets: dict[int, dict] = {}
+        self.next_asset_id = 100
+        self.fail_next_upload = False
+        self.commit_count = 0
+
+
+def _start_mock_github_server(state: _MockGitHubState):
+    import base64
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    import urllib.parse
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args) -> None:  # noqa: ANN002
+            return
+
+        def _send_json(self, code: int, obj: object) -> None:
+            raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            if state.token_exp_header:
+                self.send_header("GitHub-Authentication-Token-Expiration", state.token_exp_header)
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _read_json(self) -> dict:
+            length = int(self.headers.get("Content-Length") or "0")
+            body = self.rfile.read(length) if length > 0 else b"{}"
+            return json.loads(body.decode("utf-8"))
+
+        def do_GET(self) -> None:  # noqa: N802
+            parsed = urllib.parse.urlsplit(self.path)
+            path = parsed.path
+            qs = urllib.parse.parse_qs(parsed.query)
+            base_url = f"http://127.0.0.1:{self.server.server_port}"
+
+            if path == "/repos/khach/kho-cty":
+                self._send_json(
+                    200,
+                    {
+                        "full_name": "khach/kho-cty",
+                        "private": True,
+                        "default_branch": "main",
+                        "html_url": "https://github.com/khach/kho-cty",
+                        "permissions": {"admin": True, "push": True, "pull": True},
+                    },
+                )
+                return
+
+            if path == "/repos/khach/kho-cty/git/ref/heads/main":
+                if "main" not in state.branch_heads:
+                    self._send_json(409, {"message": "Git Repository is empty."})
+                    return
+                sha = state.branch_heads["main"]
+                self._send_json(200, {"ref": "refs/heads/main", "object": {"sha": sha, "type": "commit"}})
+                return
+
+            if path.startswith("/repos/khach/kho-cty/git/commits/"):
+                csha = path.rsplit("/", 1)[-1]
+                commit = state.commits.get(csha)
+                if not commit:
+                    self._send_json(404, {"message": "Not Found"})
+                    return
+                self._send_json(200, {"sha": csha, "tree": {"sha": commit["tree"]}})
+                return
+
+            if path.startswith("/repos/khach/kho-cty/git/trees/"):
+                tsha = path.rsplit("/", 1)[-1]
+                tree_map = state.trees.get(tsha)
+                if tree_map is None:
+                    self._send_json(404, {"message": "Not Found"})
+                    return
+                items = [
+                    {
+                        "path": p,
+                        "mode": "100644",
+                        "type": "blob",
+                        "sha": compute_git_blob_sha1(data),
+                        "size": len(data),
+                    }
+                    for p, data in sorted(tree_map.items())
+                ]
+                self._send_json(200, {"sha": tsha, "tree": items, "truncated": False})
+                return
+
+            if path.startswith("/repos/khach/kho-cty/git/blobs/"):
+                bsha = path.rsplit("/", 1)[-1]
+                data = state.blobs.get(bsha)
+                if data is None:
+                    self._send_json(404, {"message": "Blob not found"})
+                    return
+                self._send_json(
+                    200,
+                    {
+                        "sha": bsha,
+                        "size": len(data),
+                        "encoding": "base64",
+                        "content": base64.b64encode(data).decode("ascii"),
+                    },
+                )
+                return
+
+            if path == "/repos/khach/kho-cty/releases/tags/latest-backup":
+                rel = state.releases.get("latest-backup")
+                if not rel:
+                    self._send_json(404, {"message": "Not Found"})
+                    return
+                rel_assets = [
+                    {k: v for k, v in a.items() if k != "bytes"}
+                    for a in state.assets.values()
+                    if a["release_id"] == rel["id"]
+                ]
+                self._send_json(200, {**rel, "assets": rel_assets})
+                return
+
+            if path.startswith("/repos/khach/kho-cty/releases/") and path.endswith("/assets"):
+                rid = int(path.split("/")[-2])
+                rel_assets = [
+                    {k: v for k, v in a.items() if k != "bytes"}
+                    for a in state.assets.values()
+                    if a["release_id"] == rid
+                ]
+                self._send_json(200, rel_assets)
+                return
+
+            if path.startswith("/repos/khach/kho-cty/releases/assets/"):
+                aid = int(path.rsplit("/", 1)[-1])
+                asset = state.assets.get(aid)
+                if not asset:
+                    self._send_json(404, {"message": "Asset not found"})
+                    return
+                accept = self.headers.get("Accept") or ""
+                if "application/octet-stream" in accept or qs.get("raw") == ["1"]:
+                    raw_bytes = asset["bytes"]
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Content-Length", str(len(raw_bytes)))
+                    self.end_headers()
+                    self.wfile.write(raw_bytes)
+                    return
+                self._send_json(200, {k: v for k, v in asset.items() if k != "bytes"})
+                return
+
+            self._send_json(404, {"message": f"Unhandled GET {path}", "base": base_url})
+
+        def do_PUT(self) -> None:  # noqa: N802
+            parsed = urllib.parse.urlsplit(self.path)
+            path = parsed.path
+            if path.startswith("/repos/khach/kho-cty/contents/"):
+                rel_path = path[len("/repos/khach/kho-cty/contents/") :]
+                body = self._read_json()
+                raw_bytes = base64.b64decode(body["content"])
+                bsha = compute_git_blob_sha1(raw_bytes)
+                state.blobs[bsha] = raw_bytes
+                tsha = hashlib.sha1(f"tree-init-{bsha}".encode()).hexdigest()
+                state.trees[tsha] = {rel_path: raw_bytes}
+                csha = hashlib.sha1(f"commit-init-{tsha}".encode()).hexdigest()
+                state.commits[csha] = {"tree": tsha, "message": body.get("message", "init"), "parents": []}
+                branch = body.get("branch") or "main"
+                state.branch_heads[branch] = csha
+                state.commit_count += 1
+                self._send_json(201, {"content": {"path": rel_path, "sha": bsha}, "commit": {"sha": csha}})
+                return
+            self._send_json(404, {"message": f"Unhandled PUT {path}"})
+
+        def do_POST(self) -> None:  # noqa: N802
+            parsed = urllib.parse.urlsplit(self.path)
+            path = parsed.path
+            qs = urllib.parse.parse_qs(parsed.query)
+
+            if path == "/repos/khach/kho-cty/git/blobs":
+                body = self._read_json()
+                if body.get("encoding") == "base64":
+                    raw_bytes = base64.b64decode(body["content"])
+                else:
+                    raw_bytes = str(body.get("content") or "").encode("utf-8")
+                bsha = compute_git_blob_sha1(raw_bytes)
+                state.blobs[bsha] = raw_bytes
+                self._send_json(201, {"sha": bsha})
+                return
+
+            if path == "/repos/khach/kho-cty/git/trees":
+                body = self._read_json()
+                base_sha = body.get("base_tree")
+                merged: dict[str, bytes] = dict(state.trees.get(base_sha, {})) if base_sha else {}
+                for entry in body.get("tree") or []:
+                    p = entry["path"]
+                    if entry.get("sha") is None and "content" not in entry:
+                        merged.pop(p, None)
+                    elif "content" in entry:
+                        data = str(entry["content"]).encode("utf-8")
+                        bsha = compute_git_blob_sha1(data)
+                        state.blobs[bsha] = data
+                        merged[p] = data
+                    else:
+                        bsha = entry["sha"]
+                        merged[p] = state.blobs[bsha]
+                canon = json.dumps(
+                    {k: compute_git_blob_sha1(v) for k, v in sorted(merged.items())}, sort_keys=True
+                ).encode("utf-8")
+                new_tsha = hashlib.sha1(canon).hexdigest()
+                state.trees[new_tsha] = merged
+                self._send_json(201, {"sha": new_tsha})
+                return
+
+            if path == "/repos/khach/kho-cty/git/commits":
+                body = self._read_json()
+                csha = hashlib.sha1(
+                    f"commit-{state.commit_count}-{body['tree']}-{body.get('message','')}".encode("utf-8")
+                ).hexdigest()
+                state.commits[csha] = {
+                    "tree": body["tree"],
+                    "message": body.get("message", ""),
+                    "parents": body.get("parents") or [],
+                }
+                state.commit_count += 1
+                self._send_json(
+                    201,
+                    {
+                        "sha": csha,
+                        "html_url": f"https://github.com/khach/kho-cty/commit/{csha}",
+                    },
+                )
+                return
+
+            if path == "/repos/khach/kho-cty/releases":
+                body = self._read_json()
+                tag = body["tag_name"]
+                rel = {
+                    "id": 1,
+                    "tag_name": tag,
+                    "name": body.get("name") or tag,
+                    "html_url": f"https://github.com/khach/kho-cty/releases/tag/{tag}",
+                }
+                state.releases[tag] = rel
+                self._send_json(201, {**rel, "assets": []})
+                return
+
+            if path.startswith("/repos/khach/kho-cty/releases/") and path.endswith("/assets"):
+                length = int(self.headers.get("Content-Length") or "0")
+                payload = self.rfile.read(length) if length > 0 else b""
+                if state.fail_next_upload:
+                    state.fail_next_upload = False
+                    self._send_json(500, {"message": "Simulated upload drop"})
+                    return
+                rid = int(path.split("/")[-2])
+                name = (qs.get("name") or ["bundle.zip"])[0]
+                for existing in state.assets.values():
+                    if existing["release_id"] == rid and existing["name"] == name:
+                        self._send_json(
+                            422,
+                            {
+                                "message": "Validation Failed",
+                                "errors": [{"resource": "ReleaseAsset", "code": "already_exists", "field": "name"}],
+                            },
+                        )
+                        return
+                aid = state.next_asset_id
+                state.next_asset_id += 1
+                asset_obj = {
+                    "id": aid,
+                    "release_id": rid,
+                    "name": name,
+                    "size": len(payload),
+                    "browser_download_url": f"https://github.com/khach/kho-cty/releases/download/latest-backup/{name}",
+                    "url": f"http://127.0.0.1:{self.server.server_port}/repos/khach/kho-cty/releases/assets/{aid}",
+                    "bytes": payload,
+                }
+                state.assets[aid] = asset_obj
+                self._send_json(201, {k: v for k, v in asset_obj.items() if k != "bytes"})
+                return
+
+            self._send_json(404, {"message": f"Unhandled POST {path}"})
+
+        def do_PATCH(self) -> None:  # noqa: N802
+            parsed = urllib.parse.urlsplit(self.path)
+            path = parsed.path
+            if path == "/repos/khach/kho-cty/git/refs/heads/main":
+                body = self._read_json()
+                state.branch_heads["main"] = body["sha"]
+                self._send_json(200, {"ref": "refs/heads/main", "object": {"sha": body["sha"]}})
+                return
+            self._send_json(404, {"message": f"Unhandled PATCH {path}"})
+
+        def do_DELETE(self) -> None:  # noqa: N802
+            parsed = urllib.parse.urlsplit(self.path)
+            path = parsed.path
+            if path.startswith("/repos/khach/kho-cty/releases/assets/"):
+                aid = int(path.rsplit("/", 1)[-1])
+                state.assets.pop(aid, None)
+                self.send_response(204)
+                self.end_headers()
+                return
+            self._send_json(404, {"message": f"Unhandled DELETE {path}"})
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    return srv
+
+
+def test_github_connection_parses_permissions_and_token_expiry_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import datetime as dt
+    from ai_office.github_backup import save_github_backup_config, test_github_connection
+
+    monkeypatch.setenv("AI_OFFICE_HOME", str(tmp_path / "ai-home"))
+    exp_dt = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=5, hours=4)).strftime("%Y-%m-%d %H:%M:%S UTC")
+    state = _MockGitHubState(token_exp_header=exp_dt)
+    srv = _start_mock_github_server(state)
+    base = f"http://127.0.0.1:{srv.server_port}"
+    try:
+        save_github_backup_config(
+            "cty-demo",
+            github_repo="https://github.com/khach/kho-cty.git",
+            github_token="github_pat_11ABCDEFG0123456789abcdef_XYZ0123456789abcdefghij",
+        )
+        res = test_github_connection("cty-demo", api_base=base)
+        assert res["ok"] is True
+        assert res["repo"] == "khach/kho-cty"
+        assert res["can_push"] is True
+        assert res["token_expiring_soon"] is True
+        assert 4 <= int(res["token_days_remaining"]) <= 6
+    finally:
+        srv.shutdown()
+
+
+def test_sync_bootstraps_empty_repo_skips_unchanged_and_rotates_release_zip_safely(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_office.github_backup import save_github_backup_config, sync_company_to_github
+
+    monkeypatch.setenv("AI_OFFICE_HOME", str(tmp_path / "ai-home"))
+    ws = tmp_path / "cty-demo"
+    (ws / ".memory").mkdir(parents=True)
+    (ws / "wiki").mkdir(parents=True)
+    (ws / "company.json").write_text(
+        json.dumps({"slug": "cty-demo", "display_name": "Cty Demo", "industry_template": "ban-hang-online"}),
+        encoding="utf-8",
+    )
+    (ws / "wiki" / "san-pham.md").write_text("# Sản phẩm v1\n\nGói A\n", encoding="utf-8")
+
+    store = OfficeMemoryStore(db_path=ws / ".memory" / "office_brain.db", office_root=ws, enable_neural=False)
+    ops = OfficeOperationsEngine(store)
+    save_github_backup_config(
+        "cty-demo",
+        github_repo="khach/kho-cty",
+        github_token="github_pat_11ABCDEFG0123456789abcdef_XYZ0123456789abcdefghij",
+    )
+
+    state = _MockGitHubState()
+    srv = _start_mock_github_server(state)
+    base = f"http://127.0.0.1:{srv.server_port}"
+    try:
+        # 1. First sync onto empty repo (409 -> bootstrap README -> commit tree -> upload release zip)
+        r1 = sync_company_to_github(store, ops, include_release_zip=True, api_base=base, uploads_base=base)
+        assert r1["ok"] is True
+        assert r1["status"] == "synced"
+        assert len(state.assets) == 1
+        first_asset_id = next(iter(state.assets.keys()))
+        commits_after_r1 = state.commit_count
+
+        # 2. Second sync with zero changes -> 0 new commits!
+        r2 = sync_company_to_github(store, ops, include_release_zip=True, api_base=base, uploads_base=base)
+        assert r2["ok"] is True
+        assert r2["status"] == "up_to_date"
+        assert state.commit_count == commits_after_r1
+        assert set(state.assets.keys()) == {first_asset_id}
+
+        # 3. Modify wiki + simulate network failure during release upload -> old release zip MUST remain intact!
+        (ws / "wiki" / "san-pham.md").write_text("# Sản phẩm v2\n\nGói A + Gói B\n", encoding="utf-8")
+        state.fail_next_upload = True
+        r3 = sync_company_to_github(store, ops, include_release_zip=True, api_base=base, uploads_base=base)
+        assert r3["tree_synced"] is True
+        assert r3["release_synced"] is False
+        assert first_asset_id in state.assets  # Old backup NOT deleted!
+
+        # 4. Retry sync with force/healthy upload -> new zip uploaded FIRST, then old zip deleted
+        import time
+
+        time.sleep(1.05)  # ensure distinct timestamped asset name
+        r4 = sync_company_to_github(store, ops, include_release_zip=True, force=True, api_base=base, uploads_base=base)
+        assert r4["ok"] is True
+        assert r4["release_synced"] is True
+        assert len(state.assets) == 1
+        assert first_asset_id not in state.assets
+    finally:
+        srv.shutdown()
+        store.close()
+
+
+def test_restore_company_from_github_recovers_full_vps_plus_daytime_delta_and_without_release_zip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_office.github_backup import (
+        restore_company_from_github,
+        save_github_backup_config,
+        sync_company_to_github,
+    )
+
+    monkeypatch.setenv("AI_OFFICE_HOME", str(tmp_path / "ai-home"))
+    ws = tmp_path / "cty-demo"
+    (ws / ".memory").mkdir(parents=True)
+    (ws / "wiki").mkdir(parents=True)
+    (ws / "company.json").write_text(
+        json.dumps({"slug": "cty-demo", "display_name": "Cty Demo", "industry_template": "ban-hang-online"}),
+        encoding="utf-8",
+    )
+    (ws / "wiki" / "san-pham.md").write_text("# Sản phẩm lúc 03:00\n", encoding="utf-8")
+
+    store = OfficeMemoryStore(db_path=ws / ".memory" / "office_brain.db", office_root=ws, enable_neural=False)
+    ops = OfficeOperationsEngine(store)
+    ops.create_pending_order(order_code="DH0300", product_name="Gói 03h", amount_vnd=150000)
+    store.remember(department="sales", title="Chính sách 03h", content="Bảo hành 12 tháng", confidence_tier="VERIFIED")
+
+    tok = "github_pat_11ABCDEFG0123456789abcdef_XYZ0123456789abcdefghij"
+    save_github_backup_config("cty-demo", github_repo="khach/kho-cty", github_token=tok)
+
+    state = _MockGitHubState()
+    srv = _start_mock_github_server(state)
+    base = f"http://127.0.0.1:{srv.server_port}"
+    try:
+        # 03:00 nightly sync (includes full Release .zip)
+        sync_company_to_github(store, ops, include_release_zip=True, api_base=base, uploads_base=base)
+
+        # 16:00 daytime delta (tree-only sync, Release .zip still at 03:00!)
+        ops.create_pending_order(order_code="DH1600", product_name="Gói 16h Chiều", amount_vnd=350000)
+        store.remember(department="sales", title="Ưu đãi 16h", content="Tặng kèm voucher 50k", confidence_tier="VERIFIED")
+        (ws / "wiki" / "san-pham.md").write_text("# Sản phẩm cập nhật lúc 16:00 chiều\n", encoding="utf-8")
+        sync_company_to_github(store, ops, include_release_zip=False, api_base=base, uploads_base=base)
+        store.close()
+
+        # Case A: Restore onto brand-new VPS (Release .zip + daytime .jsonl delta replay)
+        ws_new_a = tmp_path / "vps-moi-a"
+        res_a = restore_company_from_github(
+            ws_new_a, github_repo="khach/kho-cty", github_token=tok, api_base=base
+        )
+        assert res_a["ok"] is True
+        assert res_a["used_release_zip"] is True
+        assert "16:00 chiều" in (ws_new_a / "wiki" / "san-pham.md").read_text(encoding="utf-8")
+        st_a = OfficeMemoryStore(db_path=ws_new_a / ".memory" / "office_brain.db", office_root=ws_new_a, enable_neural=False)
+        codes_a = {r["order_code"] for r in st_a.conn.execute("SELECT order_code FROM orders_ledger").fetchall()}
+        assert {"DH0300", "DH1600"}.issubset(codes_a)
+        titles_a = {r["title"] for r in st_a.conn.execute("SELECT title FROM memories").fetchall()}
+        assert {"Chính sách 03h", "Ưu đãi 16h"}.issubset(titles_a)
+        st_a.close()
+
+        # Case B: Release .zip accidentally deleted -> rebuilds DB purely from `main` .jsonl!
+        state.assets.clear()
+        ws_new_b = tmp_path / "vps-moi-b"
+        res_b = restore_company_from_github(
+            ws_new_b, github_repo="khach/kho-cty", github_token=tok, api_base=base
+        )
+        assert res_b["ok"] is True
+        assert res_b["used_release_zip"] is False
+        st_b = OfficeMemoryStore(db_path=ws_new_b / ".memory" / "office_brain.db", office_root=ws_new_b, enable_neural=False)
+        codes_b = {r["order_code"] for r in st_b.conn.execute("SELECT order_code FROM orders_ledger").fetchall()}
+        assert {"DH0300", "DH1600"}.issubset(codes_b)
+        titles_b = {r["title"] for r in st_b.conn.execute("SELECT title FROM memories").fetchall()}
+        assert {"Chính sách 03h", "Ưu đãi 16h"}.issubset(titles_b)
+        st_b.close()
+    finally:
+        srv.shutdown()

@@ -129,8 +129,7 @@ def prune_ephemeral_tables(
         )
         outbox_deleted = max(0, int(cur.rowcount or 0))
 
-    if choreo_deleted or outbox_deleted:
-        conn.commit()
+    conn.commit()
     return {"choreography_deleted": choreo_deleted, "outbox_deleted": outbox_deleted}
 
 
@@ -496,3 +495,1047 @@ def export_github_tree_files(
         json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
     ).encode("utf-8")
     return dict(sorted(tree_files.items()))
+
+
+# ---------------------------------------------------------------------------
+# GitHub HTTPS Client, Safe Release Rotation & 2-Tier VPS Disaster Recovery
+# ---------------------------------------------------------------------------
+
+import base64
+import os
+import time
+import urllib.error
+import urllib.request
+import uuid
+import zipfile
+
+from .company_backup import _online_sqlite_backup_bytes
+from .skill_evolution import ensure_skill_evolution_schema
+from .text_vn import fold_vn
+from .workspace_manager import (
+    SCHEMA_VERSION,
+    get_company_secret_env_path,
+    load_company_secrets,
+    resolve_registry_dir,
+)
+
+_BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]{1,80}$")
+_GITHUB_API_HOSTS: frozenset[str] = frozenset({"api.github.com", "uploads.github.com"})
+_GITHUB_ASSET_CDN_SUFFIX = ".githubusercontent.com"
+_TREE_BATCH_MAX_ITEMS = 40
+_TREE_BATCH_MAX_BYTES = 3 * 1024 * 1024
+_MANAGED_REMOTE_PREFIXES: tuple[str, ...] = (
+    "wiki/",
+    "ops/",
+    "nhat-ky/",
+    ".claude/skills/",
+    ".claude/agents/",
+    "ai-learning/",
+    "company-ledger/",
+)
+_RESTORABLE_LEDGER_TABLES: frozenset[str] = frozenset(
+    {
+        "orders_ledger",
+        "bank_statement_lines",
+        "ledger_adjustments",
+        "cost_entries",
+        "accountant_messages",
+        "office_tasks",
+        "office_roster",
+        "trust_ladder",
+        "skill_trust_levels",
+        "onboarding_steps",
+        "handoffs",
+    }
+)
+
+
+class _GitHubSafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """
+    Disables redirects on API mutations; permits HTTPS GET asset download redirects strictly to
+    `*.githubusercontent.com` while stripping the `Authorization` header (required by GitHub S3/CDN).
+    """
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        parsed = urllib.parse.urlsplit(newurl)
+        host = (parsed.hostname or "").strip().lower()
+        method = (req.get_method() or "GET").upper()
+        if (
+            method == "GET"
+            and parsed.scheme.lower() == "https"
+            and (host == "objects.githubusercontent.com" or host.endswith(_GITHUB_ASSET_CDN_SUFFIX))
+        ):
+            clean_headers = {
+                k: v
+                for k, v in req.header_items()
+                if k.lower() not in ("authorization", "host", "content-length")
+            }
+            return urllib.request.Request(newurl, headers=clean_headers, method="GET")
+        if fp is not None:
+            try:
+                fp.close()
+            except Exception:  # noqa: BLE001
+                pass
+        raise urllib.error.URLError(f"Blocked unexpected redirect on GitHub request (HTTP {code})")
+
+
+_GITHUB_OPENER = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}),
+    _GitHubSafeRedirectHandler(),
+)
+
+
+def _now_utc() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+
+
+def _now_iso() -> str:
+    return _now_utc().isoformat()
+
+
+def _validate_github_endpoint_base(base_url: str) -> str:
+    clean = nfc(str(base_url or "")).strip().rstrip("/")
+    parsed = urllib.parse.urlsplit(clean)
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").strip().lower()
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("GitHub API base URL must not contain credentials.")
+    if scheme == "https" and host in _GITHUB_API_HOSTS:
+        return clean
+    if scheme == "http" and host in ("127.0.0.1", "localhost"):
+        return clean
+    raise ValueError(f"Disallowed GitHub API base URL: {base_url!r}")
+
+
+def _validate_branch_name(branch: str) -> str:
+    clean = nfc(str(branch or "main")).strip().strip("/") or "main"
+    if ".." in clean or not _BRANCH_RE.fullmatch(clean):
+        raise ValueError(f"Tên nhánh GitHub không hợp lệ: {branch!r}")
+    return clean
+
+
+def _parse_token_expiration(raw_header: str | None) -> tuple[str | None, int | None, bool]:
+    if not raw_header or not str(raw_header).strip():
+        return None, None, False
+    val = str(raw_header).strip()
+    parsed_dt: dt.datetime | None = None
+    for fmt in ("%Y-%m-%d %H:%M:%S UTC", "%Y-%m-%d %H:%M:%S %z", "%Y-%m-%dT%H:%M:%SZ"):
+        try:
+            cand = dt.datetime.strptime(val, fmt)
+            if cand.tzinfo is None:
+                cand = cand.replace(tzinfo=dt.timezone.utc)
+            parsed_dt = cand.astimezone(dt.timezone.utc)
+            break
+        except ValueError:
+            continue
+    if parsed_dt is None:
+        try:
+            cand = dt.datetime.fromisoformat(val.replace("Z", "+00:00"))
+            if cand.tzinfo is None:
+                cand = cand.replace(tzinfo=dt.timezone.utc)
+            parsed_dt = cand.astimezone(dt.timezone.utc)
+        except ValueError:
+            return val, None, False
+
+    delta = parsed_dt - dt.datetime.now(dt.timezone.utc)
+    days_rem = max(0, int(delta.total_seconds() // 86400))
+    return parsed_dt.replace(microsecond=0).isoformat(), days_rem, days_rem <= 14
+
+
+def ensure_github_sync_schema(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS github_sync_state (
+            company_slug TEXT PRIMARY KEY,
+            repo_slug TEXT NOT NULL DEFAULT '',
+            branch TEXT NOT NULL DEFAULT 'main',
+            last_commit_sha TEXT,
+            last_commit_url TEXT,
+            last_release_url TEXT,
+            last_release_asset TEXT,
+            token_expires_at TEXT,
+            last_status TEXT NOT NULL DEFAULT 'idle',
+            last_synced_at TEXT,
+            last_error TEXT
+        )
+        """
+    )
+    conn.commit()
+
+
+def _write_company_secrets(company_slug: str, secrets: dict[str, str]) -> None:
+    secret_path = get_company_secret_env_path(company_slug)
+    lines = [f"# External secrets for {company_slug} (stored strictly outside workspace)"]
+    for key in sorted(secrets):
+        safe_val = str(secrets[key]).replace("\n", "").replace("\r", "")
+        lines.append(f'{key}="{safe_val}"')
+    secret_path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+
+
+def save_github_backup_config(
+    company_slug: str,
+    *,
+    github_repo: str,
+    github_token: str | None = None,
+    github_branch: str = "main",
+) -> dict[str, Any]:
+    repo_clean = parse_github_repo_slug(github_repo) if str(github_repo or "").strip() else ""
+    branch_clean = _validate_branch_name(github_branch)
+    existing = load_company_secrets(company_slug)
+    existing["AI_OFFICE_GITHUB_REPO"] = repo_clean
+    existing["AI_OFFICE_GITHUB_BRANCH"] = branch_clean
+    if github_token is not None and str(github_token).strip():
+        existing["AI_OFFICE_GITHUB_TOKEN"] = nfc(str(github_token)).strip()
+    _write_company_secrets(company_slug, existing)
+
+    has_tok = bool(existing.get("AI_OFFICE_GITHUB_TOKEN", "").strip())
+    return {
+        "ok": True,
+        "company_slug": company_slug,
+        "github_repo": repo_clean,
+        "github_branch": branch_clean,
+        "github_configured": bool(repo_clean and has_tok),
+        "token_configured": has_tok,
+        "token_masked": "••••••••" if has_tok else "",
+    }
+
+
+def get_github_backup_status(
+    store: OfficeMemoryStore,
+    *,
+    company_slug: str | None = None,
+) -> dict[str, Any]:
+    ensure_github_sync_schema(store.conn)
+    slug = company_slug or resolve_company_identity(store.office_root)["company_slug"]
+    secrets = load_company_secrets(slug)
+    repo = secrets.get("AI_OFFICE_GITHUB_REPO", "").strip()
+    branch = secrets.get("AI_OFFICE_GITHUB_BRANCH", "main").strip() or "main"
+    has_tok = bool(secrets.get("AI_OFFICE_GITHUB_TOKEN", "").strip())
+
+    row = store.conn.execute(
+        "SELECT * FROM github_sync_state WHERE company_slug = ?",
+        (slug,),
+    ).fetchone()
+
+    exp_iso = str(row["token_expires_at"]) if row and row["token_expires_at"] else None
+    _, days_rem, exp_soon = _parse_token_expiration(exp_iso)
+
+    return {
+        "configured": bool(repo and has_tok),
+        "repo": repo,
+        "repo_url": f"https://github.com/{repo}" if repo else "",
+        "branch": branch,
+        "token_configured": has_tok,
+        "token_masked": "••••••••" if has_tok else "",
+        "token_expires_at": exp_iso,
+        "token_days_remaining": days_rem,
+        "token_expiring_soon": exp_soon,
+        "last_status": str(row["last_status"]) if row else "never_synced",
+        "last_commit_sha": str(row["last_commit_sha"] or "") if row else "",
+        "last_commit_url": str(row["last_commit_url"] or "") if row else "",
+        "last_release_url": str(row["last_release_url"] or "") if row else "",
+        "last_release_asset": str(row["last_release_asset"] or "") if row else "",
+        "last_synced_at": str(row["last_synced_at"] or "") if row else "",
+        "last_error": str(row["last_error"] or "") if row else "",
+    }
+
+
+def _github_request(
+    url: str,
+    *,
+    token: str,
+    method: str = "GET",
+    json_body: dict[str, Any] | None = None,
+    raw_body: bytes | None = None,
+    content_type: str = "application/json; charset=utf-8",
+    accept: str = "application/vnd.github+json",
+    timeout: float = 20.0,
+) -> tuple[int, Any, dict[str, str]]:
+    payload: bytes | None = raw_body
+    if json_body is not None:
+        payload = json.dumps(json_body, ensure_ascii=False).encode("utf-8")
+
+    headers: dict[str, str] = {
+        "Accept": accept,
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": f"VanPhongAI-Backup/{SCHEMA_VERSION}",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    if payload is not None:
+        headers["Content-Type"] = content_type
+
+    last_exc: Exception | None = None
+    for attempt in range(3):
+        req = urllib.request.Request(url, data=payload, headers=headers, method=method)
+        try:
+            with _GITHUB_OPENER.open(req, timeout=timeout) as resp:
+                code = int(getattr(resp, "status", 200))
+                resp_headers = {k.lower(): v for k, v in resp.headers.items()}
+                body_bytes = resp.read()
+                if accept == "application/octet-stream":
+                    return code, body_bytes, resp_headers
+                if not body_bytes:
+                    return code, {}, resp_headers
+                return code, json.loads(body_bytes.decode("utf-8")), resp_headers
+        except urllib.error.HTTPError as http_err:
+            code = int(http_err.code)
+            resp_headers = {k.lower(): v for k, v in http_err.headers.items()} if http_err.headers else {}
+            err_bytes = http_err.read() if http_err.fp else b""
+            if code in (429, 502, 503, 504) and attempt < 2:
+                time.sleep(0.5 * (2**attempt))
+                last_exc = http_err
+                continue
+            try:
+                err_json = json.loads(err_bytes.decode("utf-8")) if err_bytes else {}
+            except ValueError:
+                err_json = {"message": err_bytes.decode("utf-8", errors="replace")[:240]}
+            return code, err_json, resp_headers
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+            if attempt < 2:
+                time.sleep(0.4 * (2**attempt))
+                continue
+            raise
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError("Unreachable GitHub request state")
+
+
+def test_github_connection(
+    company_slug: str,
+    *,
+    repo_override: str | None = None,
+    token_override: str | None = None,
+    branch_override: str | None = None,
+    api_base: str = "https://api.github.com",
+) -> dict[str, Any]:
+    base = _validate_github_endpoint_base(api_base)
+    secrets = load_company_secrets(company_slug)
+    raw_repo = repo_override if repo_override is not None and str(repo_override).strip() else secrets.get("AI_OFFICE_GITHUB_REPO", "")
+    repo = parse_github_repo_slug(raw_repo)
+    token = (
+        nfc(str(token_override)).strip()
+        if token_override is not None and str(token_override).strip()
+        else secrets.get("AI_OFFICE_GITHUB_TOKEN", "").strip()
+    )
+    if not token:
+        raise ValueError("Chưa nhập mã kết nối GitHub Token.")
+    branch = _validate_branch_name(branch_override or secrets.get("AI_OFFICE_GITHUB_BRANCH", "main"))
+
+    code, data, headers = _github_request(f"{base}/repos/{repo}", token=token, method="GET")
+    if code == 401:
+        raise ValueError("Mã Token GitHub không hợp lệ hoặc đã hết hạn (HTTP 401).")
+    if code == 404:
+        raise ValueError(f"Không tìm thấy kho '{repo}' hoặc Token chưa được cấp quyền truy cập kho này (HTTP 404).")
+    if not (200 <= code < 300):
+        msg = redact_secrets(str((data or {}).get("message") or f"HTTP {code}"))
+        raise ValueError(f"GitHub từ chối kết nối: {msg}")
+
+    perms = (data or {}).get("permissions") or {}
+    can_push = bool(perms.get("push", True))
+    exp_iso, days_rem, exp_soon = _parse_token_expiration(headers.get("github-authentication-token-expiration"))
+    return {
+        "ok": can_push,
+        "repo": repo,
+        "private": bool((data or {}).get("private", True)),
+        "default_branch": str((data or {}).get("default_branch") or branch),
+        "can_push": can_push,
+        "token_expires_at": exp_iso,
+        "token_days_remaining": days_rem,
+        "token_expiring_soon": exp_soon,
+    }
+
+
+def _acquire_sync_lock(company_slug: str) -> Path | None:
+    lock_dir = (resolve_registry_dir() / "backups" / company_slug).resolve()
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_file = lock_dir / ".sync.lock"
+    if lock_file.is_file():
+        try:
+            age = time.time() - lock_file.stat().st_mtime
+            if age < 600:
+                return None
+            lock_file.unlink(missing_ok=True)
+        except OSError:
+            return None
+    try:
+        fd = os.open(str(lock_file), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(f"{os.getpid()}:{_now_iso()}\n")
+        return lock_file
+    except OSError:
+        return None
+
+
+def _build_vps_migrate_zip_bytes(
+    store: OfficeMemoryStore,
+    tree_files: dict[str, bytes],
+) -> bytes:
+    """
+    Build a turnkey `vps-migrate-*.zip` bundle containing `.memory/office_brain.db` (via safe page-level
+    online `.backup()` without invoking `VACUUM` across `vec0`) plus clean workspace files and baseline templates.
+    """
+    import io
+
+    db_bytes = _online_sqlite_backup_bytes(store.conn)
+    buf = io.BytesIO()
+    root = Path(store.office_root).resolve()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(".memory/office_brain.db", db_bytes)
+        for rel_posix, data in sorted(tree_files.items()):
+            zf.writestr(rel_posix, data)
+        baseline_dir = root / "luu-tru" / "khuon-goc"
+        if baseline_dir.is_dir():
+            for fp in sorted(p for p in baseline_dir.rglob("*") if p.is_file()):
+                rel_posix = fp.relative_to(root).as_posix()
+                try:
+                    zf.writestr(rel_posix, fp.read_bytes())
+                except OSError:
+                    continue
+    return buf.getvalue()
+
+
+def _upsert_sync_state(
+    conn: sqlite3.Connection,
+    *,
+    company_slug: str,
+    repo_slug: str,
+    branch: str,
+    last_status: str,
+    last_commit_sha: str | None = None,
+    last_commit_url: str | None = None,
+    last_release_url: str | None = None,
+    last_release_asset: str | None = None,
+    token_expires_at: str | None = None,
+    last_synced_at: str | None = None,
+    last_error: str | None = None,
+) -> None:
+    ensure_github_sync_schema(conn)
+    prev = conn.execute("SELECT * FROM github_sync_state WHERE company_slug = ?", (company_slug,)).fetchone()
+    conn.execute(
+        """
+        INSERT INTO github_sync_state (
+            company_slug, repo_slug, branch, last_commit_sha, last_commit_url,
+            last_release_url, last_release_asset, token_expires_at,
+            last_status, last_synced_at, last_error
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(company_slug) DO UPDATE SET
+            repo_slug = excluded.repo_slug,
+            branch = excluded.branch,
+            last_commit_sha = COALESCE(excluded.last_commit_sha, github_sync_state.last_commit_sha),
+            last_commit_url = COALESCE(excluded.last_commit_url, github_sync_state.last_commit_url),
+            last_release_url = COALESCE(excluded.last_release_url, github_sync_state.last_release_url),
+            last_release_asset = COALESCE(excluded.last_release_asset, github_sync_state.last_release_asset),
+            token_expires_at = COALESCE(excluded.token_expires_at, github_sync_state.token_expires_at),
+            last_status = excluded.last_status,
+            last_synced_at = COALESCE(excluded.last_synced_at, github_sync_state.last_synced_at),
+            last_error = excluded.last_error
+        """,
+        (
+            company_slug,
+            repo_slug,
+            branch,
+            last_commit_sha if last_commit_sha is not None else (prev["last_commit_sha"] if prev else None),
+            last_commit_url if last_commit_url is not None else (prev["last_commit_url"] if prev else None),
+            last_release_url if last_release_url is not None else (prev["last_release_url"] if prev else None),
+            last_release_asset if last_release_asset is not None else (prev["last_release_asset"] if prev else None),
+            token_expires_at if token_expires_at is not None else (prev["token_expires_at"] if prev else None),
+            last_status,
+            last_synced_at if last_synced_at is not None else (prev["last_synced_at"] if prev else None),
+            last_error,
+        ),
+    )
+    conn.commit()
+
+
+def sync_company_to_github(
+    store: OfficeMemoryStore,
+    ops: OfficeOperationsEngine,
+    *,
+    company_slug: str | None = None,
+    include_release_zip: bool = True,
+    force: bool = False,
+    api_base: str = "https://api.github.com",
+    uploads_base: str = "https://uploads.github.com",
+) -> dict[str, Any]:
+    api_root = _validate_github_endpoint_base(api_base)
+    up_root = _validate_github_endpoint_base(uploads_base)
+    ensure_github_sync_schema(store.conn)
+
+    ident = resolve_company_identity(store.office_root)
+    slug = company_slug or ident["company_slug"]
+    secrets = load_company_secrets(slug)
+    raw_repo = secrets.get("AI_OFFICE_GITHUB_REPO", "").strip()
+    token = secrets.get("AI_OFFICE_GITHUB_TOKEN", "").strip()
+    branch = _validate_branch_name(secrets.get("AI_OFFICE_GITHUB_BRANCH", "main"))
+
+    if not raw_repo or not token:
+        return {
+            "ok": True,
+            "configured": False,
+            "status": "skipped",
+            "reason": "github_not_configured",
+        }
+
+    repo = parse_github_repo_slug(raw_repo)
+    lock_file = _acquire_sync_lock(slug)
+    if lock_file is None:
+        return {
+            "ok": True,
+            "configured": True,
+            "status": "busy",
+            "reason": "sync_already_in_progress",
+        }
+
+    try:
+        prune_ephemeral_tables(store.conn)
+        local_files = export_github_tree_files(store, ops)
+
+        # 1. Inspect current branch ref (auto-bootstrap empty repository on 404/409!)
+        ref_code, ref_data, ref_headers = _github_request(
+            f"{api_root}/repos/{repo}/git/ref/heads/{branch}",
+            token=token,
+            method="GET",
+        )
+        exp_iso, days_rem, exp_soon = _parse_token_expiration(
+            ref_headers.get("github-authentication-token-expiration")
+        )
+
+        bootstrapped_empty = False
+        if ref_code in (404, 409):
+            readme_b64 = base64.b64encode(local_files["README.md"]).decode("ascii")
+            init_code, init_data, _ = _github_request(
+                f"{api_root}/repos/{repo}/contents/README.md",
+                token=token,
+                method="PUT",
+                json_body={
+                    "message": f"chore(init): khởi tạo kho sao lưu bộ nhớ {ident['display_name']}",
+                    "content": readme_b64,
+                    "branch": branch,
+                },
+            )
+            if not (200 <= init_code < 300):
+                err = redact_secrets(str((init_data or {}).get("message") or f"HTTP {init_code}"))
+                raise RuntimeError(f"Không thể khởi tạo kho GitHub rỗng '{repo}': {err}")
+            bootstrapped_empty = True
+            ref_code, ref_data, _ = _github_request(
+                f"{api_root}/repos/{repo}/git/ref/heads/{branch}",
+                token=token,
+                method="GET",
+            )
+
+        if not (200 <= ref_code < 300):
+            err = redact_secrets(str((ref_data or {}).get("message") or f"HTTP {ref_code}"))
+            raise RuntimeError(f"Không đọc được nhánh '{branch}' trên '{repo}': {err}")
+
+        parent_commit_sha = str(((ref_data or {}).get("object") or {}).get("sha") or "")
+        c_code, c_data, _ = _github_request(
+            f"{api_root}/repos/{repo}/git/commits/{parent_commit_sha}",
+            token=token,
+            method="GET",
+        )
+        if not (200 <= c_code < 300):
+            raise RuntimeError(f"Không đọc được commit gốc '{parent_commit_sha}' (HTTP {c_code}).")
+        base_tree_sha = str(((c_data or {}).get("tree") or {}).get("sha") or "")
+
+        t_code, t_data, _ = _github_request(
+            f"{api_root}/repos/{repo}/git/trees/{base_tree_sha}?recursive=1",
+            token=token,
+            method="GET",
+        )
+        remote_shas: dict[str, str] = {}
+        if 200 <= t_code < 300 and isinstance((t_data or {}).get("tree"), list):
+            for item in t_data["tree"]:
+                if item.get("type") == "blob" and item.get("path") and item.get("sha"):
+                    remote_shas[str(item["path"])] = str(item["sha"])
+
+        # 2. Compute exact diff via local Git blob SHA-1
+        changed_entries: list[dict[str, Any]] = []
+        for path_key, content_bytes in local_files.items():
+            local_sha = compute_git_blob_sha1(content_bytes)
+            if remote_shas.get(path_key) != local_sha:
+                changed_entries.append(
+                    {
+                        "path": path_key,
+                        "mode": "100644",
+                        "type": "blob",
+                        "content": content_bytes.decode("utf-8"),
+                        "_size": len(content_bytes),
+                    }
+                )
+
+        for rem_path in sorted(remote_shas):
+            if rem_path not in local_files and rem_path.startswith(_MANAGED_REMOTE_PREFIXES):
+                changed_entries.append(
+                    {
+                        "path": rem_path,
+                        "mode": "100644",
+                        "type": "blob",
+                        "sha": None,
+                        "_size": 0,
+                    }
+                )
+
+        prev_state = store.conn.execute(
+            "SELECT * FROM github_sync_state WHERE company_slug = ?", (slug,)
+        ).fetchone()
+        has_valid_release = bool(prev_state and prev_state["last_release_asset"])
+
+        if not changed_entries and not bootstrapped_empty and not force and (not include_release_zip or has_valid_release):
+            _upsert_sync_state(
+                store.conn,
+                company_slug=slug,
+                repo_slug=repo,
+                branch=branch,
+                last_status="synced",
+                last_commit_sha=parent_commit_sha,
+                last_commit_url=f"https://github.com/{repo}/commit/{parent_commit_sha}",
+                token_expires_at=exp_iso,
+                last_error=None,
+            )
+            return {
+                "ok": True,
+                "configured": True,
+                "status": "up_to_date",
+                "tree_synced": True,
+                "release_synced": has_valid_release,
+                "changed_files_count": 0,
+                "commit_sha": parent_commit_sha,
+                "commit_url": f"https://github.com/{repo}/commit/{parent_commit_sha}",
+                "token_expires_at": exp_iso,
+                "token_days_remaining": days_rem,
+                "token_expiring_soon": exp_soon,
+            }
+
+        # 3. Commit changed tree batches atomically
+        final_commit_sha = parent_commit_sha
+        if changed_entries:
+            running_tree_sha = base_tree_sha
+            batch: list[dict[str, Any]] = []
+            batch_bytes = 0
+
+            def _flush_batch(items: list[dict[str, Any]], cur_base: str) -> str:
+                clean_tree: list[dict[str, Any]] = []
+                for it in items:
+                    if "content" in it and int(it["_size"]) > 256 * 1024:
+                        b_code, b_res, _ = _github_request(
+                            f"{api_root}/repos/{repo}/git/blobs",
+                            token=token,
+                            method="POST",
+                            json_body={"content": it["content"], "encoding": "utf-8"},
+                        )
+                        if not (200 <= b_code < 300):
+                            raise RuntimeError(f"Tạo GitHub blob thất bại cho '{it['path']}' (HTTP {b_code}).")
+                        clean_tree.append(
+                            {"path": it["path"], "mode": "100644", "type": "blob", "sha": b_res["sha"]}
+                        )
+                    elif "content" in it:
+                        clean_tree.append(
+                            {"path": it["path"], "mode": "100644", "type": "blob", "content": it["content"]}
+                        )
+                    else:
+                        clean_tree.append(
+                            {"path": it["path"], "mode": "100644", "type": "blob", "sha": None}
+                        )
+                nt_code, nt_res, _ = _github_request(
+                    f"{api_root}/repos/{repo}/git/trees",
+                    token=token,
+                    method="POST",
+                    json_body={"base_tree": cur_base, "tree": clean_tree},
+                    timeout=30.0,
+                )
+                if not (200 <= nt_code < 300):
+                    msg = redact_secrets(str((nt_res or {}).get("message") or f"HTTP {nt_code}"))
+                    raise RuntimeError(f"Tạo cây GitHub thất bại: {msg}")
+                return str(nt_res["sha"])
+
+            for entry in changed_entries:
+                esize = int(entry["_size"])
+                if batch and (len(batch) >= _TREE_BATCH_MAX_ITEMS or batch_bytes + esize > _TREE_BATCH_MAX_BYTES):
+                    running_tree_sha = _flush_batch(batch, running_tree_sha)
+                    batch = []
+                    batch_bytes = 0
+                batch.append(entry)
+                batch_bytes += esize
+            if batch:
+                running_tree_sha = _flush_batch(batch, running_tree_sha)
+
+            cm_code, cm_res, _ = _github_request(
+                f"{api_root}/repos/{repo}/git/commits",
+                token=token,
+                method="POST",
+                json_body={
+                    "message": f"backup({slug}): đồng bộ {len(changed_entries)} tệp bộ nhớ & ai-learning ({_now_iso()})",
+                    "tree": running_tree_sha,
+                    "parents": [parent_commit_sha],
+                },
+            )
+            if not (200 <= cm_code < 300):
+                raise RuntimeError(f"Tạo commit sao lưu thất bại (HTTP {cm_code}).")
+            final_commit_sha = str(cm_res["sha"])
+
+            up_code, _, _ = _github_request(
+                f"{api_root}/repos/{repo}/git/refs/heads/{branch}",
+                token=token,
+                method="PATCH",
+                json_body={"sha": final_commit_sha, "force": False},
+            )
+            if not (200 <= up_code < 300):
+                raise RuntimeError(f"Cập nhật nhánh '{branch}' thất bại (HTTP {up_code}).")
+
+        commit_url = f"https://github.com/{repo}/commit/{final_commit_sha}"
+
+        # 4. Optional 2-phase Release `.zip` rotation (`latest-backup`)
+        release_synced = False
+        release_url: str | None = None
+        release_asset_name: str | None = None
+        release_err: str | None = None
+
+        if include_release_zip:
+            try:
+                rel_code, rel_data, _ = _github_request(
+                    f"{api_root}/repos/{repo}/releases/tags/latest-backup",
+                    token=token,
+                    method="GET",
+                )
+                if rel_code == 404:
+                    rel_code, rel_data, _ = _github_request(
+                        f"{api_root}/repos/{repo}/releases",
+                        token=token,
+                        method="POST",
+                        json_body={
+                            "tag_name": "latest-backup",
+                            "target_commitish": branch,
+                            "name": f"Bản Chuyển Đổi Nhanh VPS ({ident['display_name']})",
+                            "body": "Gói sao lưu nguyên vẹn chứa `.memory/office_brain.db` để khôi phục sang Windows VPS mới.",
+                            "draft": False,
+                            "prerelease": False,
+                        },
+                    )
+                if not (200 <= rel_code < 300):
+                    raise RuntimeError(f"Không truy cập được Release 'latest-backup' (HTTP {rel_code}).")
+
+                release_id = int(rel_data["id"])
+                release_url = str(rel_data.get("html_url") or f"https://github.com/{repo}/releases/tag/latest-backup")
+                old_assets = [
+                    a
+                    for a in (rel_data.get("assets") or [])
+                    if str(a.get("name") or "").startswith("vps-migrate-")
+                ]
+
+                stamp = _now_utc().strftime("%Y%m%d-%H%M%S")
+                new_asset_name = f"vps-migrate-{slug}-{stamp}-{uuid.uuid4().hex[:4]}.zip"
+                zip_bytes = _build_vps_migrate_zip_bytes(store, local_files)
+
+                up_url = (
+                    f"{up_root}/repos/{repo}/releases/{release_id}/assets?"
+                    + urllib.parse.urlencode({"name": new_asset_name})
+                )
+                a_code, a_data, _ = _github_request(
+                    up_url,
+                    token=token,
+                    method="POST",
+                    raw_body=zip_bytes,
+                    content_type="application/zip",
+                    timeout=60.0,
+                )
+                if a_code != 201 or int((a_data or {}).get("size") or 0) != len(zip_bytes):
+                    msg = redact_secrets(str((a_data or {}).get("message") or f"HTTP {a_code}"))
+                    raise RuntimeError(f"Upload gói vps-migrate lên Releases thất bại: {msg}")
+
+                new_asset_id = int(a_data["id"])
+                release_asset_name = new_asset_name
+                release_synced = True
+
+                # Phase 2: Delete older `vps-migrate-*` assets ONLY AFTER the new upload succeeded (`201 Created`)
+                for old_a in old_assets:
+                    old_id = int(old_a["id"])
+                    if old_id != new_asset_id:
+                        _github_request(
+                            f"{api_root}/repos/{repo}/releases/assets/{old_id}",
+                            token=token,
+                            method="DELETE",
+                        )
+            except Exception as exc:  # noqa: BLE001
+                release_err = redact_secrets(nfc(str(exc)))[:240]
+
+        overall_ok = (not include_release_zip) or release_synced
+        _upsert_sync_state(
+            store.conn,
+            company_slug=slug,
+            repo_slug=repo,
+            branch=branch,
+            last_status="synced" if overall_ok else "partial_warning",
+            last_commit_sha=final_commit_sha,
+            last_commit_url=commit_url,
+            last_release_url=release_url,
+            last_release_asset=release_asset_name,
+            token_expires_at=exp_iso,
+            last_synced_at=_now_iso(),
+            last_error=release_err,
+        )
+        return {
+            "ok": overall_ok,
+            "configured": True,
+            "status": "synced" if overall_ok else "partial_warning",
+            "tree_synced": True,
+            "release_synced": release_synced,
+            "changed_files_count": len(changed_entries),
+            "commit_sha": final_commit_sha,
+            "commit_url": commit_url,
+            "release_url": release_url,
+            "release_asset": release_asset_name,
+            "token_expires_at": exp_iso,
+            "token_days_remaining": days_rem,
+            "token_expiring_soon": exp_soon,
+            "error": release_err,
+        }
+    except Exception as exc:  # noqa: BLE001
+        err_msg = redact_secrets(nfc(str(exc)))[:240]
+        _upsert_sync_state(
+            store.conn,
+            company_slug=slug,
+            repo_slug=repo,
+            branch=branch,
+            last_status="failed",
+            last_error=err_msg,
+        )
+        return {
+            "ok": False,
+            "configured": True,
+            "status": "failed",
+            "tree_synced": False,
+            "release_synced": False,
+            "error": err_msg,
+        }
+    finally:
+        try:
+            lock_file.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _safe_target_path(ws_root: Path, rel_posix: str) -> Path | None:
+    clean = rel_posix.strip().lstrip("/")
+    if not clean or ".." in clean.split("/") or clean.startswith(".git/"):
+        return None
+    target = (ws_root / clean).resolve()
+    if not target.is_relative_to(ws_root.resolve()):
+        return None
+    return target
+
+
+def _replay_jsonl_into_store(
+    store: OfficeMemoryStore,
+    tree_map: dict[str, bytes],
+) -> dict[str, int]:
+    conn = store.conn
+    replayed_ledger = 0
+    replayed_memories = 0
+
+    for ledger_file in ("company-ledger/finance_ledger.jsonl", "company-ledger/operations_state.jsonl"):
+        raw = tree_map.get(ledger_file)
+        if not raw:
+            continue
+        for ln in raw.decode("utf-8").splitlines():
+            if not ln.strip():
+                continue
+            item = json.loads(ln)
+            tbl = str(item.get("_table") or "")
+            row_dict = item.get("row")
+            if tbl not in _RESTORABLE_LEDGER_TABLES or not isinstance(row_dict, dict) or not _table_exists(conn, tbl):
+                continue
+            valid_cols = {
+                str(c["name"]) for c in conn.execute(f"PRAGMA table_info({tbl})").fetchall()
+            }
+            filtered = {k: v for k, v in row_dict.items() if k in valid_cols}
+            if not filtered:
+                continue
+            cols_sql = ", ".join(filtered.keys())
+            placeholders = ", ".join(["?"] * len(filtered))
+            conn.execute(
+                f"INSERT OR REPLACE INTO {tbl} ({cols_sql}) VALUES ({placeholders})",
+                tuple(filtered.values()),
+            )
+            replayed_ledger += 1
+
+    dom_raw = tree_map.get("ai-learning/domain_knowledge.jsonl")
+    if dom_raw and _table_exists(conn, "memories"):
+        mem_cols = {str(c["name"]) for c in conn.execute("PRAGMA table_info(memories)").fetchall()}
+        existing_ids = {int(r[0]) for r in conn.execute("SELECT id FROM memories").fetchall()}
+        for ln in dom_raw.decode("utf-8").splitlines():
+            if not ln.strip():
+                continue
+            rec = json.loads(ln)
+            if rec.get("_record_type") != "memory":
+                continue
+            mid = int(rec.get("id") or 0)
+            if mid and mid in existing_ids:
+                continue
+            title = str(rec.get("title") or "")
+            content = str(rec.get("content") or "")
+            tags = str(rec.get("tags") or "")
+            subj = str(rec.get("subject_key") or "")
+            norm_blob = fold_vn(f"{title} {content} {tags} {subj}").strip()
+            candidate = {k: v for k, v in rec.items() if k in mem_cols}
+            candidate["norm_blob"] = norm_blob
+            cols_sql = ", ".join(candidate.keys())
+            placeholders = ", ".join(["?"] * len(candidate))
+            conn.execute(
+                f"INSERT OR REPLACE INTO memories ({cols_sql}) VALUES ({placeholders})",
+                tuple(candidate.values()),
+            )
+            replayed_memories += 1
+
+    conn.commit()
+    return {"ledger_rows": replayed_ledger, "memory_rows": replayed_memories}
+
+
+def restore_company_from_github(
+    workspace_path: Path,
+    *,
+    github_repo: str,
+    github_token: str | None = None,
+    github_branch: str = "main",
+    api_base: str = "https://api.github.com",
+) -> dict[str, Any]:
+    """
+    2-Tier VPS Disaster Recovery:
+    1. Downloads & extracts `vps-migrate-*.zip` from Release `latest-backup` if available (restoring hot B-tree `.db`).
+    2. Pulls latest `main` tree via GitHub API, writes workspace Markdown/JSON files, and replays `company-ledger/*.jsonl`
+       + `ai-learning/domain_knowledge.jsonl` into `.memory/office_brain.db` (rebuilding DB from scratch if Release zip is absent).
+    """
+    import io
+
+    api_root = _validate_github_endpoint_base(api_base)
+    repo = parse_github_repo_slug(github_repo)
+    branch = _validate_branch_name(github_branch)
+    ws_root = Path(workspace_path).expanduser().resolve()
+    ws_root.mkdir(parents=True, exist_ok=True)
+
+    token = nfc(str(github_token or "")).strip()
+    if not token:
+        slug_guess = resolve_company_identity(ws_root)["company_slug"]
+        token = load_company_secrets(slug_guess).get("AI_OFFICE_GITHUB_TOKEN", "").strip()
+    if not token:
+        raise ValueError("Cần cung cấp mã Token GitHub để khôi phục dữ liệu.")
+
+    used_release_zip = False
+    rel_code, rel_data, _ = _github_request(
+        f"{api_root}/repos/{repo}/releases/tags/latest-backup",
+        token=token,
+        method="GET",
+    )
+    if 200 <= rel_code < 300 and isinstance((rel_data or {}).get("assets"), list):
+        migrate_assets = [
+            a
+            for a in rel_data["assets"]
+            if str(a.get("name") or "").startswith("vps-migrate-")
+        ]
+        if migrate_assets:
+            migrate_assets.sort(key=lambda x: int(x.get("id") or 0), reverse=True)
+            asset_id = int(migrate_assets[0]["id"])
+            dl_code, zip_bytes, _ = _github_request(
+                f"{api_root}/repos/{repo}/releases/assets/{asset_id}",
+                token=token,
+                method="GET",
+                accept="application/octet-stream",
+                timeout=60.0,
+            )
+            if 200 <= dl_code < 300 and isinstance(zip_bytes, (bytes, bytearray)) and len(zip_bytes) > 0:
+                with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+                    for member in zf.infolist():
+                        if member.is_dir():
+                            continue
+                        dest = _safe_target_path(ws_root, member.filename)
+                        if dest is None:
+                            continue
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        dest.write_bytes(zf.read(member.filename))
+                db_candidate = ws_root / ".memory" / "office_brain.db"
+                if db_candidate.is_file():
+                    chk_conn = sqlite3.connect(str(db_candidate))
+                    try:
+                        # Check non-virtual tables cleanly without requiring sqlite_vec loaded
+                        chk_conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+                        used_release_zip = True
+                    finally:
+                        chk_conn.close()
+
+    # Tier 2: Fetch latest branch tree & replay deltas
+    ref_code, ref_data, _ = _github_request(
+        f"{api_root}/repos/{repo}/git/ref/heads/{branch}",
+        token=token,
+        method="GET",
+    )
+    if not (200 <= ref_code < 300):
+        raise ValueError(f"Không tìm thấy nhánh '{branch}' trên kho '{repo}' (HTTP {ref_code}).")
+    commit_sha = str(((ref_data or {}).get("object") or {}).get("sha") or "")
+    c_code, c_data, _ = _github_request(
+        f"{api_root}/repos/{repo}/git/commits/{commit_sha}",
+        token=token,
+        method="GET",
+    )
+    tree_sha = str(((c_data or {}).get("tree") or {}).get("sha") or "")
+    t_code, t_data, _ = _github_request(
+        f"{api_root}/repos/{repo}/git/trees/{tree_sha}?recursive=1",
+        token=token,
+        method="GET",
+    )
+    if not (200 <= t_code < 300):
+        raise ValueError(f"Không tải được cây thư mục từ '{repo}' (HTTP {t_code}).")
+
+    fetched_tree: dict[str, bytes] = {}
+    restored_files_count = 0
+    for item in (t_data or {}).get("tree") or []:
+        if item.get("type") != "blob" or not item.get("path") or not item.get("sha"):
+            continue
+        rel_p = str(item["path"])
+        b_code, b_data, _ = _github_request(
+            f"{api_root}/repos/{repo}/git/blobs/{item['sha']}",
+            token=token,
+            method="GET",
+        )
+        if not (200 <= b_code < 300):
+            continue
+        raw_bytes = base64.b64decode(str(b_data.get("content") or ""))
+        fetched_tree[rel_p] = raw_bytes
+        if not rel_p.startswith(("ai-learning/", "company-ledger/")) and rel_p not in ("README.md", "manifest.json"):
+            dest = _safe_target_path(ws_root, rel_p)
+            if dest is not None:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(raw_bytes)
+                restored_files_count += 1
+
+    (ws_root / ".memory").mkdir(parents=True, exist_ok=True)
+    store = OfficeMemoryStore(db_path=ws_root / ".memory" / "office_brain.db", office_root=ws_root, enable_neural=False)
+    try:
+        ensure_skill_evolution_schema(store.conn)
+        ops = OfficeOperationsEngine(store)
+        replay_stats = _replay_jsonl_into_store(store, fetched_tree)
+        ops._sync_tasks_markdown()
+    finally:
+        store.close()
+
+    slug_final = resolve_company_identity(ws_root)["company_slug"]
+    save_github_backup_config(slug_final, github_repo=repo, github_token=token, github_branch=branch)
+
+    return {
+        "ok": True,
+        "company_slug": slug_final,
+        "workspace_path": nfc(str(ws_root)),
+        "repo": repo,
+        "commit_sha": commit_sha,
+        "used_release_zip": used_release_zip,
+        "restored_files_count": restored_files_count,
+        "replayed": replay_stats,
+    }
