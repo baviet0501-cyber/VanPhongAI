@@ -1,140 +1,215 @@
-# Web Wiki Lifecycle & Claude Desktop Fixed-Chat Approval Bridge Implementation Plan
+# Per-Company GitHub Backup, `ai-learning/` Dataset Export & VPS Rescue Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Enable business owners on Windows VPS to manage, draft (via fixed per-role Claude Desktop chats over `channel_outbox`), edit, and approve all 13 canonical `wiki/*.md` handbook pages 100% from the Web Portal without false `CHỜ DUYỆT` badges or unrouted drafts.
+**Goal:** Enable zero-git-dependency per-company backup to each client's private GitHub repository (clean text + de-identified `ai-learning/*.jsonl` on `main`, crash-safe atomic `.db` bundle on `Releases/latest-backup`, Web UI configuration with token-expiry alerts, nightly `03:00` Windows VPS sync, and 1-line `restore-github` VPS disaster recovery).
 
-**Architecture:** Python Core (`wiki_sync.py` + `server.py`) computes a 4-state `content_state` by diffing normalized `wiki/*.md` content against canonical `templates/wiki/*.md`, blocks approving blank templates, pre-seeds initial drafts from non-empty onboarding survey answers, and dispatches draft/revision tickets via `channel_outbox` (`notifications/claude/channel`) to `＠[CEO]` -> fixed employee chats in `ops/so-phien.md`. Portal v2 (`KnowledgeBackupPage.tsx`, `ApprovalsPage.tsx`, `PortalV2App.tsx`) renders accurate 4-state badges, context-aware actions, inline Web editing, and surfaces real `pending_review` wiki pages directly inside the Approvals Center.
+**Architecture:** A pure-Python HTTPS GitHub client (`src/ai_office/github_backup.py`) computes local Git blob SHA-1 hashes against the remote tree to commit only changed text files (`wiki/`, `ops/`, `.claude/`, `ai-learning/*.jsonl`, `company-ledger/*.jsonl`) via `api.github.com` while rotating a hot-backed-up `vps-migrate-*.zip` (containing B-tree `.memory/office_brain.db` without unsafe `vec0` `VACUUM`) onto a rolling `latest-backup` Release via `uploads.github.com`. Secrets live strictly outside the workspace in `<registry_dir>/secrets/<slug>.env`, `ai-learning/` strips secrets and Vietnamese PII (`<SDT>`, `<EMAIL>`, `<SO_TK>`), and `ai-office restore-github` reconstructs a new VPS from the Release `.zip` plus incremental `.jsonl` replay from `main`.
 
-**Tech Stack:** Python 3.12, FastAPI, SQLite WAL (`office_brain.db` + `channel_outbox`), React 19, TypeScript 5.9, Tailwind CSS v4, Vitest, Pytest.
+**Tech Stack:** Python 3.12 (`sqlite3.Connection.backup`, `urllib.request`, FastAPI), PowerShell 5.1 (`deploy/windows-vps/run-scheduled-ops.ps1`), React 19 + TypeScript 5.9 + Tailwind v4 (`KnowledgeBackupPage.tsx`), Pytest & Vitest.
 
-**Spec:** `docs/superpowers/specs/2026-12-04-web-wiki-lifecycle-and-approvals-design.md`
+**Spec:** `docs/superpowers/specs/2026-12-04-github-backup-and-ai-learning-design.md`
 
 ## Global Constraints
 
-- Preserve all 13 canonical filenames in `CANONICAL_WIKI_PAGES` (`wiki_sync.py`) for 100% compatibility with existing 40 core + 45 module skills.
-- Every Markdown file written to disk must be UTF-8 without BOM, LF (`\n`) line endings, and Unicode NFC normalized.
-- Unmodified template pages or pages containing only headings/metadata/`chưa có dữ liệu` must report `has_substantive_content: False` and must NEVER appear as `pending_review` (`Chờ duyệt`) or be promotable to `VERIFIED`.
-- When `owner_role` is an inactive module role (`san-pham-dao-tao`, `sale-cskh`), route initial handbook drafting to `ceo` per Step 4a/4f of `dua-doi-vao-viec/SKILL.md`.
-- Never place `.env` or secrets inside any company workspace directory.
+- Never initialize `.git` inside the live company workspace or require `git.exe` / outbound SSH port 22.
+- Outbound GitHub HTTP requests may target only `https://api.github.com` and `https://uploads.github.com` (plus `127.0.0.1` / `localhost` only when explicitly injected in unit tests), with redirects carrying `Authorization` disabled.
+- Never call `VACUUM` on a backed-up SQLite connection unless `sqlite_vec` is loaded or no `USING vec0` virtual table exists in `sqlite_master`.
+- Never export `memories_vec`, `memories_fts*`, `choreography_events`, `channel_outbox`, or `backup_snapshots` to `main`.
+- Never delete an existing `vps-migrate-*.zip` asset on GitHub Release `latest-backup` until the newly uploaded `.zip` has returned HTTP `201 Created`.
+- Store `AI_OFFICE_GITHUB_REPO`, `AI_OFFICE_GITHUB_TOKEN`, and `AI_OFFICE_GITHUB_BRANCH` strictly in `<registry_dir>/secrets/<slug>.env`, never inside workspace files.
 
 ## Review Focus
 
-1. **Double-clicking "Giao AI soạn trang này" (or batch Step 4 button):** Must reuse/return the existing open `office_tasks` ticket for `wiki/<page_name>` instead of creating duplicate tickets and spamming `channel_outbox`.
-2. **All-blank onboarding survey submission (`brand_name=""`, all fields empty) with `approve_wiki=True`:** Must NOT crash with `400` during onboarding; if `ho-so-doanh-nghiep.md` has no substantive fields filled, keep `ho-so-doanh-nghiep.md` in `CHƯA DUYỆT` (`wiki_approved: False`) instead of stamping `VERIFIED` on an empty profile.
-3. **Editing an already `ĐÃ DUYỆT` (`VERIFIED`) wiki page via `PUT /api/v4/wiki/page` with `approve_immediately=False`:** Must immediately demote both the file status to `CHƯA DUYỆT` and the SQLite `subject_key="wiki:<stem>"` record to `HYPOTHESIS` (refreshing `CURRENT_RULES.md` if `ho-so-doanh-nghiep.md` or `san-pham.md`) so stale verified claims do not persist.
-4. **Re-running onboarding survey after an employee already drafted `khach-hang.md`:** `preseed_wiki_drafts_from_survey` must skip any target page where `has_substantive_wiki_content` is already `True` or status is `ĐÃ DUYỆT`, never clobbering existing work.
-5. **SePay webhook path mismatch (`/api/v4/sepay/webhook` vs `/api/v4/webhooks/sepay`):** Both FastAPI (`server.py`) and Fastify reverse proxy (`vnOfficeBridge.ts`) must accept both paths so Cloudflare Tunnel webhook URLs work identically.
+1. **Brand-new empty GitHub repository (`409 Git Repository is empty` / `404` on `git/ref/heads/main`)** — automatically bootstraps `README.md` via `PUT /repos/{owner}/{repo}/contents/README.md` before building the full Git tree commit (pinned in Task 2).
+2. **Fine-grained PAT (`github_pat_...`) or Vietnamese customer phone/email accidentally written inside `coaching_lessons` or `memories`** — masked to `«REDACTED_GITHUB_TOKEN»`, `<SDT>`, and `<EMAIL>` in `ai-learning/*.jsonl` so GitHub Push Protection never rejects commits with `409` and Luật BVDLCN 91/2025/QH15 is respected (pinned in Task 1).
+3. **Network failure halfway through uploading new `vps-migrate-*.zip` to `uploads.github.com`** — old `vps-migrate-*.zip` asset on `latest-backup` remains untouched and downloadable (pinned in Task 2).
+4. **Nightly `03:00` sync when zero workspace files or DB rows changed since the last sync** — local `compute_git_blob_sha1` matches remote tree, creating `0` empty commits on `main` and returning `status == "up_to_date"` (pinned in Task 2).
+5. **Complete VPS loss at 16:00 (after `03:00` Release `.zip`, or when Release `.zip` was accidentally deleted)** — `restore_company_from_github` restores the `03:00` `.db` (or initializes a fresh `.db` if missing) and replays newer `company-ledger/*.jsonl` + `ai-learning/domain_knowledge.jsonl` rows from `main` without losing daytime orders or memories (pinned in Task 2).
 
 ---
 
-### Task 1: Backend 4-State Wiki Engine, Empty-Approve Guard, Survey Pre-Seeding & Claude Desktop Outbox Dispatch
+### Task 1: Secret/PII Sanitizer Upgrade & Structured `ai-learning/` + `company-ledger/` Exporter
 
 **Files:**
-- Modify: `src/ai_office/wiki_sync.py`
-- Modify: `src/ai_office/webapp/server.py`
-- Modify: `pixel-office/server/src/vnOfficeBridge.ts`
-- Create: `tests/test_20_web_wiki_lifecycle_and_approvals.py`
+- Modify: `src/ai_office/security.py:31-73`
+- Create: `src/ai_office/github_backup.py`
+- Test: `tests/test_21_github_backup_and_ai_learning.py`
 
 **Interfaces:**
-- Produces in `src/ai_office/wiki_sync.py`:
-  - `LIVING_LOG_WIKI_PAGES: frozenset[str]` (`{"ngan-hang-hook.md", "bang-chung.md", "so-bai-hoc.md"}`)
-  - `WIKI_DRAFT_SKILL_MAP: dict[str, str | None]`
-  - `has_substantive_wiki_content(page_name: str, text_nfc: str, office_root: Path | str | None = None) -> bool`
-  - `save_canonical_wiki_page(store: OfficeMemoryStore, page_name: str, content: str, *, editor_role: str = "ceo", approve_immediately: bool = False, approver: str = "CEO", note: str = "") -> dict[str, Any]`
-  - `preseed_wiki_drafts_from_survey(store: OfficeMemoryStore, *, products: str, customer: str, why_us: str, competitors: str, channels: str, taboo: str, today: str) -> list[str]`
-  - `count_active_desktop_sessions(office_root: Path | str) -> dict[str, Any]`
-  - Updated `list_canonical_wiki_status(office_root: Path | str, *, active_roles: set[str] | None = None, open_wiki_tasks: dict[str, str] | None = None) -> list[dict[str, Any]]` emitting `content_state` (`"approved"` | `"drafting"` | `"pending_review"` | `"living_empty"` | `"empty_template"`), `has_substantive_content`, `is_living_log`, `effective_assignee`, `skill_name`, `active_task_code`.
-- Produces HTTP endpoints in `src/ai_office/webapp/server.py`:
-  - `PUT /api/v4/wiki/page` (`{ page_name, content, approve_immediately?, note? }`)
-  - `POST /api/v4/wiki/request-draft` (`{ page_name?, batch_empty_core?, instruction_note? }`)
-  - `POST /api/v4/sepay/webhook` alias alongside `/api/v4/webhooks/sepay`.
+- Consumes: `OfficeMemoryStore` (`src/ai_office/memory_store.py`), `OfficeOperationsEngine` (`src/ai_office/office_ops.py`), `resolve_company_identity` (`src/ai_office/company_backup.py`).
+- Produces:
+  - `src/ai_office/security.py`: `deidentify_training_text(text: str) -> str` (masks VN phones `0[35789]\d{8}` / `\+84\d{9,10}` -> `<SDT>`, emails -> `<EMAIL>`, 9–19 digit account/card sequences -> `<SO_TK>`, plus upgraded `redact_secrets` covering `github_pat_[A-Za-z0-9_]{22,}`, `glpat-[A-Za-z0-9_-]{20,}`, and `eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`).
+  - `src/ai_office/github_backup.py`:
+    - `parse_github_repo_slug(raw: str) -> str`
+    - `compute_git_blob_sha1(data: bytes) -> str`
+    - `prune_ephemeral_tables(conn: sqlite3.Connection, *, max_choreo: int = 500, outbox_days: int = 7) -> dict[str, int]`
+    - `export_github_tree_files(store: OfficeMemoryStore, ops: OfficeOperationsEngine) -> dict[str, bytes]` (returns POSIX path -> UTF-8 bytes for `README.md`, `manifest.json`, `HO-SO-CAI-TIEN-LUONG.md`, safe workspace files with 30-day/<512KB cap on `nhat-ky/` & `ops/reports/`, `ai-learning/{dpo_preferences,sft_golden_examples,skill_evolutions,eval_rubrics,domain_knowledge}.jsonl`, and `company-ledger/{finance_ledger,operations_state}.jsonl`).
 
-- [ ] **Step 1: Write failing tests in `tests/test_20_web_wiki_lifecycle_and_approvals.py`**
-  Cover: (a) all 13 freshly initialized `init-company` wiki pages report `has_substantive_content is False` (`10` `empty_template` + `3` `living_empty`) and `POST /api/v4/wiki/approve` on an empty template returns `400`; (b) `POST /api/v4/onboarding/brand-survey` with real `target_customer`, `main_products`, `competitors`, `channels_and_budget` approves `ho-so-doanh-nghiep.md` (`approved`) and pre-seeds `san-pham.md`, `khach-hang.md`, `doi-thu.md`, `kenh-tai-nguyen.md` into `pending_review` without overwriting pages that already have content, while all-blank survey keeps `ho-so-doanh-nghiep.md` unapproved without `400`; (c) `PUT /api/v4/wiki/page` saves NFC content, demotes a previously `ĐÃ DUYỆT` page back to `CHƯA DUYỆT` + `HYPOTHESIS`, and supports `approve_immediately=True`; (d) `POST /api/v4/wiki/request-draft` routes inactive `san-pham-dao-tao` to `ceo`, creates an `office_tasks` ticket (`content_state == "drafting"`), enqueues `wiki_draft_requested` in `channel_outbox` for `＠[CEO]`, and deduplicates repeat clicks; (e) `/api/v4/sepay/webhook` alias authenticates identically to `/api/v4/webhooks/sepay`.
+- [ ] **Step 1: Write the failing tests in `tests/test_21_github_backup_and_ai_learning.py`**
 
-- [ ] **Step 2: Run pytest to confirm RED failure**
-  Run: `.\.venv\Scripts\python.exe -m pytest tests/test_20_web_wiki_lifecycle_and_approvals.py -v`
-  Expected: FAIL (`ImportError` / `404` / `AssertionError`).
+Write `test_redact_fine_grained_pat_and_deidentify_pii`, `test_parse_github_repo_slug_validation`, and `test_export_ai_learning_separates_gold_from_ledger_and_drops_noise` verifying:
+- `github_pat_11ABCDEFG0123456789abcdef_XYZ0123456789abcdefghij` becomes `«REDACTED_GITHUB_TOKEN»`.
+- `"Gọi chị Lan 0912345678 hoặc lan@shop.vn, STK 19034567890123"` becomes `"Gọi chị Lan <SDT> hoặc <EMAIL>, STK <SO_TK>"`.
+- `export_github_tree_files` emits TRL-shaped `ai-learning/dpo_preferences.jsonl` (`prompt`, `chosen`, `rejected`, `rule_summary`, `industry_template`) with PII scrubbed, puts `orders_ledger` rows only inside `company-ledger/finance_ledger.jsonl` (never inside `ai-learning/*`), excludes `choreography_events` / `channel_outbox` / `memories_vec`, and produces identical `compute_git_blob_sha1` across two back-to-back calls when nothing changed.
 
-- [ ] **Step 3: Implement backend functions in `src/ai_office/wiki_sync.py`, routes in `src/ai_office/webapp/server.py`, and webhook whitelist in `pixel-office/server/src/vnOfficeBridge.ts`**
+- [ ] **Step 2: Run tests to verify they fail**
 
-- [ ] **Step 4: Run pytest across `test_20` and `test_11` to confirm GREEN and zero regressions**
-  Run: `.\.venv\Scripts\python.exe -m pytest tests/test_20_web_wiki_lifecycle_and_approvals.py tests/test_11_wiki_sync_hook_and_audit.py -v`
-  Expected: PASS (`0` failures).
+Run: `.\.venv\Scripts\python.exe -m pytest tests/test_21_github_backup_and_ai_learning.py -v`
+Expected: FAIL with `ImportError` / `ModuleNotFoundError: No module named 'ai_office.github_backup'`
 
-- [ ] **Step 5: Commit Task 1**
-  Commit `src/ai_office/wiki_sync.py`, `src/ai_office/webapp/server.py`, `pixel-office/server/src/vnOfficeBridge.ts`, `tests/test_20_web_wiki_lifecycle_and_approvals.py`.
+- [ ] **Step 3: Implement `deidentify_training_text` in `src/ai_office/security.py` and exporter helpers in `src/ai_office/github_backup.py`**
+
+Ensure `manifest.json` omits wall-clock `created_at` (deriving deterministic content hashes from sorted `files_sha256` and `table_counts`) so unchanged workspaces yield identical tree blob SHAs.
+
+- [ ] **Step 4: Run tests to verify they pass**
+
+Run: `.\.venv\Scripts\python.exe -m pytest tests/test_21_github_backup_and_ai_learning.py tests/test_02_security_and_redlane.py -v`
+Expected: PASS
+
+- [ ] **Step 5: Commit**
+
+```powershell
+git add src/ai_office/security.py src/ai_office/github_backup.py tests/test_21_github_backup_and_ai_learning.py
+git commit -m "feat(backup-v5): add PII de-identification and structured ai-learning/company-ledger exporter"
+```
 
 ---
 
-### Task 2: Portal v2 4-State Wiki Tree, Context-Aware Header Actions & Inline Web Editor
+### Task 2: GitHub HTTPS Sync Engine, Crash-Safe Release Rotation & VPS Disaster Restore
 
 **Files:**
-- Modify: `pixel-office/webview-ui/src/crm/crmTypes.ts`
+- Modify: `src/ai_office/github_backup.py`
+- Modify: `src/ai_office/company_backup.py:522-582`
+- Test: `tests/test_21_github_backup_and_ai_learning.py`
+
+**Interfaces:**
+- Consumes: Task 1 helpers in `src/ai_office/github_backup.py`, `_online_sqlite_backup_bytes` & `get_backup_hub_status` in `src/ai_office/company_backup.py`.
+- Produces:
+  - `ensure_github_sync_schema(conn: sqlite3.Connection) -> None`
+  - `save_github_backup_config(company_slug: str, *, github_repo: str, github_token: str | None = None, github_branch: str = "main") -> dict[str, Any]`
+  - `get_github_backup_status(store: OfficeMemoryStore, *, company_slug: str | None = None) -> dict[str, Any]`
+  - `test_github_connection(company_slug: str, *, repo_override: str | None = None, token_override: str | None = None, branch_override: str | None = None, api_base: str = "https://api.github.com") -> dict[str, Any]`
+  - `sync_company_to_github(store: OfficeMemoryStore, ops: OfficeOperationsEngine, *, company_slug: str | None = None, include_release_zip: bool = True, force: bool = False, api_base: str = "https://api.github.com", uploads_base: str = "https://uploads.github.com") -> dict[str, Any]`
+  - `restore_company_from_github(workspace_path: Path, *, github_repo: str, github_token: str | None = None, github_branch: str = "main", api_base: str = "https://api.github.com") -> dict[str, Any]`
+  - `get_backup_hub_status(...)` in `company_backup.py` includes `"github": get_github_backup_status(store, company_slug=slug)`.
+
+- [ ] **Step 1: Write failing tests in `tests/test_21_github_backup_and_ai_learning.py` with a local `ThreadingHTTPServer` mock GitHub API**
+
+Add tests covering all Review Focus scenarios:
+1. `test_github_connection_parses_permissions_and_token_expiry_warning` (`GitHub-Authentication-Token-Expiration` 5 days ahead -> `token_expiring_soon is True`).
+2. `test_sync_bootstraps_empty_repo_skips_unchanged_and_rotates_release_zip_safely` (first sync hits `409 Git Repository is empty` -> auto-PUTs `README.md` -> commits tree + uploads `vps-migrate-*.zip`; second sync with no changes makes `0` new commits and returns `status == "up_to_date"`; simulated `500` on new `.zip` upload leaves previous `.zip` asset intact on `latest-backup`).
+3. `test_restore_company_from_github_recovers_full_vps_plus_daytime_delta_and_without_release_zip` (creates orders + memories at `03:00`, syncs with `include_release_zip=True`, adds a `16:00` SePay order + approved `wiki/san-pham.md` + new memory, syncs with `include_release_zip=False`, then restores into a brand-new empty directory — both with the Release `.zip` present AND after deleting the Release `.zip` — asserting all orders, tasks, memories, and wiki pages exist in the restored `OfficeMemoryStore`).
+
+- [ ] **Step 2: Run tests to verify they fail**
+
+Run: `.\.venv\Scripts\python.exe -m pytest tests/test_21_github_backup_and_ai_learning.py -v`
+Expected: FAIL with `ImportError` on `sync_company_to_github` / `restore_company_from_github`
+
+- [ ] **Step 3: Implement GitHub REST sync, 2-phase Release asset rotation, and 2-tier restore in `src/ai_office/github_backup.py` and wire `github` status into `src/ai_office/company_backup.py`**
+
+Allow `http://127.0.0.1:<port>` only when passed via `api_base` / `uploads_base` for local test servers while enforcing `https://api.github.com` and `https://uploads.github.com` in production defaults. Verify restored `.db` with `PRAGMA quick_check` on non-virtual tables without invoking `VACUUM`.
+
+- [ ] **Step 4: Run tests to verify they pass**
+
+Run: `.\.venv\Scripts\python.exe -m pytest tests/test_21_github_backup_and_ai_learning.py tests/test_17_v2_workspaces_and_skills_api.py -v`
+Expected: PASS
+
+- [ ] **Step 5: Commit**
+
+```powershell
+git add src/ai_office/github_backup.py src/ai_office/company_backup.py tests/test_21_github_backup_and_ai_learning.py
+git commit -m "feat(backup-v5): implement pure-Python GitHub sync, safe release rotation, and VPS restore"
+```
+
+---
+
+### Task 3: FastAPI Routes, Non-Blocking Approval Sync, CLI Commands & Windows VPS `03:00` Scheduler
+
+**Files:**
+- Modify: `src/ai_office/webapp/server.py:404-415,2027-2065`
+- Modify: `src/ai_office/cli.py:459-466,1002-1035`
+- Modify: `deploy/windows-vps/run-scheduled-ops.ps1:274-314`
+- Test: `tests/test_21_github_backup_and_ai_learning.py`
+
+**Interfaces:**
+- Consumes: Task 2 functions (`save_github_backup_config`, `test_github_connection`, `sync_company_to_github`, `restore_company_from_github`, `ensure_github_sync_schema`).
+- Produces:
+  - `POST /api/v4/backup/config` accepting `{ github_repo?, github_token?, github_branch?, hub_url?, hub_token? }`
+  - `POST /api/v4/backup/github/test` accepting `{ github_repo?, github_token?, github_branch? }`
+  - `POST /api/v4/backup/create` returning `{ ok, snapshot, sync, github_sync }`
+  - CLI `ai-office backup-sync [--create]` & `ai-office restore-github --repo <owner/repo> [--token <pat>] [--branch main]`
+  - Nightly `03:00` step in `deploy/windows-vps/run-scheduled-ops.ps1` invoking `backup-sync`.
+
+- [ ] **Step 1: Write failing FastAPI & CLI integration tests in `tests/test_21_github_backup_and_ai_learning.py`**
+
+Add `test_fastapi_backup_github_endpoints_and_cli_restore_roundtrip` testing `POST /api/v4/backup/config`, `POST /api/v4/backup/github/test`, `POST /api/v4/backup/create`, `GET /api/v4/backup/status`, and `cli.main(["--workspace", ..., "restore-github", ...])`.
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `.\.venv\Scripts\python.exe -m pytest tests/test_21_github_backup_and_ai_learning.py::test_fastapi_backup_github_endpoints_and_cli_restore_roundtrip -v`
+Expected: FAIL (`404` on `/api/v4/backup/github/test`)
+
+- [ ] **Step 3: Implement FastAPI endpoints + daemon background tree sync on Wiki/Skill approval in `server.py`, CLI commands in `cli.py`, and `03h` `backup-sync` call in `run-scheduled-ops.ps1`**
+
+In `server.py`, the background approval helper opens its own short-lived `OfficeMemoryStore(db_path=effective_db, office_root=root, enable_neural=False)` inside `threading.Thread(..., daemon=True)` and calls `sync_company_to_github(..., include_release_zip=False)` swallowing background network errors into `github_sync_state.last_error` so HTTP approval responses never slow down or fail.
+
+- [ ] **Step 4: Run tests to verify they pass**
+
+Run: `.\.venv\Scripts\python.exe -m pytest tests/test_21_github_backup_and_ai_learning.py tests/test_20_web_wiki_lifecycle_and_approvals.py -v`
+Expected: PASS
+
+- [ ] **Step 5: Commit**
+
+```powershell
+git add src/ai_office/webapp/server.py src/ai_office/cli.py deploy/windows-vps/run-scheduled-ops.ps1 tests/test_21_github_backup_and_ai_learning.py
+git commit -m "feat(backup-v5): wire FastAPI GitHub backup routes, CLI restore-github, and 03h VPS scheduler"
+```
+
+---
+
+### Task 4: Web Portal v2 GitHub Cloud Backup UI, Token Expiry Alert & Release Packaging
+
+**Files:**
+- Modify: `pixel-office/webview-ui/src/crm/crmTypes.ts:140-150`
+- Modify: `pixel-office/webview-ui/src/crm/crmApi.ts:122-135`
 - Modify: `pixel-office/webview-ui/src/portal-v2/api/portalApi.ts`
-- Modify: `pixel-office/webview-ui/src/portal-v2/components/workspace/WorkspaceFileTree.tsx`
-- Modify: `pixel-office/webview-ui/src/portal-v2/features/knowledge-backup/KnowledgeBackupPage.tsx`
-- Create: `pixel-office/webview-ui/test/portalV2WikiLifecycle.test.tsx`
+- Modify: `pixel-office/webview-ui/src/portal-v2/features/knowledge-backup/KnowledgeBackupPage.tsx:392-425,1055-1186`
+- Create: `pixel-office/webview-ui/test/portalV2GithubBackup.test.tsx`
 
 **Interfaces:**
-- Consumes from Task 1: `content_state`, `has_substantive_content`, `is_living_log`, `effective_assignee`, `active_task_code` on `WikiPageStatusItem`; `PUT /api/v4/wiki/page`; `POST /api/v4/wiki/request-draft`.
-- Produces in `portalApi.ts`:
-  - `saveWikiPageApi(payload: { page_name: string; content: string; approve_immediately?: boolean; note?: string }, fetchImpl?: typeof fetch)`
-  - `requestWikiDraftApi(payload: { page_name?: string; batch_empty_core?: boolean; instruction_note?: string }, fetchImpl?: typeof fetch)`
+- Consumes: `GET /api/v4/backup/status` (`github` block), `POST /api/v4/backup/config`, `POST /api/v4/backup/github/test`, `POST /api/v4/backup/create`.
+- Produces:
+  - `GithubBackupStatusInfo` & extended `BackupHubStatusPayload` in `crmTypes.ts`
+  - `testGithubBackupConnectionApi` & `saveBackupConfigApi` in `crmApi.ts` / `portalApi.ts`
+  - Non-tech Vietnamese GitHub Cloud Backup setup & status UI in `KnowledgeBackupPage.tsx` + freshly built `dist/VanPhongAI-v5.0.0.zip`.
 
-- [ ] **Step 1: Write failing component tests in `pixel-office/webview-ui/test/portalV2WikiLifecycle.test.tsx`**
-  Assert: (a) `empty_template` pages render `Chưa soạn` (never `Chờ duyệt`) and hide the `Xác nhận thông tin chuẩn` button in favor of `Giao ... soạn trang này` + `Tự điền trực tiếp`; (b) `approved` pages render static `Đã xác nhận chuẩn` badge + `Sửa nội dung` instead of an active approve button; (c) `pending_review` pages render `Chờ duyệt` badge + active `Xác nhận thông tin chuẩn` button; (d) `living_empty` pages render `Tự tích lũy`.
+- [ ] **Step 1: Write failing UI tests in `pixel-office/webview-ui/test/portalV2GithubBackup.test.tsx`**
 
-- [ ] **Step 2: Run Vitest on `portalV2WikiLifecycle.test.tsx` to confirm RED failure**
-  Run: `Set-Location d:\Viet\VanPhongAI\pixel-office\webview-ui; npx vitest run test/portalV2WikiLifecycle.test.tsx`
-  Expected: FAIL.
+Test:
+1. Rendering `KnowledgeBackupPage` on the `Sao Lưu Dữ Liệu` tab displays `Kho GitHub Riêng Của Doanh Nghiệp`, the 3-step Token guide, and an amber warning alert when `github.token_expiring_soon === true` (`token_days_remaining: 6`).
+2. Entering repo + token and clicking `Kiểm tra kết nối` calls `POST /api/v4/backup/github/test` and displays connection confirmation; clicking `Sao lưu lên GitHub ngay` calls `POST /api/v4/backup/create` and renders the synced commit link.
 
-- [ ] **Step 3: Implement types, API helpers, `'muted'` badge support in `WorkspaceFileTree.tsx`, and 4-state UI + inline editor + batch Step 4 trigger in `KnowledgeBackupPage.tsx`**
+- [ ] **Step 2: Run Vitest to verify it fails**
 
-- [ ] **Step 4: Run Vitest on `portalV2WikiLifecycle.test.tsx` and `portalV2AppAndModules.test.tsx` to confirm GREEN**
-  Run: `Set-Location d:\Viet\VanPhongAI\pixel-office\webview-ui; npx vitest run test/portalV2WikiLifecycle.test.tsx test/portalV2AppAndModules.test.tsx`
-  Expected: PASS.
+Run: `Set-Location pixel-office\webview-ui; npx vitest run test/portalV2GithubBackup.test.tsx`
+Expected: FAIL (`Unable to find element` for GitHub backup controls)
 
-- [ ] **Step 5: Commit Task 2**
+- [ ] **Step 3: Implement typed API helpers and GitHub Cloud Backup UI in `KnowledgeBackupPage.tsx`, rebuild bundles, and repackage `VanPhongAI-v5.0.0.zip`**
 
----
+Keep legacy `hub_url` under an optional `<details>` disclosure so existing custom Hub users lose nothing while GitHub Private Repo is the primary front-and-center card. Build production webview + server bundles and run `scripts/package_release.py`.
 
-### Task 3: Surface Pending Wiki Drafts in Approvals Center & Sidebar Notification Badge
+- [ ] **Step 4: Run full frontend, backend, and release packager test suites**
 
-**Files:**
-- Modify: `pixel-office/webview-ui/src/portal-v2/PortalV2App.tsx`
-- Modify: `pixel-office/webview-ui/src/portal-v2/features/approvals/ApprovalsPage.tsx`
-- Modify: `pixel-office/webview-ui/test/portalV2WikiLifecycle.test.tsx`
+Run:
+- `Set-Location pixel-office; npm run check-types; node esbuild.js --production; npm run build:webview; npm run test:webview`
+- `.\.venv\Scripts\python.exe -m pytest tests/test_21_github_backup_and_ai_learning.py tests/test_20_web_wiki_lifecycle_and_approvals.py tests/test_14_private_plugin_and_release_packager.py -v`
+- `.\.venv\Scripts\python.exe scripts/package_release.py`
+Expected: `0` TypeScript errors, all webview Vitest suites PASS, all Pytest suites PASS, `dist/VanPhongAI-v5.0.0.zip` generated cleanly.
 
-**Interfaces:**
-- Consumes from Task 1 & Task 2: `v4State.wiki_pages` (`content_state === 'pending_review'`), `requestWikiDraftApi`, `fetchWikiPageContent`.
-- Produces on `PortalV2Context`: `onOpenWikiDoc?: (pageName: string) => void`.
+- [ ] **Step 5: Commit**
 
-- [ ] **Step 1: Add failing tests in `pixel-office/webview-ui/test/portalV2WikiLifecycle.test.tsx`**
-  Assert: (a) `ApprovalsPage` counts and renders `pending_review` wiki pages in `"Cần Bạn Quyết Định"` with 1-click approve, request revision, and jump-to-doc controls while ignoring `empty_template`, `living_empty`, `drafting`, and `approved` wiki pages; (b) `PortalV2App` sidebar badge on `Phê duyệt` includes `pending_review` wiki count (`0` when all unapproved pages are `empty_template`).
-
-- [ ] **Step 2: Run Vitest to confirm RED failure**
-  Run: `Set-Location d:\Viet\VanPhongAI\pixel-office\webview-ui; npx vitest run test/portalV2WikiLifecycle.test.tsx`
-  Expected: FAIL.
-
-- [ ] **Step 3: Implement `pendingReviewWikiPages` counter & `onOpenWikiDoc` navigation in `PortalV2App.tsx` and Wiki Review cards in `ApprovalsPage.tsx`**
-
-- [ ] **Step 4: Run Vitest across all Portal v2 suites to confirm GREEN**
-  Run: `Set-Location d:\Viet\VanPhongAI\pixel-office\webview-ui; npx vitest run test/portalV2WikiLifecycle.test.tsx test/portalV2AppAndModules.test.tsx test/portalV2DualOrgAndContainers.test.tsx`
-  Expected: PASS.
-
-- [ ] **Step 5: Commit Task 3**
-
----
-
-### Task 4: Production Bundle Build, Full Regression Suite & Commercial Release Archive
-
-**Files:**
-- Modify (build artifacts on disk): `pixel-office/dist/*`, `dist/VanPhongAI-v5.0.0.zip`, `dist/VanPhongAI-v5.0.0.zip.sha256`
-
-- [ ] **Step 1: Run `check-types` + full Vitest (`server` + `webview-ui`) + Pytest (`test_11`, `test_14`, `test_17`, `test_18`, `test_19`, `test_20`)**
-  Expected: `0` errors, `100%` pass.
-
-- [ ] **Step 2: Rebuild `pixel-office` production bundle & `dist/VanPhongAI-v5.0.0.zip` via `scripts/package_release.py` and re-verify `test_14`**
-  Expected: `ok: true`, matching `.sha256`, `test_14` `8/8` pass.
+```powershell
+git add pixel-office/webview-ui/src/crm/crmTypes.ts pixel-office/webview-ui/src/crm/crmApi.ts pixel-office/webview-ui/src/portal-v2/api/portalApi.ts pixel-office/webview-ui/src/portal-v2/features/knowledge-backup/KnowledgeBackupPage.tsx pixel-office/webview-ui/test/portalV2GithubBackup.test.tsx
+git commit -m "feat(portal-v2): add per-company GitHub Cloud Backup UI, connection test, and token expiry alerts"
+```
