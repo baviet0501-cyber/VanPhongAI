@@ -305,6 +305,12 @@ function Invoke-Job03h {
         Write-SchedLog ("03h SQLite backup skipped: không thấy {0}" -f $dbPath)
     }
 
+    $ghSyncRes = Invoke-OfficeCliDirect -CliArgs @('--workspace', $workspacePath, 'backup-sync')
+    $ghSyncPath = Join-Path $reportsDir ("nightly-backup-sync-{0}.json" -f $today)
+    Write-Utf8NfcFile -Path $ghSyncPath -Content ($ghSyncRes.Output + "`n")
+    Write-SchedLog ("03h backup-sync (GitHub & ai-learning) -> {0} (exit={1})" -f $ghSyncPath, $ghSyncRes.ExitCode)
+    [void](Test-DeterministicCliStep -Res $ghSyncRes -Label '03h backup-sync' -OutPath $ghSyncPath -WriteAlertOnFailure)
+
     $auditRes = Invoke-OfficeCliDirect -CliArgs @('--workspace', $workspacePath, 'doctor', '--audit-safety', '--no-neural')
     $auditPath = Join-Path $reportsDir ("nightly-audit-{0}.json" -f $today)
     Write-Utf8NfcFile -Path $auditPath -Content ($auditRes.Output + "`n")

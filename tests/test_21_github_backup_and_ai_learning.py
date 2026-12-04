@@ -645,3 +645,92 @@ def test_restore_company_from_github_recovers_full_vps_plus_daytime_delta_and_wi
         st_b.close()
     finally:
         srv.shutdown()
+
+
+def test_fastapi_backup_github_endpoints_and_cli_restore_roundtrip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+    from ai_office import cli
+    from ai_office.webapp.server import create_app
+
+    monkeypatch.setenv("AI_OFFICE_HOME", str(tmp_path / "ai-home"))
+    state = _MockGitHubState(token_exp_header="2026-12-10 00:00:00 UTC")
+    srv = _start_mock_github_server(state)
+    base = f"http://127.0.0.1:{srv.server_port}"
+    monkeypatch.setenv("AI_OFFICE_GITHUB_API_BASE", base)
+    monkeypatch.setenv("AI_OFFICE_GITHUB_UPLOADS_BASE", base)
+
+    ws = tmp_path / "cty-web"
+    (ws / "wiki").mkdir(parents=True)
+    (ws / "company.json").write_text(
+        json.dumps({"slug": "cty-web", "display_name": "Cty Web", "industry_template": "dich-vu"}),
+        encoding="utf-8",
+    )
+    (ws / "wiki" / "ho-so-doanh-nghiep.md").write_text(
+        "# Hồ sơ doanh nghiệp\n\n- Thương hiệu: Cty Web\n", encoding="utf-8"
+    )
+
+    tok = "github_pat_11ABCDEFG0123456789abcdef_XYZ0123456789abcdefghij"
+    try:
+        app = create_app(office_root=ws, enable_neural=False, seed_if_empty=False)
+        client = TestClient(app)
+
+        # 1. Test connection endpoint before saving
+        t_res = client.post(
+            "/api/v4/backup/github/test",
+            json={"github_repo": "https://github.com/khach/kho-cty", "github_token": tok},
+        )
+        assert t_res.status_code == 200
+        assert t_res.json()["ok"] is True
+        assert t_res.json()["repo"] == "khach/kho-cty"
+
+        # 2. Save GitHub backup config via /api/v4/backup/config
+        cfg_res = client.post(
+            "/api/v4/backup/config",
+            json={
+                "github_repo": "https://github.com/khach/kho-cty",
+                "github_token": tok,
+                "github_branch": "main",
+            },
+        )
+        assert cfg_res.status_code == 200
+        assert cfg_res.json()["github_configured"] is True
+
+        # 3. Trigger snapshot + GitHub sync via /api/v4/backup/create
+        cr_res = client.post("/api/v4/backup/create", json={"sync_now": True})
+        assert cr_res.status_code == 200
+        cr_body = cr_res.json()
+        assert cr_body["ok"] is True
+        assert cr_body["github_sync"]["ok"] is True
+        assert cr_body["github_sync"]["release_synced"] is True
+
+        # 4. Verify /api/v4/backup/status exposes github block
+        st_res = client.get("/api/v4/backup/status")
+        assert st_res.status_code == 200
+        gh_block = st_res.json()["github"]
+        assert gh_block["configured"] is True
+        assert gh_block["repo"] == "khach/kho-cty"
+        assert gh_block["last_status"] == "synced"
+
+        # 5. CLI `backup-sync` + CLI `restore-github` roundtrip onto fresh VPS directory
+        rc_sync = cli.main(["--workspace", str(ws), "backup-sync"])
+        assert rc_sync == 0
+
+        ws_restored = tmp_path / "cty-web-vps2"
+        rc_restore = cli.main(
+            [
+                "--workspace",
+                str(ws_restored),
+                "restore-github",
+                "--repo",
+                "khach/kho-cty",
+                "--token",
+                tok,
+            ]
+        )
+        assert rc_restore == 0
+        assert (ws_restored / "wiki" / "ho-so-doanh-nghiep.md").is_file()
+        assert (ws_restored / ".memory" / "office_brain.db").is_file()
+    finally:
+        srv.shutdown()

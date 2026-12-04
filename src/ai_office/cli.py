@@ -45,6 +45,11 @@ from .company_backup import (
     resolve_company_identity,
     sync_pending_backups_to_hub,
 )
+from .github_backup import (
+    ensure_github_sync_schema,
+    restore_company_from_github,
+    sync_company_to_github,
+)
 from .copy_qa import verify_vietnamese_copy
 from .eval_harness import run_full_scientific_benchmark
 from .geo_publisher import OmnichannelRepurposer
@@ -458,9 +463,17 @@ def main(argv: list[str] | None = None) -> int:
 
     p_bkp = sub.add_parser(
         "backup-sync",
-        help="Đóng gói bản chụp bộ não doanh nghiệp (.zip + HO-SO-CAI-TIEN-LUONG.md) và đẩy về Hub Backup",
+        help="Đóng gói bản chụp bộ não doanh nghiệp (.zip + ai-learning/) và đẩy lên GitHub / Hub Backup",
     )
     p_bkp.add_argument("--create", action="store_true", help="Luôn chụp gói mới trước khi đồng bộ")
+
+    p_rst = sub.add_parser(
+        "restore-github",
+        help="Khôi phục toàn bộ bộ nhớ doanh nghiệp (.memory/office_brain.db + wiki/ + ops/) từ kho GitHub riêng",
+    )
+    p_rst.add_argument("--repo", required=True, help="Địa chỉ kho GitHub (owner/repo hoặc URL https://github.com/...)")
+    p_rst.add_argument("--token", default="", help="Mã Token GitHub (nếu bỏ trống sẽ đọc từ secrets/<slug>.env)")
+    p_rst.add_argument("--branch", default="main", help="Nhánh GitHub cần khôi phục (mặc định: main)")
 
     sub.add_parser("init", help="Khởi tạo cơ sở dữ liệu bộ nhớ SQLite WAL, danh bạ nhân sự & khóa truy cập Web")
 
@@ -1003,6 +1016,7 @@ def main(argv: list[str] | None = None) -> int:
         store = _open_store(root, enable_neural=False)
         try:
             ensure_backup_schema(store.conn)
+            ensure_github_sync_schema(store.conn)
             ops = OfficeOperationsEngine(store)
             slug = resolve_company_identity(root)["company_slug"]
             pending_cnt = int(
@@ -1015,13 +1029,29 @@ def main(argv: list[str] | None = None) -> int:
             if args.create or pending_cnt == 0:
                 created_snap = create_company_backup_snapshot(store, ops)
             sync_res = sync_pending_backups_to_hub(store, company_slug=slug)
+            gh_res = sync_company_to_github(store, ops, company_slug=slug, include_release_zip=True)
         except (ValueError, OSError) as exc:
             _emit_json({"ok": False, "error": str(exc)})
             return 1
         finally:
             store.close()
-        _emit_json({**sync_res, "created_snapshot": created_snap})
-        return 0 if sync_res.get("ok") else 1
+        overall_ok = bool(sync_res.get("ok")) and bool(gh_res.get("ok"))
+        _emit_json({**sync_res, "ok": overall_ok, "github_sync": gh_res, "created_snapshot": created_snap})
+        return 0 if overall_ok else 1
+
+    if args.cmd == "restore-github":
+        try:
+            res = restore_company_from_github(
+                root,
+                github_repo=args.repo,
+                github_token=args.token or None,
+                github_branch=args.branch,
+            )
+        except (ValueError, OSError) as exc:
+            _emit_json({"ok": False, "error": str(exc)})
+            return 1
+        _emit_json(res)
+        return 0 if res.get("ok") else 1
 
     if args.cmd in ("tunnel", "tunnel-url"):
         action = "url" if args.cmd == "tunnel-url" else args.action

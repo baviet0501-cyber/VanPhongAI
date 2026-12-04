@@ -601,8 +601,13 @@ def _now_iso() -> str:
     return _now_utc().isoformat()
 
 
-def _validate_github_endpoint_base(base_url: str) -> str:
-    clean = nfc(str(base_url or "")).strip().rstrip("/")
+def _validate_github_endpoint_base(base_url: str, *, env_var: str = "") -> str:
+    effective = base_url
+    if env_var and base_url in ("https://api.github.com", "https://uploads.github.com"):
+        override = os.environ.get(env_var, "").strip()
+        if override:
+            effective = override
+    clean = nfc(str(effective or "")).strip().rstrip("/")
     parsed = urllib.parse.urlsplit(clean)
     scheme = parsed.scheme.lower()
     host = (parsed.hostname or "").strip().lower()
@@ -612,7 +617,7 @@ def _validate_github_endpoint_base(base_url: str) -> str:
         return clean
     if scheme == "http" and host in ("127.0.0.1", "localhost"):
         return clean
-    raise ValueError(f"Disallowed GitHub API base URL: {base_url!r}")
+    raise ValueError(f"Disallowed GitHub API base URL: {effective!r}")
 
 
 def _validate_branch_name(branch: str) -> str:
@@ -818,7 +823,7 @@ def test_github_connection(
     branch_override: str | None = None,
     api_base: str = "https://api.github.com",
 ) -> dict[str, Any]:
-    base = _validate_github_endpoint_base(api_base)
+    base = _validate_github_endpoint_base(api_base, env_var="AI_OFFICE_GITHUB_API_BASE")
     secrets = load_company_secrets(company_slug)
     raw_repo = repo_override if repo_override is not None and str(repo_override).strip() else secrets.get("AI_OFFICE_GITHUB_REPO", "")
     repo = parse_github_repo_slug(raw_repo)
@@ -967,8 +972,8 @@ def sync_company_to_github(
     api_base: str = "https://api.github.com",
     uploads_base: str = "https://uploads.github.com",
 ) -> dict[str, Any]:
-    api_root = _validate_github_endpoint_base(api_base)
-    up_root = _validate_github_endpoint_base(uploads_base)
+    api_root = _validate_github_endpoint_base(api_base, env_var="AI_OFFICE_GITHUB_API_BASE")
+    up_root = _validate_github_endpoint_base(uploads_base, env_var="AI_OFFICE_GITHUB_UPLOADS_BASE")
     ensure_github_sync_schema(store.conn)
 
     ident = resolve_company_identity(store.office_root)
@@ -1416,7 +1421,7 @@ def restore_company_from_github(
     """
     import io
 
-    api_root = _validate_github_endpoint_base(api_base)
+    api_root = _validate_github_endpoint_base(api_base, env_var="AI_OFFICE_GITHUB_API_BASE")
     repo = parse_github_repo_slug(github_repo)
     branch = _validate_branch_name(github_branch)
     ws_root = Path(workspace_path).expanduser().resolve()

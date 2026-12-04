@@ -50,6 +50,12 @@ from ..company_backup import (
     save_backup_hub_config,
     sync_pending_backups_to_hub,
 )
+from ..github_backup import (
+    ensure_github_sync_schema,
+    save_github_backup_config,
+    sync_company_to_github,
+    test_github_connection,
+)
 from ..copy_qa import verify_vietnamese_copy
 from ..finance_reconciliation import (
     apply_ledger_adjustment,
@@ -404,6 +410,15 @@ class BrandSurveySubmitRequest(BaseModel):
 class BackupConfigRequest(BaseModel):
     hub_url: str = ""
     hub_token: str | None = None
+    github_repo: str | None = None
+    github_token: str | None = None
+    github_branch: str = "main"
+
+
+class BackupGithubTestRequest(BaseModel):
+    github_repo: str | None = None
+    github_token: str | None = None
+    github_branch: str | None = None
 
 
 class BackupCreateRequest(BaseModel):
@@ -690,6 +705,7 @@ def create_app(
     store = OfficeMemoryStore(db_path=effective_db, office_root=root, enable_neural=enable_neural)
     ensure_channel_outbox_schema(store.conn)
     ensure_backup_schema(store.conn)
+    ensure_github_sync_schema(store.conn)
     ops_engine = OfficeOperationsEngine(store, roster_preset=roster_preset)
     if effective_seed:
         _seed_starter_memories_if_empty(store)
@@ -1295,6 +1311,7 @@ def create_app(
             content_text=f"[WEB-CRM] Trang wiki `{res['page_name']}` đã được chủ DUYỆT sang VERIFIED.",
             meta={"page_name": res["page_name"]},
         )
+        _trigger_background_github_tree_sync()
         return {
             **res,
             "ceo_copy_command": build_ceo_copy_command(f"Đã duyệt trang wiki {res['page_name']}"),
@@ -1349,6 +1366,8 @@ def create_app(
             content_text=msg,
             meta={"page_name": res["page_name"]},
         )
+        if req.approve_immediately:
+            _trigger_background_github_tree_sync()
         return {**res, "pages": _current_wiki_statuses()}
 
     @app.post("/api/v4/wiki/request-draft")
@@ -2024,6 +2043,34 @@ def create_app(
             order_recorded_in_sqlite=True,
         )
 
+    def _trigger_background_github_tree_sync() -> None:
+        if store.is_memory_db:
+            return
+        from ..workspace_manager import load_company_secrets
+
+        slug = resolve_company_identity(root)["company_slug"]
+        secrets = load_company_secrets(slug)
+        if not secrets.get("AI_OFFICE_GITHUB_REPO", "").strip() or not secrets.get("AI_OFFICE_GITHUB_TOKEN", "").strip():
+            return
+        cur_root = root
+        cur_db = Path(store.db_path_str)
+        cur_preset = roster_preset
+
+        def _worker() -> None:
+            try:
+                bg_store = OfficeMemoryStore(db_path=cur_db, office_root=cur_root, enable_neural=False)
+                try:
+                    bg_ops = OfficeOperationsEngine(bg_store, roster_preset=cur_preset)
+                    sync_company_to_github(bg_store, bg_ops, include_release_zip=False)
+                finally:
+                    bg_store.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+        import threading
+
+        threading.Thread(target=_worker, daemon=True, name="ai-office-gh-sync").start()
+
     @app.get("/api/v4/backup/retrospective")
     def api_v4_backup_retrospective() -> dict[str, Any]:
         return build_workflow_retrospective(store, ops_engine)
@@ -2035,11 +2082,38 @@ def create_app(
     @app.post("/api/v4/backup/config")
     def api_v4_backup_config(req: BackupConfigRequest) -> dict[str, Any]:
         slug = resolve_company_identity(root)["company_slug"]
+        out: dict[str, Any] = {"ok": True, "company_slug": slug}
         try:
-            return save_backup_hub_config(
+            if req.hub_url or req.hub_token is not None:
+                out.update(
+                    save_backup_hub_config(
+                        slug,
+                        hub_url=req.hub_url,
+                        hub_token=req.hub_token,
+                    )
+                )
+            if req.github_repo is not None or req.github_token is not None:
+                gh_cfg = save_github_backup_config(
+                    slug,
+                    github_repo=req.github_repo or "",
+                    github_token=req.github_token,
+                    github_branch=req.github_branch,
+                )
+                out.update(gh_cfg)
+            out["status"] = get_backup_hub_status(store, company_slug=slug)
+            return out
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/v4/backup/github/test")
+    def api_v4_backup_github_test(req: BackupGithubTestRequest) -> dict[str, Any]:
+        slug = resolve_company_identity(root)["company_slug"]
+        try:
+            return test_github_connection(
                 slug,
-                hub_url=req.hub_url,
-                hub_token=req.hub_token,
+                repo_override=req.github_repo,
+                token_override=req.github_token,
+                branch_override=req.github_branch,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -2048,16 +2122,24 @@ def create_app(
     def api_v4_backup_create(req: BackupCreateRequest) -> dict[str, Any]:
         snap = create_company_backup_snapshot(store, ops_engine)
         sync_info: dict[str, Any] | None = None
+        github_sync: dict[str, Any] | None = None
         if req.sync_now:
             sync_info = sync_pending_backups_to_hub(
                 store,
                 company_slug=snap["company_slug"],
                 snapshot_id=snap["snapshot_id"],
             )
+            github_sync = sync_company_to_github(
+                store,
+                ops_engine,
+                company_slug=snap["company_slug"],
+                include_release_zip=True,
+            )
         return {
             "ok": True,
             "snapshot": snap,
             "sync": sync_info,
+            "github_sync": github_sync,
             "status": get_backup_hub_status(store, company_slug=snap["company_slug"]),
         }
 
@@ -2066,6 +2148,8 @@ def create_app(
         slug = resolve_company_identity(root)["company_slug"]
         try:
             res = sync_pending_backups_to_hub(store, company_slug=slug)
+            gh_res = sync_company_to_github(store, ops_engine, company_slug=slug, include_release_zip=True)
+            return {**res, "github_sync": gh_res}
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {**res, "status": get_backup_hub_status(store, company_slug=slug)}
@@ -2161,6 +2245,7 @@ def create_app(
         )
         ensure_channel_outbox_schema(new_store.conn)
         ensure_backup_schema(new_store.conn)
+        ensure_github_sync_schema(new_store.conn)
 
         company_meta_path = new_root / "company.json"
         next_preset = roster_preset
@@ -2266,6 +2351,8 @@ def create_app(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if req.action == "approve":
+            _trigger_background_github_tree_sync()
         return {**res, "decisions": list_decisions(decisions_file)}
 
     @app.get("/api/v4/skills/{slug}")
