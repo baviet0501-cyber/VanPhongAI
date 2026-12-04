@@ -5,7 +5,10 @@ import {
   fetchWikiPageContent,
   postJson,
   recallMemoriesApi,
+  requestWikiDraftApi,
+  resolveWikiContentState,
   rollbackSkillOverlayApi,
+  saveWikiPageApi,
   type SkillDetailPayload,
 } from '@v2/api/portalApi.js';
 import {
@@ -38,7 +41,9 @@ import {
   useClientPagination,
 } from '@v2/components/ui/pagination-bar.js';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@v2/components/ui/tabs.js';
+import { Textarea } from '@v2/components/ui/textarea.js';
 import {
+  formatRoleDisplayName,
   formatSkillDisplayName,
   formatWikiDocMeta,
 } from '@v2/lib/humanizeBusinessText.js';
@@ -53,6 +58,7 @@ import {
   FileSearch,
   FolderTree,
   MessageSquareQuote,
+  Pencil,
   RotateCcw,
   Sparkles,
 } from 'lucide-react';
@@ -98,6 +104,12 @@ export function KnowledgeBackupPage({
   });
   const [wikiContent, setWikiContent] = useState<string>('');
   const [docViewMode, setDocViewMode] = useState<'reader' | 'raw'>('reader');
+  const [isEditingWiki, setIsEditingWiki] = useState(false);
+  const [wikiDraftText, setWikiDraftText] = useState('');
+  const [showAiDraftBar, setShowAiDraftBar] = useState(false);
+  const [aiDraftInstruction, setAiDraftInstruction] = useState('');
+  const [wikiNotice, setWikiNotice] = useState('');
+  const [wikiWarn, setWikiWarn] = useState('');
   const [skillDetail, setSkillDetail] = useState<SkillDetailPayload | null>(initialSkillDetail);
   const [skillViewTab, setSkillViewTab] = useState<'overlay' | 'base' | 'history'>('overlay');
   const [newSkillNote, setNewSkillNote] = useState('');
@@ -156,6 +168,10 @@ export function KnowledgeBackupPage({
   }, [ctx.selectedKnowledgePath]);
 
   useEffect(() => {
+    setIsEditingWiki(false);
+    setShowAiDraftBar(false);
+    setWikiNotice('');
+    setWikiWarn('');
     if (!selectedPath.startsWith('wiki/')) return;
     const pageName = selectedPath.slice('wiki/'.length);
     void fetchWikiPageContent(pageName).then((res) => {
@@ -191,11 +207,18 @@ export function KnowledgeBackupPage({
       const p = `wiki/${w.page_name}`;
       files[p] = true;
       labels[p] = formatWikiDocMeta(w.page_name).title;
-      const approved = w.approval_status === 'VERIFIED' || w.approval_status === 'ĐÃ DUYỆT';
-      badges[p] = {
-        label: approved ? 'Đã duyệt' : 'Chờ duyệt',
-        status: approved ? 'ok' : 'warning',
-      };
+      const state = resolveWikiContentState(w);
+      if (state === 'approved') {
+        badges[p] = { label: 'Đã duyệt', status: 'ok' };
+      } else if (state === 'drafting') {
+        badges[p] = { label: 'Đang soạn', status: 'info' };
+      } else if (state === 'pending_review') {
+        badges[p] = { label: 'Chờ duyệt', status: 'warning' };
+      } else if (state === 'living_empty') {
+        badges[p] = { label: 'Tự tích lũy', status: 'info' };
+      } else {
+        badges[p] = { label: 'Chưa soạn', status: 'pending' };
+      }
     }
     for (const s of ctx.skillsCatalog) {
       const dirPath = `.claude/skills/${s.slug}`;
@@ -236,14 +259,115 @@ export function KnowledgeBackupPage({
     }
   };
 
+  const selectedWikiItem = useMemo(() => {
+    if (!selectedPath.startsWith('wiki/')) return null;
+    const pageName = selectedPath.slice('wiki/'.length);
+    return wikiPages.find((w) => w.page_name === pageName) ?? null;
+  }, [selectedPath, wikiPages]);
+
+  const selectedWikiState = useMemo(
+    () => (selectedWikiItem ? resolveWikiContentState(selectedWikiItem) : null),
+    [selectedWikiItem],
+  );
+
+  const emptyCoreCount = useMemo(
+    () => wikiPages.filter((w) => resolveWikiContentState(w) === 'empty_template').length,
+    [wikiPages],
+  );
+
+  const selectedWikiAssigneeLabel = useMemo(() => {
+    if (!selectedWikiItem) return 'nhân sự AI';
+    const slug = selectedWikiItem.effective_assignee || selectedWikiItem.owner_role;
+    return formatRoleDisplayName(slug);
+  }, [selectedWikiItem]);
+
   const handleApproveWiki = async () => {
     if (!selectedPath.startsWith('wiki/')) return;
     const pageName = selectedPath.slice('wiki/'.length);
     setBusy(true);
+    setWikiWarn('');
     try {
-      await postJson('/api/v4/wiki/approve', { page_name: pageName, approver: 'CEO' });
+      const res = await postJson<{ detail?: string; ceo_copy_command?: string }>(
+        '/api/v4/wiki/approve',
+        { page_name: pageName, approver: 'CEO' },
+      );
+      if (!res.ok) {
+        setWikiWarn(res.data.detail || 'Trang chưa đủ dữ liệu để xác nhận chuẩn.');
+        return;
+      }
+      setWikiNotice('Đã xác nhận thông tin chuẩn và đồng bộ vào bộ nhớ chung của đội AI.');
       const refreshed = await fetchWikiPageContent(pageName);
       if (refreshed?.content) setWikiContent(refreshed.content);
+      await ctx.onRefresh();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleStartEditWiki = () => {
+    setWikiDraftText(wikiContent || `# ${docMeta.title}\n\n`);
+    setIsEditingWiki(true);
+    setShowAiDraftBar(false);
+    setWikiWarn('');
+    setWikiNotice('');
+  };
+
+  const handleSaveWikiEdit = async (approveImmediately: boolean) => {
+    if (!selectedPath.startsWith('wiki/')) return;
+    const pageName = selectedPath.slice('wiki/'.length);
+    setBusy(true);
+    setWikiWarn('');
+    try {
+      const res = await saveWikiPageApi({
+        page_name: pageName,
+        content: wikiDraftText,
+        approve_immediately: approveImmediately,
+      });
+      if (!res.ok) {
+        setWikiWarn(res.data.detail || 'Không thể lưu trang Sổ tay.');
+        return;
+      }
+      setWikiContent(wikiDraftText);
+      setIsEditingWiki(false);
+      setWikiNotice(
+        approveImmediately
+          ? 'Đã lưu và xác nhận thông tin chuẩn.'
+          : 'Đã lưu bản nháp (trạng thái Chờ duyệt).',
+      );
+      const refreshed = await fetchWikiPageContent(pageName);
+      if (refreshed?.content) setWikiContent(refreshed.content);
+      await ctx.onRefresh();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRequestAiDraft = async (opts?: { batchEmptyCore?: boolean; note?: string }) => {
+    setBusy(true);
+    setWikiWarn('');
+    try {
+      const pageName =
+        !opts?.batchEmptyCore && selectedPath.startsWith('wiki/')
+          ? selectedPath.slice('wiki/'.length)
+          : undefined;
+      const res = await requestWikiDraftApi({
+        page_name: pageName,
+        batch_empty_core: opts?.batchEmptyCore,
+        instruction_note: opts?.note ?? aiDraftInstruction,
+      });
+      if (!res.ok) {
+        setWikiWarn(res.data.detail || 'Chưa thể gửi yêu cầu soạn Sổ tay.');
+        return;
+      }
+      setShowAiDraftBar(false);
+      setAiDraftInstruction('');
+      const count = res.data.tasks?.length ?? 0;
+      const activeDesktop = res.data.desktop_sessions?.active_count ?? 0;
+      setWikiNotice(
+        activeDesktop > 0
+          ? `Đã giao ${count} phiếu soạn Sổ tay sang phiên Claude Desktop (${activeDesktop} khung chat đang mở). Bản nháp xong sẽ tự hiện ở mục Phê duyệt.`
+          : `Đã tạo ${count} phiếu và xếp vào hàng chờ cho ＠[CEO] trên Claude Desktop. Ngay khi Claude Desktop mở thư mục công ty, nhân sự sẽ tự nhận soạn.`,
+      );
       await ctx.onRefresh();
     } finally {
       setBusy(false);
@@ -439,14 +563,32 @@ export function KnowledgeBackupPage({
 
           <div className="grid gap-4 @3xl/main:grid-cols-12">
             <Card className="hidden py-3.5 @3xl/main:col-span-4 @3xl/main:flex @3xl/main:h-[calc(100dvh-9.75rem)] @3xl/main:overflow-hidden">
-              <CardHeader className="shrink-0 px-4 pb-1.5">
-                <CardTitle className="flex items-center gap-1.5 text-sm font-semibold">
-                  <BookOpenCheck className="size-4 text-primary" aria-hidden="true" />
-                  Tủ Tài Liệu Doanh Nghiệp
-                </CardTitle>
-                <CardDescription className="text-xs">
-                  Chọn một tài liệu bên dưới để đọc nội dung và xác nhận thông tin chuẩn cho đội AI.
-                </CardDescription>
+              <CardHeader className="shrink-0 space-y-2 px-4 pb-1.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <CardTitle className="flex items-center gap-1.5 text-sm font-semibold">
+                      <BookOpenCheck className="size-4 text-primary" aria-hidden="true" />
+                      Tủ Tài Liệu Doanh Nghiệp
+                    </CardTitle>
+                    <CardDescription className="mt-0.5 text-xs">
+                      Chọn một tài liệu bên dưới để đọc nội dung và xác nhận thông tin chuẩn cho đội AI.
+                    </CardDescription>
+                  </div>
+                </div>
+                {emptyCoreCount > 0 ? (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void handleRequestAiDraft({ batchEmptyCore: true })}
+                    className="h-7 w-full justify-center gap-1.5 text-xs"
+                    data-testid="batch-draft-empty-wiki-btn"
+                  >
+                    <Sparkles className="size-3.5 text-primary" aria-hidden="true" />
+                    Giao AI soạn trang trống ({emptyCoreCount})
+                  </Button>
+                ) : null}
               </CardHeader>
               <CardContent className="min-h-0 flex-1 overflow-y-auto px-2">
                 <WorkspaceFileTree
@@ -514,16 +656,122 @@ export function KnowledgeBackupPage({
                   </div>
 
                   {selectedPath.startsWith('wiki/') ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={busy}
-                      onClick={() => void handleApproveWiki()}
-                      className="gap-1.5"
-                    >
-                      <CheckCircle2 className="size-3.5" aria-hidden="true" />
-                      Xác nhận thông tin chuẩn
-                    </Button>
+                    selectedWikiState === 'approved' ? (
+                      <>
+                        <Badge
+                          variant="outline"
+                          className="h-8 gap-1.5 border-emerald-500/40 bg-emerald-500/10 px-3 text-xs font-medium text-emerald-700 dark:text-emerald-300"
+                        >
+                          <CheckCircle2 className="size-3.5" aria-hidden="true" />
+                          Đã xác nhận chuẩn
+                        </Badge>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={busy}
+                          onClick={handleStartEditWiki}
+                          className="gap-1.5 text-xs"
+                        >
+                          <Pencil className="size-3.5" aria-hidden="true" />
+                          Sửa nội dung
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          disabled={busy}
+                          onClick={() => setShowAiDraftBar((v) => !v)}
+                          className="gap-1.5 text-xs"
+                        >
+                          <Sparkles className="size-3.5" aria-hidden="true" />
+                          Nhờ AI cập nhật
+                        </Button>
+                      </>
+                    ) : selectedWikiState === 'pending_review' ? (
+                      <>
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={busy}
+                          onClick={() => void handleApproveWiki()}
+                          className="gap-1.5"
+                        >
+                          <CheckCircle2 className="size-3.5" aria-hidden="true" />
+                          Xác nhận thông tin chuẩn
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={busy}
+                          onClick={handleStartEditWiki}
+                          className="gap-1.5 text-xs"
+                        >
+                          <Pencil className="size-3.5" aria-hidden="true" />
+                          Sửa trực tiếp
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          disabled={busy}
+                          onClick={() => setShowAiDraftBar((v) => !v)}
+                          className="gap-1.5 text-xs"
+                        >
+                          <Sparkles className="size-3.5" aria-hidden="true" />
+                          Nhờ AI viết lại
+                        </Button>
+                      </>
+                    ) : selectedWikiState === 'drafting' ? (
+                      <>
+                        <Badge
+                          variant="outline"
+                          className="h-8 gap-1.5 border-primary/40 bg-primary/10 px-3 text-xs font-medium text-primary"
+                        >
+                          <Sparkles className="size-3.5" aria-hidden="true" />
+                          Đang chờ nhân sự AI soạn
+                          {selectedWikiItem?.active_task_code
+                            ? ` (${selectedWikiItem.active_task_code})`
+                            : ''}
+                        </Badge>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={busy}
+                          onClick={handleStartEditWiki}
+                          className="gap-1.5 text-xs"
+                        >
+                          <Pencil className="size-3.5" aria-hidden="true" />
+                          Tự điền trực tiếp
+                        </Button>
+                      </>
+                    ) : (
+                      <>
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={busy}
+                          onClick={() => void handleRequestAiDraft()}
+                          className="gap-1.5 text-xs"
+                        >
+                          <Sparkles className="size-3.5" aria-hidden="true" />
+                          Giao {selectedWikiAssigneeLabel} soạn trang này
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={busy}
+                          onClick={handleStartEditWiki}
+                          className="gap-1.5 text-xs"
+                        >
+                          <Pencil className="size-3.5" aria-hidden="true" />
+                          Tự điền trực tiếp
+                        </Button>
+                      </>
+                    )
                   ) : selectedSkill && activeSkillDetail?.can_rollback ? (
                     <Button
                       type="button"
@@ -684,26 +932,103 @@ export function KnowledgeBackupPage({
                       </div>
                     )}
                   </div>
-                ) : docViewMode === 'reader' ? (
-                  <ExecutiveMarkdownReader
-                    markdown={
-                      selectedPath === 'HO-SO-CAI-TIEN-LUONG.md'
-                        ? ctx.retrospective?.report_markdown ||
-                          '# Báo cáo cải tiến\n\nBáo cáo cải tiến sẽ tự tổng hợp khi đội AI vận hành.'
-                        : wikiContent || '# Tài liệu\n\nChọn một tài liệu ở danh sách bên trái để xem nội dung.'
-                    }
-                    documentPath={selectedPath}
-                    onNavigatePath={handleNavigateDocPath}
-                    knownSkillSlugs={knownSkillSlugs}
-                    className="min-h-0 flex-1"
-                  />
                 ) : (
-                  <pre className="min-h-0 flex-1 overflow-auto rounded-lg border bg-muted/30 p-3.5 text-xs leading-relaxed whitespace-pre-wrap text-foreground">
-                    {selectedPath === 'HO-SO-CAI-TIEN-LUONG.md'
-                      ? ctx.retrospective?.report_markdown ||
-                        '# Báo cáo cải tiến sẽ tự tổng hợp khi đội AI vận hành.'
-                      : wikiContent || 'Chọn một tài liệu ở danh sách bên trái để xem nội dung.'}
-                  </pre>
+                  <>
+                    {wikiWarn ? (
+                      <div className="shrink-0 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-800 dark:text-amber-300">
+                        {wikiWarn}
+                      </div>
+                    ) : null}
+                    {wikiNotice ? (
+                      <div className="shrink-0 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                        {wikiNotice}
+                      </div>
+                    ) : null}
+                    {showAiDraftBar && selectedPath.startsWith('wiki/') ? (
+                      <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-lg border bg-muted/30 p-2.5">
+                        <Input
+                          value={aiDraftInstruction}
+                          onChange={(e) => setAiDraftInstruction(e.target.value)}
+                          placeholder={`Ghi chú cho ${selectedWikiAssigneeLabel} (tùy chọn, VD: Tập trung vào gói du lịch Nhật & Hàn)...`}
+                          className="h-8 min-w-56 flex-1 text-xs"
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={busy}
+                          onClick={() => void handleRequestAiDraft()}
+                          className="h-8 gap-1.5 text-xs"
+                        >
+                          <Sparkles className="size-3.5" aria-hidden="true" />
+                          Gửi yêu cầu sang Claude Desktop
+                        </Button>
+                      </div>
+                    ) : null}
+                    {isEditingWiki && selectedPath.startsWith('wiki/') ? (
+                      <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden">
+                        <Textarea
+                          value={wikiDraftText}
+                          onChange={(e) => setWikiDraftText(e.target.value)}
+                          className="min-h-0 flex-1 resize-none font-mono text-xs leading-relaxed"
+                          data-testid="wiki-inline-editor"
+                        />
+                        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            disabled={busy}
+                            onClick={() => setIsEditingWiki(false)}
+                            className="text-xs"
+                          >
+                            Hủy
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={busy}
+                            onClick={() => void handleSaveWikiEdit(false)}
+                            className="text-xs"
+                          >
+                            Lưu bản nháp (Chờ duyệt)
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={busy}
+                            onClick={() => void handleSaveWikiEdit(true)}
+                            className="gap-1.5 text-xs"
+                          >
+                            <CheckCircle2 className="size-3.5" aria-hidden="true" />
+                            Lưu &amp; Xác nhận chuẩn
+                          </Button>
+                        </div>
+                      </div>
+                    ) : docViewMode === 'reader' ? (
+                      <ExecutiveMarkdownReader
+                        markdown={
+                          selectedPath === 'HO-SO-CAI-TIEN-LUONG.md'
+                            ? ctx.retrospective?.report_markdown ||
+                              '# Báo cáo cải tiến\n\nBáo cáo cải tiến sẽ tự tổng hợp khi đội AI vận hành.'
+                            : wikiContent ||
+                              '# Tài liệu\n\nChọn một tài liệu ở danh sách bên trái để xem nội dung.'
+                        }
+                        documentPath={selectedPath}
+                        onNavigatePath={handleNavigateDocPath}
+                        knownSkillSlugs={knownSkillSlugs}
+                        className="min-h-0 flex-1"
+                      />
+                    ) : (
+                      <pre className="min-h-0 flex-1 overflow-auto rounded-lg border bg-muted/30 p-3.5 text-xs leading-relaxed whitespace-pre-wrap text-foreground">
+                        {selectedPath === 'HO-SO-CAI-TIEN-LUONG.md'
+                          ? ctx.retrospective?.report_markdown ||
+                            '# Báo cáo cải tiến sẽ tự tổng hợp khi đội AI vận hành.'
+                          : wikiContent ||
+                            'Chọn một tài liệu ở danh sách bên trái để xem nội dung.'}
+                      </pre>
+                    )}
+                  </>
                 )}
               </CardContent>
             </Card>

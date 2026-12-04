@@ -91,12 +91,26 @@ export interface OnboardingStepItem {
   updated_at?: string;
 }
 
+export type WikiContentState =
+  | 'approved'
+  | 'drafting'
+  | 'pending_review'
+  | 'empty_template'
+  | 'living_empty';
+
 export interface WikiPageStatusItem {
   page_name: string;
+  title_vi?: string;
   owner_role: string;
+  effective_assignee?: string;
+  skill_name?: string | null;
   exists: boolean;
   approval_status: string;
   missing_data_count: number;
+  has_substantive_content?: boolean;
+  is_living_log?: boolean;
+  active_task_code?: string | null;
+  content_state?: WikiContentState;
 }
 
 export interface ModelEvalRecommendation {
@@ -121,6 +135,11 @@ export interface V4StateSnapshot {
   roster?: RosterRoleItem[];
   onboarding?: OnboardingStepItem[];
   wiki_status?: WikiPageStatusItem[];
+  desktop_sessions?: {
+    exists: boolean;
+    active_count: number;
+    roles: string[];
+  };
   model_eval_recommendations?: ModelEvalRecommendation[];
   trust_roster: TrustRosterItem[];
   tasks: OfficeTaskItem[];

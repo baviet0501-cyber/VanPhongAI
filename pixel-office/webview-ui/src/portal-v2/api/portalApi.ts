@@ -13,8 +13,10 @@ import {
   getJson,
   normalizeNfc,
   postJson,
+  putJson,
   recallMemoriesApi,
 } from '../../crm/crmApi.js';
+import type { WikiContentState, WikiPageStatusItem } from '../../vn/vnOfficeDrawerHelpers.js';
 
 export {
   answerPendingQuestionApi,
@@ -28,8 +30,77 @@ export {
   getJson,
   normalizeNfc,
   postJson,
+  putJson,
   recallMemoriesApi,
 };
+
+const LIVING_WIKI_SET = new Set(['ngan-hang-hook.md', 'bang-chung.md', 'so-bai-hoc.md']);
+
+export function resolveWikiContentState(item: WikiPageStatusItem): WikiContentState {
+  if (item.content_state) return item.content_state;
+  if (item.approval_status === 'VERIFIED' || item.approval_status === 'ĐÃ DUYỆT') {
+    return 'approved';
+  }
+  if (item.active_task_code) return 'drafting';
+  if (item.has_substantive_content === false) {
+    return item.is_living_log || LIVING_WIKI_SET.has(item.page_name)
+      ? 'living_empty'
+      : 'empty_template';
+  }
+  return 'pending_review';
+}
+
+export async function saveWikiPageApi(
+  payload: {
+    page_name: string;
+    content: string;
+    approve_immediately?: boolean;
+    note?: string;
+  },
+  fetchImpl: typeof fetch = fetch,
+) {
+  return putJson<{
+    ok?: boolean;
+    page_name?: string;
+    approval_status?: string;
+    confidence_tier?: string;
+    detail?: string;
+  }>(
+    '/api/v4/wiki/page',
+    {
+      page_name: normalizeNfc(payload.page_name.trim()),
+      content: normalizeNfc(payload.content),
+      approve_immediately: Boolean(payload.approve_immediately),
+      note: normalizeNfc(payload.note ?? ''),
+    },
+    fetchImpl,
+  );
+}
+
+export async function requestWikiDraftApi(
+  payload: {
+    page_name?: string;
+    batch_empty_core?: boolean;
+    instruction_note?: string;
+  },
+  fetchImpl: typeof fetch = fetch,
+) {
+  return postJson<{
+    ok?: boolean;
+    reused_existing?: boolean;
+    tasks?: Array<{ task_code: string; title: string; assignee_slug: string; status: string }>;
+    desktop_sessions?: { exists: boolean; active_count: number; roles: string[] };
+    detail?: string;
+  }>(
+    '/api/v4/wiki/request-draft',
+    {
+      page_name: payload.page_name ? normalizeNfc(payload.page_name.trim()) : undefined,
+      batch_empty_core: Boolean(payload.batch_empty_core),
+      instruction_note: normalizeNfc(payload.instruction_note ?? ''),
+    },
+    fetchImpl,
+  );
+}
 
 export interface SkillCatalogItem {
   slug: string;

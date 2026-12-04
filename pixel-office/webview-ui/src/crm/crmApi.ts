@@ -53,6 +53,24 @@ export async function postJson<T extends Record<string, unknown>>(
   }
 }
 
+export async function putJson<T extends Record<string, unknown>>(
+  url: string,
+  payload: unknown,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ ok: boolean; status: number; data: T }> {
+  try {
+    const res = await fetchImpl(url, {
+      method: 'PUT',
+      headers: buildStandaloneAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const data = (await res.json().catch(() => ({}))) as T;
+    return { ok: res.ok, status: res.status, data };
+  } catch {
+    return { ok: false, status: 0, data: {} as T };
+  }
+}
+
 export async function fetchV4State(fetchImpl: typeof fetch = fetch): Promise<ExtendedV4State | null> {
   return getJson<ExtendedV4State>('/api/v4/state', fetchImpl);
 }
