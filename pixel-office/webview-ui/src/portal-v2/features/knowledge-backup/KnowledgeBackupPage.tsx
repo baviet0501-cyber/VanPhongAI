@@ -8,7 +8,9 @@ import {
   requestWikiDraftApi,
   resolveWikiContentState,
   rollbackSkillOverlayApi,
+  saveBackupConfigApi,
   saveWikiPageApi,
+  testGithubBackupConnectionApi,
   type SkillDetailPayload,
 } from '@v2/api/portalApi.js';
 import {
@@ -51,15 +53,18 @@ import { cn } from '@v2/lib/utils.js';
 import type { PortalV2Context } from '@v2/PortalV2App.js';
 import {
   Archive,
+  AlertTriangle,
   BookOpenCheck,
   CheckCircle2,
   CloudUpload,
   Download,
+  ExternalLink,
   FileSearch,
   FolderTree,
   MessageSquareQuote,
   Pencil,
   RotateCcw,
+  ShieldCheck,
   Sparkles,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
@@ -126,10 +131,14 @@ export function KnowledgeBackupPage({
   const [recallAsOf, setRecallAsOf] = useState('');
   const [recallResults, setRecallResults] = useState<MemoryRecallItem[]>([]);
 
-  // Backup Hub config
+  // GitHub & Backup Hub config
+  const [githubRepo, setGithubRepo] = useState(ctx.backupStatus?.github?.repo ?? '');
+  const [githubToken, setGithubToken] = useState('');
+  const [githubBranch, setGithubBranch] = useState(ctx.backupStatus?.github?.branch ?? 'main');
   const [hubUrl, setHubUrl] = useState(ctx.backupStatus?.hub_url ?? '');
   const [hubToken, setHubToken] = useState('');
   const [backupNotice, setBackupNotice] = useState('');
+  const [backupWarn, setBackupWarn] = useState('');
 
   // Guided Non-Tech Lead Scorecard (exact FastAPI LeadScoreRequest schema)
   const [hasSpecificPain, setHasSpecificPain] = useState(true);
@@ -389,15 +398,66 @@ export function KnowledgeBackupPage({
     }
   };
 
+  useEffect(() => {
+    if (ctx.backupStatus?.github?.repo !== undefined) {
+      setGithubRepo(ctx.backupStatus.github.repo);
+    }
+    if (ctx.backupStatus?.github?.branch) {
+      setGithubBranch(ctx.backupStatus.github.branch);
+    }
+    if (ctx.backupStatus?.hub_url !== undefined) {
+      setHubUrl(ctx.backupStatus.hub_url);
+    }
+  }, [
+    ctx.backupStatus?.github?.repo,
+    ctx.backupStatus?.github?.branch,
+    ctx.backupStatus?.hub_url,
+  ]);
+
+  const handleTestGithubConnection = async () => {
+    setBusy(true);
+    setBackupWarn('');
+    setBackupNotice('');
+    try {
+      const res = await testGithubBackupConnectionApi({
+        github_repo: githubRepo,
+        github_token: githubToken || undefined,
+        github_branch: githubBranch,
+      });
+      if (!res.ok) {
+        setBackupWarn(res.data.detail || 'Không thể kết nối tới kho GitHub đã nhập.');
+        return;
+      }
+      const rem = res.data.token_days_remaining;
+      const expNote =
+        typeof rem === 'number'
+          ? ` (mã còn hiệu lực ${rem} ngày)`
+          : ' (mã không giới hạn thời hạn)';
+      setBackupNotice(`Kết nối thành công tới kho ${res.data.repo}${expNote}!`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleSaveBackupConfig = async () => {
     setBusy(true);
+    setBackupWarn('');
+    setBackupNotice('');
     try {
-      await postJson('/api/v4/backup/config', {
-        hub_url: hubUrl.trim(),
-        hub_token: hubToken.trim() || null,
+      const res = await saveBackupConfigApi({
+        github_repo: githubRepo,
+        github_token: githubToken || null,
+        github_branch: githubBranch,
+        hub_url: hubUrl,
+        hub_token: hubToken || null,
       });
+      if (!res.ok) {
+        setBackupWarn(res.data.detail || 'Cấu hình sao lưu chưa hợp lệ.');
+        return;
+      }
+      setGithubToken('');
       setHubToken('');
-      setBackupNotice('Đã lưu cấu hình kết nối máy chủ sao lưu an toàn.');
+      setBackupNotice('Đã lưu cấu hình kho GitHub riêng của doanh nghiệp an toàn.');
       await ctx.onRefresh();
     } finally {
       setBusy(false);
@@ -406,13 +466,35 @@ export function KnowledgeBackupPage({
 
   const handleCreateSnapshot = async (syncNow: boolean) => {
     setBusy(true);
+    setBackupWarn('');
+    setBackupNotice('');
     try {
       const res = await postJson<{
         snapshot?: { bundle_filename?: string };
+        github_sync?: {
+          ok?: boolean;
+          configured?: boolean;
+          status?: string;
+          commit_url?: string;
+          error?: string;
+        };
       }>('/api/v4/backup/create', { sync_now: syncNow });
-      setBackupNotice(
-        `Đã đóng gói thành công ${res.data.snapshot?.bundle_filename ?? 'gói sao lưu .zip'}!`,
-      );
+      const gh = res.data.github_sync;
+      if (gh?.configured && gh.ok === false) {
+        setBackupWarn(
+          `Đã tạo gói .zip trên máy nhưng đồng bộ GitHub gặp lỗi: ${gh.error || 'Kiểm tra lại quyền Token'}.`,
+        );
+      } else if (gh?.configured && gh.ok) {
+        setBackupNotice(
+          gh.status === 'up_to_date'
+            ? 'Đã chụp gói .zip mới; kho GitHub đã ở phiên bản mới nhất.'
+            : 'Đã sao lưu thành công lên kho GitHub riêng (cập nhật nhánh main + gói chuyển VPS latest-backup)!',
+        );
+      } else {
+        setBackupNotice(
+          `Đã đóng gói thành công ${res.data.snapshot?.bundle_filename ?? 'gói sao lưu .zip'}!`,
+        );
+      }
       await ctx.onRefresh();
     } finally {
       setBusy(false);
@@ -1060,45 +1142,158 @@ export function KnowledgeBackupPage({
           </Credenza>
         </TabsContent>
 
-        {/* Tab 2: Hot Backup .zip + Upstream Backup Hub */}
+        {/* Tab 2: Per-Company Private GitHub Cloud Backup + Local .zip Snapshots */}
         <TabsContent value="backup_hub" className="grid gap-4 @3xl/main:grid-cols-12">
-          <Card className="py-4 @3xl/main:col-span-5">
+          <Card className="py-4 @3xl/main:col-span-6">
             <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-semibold">
-                Tạo Bản Sao Lưu Toàn Bộ Công Ty (.zip)
-              </CardTitle>
-              <CardDescription className="text-xs">
-                Đóng gói trọn vẹn sổ tay, lịch sử công việc và bài học huấn luyện của đội AI (tự
-                động bỏ qua mọi mật khẩu nhạy cảm).
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <CardTitle className="flex items-center gap-1.5 text-sm font-semibold">
+                  <ShieldCheck className="size-4 text-primary" aria-hidden="true" />
+                  Kho GitHub Riêng Của Doanh Nghiệp
+                </CardTitle>
+                <Badge
+                  variant={ctx.backupStatus?.github?.configured ? 'default' : 'secondary'}
+                  className="text-[11px]"
+                >
+                  {ctx.backupStatus?.github?.configured ? 'Đã kết nối GitHub' : 'Chưa gắn kho'}
+                </Badge>
+              </div>
+              <CardDescription className="text-xs leading-relaxed">
+                Lưu trữ Sổ tay doanh nghiệp, quy trình riêng, ngăn dữ liệu bài học ẩn danh{' '}
+                <code>ai-learning/</code> và gói chuyển đổi nhanh sang VPS mới (
+                <code>latest-backup</code>) trên kho Private đứng tên doanh nghiệp bạn. Tự động chốt
+                sổ lúc 03:00 sáng và khi bạn xác nhận tài liệu chuẩn.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
+              {ctx.backupStatus?.github?.token_expiring_soon ? (
+                <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-800 dark:text-amber-200">
+                  <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                  <div>
+                    <strong>
+                      Mã kết nối GitHub sắp hết hạn (còn{' '}
+                      {ctx.backupStatus.github.token_days_remaining ?? 0} ngày)
+                    </strong>
+                    : Vui lòng tạo mã mới trên GitHub và lưu lại bên dưới để sao lưu tự động 03:00
+                    sáng không bị gián đoạn.
+                  </div>
+                </div>
+              ) : null}
+
+              {ctx.backupStatus?.github?.last_error ? (
+                <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive">
+                  Lỗi đồng bộ gần nhất: {ctx.backupStatus.github.last_error}
+                </div>
+              ) : null}
+
+              {ctx.backupStatus?.github?.configured ? (
+                <div className="space-y-1.5 rounded-lg border bg-muted/25 p-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium text-foreground">
+                      Kho đang gắn: <code>{ctx.backupStatus.github.repo}</code> (nhánh{' '}
+                      <code>{ctx.backupStatus.github.branch}</code>)
+                    </span>
+                    {ctx.backupStatus.github.last_synced_at ? (
+                      <span className="text-muted-foreground">
+                        Đồng bộ: {ctx.backupStatus.github.last_synced_at.slice(0, 16).replace('T', ' ')}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 pt-0.5">
+                    {ctx.backupStatus.github.last_commit_url ? (
+                      <a
+                        href={ctx.backupStatus.github.last_commit_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+                      >
+                        <span>Xem lịch sử thay đổi &amp; ai-learning/</span>
+                        <ExternalLink className="size-3" aria-hidden="true" />
+                      </a>
+                    ) : null}
+                    {ctx.backupStatus.github.last_release_url ? (
+                      <a
+                        href={ctx.backupStatus.github.last_release_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+                      >
+                        <span>Gói chuyển đổi nhanh VPS (latest-backup)</span>
+                        <ExternalLink className="size-3" aria-hidden="true" />
+                      </a>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+
               <div className="space-y-1">
-                <Label className="text-xs">Địa chỉ máy chủ lưu trữ dự phòng (tùy chọn)</Label>
+                <Label className="text-xs">Địa chỉ kho GitHub Private của doanh nghiệp</Label>
                 <Input
-                  value={hubUrl}
-                  onChange={(e) => setHubUrl(e.target.value)}
-                  placeholder="https://backup.congtycuaban.vn/v1/company-backups/upload"
-                  className="h-8 text-xs"
-                />
-              </div>
-              <div className="space-y-1">
-                <Label className="text-xs">
-                  Mã bảo mật kết nối{' '}
-                  {ctx.backupStatus?.token_configured
-                    ? `(Đang lưu: ${ctx.backupStatus.token_masked})`
-                    : '(Chưa cài đặt)'}
-                </Label>
-                <Input
-                  type="password"
-                  value={hubToken}
-                  onChange={(e) => setHubToken(e.target.value)}
-                  placeholder="Nhập mã mới nếu muốn thay đổi..."
+                  value={githubRepo}
+                  onChange={(e) => setGithubRepo(e.target.value)}
+                  placeholder="https://github.com/ten-doanh-nghiep/bo-nho-ai"
                   className="h-8 text-xs"
                 />
               </div>
 
+              <div className="grid gap-2 sm:grid-cols-3">
+                <div className="space-y-1 sm:col-span-2">
+                  <Label className="text-xs">
+                    Mã kết nối GitHub Token{' '}
+                    {ctx.backupStatus?.github?.token_configured
+                      ? `(Đang lưu: ${ctx.backupStatus.github.token_masked})`
+                      : '(Chưa cài đặt)'}
+                  </Label>
+                  <Input
+                    type="password"
+                    value={githubToken}
+                    onChange={(e) => setGithubToken(e.target.value)}
+                    placeholder="github_pat_... hoặc ghp_..."
+                    className="h-8 text-xs"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">Nhánh lưu trữ</Label>
+                  <Input
+                    value={githubBranch}
+                    onChange={(e) => setGithubBranch(e.target.value)}
+                    placeholder="main"
+                    className="h-8 text-xs"
+                  />
+                </div>
+              </div>
+
+              <details className="rounded-lg border bg-muted/15 px-3 py-2 text-xs text-muted-foreground">
+                <summary className="cursor-pointer font-medium text-foreground">
+                  Hướng dẫn 3 bước tạo kho Private &amp; lấy mã kết nối GitHub
+                </summary>
+                <ol className="mt-2 list-decimal space-y-1 pl-4 leading-relaxed">
+                  <li>
+                    Đăng nhập GitHub của doanh nghiệp, tạo kho mới chế độ <strong>Private</strong>{' '}
+                    (ví dụ: <code>bo-nho-cong-ty</code>).
+                  </li>
+                  <li>
+                    Vào <strong>Settings → Developer settings → Fine-grained tokens</strong>, chọn{' '}
+                    <em>Only select repositories</em> vào đúng kho vừa tạo và bật quyền{' '}
+                    <strong>Contents: Read and write</strong>.
+                  </li>
+                  <li>
+                    Dán địa chỉ kho và mã <code>github_pat_...</code> vào ô trên → bấm{' '}
+                    <strong>Kiểm tra kết nối</strong> → <strong>Lưu cài đặt</strong>.
+                  </li>
+                </ol>
+              </details>
+
               <div className="flex flex-wrap gap-2 pt-1">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={busy || !githubRepo.trim()}
+                  onClick={() => void handleTestGithubConnection()}
+                >
+                  Kiểm tra kết nối
+                </Button>
                 <Button
                   type="button"
                   variant="outline"
@@ -1116,14 +1311,41 @@ export function KnowledgeBackupPage({
                   className="gap-1.5"
                 >
                   <CloudUpload className="size-3.5" aria-hidden="true" />
-                  Đóng gói sao lưu ngay
+                  Sao lưu lên GitHub ngay
                 </Button>
               </div>
+
+              {backupWarn ? <p className="text-xs text-destructive">{backupWarn}</p> : null}
               {backupNotice ? <p className="text-xs text-emerald-600">{backupNotice}</p> : null}
+
+              <details className="pt-1 text-xs text-muted-foreground">
+                <summary className="cursor-pointer hover:text-foreground">
+                  Tùy chọn nâng cao: Máy chủ Backup Hub HTTP riêng
+                </summary>
+                <div className="mt-2 space-y-2 rounded-lg border p-2.5">
+                  <Input
+                    value={hubUrl}
+                    onChange={(e) => setHubUrl(e.target.value)}
+                    placeholder="https://backup.congtycuaban.vn/v1/company-backups/upload"
+                    className="h-8 text-xs"
+                  />
+                  <Input
+                    type="password"
+                    value={hubToken}
+                    onChange={(e) => setHubToken(e.target.value)}
+                    placeholder={
+                      ctx.backupStatus?.token_configured
+                        ? `Đang lưu mã Hub (${ctx.backupStatus.token_masked})...`
+                        : 'Mã bảo mật máy chủ Hub (nếu dùng)...'
+                    }
+                    className="h-8 text-xs"
+                  />
+                </div>
+              </details>
             </CardContent>
           </Card>
 
-          <Card className="py-4 @3xl/main:col-span-7">
+          <Card className="py-4 @3xl/main:col-span-6">
             <CardHeader className="pb-2">
               <CardTitle className="text-sm font-semibold">
                 Các Bản Sao Lưu Đã Tạo ({snapshots.length})

@@ -102,6 +102,71 @@ export async function requestWikiDraftApi(
   );
 }
 
+export async function testGithubBackupConnectionApi(
+  payload: {
+    github_repo?: string;
+    github_token?: string;
+    github_branch?: string;
+  },
+  fetchImpl: typeof fetch = fetch,
+) {
+  return postJson<{
+    ok?: boolean;
+    repo?: string;
+    private?: boolean;
+    default_branch?: string;
+    can_push?: boolean;
+    token_expires_at?: string | null;
+    token_days_remaining?: number | null;
+    token_expiring_soon?: boolean;
+    detail?: string;
+  }>(
+    '/api/v4/backup/github/test',
+    {
+      github_repo: payload.github_repo ? normalizeNfc(payload.github_repo.trim()) : undefined,
+      github_token: payload.github_token ? normalizeNfc(payload.github_token.trim()) : undefined,
+      github_branch: payload.github_branch ? normalizeNfc(payload.github_branch.trim()) : undefined,
+    },
+    fetchImpl,
+  );
+}
+
+export async function saveBackupConfigApi(
+  payload: {
+    github_repo?: string;
+    github_token?: string | null;
+    github_branch?: string;
+    hub_url?: string;
+    hub_token?: string | null;
+  },
+  fetchImpl: typeof fetch = fetch,
+) {
+  return postJson<{
+    ok?: boolean;
+    company_slug?: string;
+    github_repo?: string;
+    github_branch?: string;
+    github_configured?: boolean;
+    hub_configured?: boolean;
+    detail?: string;
+  }>(
+    '/api/v4/backup/config',
+    {
+      github_repo:
+        payload.github_repo !== undefined ? normalizeNfc(payload.github_repo.trim()) : undefined,
+      github_token:
+        payload.github_token && payload.github_token.trim()
+          ? normalizeNfc(payload.github_token.trim())
+          : null,
+      github_branch: payload.github_branch ? normalizeNfc(payload.github_branch.trim()) : 'main',
+      hub_url: payload.hub_url ? normalizeNfc(payload.hub_url.trim()) : '',
+      hub_token:
+        payload.hub_token && payload.hub_token.trim() ? normalizeNfc(payload.hub_token.trim()) : null,
+    },
+    fetchImpl,
+  );
+}
+
 export interface SkillCatalogItem {
   slug: string;
   name: string;

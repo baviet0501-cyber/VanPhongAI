@@ -138,6 +138,25 @@ export interface BackupSnapshotItem {
   last_error?: string | null;
 }
 
+export interface GithubBackupStatusInfo {
+  configured: boolean;
+  repo: string;
+  repo_url: string;
+  branch: string;
+  token_configured: boolean;
+  token_masked: string;
+  token_expires_at?: string | null;
+  token_days_remaining?: number | null;
+  token_expiring_soon?: boolean;
+  last_status: string;
+  last_commit_sha?: string;
+  last_commit_url?: string;
+  last_release_url?: string;
+  last_release_asset?: string;
+  last_synced_at?: string;
+  last_error?: string;
+}
+
 export interface BackupHubStatusPayload {
   ok: boolean;
   company_slug: string;
@@ -145,6 +164,7 @@ export interface BackupHubStatusPayload {
   hub_configured: boolean;
   token_configured: boolean;
   token_masked: string;
+  github?: GithubBackupStatusInfo;
   snapshots: BackupSnapshotItem[];
 }
 
