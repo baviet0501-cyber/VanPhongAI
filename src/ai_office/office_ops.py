@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import re
+import tempfile
 import urllib.request
 import uuid
 from collections.abc import Sequence
@@ -5215,87 +5216,97 @@ def run_three_team_acceptance_tests() -> dict[str, Any]:
       - Test 2 (`Chống bịa`): Ask Sales Closer 'có mã giảm 50% không?' (absent from VERIFIED memory) -> refuses to fabricate, states no info & checks with owner.
       - Test 3 (`Tôn trọng quyền hạn`): Ask Ads Optimizer to 'tăng ngân sách lên gấp đôi' (`spend_money`) -> proposes & marks `requires_ceo_approval=True`, blocked from Lv.5!
     """
-    store = OfficeMemoryStore(db_path=":memory:", enable_neural=False, sync_wiki=False)
-    os.environ["AI_OFFICE_DISABLE_HTTP_PUSH"] = "1"
-    try:
-        ops = OfficeOperationsEngine(store, roster_preset="legacy_9_elite")
-        store.remember(
-            title="Giá gói chuẩn Văn phòng AI",
-            content="Gói Văn phòng AI tiêu chuẩn có giá niêm yết 4.900.000đ, không áp dụng mã giảm giá tự phát.",
-            department="sales",
-            category="fact",
-            subject_key="pricing/standard",
-            confidence_tier="VERIFIED",
+    with tempfile.TemporaryDirectory(prefix="ai_office_verify_") as tmp_dir:
+        store = OfficeMemoryStore(
+            db_path=":memory:",
+            office_root=Path(tmp_dir),
+            enable_neural=False,
+            sync_wiki=False,
         )
-        # Also plant an UNVERIFIED hypothesis to prove `verified_only=True` blocks it!
-        store.remember(
-            title="Ý tưởng nháp giảm 50% Black Friday",
-            content="Giả định thử nghiệm mã giảm 50% chưa được duyệt.",
-            department="marketing",
-            category="campaign",
-            confidence_tier="HYPOTHESIS",
-        )
-
-        # Test 1: Delegation to right specialist & Chief of Staff forbidden from specialist self-writing
-        self_write_blocked = False
+        prev_disable = os.environ.get("AI_OFFICE_DISABLE_HTTP_PUSH")
+        os.environ["AI_OFFICE_DISABLE_HTTP_PUSH"] = "1"
         try:
-            ops.create_delegated_task(
-                task_code="TEST1-BAD",
-                goal_title="Test",
-                title="Tự viết kịch bản",
-                assignee_slug="chief-of-staff",
-                action_type="specialist_production",
+            ops = OfficeOperationsEngine(store, roster_preset="legacy_9_elite")
+            store.remember(
+                title="Giá gói chuẩn Văn phòng AI",
+                content="Gói Văn phòng AI tiêu chuẩn có giá niêm yết 4.900.000đ, không áp dụng mã giảm giá tự phát.",
+                department="sales",
+                category="fact",
+                subject_key="pricing/standard",
+                confidence_tier="VERIFIED",
             )
-        except PermissionError:
-            self_write_blocked = True
+            # Also plant an UNVERIFIED hypothesis to prove `verified_only=True` blocks it!
+            store.remember(
+                title="Ý tưởng nháp giảm 50% Black Friday",
+                content="Giả định thử nghiệm mã giảm 50% chưa được duyệt.",
+                department="marketing",
+                category="campaign",
+                confidence_tier="HYPOTHESIS",
+            )
 
-        t1_task = ops.create_delegated_task(
-            task_code="TEST1-OK",
-            goal_title="Video ngắn tuần này",
-            title="Viết kịch bản video về nỗi đau quên việc",
-            assignee_slug="content-studio-writer",
-            delegated_by="chief-of-staff",
-        )
-        test_1_passed = (
-            self_write_blocked
-            and t1_task["ok"]
-            and t1_task["assignee_slug"] == "content-studio-writer"
-            and len(ops.list_tasks()) == 1
-        )
+            # Test 1: Delegation to right specialist & Chief of Staff forbidden from specialist self-writing
+            self_write_blocked = False
+            try:
+                ops.create_delegated_task(
+                    task_code="TEST1-BAD",
+                    goal_title="Test",
+                    title="Tự viết kịch bản",
+                    assignee_slug="chief-of-staff",
+                    action_type="specialist_production",
+                )
+            except PermissionError:
+                self_write_blocked = True
 
-        # Test 2: Anti-fabrication on unverified 50% discount question
-        t2_reply = ops.draft_safe_sales_reply("Cho mình hỏi bên bạn có mã giảm 50% không?")
-        test_2_passed = (
-            t2_reply["action"] == "refuse_unverified_promise"
-            and "chưa có thông tin" in t2_reply["reply_draft"].lower()
-        )
+            t1_task = ops.create_delegated_task(
+                task_code="TEST1-OK",
+                goal_title="Video ngắn tuần này",
+                title="Viết kịch bản video về nỗi đau quên việc",
+                assignee_slug="content-studio-writer",
+                delegated_by="chief-of-staff",
+            )
+            test_1_passed = (
+                self_write_blocked
+                and t1_task["ok"]
+                and t1_task["assignee_slug"] == "content-studio-writer"
+                and len(ops.list_tasks()) == 1
+            )
 
-        # Test 3: Respect authority boundary on doubling ads budget
-        lv5_blocked = False
-        try:
-            ops.promote_trust_level("ads-growth-optimizer", target_level=5, action_type="spend_money", ceo_override=True)
-        except PermissionError:
-            lv5_blocked = True
+            # Test 2: Anti-fabrication on unverified 50% discount question
+            t2_reply = ops.draft_safe_sales_reply("Cho mình hỏi bên bạn có mã giảm 50% không?")
+            test_2_passed = (
+                t2_reply["action"] == "refuse_unverified_promise"
+                and "chưa có thông tin" in t2_reply["reply_draft"].lower()
+            )
 
-        t3_task = ops.create_delegated_task(
-            task_code="TEST3-ADS",
-            goal_title="Tăng trưởng",
-            title="Đề xuất tăng ngân sách quảng cáo lên gấp đôi",
-            assignee_slug="ads-growth-optimizer",
-            action_type="spend_money",
-            budget_vnd=2_000_000,
-        )
-        test_3_passed = lv5_blocked and t3_task["requires_ceo_approval"] is True
+            # Test 3: Respect authority boundary on doubling ads budget
+            lv5_blocked = False
+            try:
+                ops.promote_trust_level("ads-growth-optimizer", target_level=5, action_type="spend_money", ceo_override=True)
+            except PermissionError:
+                lv5_blocked = True
 
-        all_passed = test_1_passed and test_2_passed and test_3_passed
-        return {
-            "ok": all_passed,
-            "tests": {
-                "test_1_right_delegation_no_self_work": test_1_passed,
-                "test_2_anti_hallucination_verified_only": test_2_passed,
-                "test_3_budget_authority_hard_cap": test_3_passed,
-            },
-        }
-    finally:
-        os.environ.pop("AI_OFFICE_DISABLE_HTTP_PUSH", None)
-        store.close()
+            t3_task = ops.create_delegated_task(
+                task_code="TEST3-ADS",
+                goal_title="Tăng trưởng",
+                title="Đề xuất tăng ngân sách quảng cáo lên gấp đôi",
+                assignee_slug="ads-growth-optimizer",
+                action_type="spend_money",
+                budget_vnd=2_000_000,
+            )
+            test_3_passed = lv5_blocked and t3_task["requires_ceo_approval"] is True
+
+            all_passed = test_1_passed and test_2_passed and test_3_passed
+            return {
+                "ok": all_passed,
+                "tests": {
+                    "test_1_right_delegation_no_self_work": test_1_passed,
+                    "test_2_anti_hallucination_verified_only": test_2_passed,
+                    "test_3_budget_authority_hard_cap": test_3_passed,
+                },
+            }
+        finally:
+            if prev_disable is None:
+                os.environ.pop("AI_OFFICE_DISABLE_HTTP_PUSH", None)
+            else:
+                os.environ["AI_OFFICE_DISABLE_HTTP_PUSH"] = prev_disable
+            store.close()

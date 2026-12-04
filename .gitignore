@@ -27,5 +27,6 @@ test-results/
 playwright-report/
 .superpowers/
 
-# Commercial release archives
+# Commercial release archives & ephemeral planning scratchpad
 dist/
+/plan.md

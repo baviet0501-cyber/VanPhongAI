@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# VN AI Office v4.0 (2D Pixel + 3D Voxel Diorama) — Ubuntu 24.04 VPS Installer
+# VN AI Office v5.0.0 (2D Pixel + 3D Voxel Diorama) — Ubuntu 24.04 VPS Installer
 # ==============================================================================
 # Triển khai trọn gói trên VPS Linux 24/7:
 # - Cấu hình zram-tools (nén RAM zstd cho VPS 4GB-8GB RAM)
@@ -27,7 +27,7 @@ if command -v apt-get >/dev/null 2>&1; then
   fi
 fi
 
-echo "==> [2/6] Thiết lập môi trường Python Core v4.1 (:8080)..."
+echo "==> [2/6] Thiết lập môi trường Python Core v5.0.0 (:8080)..."
 if [ ! -d "${REPO_DIR}/.venv" ]; then
   python3 -m venv "${REPO_DIR}/.venv"
 fi

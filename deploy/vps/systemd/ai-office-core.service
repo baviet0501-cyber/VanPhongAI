@@ -1,5 +1,5 @@
 [Unit]
-Description=VN AI Office v4.0 — Singleton Python Bi-Temporal Memory & Operations Core (:8080)
+Description=VN AI Office v5.0.0 — Singleton Python Bi-Temporal Memory & Operations Core (:8080)
 After=network-online.target
 Wants=network-online.target
 

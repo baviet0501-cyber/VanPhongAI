@@ -1,5 +1,5 @@
 [Unit]
-Description=VN AI Office v4.1 — Cloudflare Tunnel 24/7 Connector (Quick & Named Modes)
+Description=VN AI Office v5.0.0 — Cloudflare Tunnel 24/7 Connector (Quick & Named Modes)
 After=network-online.target ai-office-web.service
 Wants=network-online.target ai-office-web.service
 

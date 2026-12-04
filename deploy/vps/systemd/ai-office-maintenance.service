@@ -1,5 +1,5 @@
 [Unit]
-Description=VN AI Office v5.0 — 03:15 Nightly SQLite WAL Backup, GitHub Cloud Sync & Log Hygiene
+Description=VN AI Office v5.0.0 — 03:15 Nightly SQLite WAL Backup, GitHub Cloud Sync & Log Hygiene
 
 [Service]
 Type=oneshot

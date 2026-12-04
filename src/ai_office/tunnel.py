@@ -337,7 +337,7 @@ def notify_ceo_tunnel_url(
     )
 
     msg_text = nfc(
-        "🌐 VN AI OFFICE v4.1 — CỔNG CLOUDFLARE TUNNEL ĐÃ SẴN SÀNG\n"
+        "🌐 VN AI OFFICE v5.0.0 — CỔNG CLOUDFLARE TUNNEL ĐÃ SẴN SÀNG\n"
         f"• Chế độ: {mode_label}\n"
         f"• Thời điểm: {now_str}\n\n"
         "👉 Link vào Văn Phòng 2D/3D (đã kèm khóa điều hành CEO):\n"

@@ -1,5 +1,5 @@
 [Unit]
-Description=VN AI Office v4.0 — 2D Pixel + 3D Voxel Living Office Workspace (:3100)
+Description=VN AI Office v5.0.0 — 2D Pixel + 3D Voxel Living Office Workspace (:3100)
 After=network-online.target ai-office-core.service
 Requires=ai-office-core.service
 

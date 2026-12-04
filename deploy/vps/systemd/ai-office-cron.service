@@ -1,5 +1,5 @@
 [Unit]
-Description=VN AI Office v4.0 — Hourly Scheduled Operational Pulse (07h, 3h Stuck Scan, 21h CEO, 22h Finance)
+Description=VN AI Office v5.0.0 — Hourly Scheduled Operational Pulse (07h, 3h Stuck Scan, 21h CEO, 22h Finance)
 After=ai-office-core.service
 
 [Service]

@@ -38,6 +38,15 @@ def test_redact_fine_grained_pat_and_deidentify_pii() -> None:
     assert "<EMAIL>" in anon
     assert "<SO_TK>" in anon
 
+    order_and_url = (
+        "Mã đơn DH261204111500 trên https://facebook.com/posts/1234567890123 "
+        "chuyển khoản STK 19034567890123."
+    )
+    anon_order = deidentify_training_text(order_and_url)
+    assert "DH261204111500" in anon_order
+    assert "https://facebook.com/posts/1234567890123" in anon_order
+    assert "STK <SO_TK>" in anon_order
+
 
 def test_parse_github_repo_slug_validation() -> None:
     assert parse_github_repo_slug("khach-hang/bo-nho-cty") == "khach-hang/bo-nho-cty"

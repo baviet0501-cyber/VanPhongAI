@@ -11,6 +11,7 @@ Connects the live Vanilla HTML/CSS/JS workspace directly to:
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 import datetime as dt
@@ -18,6 +19,7 @@ import json
 import os
 from pathlib import Path
 import re
+import threading
 from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException, Request
@@ -754,15 +756,19 @@ def create_app(
     campaigns_dir.mkdir(parents=True, exist_ok=True)
     decisions_file = root / "ops" / "DECISIONS.md"
 
+    api_lock = asyncio.Lock()
+    db_lock = threading.RLock()
+
     @asynccontextmanager
     async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
         try:
             yield
         finally:
-            try:
-                store.close()
-            except Exception:  # noqa: BLE001
-                pass
+            with db_lock:
+                try:
+                    store.close()
+                except Exception:  # noqa: BLE001
+                    pass
 
     app = FastAPI(
         title="VN AI Office Command Center",
@@ -774,11 +780,29 @@ def create_app(
     app.state.ops = ops_engine
     app.state.office_root = root
     app.state.decisions_file = decisions_file
+    app.state.db_lock = db_lock
+
+    @app.middleware("http")
+    async def _serialize_sqlite_api_requests(request: Request, call_next: Any) -> Response:
+        if request.url.path.startswith("/api/"):
+            async with api_lock:
+                return await call_next(request)
+        return await call_next(request)
 
     app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
     if fonts_dir.exists():
         app.mount("/fonts", StaticFiles(directory=str(fonts_dir)), name="fonts")
-    app.mount("/media", StaticFiles(directory=str(campaigns_dir)), name="media")
+
+    @app.api_route("/media/{media_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
+    def serve_company_media(media_path: str) -> FileResponse:
+        base_dir = campaigns_dir.resolve()
+        clean_rel = media_path.lstrip("/\\")
+        if not clean_rel:
+            raise HTTPException(status_code=404, detail="Media file not found")
+        target = (base_dir / clean_rel).resolve()
+        if not target.is_relative_to(base_dir) or not target.is_file():
+            raise HTTPException(status_code=404, detail="Media file not found")
+        return FileResponse(target)
 
     @app.get("/", include_in_schema=False)
     def index_page() -> FileResponse:
@@ -810,7 +834,7 @@ def create_app(
 
         return {
             "ok": True,
-            "version": "4.0.0",
+            "version": "5.0.0",
             "stats": store.stats(),
             "decisions_summary": {
                 "total": len(decisions),
@@ -2275,21 +2299,22 @@ def create_app(
         if effective_seed:
             _seed_starter_memories_if_empty(new_store)
 
-        old_store = store
-        root = new_root
-        store = new_store
-        ops_engine = new_ops
-        campaigns_dir = new_campaigns
-        decisions_file = new_decisions
-        app.state.office_root = new_root
-        app.state.store = new_store
-        app.state.ops = new_ops
-        app.state.decisions_file = new_decisions
+        with db_lock:
+            old_store = store
+            root = new_root
+            store = new_store
+            ops_engine = new_ops
+            campaigns_dir = new_campaigns
+            decisions_file = new_decisions
+            app.state.office_root = new_root
+            app.state.store = new_store
+            app.state.ops = new_ops
+            app.state.decisions_file = new_decisions
 
-        try:
-            old_store.close()
-        except Exception:  # noqa: BLE001
-            pass
+            try:
+                old_store.close()
+            except Exception:  # noqa: BLE001
+                pass
 
         active_roster = new_ops.get_roster(active_only=True)
         pixel_sync_sent = _push_roster_sync(

@@ -49,8 +49,18 @@ def test_v4_workspaces_list_and_hot_switch_updates_live_app_state(
         enabled_modules=["facebook-ads", "tiktok-ads"],
     )
 
+    (ws_a / "campaigns").mkdir(parents=True, exist_ok=True)
+    (ws_a / "campaigns" / "banner-a.txt").write_text("Banner Tra Viet", encoding="utf-8")
+    (ws_b / "campaigns").mkdir(parents=True, exist_ok=True)
+    (ws_b / "campaigns" / "banner-b.txt").write_text("Banner My Pham Xanh", encoding="utf-8")
+
     app = create_app(office_root=ws_a, enable_neural=False, roster_preset="modular_v5")
     with TestClient(app) as client:
+        assert client.get("/media/banner-a.txt").status_code == 200
+        assert client.get("/media/banner-a.txt").text == "Banner Tra Viet"
+        assert client.get("/media/banner-b.txt").status_code == 404
+        assert client.get("/api/overview").json()["version"] == "5.0.0"
+
         list_res = client.get("/api/v4/workspaces")
         assert list_res.status_code == 200
         payload = list_res.json()
@@ -79,9 +89,12 @@ def test_v4_workspaces_list_and_hot_switch_updates_live_app_state(
         assert sw_body["active_company"] == "my-pham-xanh"
         assert sw_body["current"]["display_name"] == "Mỹ Phẩm Xanh Lab"
 
-        # Backup status and roster now reflect my-pham-xanh immediately
+        # Backup status, /media/*, and roster now reflect my-pham-xanh immediately
         b_status = client.get("/api/v4/backup/status").json()
         assert b_status["company_slug"] == "my-pham-xanh"
+        assert client.get("/media/banner-b.txt").status_code == 200
+        assert client.get("/media/banner-b.txt").text == "Banner My Pham Xanh"
+        assert client.get("/media/banner-a.txt").status_code == 404
 
         recall_in_b = client.post(
             "/api/memory/recall",

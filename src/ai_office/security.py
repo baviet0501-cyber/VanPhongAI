@@ -52,7 +52,7 @@ SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 
 _PII_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _PII_VN_PHONE_RE = re.compile(r"(?<!\w)(?:\+84|84|0)[35789]\d{8}(?!\d)")
-_PII_BANK_ACCT_RE = re.compile(r"(?<!\d)\d{9,19}(?!\d)")
+_PII_BANK_ACCT_RE = re.compile(r"(?<![A-Za-z0-9_/])\d{9,19}(?![A-Za-z0-9])")
 
 HIDDEN_STYLE_RE = re.compile(
     r"(?:display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0+)?\b|"
