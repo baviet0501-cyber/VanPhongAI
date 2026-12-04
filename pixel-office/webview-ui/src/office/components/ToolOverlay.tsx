@@ -8,6 +8,9 @@ import {
   BUBBLE_SITTING_OFFSET_PX,
   BUBBLE_VERTICAL_OFFSET_PX,
   CHARACTER_SITTING_OFFSET_PX,
+  CHOREO_3D_BUBBLE_SHADOW,
+  CHOREO_3D_BUBBLE_TEXT_COLOR,
+  COMPACT_2D_IDLE_DOT_FALLBACK,
   OVERLAY_BUBBLE_Z_INDEX,
   OVERLAY_LABEL_SELECTED_Z_INDEX,
   OVERLAY_LABEL_Z_INDEX,
@@ -303,13 +306,13 @@ export function ToolOverlay({
                         top: pt.y,
                         background: choreoColors.bg,
                         border: `1px solid ${choreoColors.border}`,
-                        color: '#ffffff',
+                        color: CHOREO_3D_BUBBLE_TEXT_COLOR,
                         borderRadius: '9999px',
                         padding: '3px 10px',
                         fontSize: '11.5px',
                         fontWeight: 600,
                         lineHeight: 1.3,
-                        boxShadow: '0 4px 12px rgba(0, 0, 0, 0.28)',
+                        boxShadow: CHOREO_3D_BUBBLE_SHADOW,
                         zIndex: OVERLAY_BUBBLE_Z_INDEX,
                       }
                     : {
@@ -844,7 +847,7 @@ export function ToolOverlay({
                       style={{
                         width: '4px',
                         height: '4px',
-                        background: dotColor ?? '#6d6d8c',
+                        background: dotColor ?? COMPACT_2D_IDLE_DOT_FALLBACK,
                       }}
                     />
                     <span

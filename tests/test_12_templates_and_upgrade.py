@@ -203,6 +203,25 @@ def test_ported_wiki_templates_roundtrip_with_wiki_sync(tmp_path: Path) -> None:
             assert ing["approval_status"] == STATUS_UNAPPROVED
             assert ing["confidence_tier"] == "HYPOTHESIS"
 
+            with pytest.raises(ValueError, match="trống"):
+                approve_canonical_wiki_page(store, wiki_name, approver="CEO", note="Duyệt rỗng")
+            raw_tpl = page_path.read_text(encoding="utf-8")
+            if "## Lịch sử duyệt" in raw_tpl:
+                seeded_text = raw_tpl.replace(
+                    "## Lịch sử duyệt",
+                    "## Ghi chú thực tế\n\n- Dữ liệu thực tế doanh nghiệp đã kiểm chứng để duyệt chuẩn.\n\n## Lịch sử duyệt",
+                    1,
+                )
+            else:
+                seeded_text = raw_tpl + "\n## Ghi chú thực tế\n\n- Dữ liệu thực tế doanh nghiệp đã kiểm chứng để duyệt chuẩn.\n"
+            page_path.write_text(seeded_text, encoding="utf-8", newline="\n")
+            ingest_canonical_wiki_page(
+                store,
+                page_path,
+                reset_unapproved=True,
+                editor_role=owner_role,
+            )
+
             app = approve_canonical_wiki_page(store, wiki_name, approver="CEO", note="Duyệt mẫu khởi tạo")
             assert app["ok"] is True
             assert app["approval_status"] == STATUS_APPROVED
@@ -1675,6 +1694,16 @@ def test_parity_fixes_bots_preservation_so_phien_wiki_sync_and_legacy_cli(
     )
 
     # 3. sync_all_wiki_pages preserves an existing ĐÃ DUYỆT page as VERIFIED & validates office_root
+    sp_file = ws_path / "wiki" / "san-pham.md"
+    sp_file.write_text(
+        sp_file.read_text(encoding="utf-8").replace(
+            "## Lịch sử duyệt",
+            "## Ghi chú bảng giá\n\n- Gói dịch vụ tiêu chuẩn: 499.000đ / tháng\n\n## Lịch sử duyệt",
+            1,
+        ),
+        encoding="utf-8",
+        newline="\n",
+    )
     store2 = OfficeMemoryStore(office_root=ws_path, enable_neural=False, sync_wiki=False)
     try:
         app_res = approve_canonical_wiki_page(store2, "san-pham.md", approver="CEO", note="Duyệt giá")

@@ -16,7 +16,7 @@ dependencies = [
 
 [project.optional-dependencies]
 neural = [
-  "pysqlite3-binary>=0.5.4",
+  "pysqlite3-binary>=0.5.4; sys_platform == 'linux'",
   "sqlite-vec>=0.1.6",
   "onnxruntime>=1.19.0",
   "tokenizers>=0.20.0",

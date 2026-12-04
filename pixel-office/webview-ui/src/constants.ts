@@ -1068,4 +1068,82 @@ export const VN_BADGE_COLORS = {
   trustLv5: '#ff9ff3',
 } as const;
 
+export const CHOREO_3D_BUBBLE_TEXT_COLOR = '#ffffff';
+export const CHOREO_3D_BUBBLE_SHADOW = '0 4px 12px rgba(0, 0, 0, 0.28)';
+export const COMPACT_2D_IDLE_DOT_FALLBACK = '#6d6d8c';
+
+export const LIGHT_TRUST_BADGE_STYLES = {
+  lv1: { color: '#475569', bg: 'rgba(100, 116, 139, 0.14)', border: 'rgba(100, 116, 139, 0.34)' },
+  lv2: { color: '#1d4ed8', bg: 'rgba(59, 130, 246, 0.13)', border: 'rgba(59, 130, 246, 0.32)' },
+  lv3: { color: '#b45309', bg: 'rgba(245, 158, 11, 0.16)', border: 'rgba(217, 119, 6, 0.36)' },
+  lv4: { color: '#047857', bg: 'rgba(16, 185, 129, 0.14)', border: 'rgba(5, 150, 105, 0.34)' },
+  lv5: { color: '#a21caf', bg: 'rgba(217, 70, 239, 0.14)', border: 'rgba(192, 38, 211, 0.34)' },
+} as const;
+
+export const COZY_3D_LABEL_THEMES = {
+  sunny_afternoon: {
+    pillBg: 'rgba(255, 250, 242, 0.95)',
+    cardBg: 'rgba(255, 251, 245, 0.97)',
+    border: 'rgba(176, 147, 118, 0.48)',
+    selectedBorder: 'rgba(180, 106, 48, 0.85)',
+    shadow: '0 4px 12px rgba(74, 52, 34, 0.16), 0 1px 2px rgba(74, 52, 34, 0.08)',
+    caretColor: 'rgba(255, 250, 242, 0.95)',
+    primaryText: '#35271e',
+    secondaryText: '#624f41',
+    mutedText: '#877262',
+    leadText: '#a14b0b',
+    roleText: '#35271e',
+    idleDot: '#a39182',
+    barTrackBg: 'rgba(120, 96, 76, 0.18)',
+    isLight: true,
+  },
+  golden_sunset: {
+    pillBg: 'rgba(43, 29, 48, 0.93)',
+    cardBg: 'rgba(40, 26, 46, 0.96)',
+    border: 'rgba(255, 190, 142, 0.34)',
+    selectedBorder: 'rgba(255, 184, 108, 0.86)',
+    shadow: '0 5px 16px rgba(18, 10, 24, 0.36)',
+    caretColor: 'rgba(43, 29, 48, 0.93)',
+    primaryText: '#fff5eb',
+    secondaryText: '#e6c8b6',
+    mutedText: '#b8968b',
+    leadText: '#ffd166',
+    roleText: '#fff2e6',
+    idleDot: '#b698a0',
+    barTrackBg: 'rgba(255, 224, 196, 0.16)',
+    isLight: false,
+  },
+  night_shift: {
+    pillBg: 'rgba(18, 25, 42, 0.93)',
+    cardBg: 'rgba(16, 22, 38, 0.96)',
+    border: 'rgba(148, 184, 236, 0.3)',
+    selectedBorder: 'rgba(125, 211, 252, 0.84)',
+    shadow: '0 6px 18px rgba(4, 8, 18, 0.44)',
+    caretColor: 'rgba(18, 25, 42, 0.93)',
+    primaryText: '#f1f5f9',
+    secondaryText: '#cbd5e1',
+    mutedText: '#94a3b8',
+    leadText: '#facc15',
+    roleText: '#e2e8f0',
+    idleDot: '#64748b',
+    barTrackBg: 'rgba(148, 163, 184, 0.2)',
+    isLight: false,
+  },
+} as const;
+
+export const FACE_EXPRESSION_COLORS = {
+  blushOuter: 'rgba(255, 132, 152, 0)',
+  lashStroke: '#2d2438',
+  sparkleFill: '#ffd166',
+  catchlightFill: 'rgba(255, 255, 255, 0.92)',
+  browWorking: 'rgba(45, 36, 56, 0.72)',
+  browWaiting: 'rgba(45, 36, 56, 0.75)',
+  browWalking: 'rgba(45, 36, 56, 0.52)',
+  teardropFill: '#60a5fa',
+} as const;
+
+export function formatFaceBlushInnerColor(alpha: number): string {
+  return `rgba(255, 132, 152, ${alpha})`;
+}
+
 

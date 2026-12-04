@@ -279,3 +279,52 @@ def test_sepay_webhook_alias_matches_tunnel_url(
         )
         assert authed.status_code == 200
         assert authed.json()["ok"] is True
+
+
+def test_web_wiki_save_and_brand_survey_mask_phone_and_pass_safety_audit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_office.safety_audit import run_workspace_safety_audit
+
+    monkeypatch.setenv("AI_OFFICE_DISABLE_HTTP_PUSH", "1")
+    ws = tmp_path / "ws-audit-wiki"
+    _seed_template_wiki_dir(ws)
+
+    app = create_app(office_root=ws, enable_neural=False, seed_if_empty=False, roster_preset="modular_v5")
+    with TestClient(app) as client:
+        res_save = client.put(
+            "/api/v4/wiki/page",
+            json={
+                "page_name": "ho-so-doanh-nghiep.md",
+                "content": (
+                    "# Hồ sơ doanh nghiệp\n\n"
+                    "- Thương hiệu: Lotus Spa\n"
+                    "- Hotline đặt lịch: 0912345678\n"
+                    "- Token dán nhầm: github_pat_11ABCDEFG0123456789abcdef_XYZ0123456789abcdefghij\n"
+                ),
+                "approve_immediately": True,
+            },
+        )
+        assert res_save.status_code == 200
+        saved_disk = (ws / "wiki" / "ho-so-doanh-nghiep.md").read_text(encoding="utf-8")
+        assert "0912345678" not in saved_disk
+        assert "0912***678" in saved_disk
+        assert "github_pat_" not in saved_disk
+
+        res_survey = client.post(
+            "/api/v4/onboarding/brand-survey",
+            json={
+                "brand_name": "Lotus Spa",
+                "one_line_pitch": "Chăm sóc da chuyên sâu",
+                "products_and_prices": "Liệu trình 599k — liên hệ 0987654321",
+                "approve_wiki": True,
+            },
+        )
+        assert res_survey.status_code == 200
+
+        audit = run_workspace_safety_audit(ws, app.state.ops)
+        phone_or_secret = [
+            f for f in audit["findings"] if f["category"] in ("phone_leak", "secret_leak")
+        ]
+        assert phone_or_secret == []
+

@@ -8,7 +8,10 @@ import threading
 import time
 from pathlib import Path
 
+import pytest
 import uvicorn
+
+pytest.importorskip("playwright")
 from playwright.sync_api import sync_playwright
 
 from ai_office.webapp.server import create_app

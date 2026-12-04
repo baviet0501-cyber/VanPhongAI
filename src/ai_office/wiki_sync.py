@@ -282,6 +282,48 @@ def _write_markdown_nfc(path: Path, text: str) -> None:
     path.write_text(nfc(text), encoding="utf-8", newline="\n")
 
 
+_WIKI_VN_PHONE_RE = re.compile(r"(?<!\d)(0[35789]\d{8})(?!\d)")
+_WIKI_FENCE_OPEN_RE = re.compile(r"^(`{3,}|~{3,})(.*)$")
+
+
+def sanitize_wiki_content_for_safety_audit(text: str) -> str:
+    """
+    Redact live API keys/tokens and mask unmasked 10-digit Vietnamese mobile numbers
+    (`0912345678` -> `0912***678`) outside fenced code blocks so Web Wiki edits never
+    trigger `phone_leak` / `secret_leak` during scheduled 03h/07h safety audits.
+    """
+    cleaned = redact_secrets(nfc(str(text or "")).replace("\r\n", "\n").replace("\r", "\n"))
+    had_trailing_nl = cleaned.endswith("\n")
+    out_lines: list[str] = []
+    active_fence: tuple[str, int] | None = None
+    for line in cleaned.splitlines():
+        stripped = line.lstrip()
+        if active_fence is not None:
+            f_char, f_len = active_fence
+            rest = stripped.lstrip(f_char)
+            if (len(stripped) - len(rest)) >= f_len and not rest.strip():
+                active_fence = None
+            out_lines.append(line)
+            continue
+        m_open = _WIKI_FENCE_OPEN_RE.match(stripped)
+        if m_open:
+            fence_token = m_open.group(1)
+            rest = m_open.group(2)
+            f_char = fence_token[0]
+            f_len = len(fence_token)
+            if (f_char * f_len) not in rest and (f_char != "`" or "`" not in rest):
+                active_fence = (f_char, f_len)
+                out_lines.append(line)
+                continue
+        out_lines.append(
+            _WIKI_VN_PHONE_RE.sub(lambda m: f"{m.group(1)[:4]}***{m.group(1)[-3:]}", line)
+        )
+    result = "\n".join(out_lines)
+    if had_trailing_nl and not result.endswith("\n"):
+        result += "\n"
+    return result
+
+
 def _extract_approval_status(text_nfc: str) -> str:
     m = _STATUS_LINE_RE.search(text_nfc)
     if not m:
@@ -667,7 +709,7 @@ def save_canonical_wiki_page(
     if page_path.exists() and not is_canonical_wiki_page(page_path, store.office_root):
         raise ValueError(f"Invalid canonical wiki target: {page_path}")
 
-    normalized_content = nfc(content).replace("\r\n", "\n").replace("\r", "\n")
+    normalized_content = sanitize_wiki_content_for_safety_audit(content)
     if not normalized_content.endswith("\n"):
         normalized_content += "\n"
 
@@ -783,7 +825,7 @@ def preseed_wiki_drafts_from_survey(
             else:
                 updated = updated.rstrip() + f"\n\n{interview_block}"
 
-        _write_markdown_nfc(target, updated)
+        _write_markdown_nfc(target, sanitize_wiki_content_for_safety_audit(updated))
         ingest_canonical_wiki_page(store, target, editor_role="ceo", reset_unapproved=True)
         seeded_pages.append(page_name)
 

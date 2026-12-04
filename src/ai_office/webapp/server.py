@@ -110,6 +110,7 @@ from ..wiki_sync import (
     list_canonical_wiki_status,
     preseed_wiki_drafts_from_survey,
     resolve_effective_wiki_assignee,
+    sanitize_wiki_content_for_safety_audit,
     save_canonical_wiki_page,
 )
 from ..workspace_manager import (
@@ -1658,6 +1659,7 @@ def create_app(
             "## Lịch sử duyệt\n\n"
             f"- {today}: Khởi tạo từ bộ câu hỏi Web CRM\n"
         )
+        ho_so_md = sanitize_wiki_content_for_safety_audit(ho_so_md)
         ho_so_path.write_text(ho_so_md, encoding="utf-8", newline="\n")
         ingest_canonical_wiki_page(store, ho_so_path, editor_role="ceo")
 

@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 
+import { FACE_EXPRESSION_COLORS, formatFaceBlushInnerColor } from '../../constants.js';
+
 export type FaceExpressionState = 'working' | 'idle' | 'walking' | 'waiting' | 'done';
 
 export interface FaceOverlayHandle {
@@ -75,8 +77,8 @@ function drawExpressionToContext(
   const blushAlpha = state === 'done' ? 0.62 : state === 'walking' ? 0.5 : 0.42;
   const drawBlush = (cx: number, cy: number) => {
     const grad = ctx.createRadialGradient(cx, cy, 2, cx, cy, 17);
-    grad.addColorStop(0, `rgba(255, 132, 152, ${blushAlpha})`);
-    grad.addColorStop(1, 'rgba(255, 132, 152, 0)');
+    grad.addColorStop(0, formatFaceBlushInnerColor(blushAlpha));
+    grad.addColorStop(1, FACE_EXPRESSION_COLORS.blushOuter);
     ctx.fillStyle = grad;
     ctx.beginPath();
     ctx.ellipse(cx, cy, 17, 11, 0, 0, Math.PI * 2);
@@ -97,7 +99,7 @@ function drawExpressionToContext(
     ctx.ellipse(86, 66, 12, 11, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.strokeStyle = '#2d2438';
+    ctx.strokeStyle = FACE_EXPRESSION_COLORS.lashStroke;
     ctx.lineWidth = 4.2;
     ctx.beginPath();
     ctx.arc(42, 68, 8, Math.PI * 0.12, Math.PI * 0.88, false);
@@ -113,7 +115,7 @@ function drawExpressionToContext(
     ctx.ellipse(86, 66, 12, 11, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.strokeStyle = '#2d2438';
+    ctx.strokeStyle = FACE_EXPRESSION_COLORS.lashStroke;
     ctx.lineWidth = 4.5;
     ctx.beginPath();
     ctx.arc(42, 70, 8.5, Math.PI * 1.15, Math.PI * 1.85, false);
@@ -123,13 +125,13 @@ function drawExpressionToContext(
     ctx.stroke();
 
     // Cheerful sparkle star near temple
-    ctx.fillStyle = '#ffd166';
+    ctx.fillStyle = FACE_EXPRESSION_COLORS.sparkleFill;
     ctx.beginPath();
     ctx.arc(108, 34, 6, 0, Math.PI * 2);
     ctx.fill();
   } else {
     // Subtle glossy white eye catchlights overlaid on Kenney's cute dark pupils
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+    ctx.fillStyle = FACE_EXPRESSION_COLORS.catchlightFill;
     const shiftX = state === 'working' ? 2 : 0;
     ctx.beginPath();
     ctx.arc(44 + shiftX, 62, 3.2, 0, Math.PI * 2);
@@ -140,7 +142,7 @@ function drawExpressionToContext(
   // 3. State-specific expressive eyebrows / mood cues
   if (state === 'working') {
     // Cute focused brows angled gently inward
-    ctx.strokeStyle = 'rgba(45, 36, 56, 0.72)';
+    ctx.strokeStyle = FACE_EXPRESSION_COLORS.browWorking;
     ctx.lineWidth = 3.2;
     ctx.beginPath();
     ctx.moveTo(32, 47);
@@ -150,7 +152,7 @@ function drawExpressionToContext(
     ctx.stroke();
   } else if (state === 'waiting') {
     // Surprised raised brows + light blue teardrop cue
-    ctx.strokeStyle = 'rgba(45, 36, 56, 0.75)';
+    ctx.strokeStyle = FACE_EXPRESSION_COLORS.browWaiting;
     ctx.lineWidth = 3.2;
     ctx.beginPath();
     ctx.arc(42, 52, 9, Math.PI * 1.15, Math.PI * 1.85, false);
@@ -159,7 +161,7 @@ function drawExpressionToContext(
     ctx.arc(86, 52, 9, Math.PI * 1.15, Math.PI * 1.85, false);
     ctx.stroke();
 
-    ctx.fillStyle = '#60a5fa';
+    ctx.fillStyle = FACE_EXPRESSION_COLORS.teardropFill;
     ctx.beginPath();
     ctx.moveTo(110, 32);
     ctx.quadraticCurveTo(118, 46, 110, 50);
@@ -167,7 +169,7 @@ function drawExpressionToContext(
     ctx.fill();
   } else if (state === 'walking') {
     // Cheerful uplifted brows
-    ctx.strokeStyle = 'rgba(45, 36, 56, 0.52)';
+    ctx.strokeStyle = FACE_EXPRESSION_COLORS.browWalking;
     ctx.lineWidth = 2.8;
     ctx.beginPath();
     ctx.arc(42, 50, 8, Math.PI * 1.2, Math.PI * 1.8, false);

@@ -6,6 +6,7 @@ import {
 import { KnowledgeBackupPage } from '@v2/features/knowledge-backup/KnowledgeBackupPage.js';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
+
 import { buildWikiLifecycleContext } from './portalV2WikiLifecycle.test.js';
 
 describe('Portal v2 — Per-Company GitHub Cloud Backup & Token Expiry Alert', () => {
