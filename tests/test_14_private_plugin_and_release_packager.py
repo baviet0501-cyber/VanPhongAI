@@ -182,9 +182,16 @@ def test_cai_dat_scripts_syntax_and_fast_installer_wrapper(tmp_path: Path) -> No
     assert "shift" in cmd_text
     assert "AI_OFFICE_NO_PAUSE" in cmd_text
 
+    launcher_cmd = REPO_ROOT / "KHOI-DONG-VAN-PHONG.cmd"
+    assert launcher_cmd.is_file(), "KHOI-DONG-VAN-PHONG.cmd must exist at repo root"
+    launcher_raw = launcher_cmd.read_bytes()
+    assert not launcher_raw.startswith(b"\xef\xbb\xbf"), "KHOI-DONG-VAN-PHONG.cmd must not have UTF-8 BOM"
+    assert b"\r\n" in launcher_raw, "KHOI-DONG-VAN-PHONG.cmd must use CRLF per .gitattributes (*.cmd)"
+    assert "khoi-dong-nhanh.ps1" in launcher_raw.decode("utf-8")
+
     vps_dir = REPO_ROOT / "deploy" / "windows-vps"
     ps1_scripts = sorted(vps_dir.glob("*.ps1"))
-    assert len(ps1_scripts) == 7, f"Expected 7 .ps1 files in deploy/windows-vps/, found {len(ps1_scripts)}"
+    assert len(ps1_scripts) == 8, f"Expected 8 .ps1 files in deploy/windows-vps/, found {len(ps1_scripts)}"
 
     for script in ps1_scripts:
         raw = script.read_bytes()

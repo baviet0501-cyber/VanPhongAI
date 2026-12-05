@@ -51,6 +51,11 @@ exit /b %RC%
 powershell -NoProfile -ExecutionPolicy Bypass -File "%SCRIPT%" -Muc 1 -DangKyPlugin
 set "RC=%ERRORLEVEL%"
 if not "%AI_OFFICE_NO_PAUSE%"=="1" (
+  if "%RC%"=="0" (
+    if exist "%~dp0deploy\windows-vps\khoi-dong-nhanh.ps1" (
+      powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0deploy\windows-vps\khoi-dong-nhanh.ps1" -TuBoCai
+    )
+  )
   echo.
   pause
 )

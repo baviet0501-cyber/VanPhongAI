@@ -96,7 +96,7 @@ from ..skill_evolution import (
     rollback_skill_overlay,
     validate_skill_slug,
 )
-from ..text_vn import nfc
+from ..text_vn import fold_vn, nfc, slugify_vn
 from ..wiki_sync import (
     CANONICAL_WIKI_PAGES,
     STEP4_CORE_WIKI_ORDER,
@@ -116,7 +116,9 @@ from ..wiki_sync import (
     save_canonical_wiki_page,
 )
 from ..workspace_manager import (
+    init_company_workspace,
     list_registered_companies,
+    resolve_registry_dir,
     switch_active_company,
 )
 
@@ -432,6 +434,25 @@ class BackupCreateRequest(BaseModel):
 
 class WorkspaceSwitchRequest(BaseModel):
     slug: str
+
+
+class WorkspaceCreateRequest(BaseModel):
+    display_name: str = Field(..., min_length=1, max_length=120)
+    slug: str = Field(default="", max_length=64)
+    industry_template: str = Field(default="ban-hang-online", max_length=64)
+
+
+_ALLOWED_INDUSTRY_TEMPLATES: frozenset[str] = frozenset(
+    {
+        "ban-hang-online",
+        "an-uong",
+        "b2b-dich-vu",
+        "dich-vu-dia-phuong",
+        "giao-duc-chuyen-gia",
+        "phan-mem-ung-dung",
+        "tong-hop",
+    }
+)
 
 
 def _parse_skill_frontmatter(raw_text: str, fallback_slug: str) -> tuple[str, str]:
@@ -2261,11 +2282,10 @@ def create_app(
             "workspaces": workspaces,
         }
 
-    @app.post("/api/v4/workspaces/switch")
-    def api_v4_workspaces_switch(req: WorkspaceSwitchRequest) -> dict[str, Any]:
+    def _activate_registered_workspace(target_slug: str) -> dict[str, Any]:
         nonlocal root, store, ops_engine, campaigns_dir, decisions_file
         try:
-            sw = switch_active_company(req.slug)
+            sw = switch_active_company(target_slug)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except KeyError as exc:
@@ -2328,6 +2348,74 @@ def create_app(
             "current": resolve_company_identity(new_root),
             "roster": active_roster,
             "pixel_sync_sent": pixel_sync_sent,
+        }
+
+    @app.post("/api/v4/workspaces/switch")
+    def api_v4_workspaces_switch(req: WorkspaceSwitchRequest) -> dict[str, Any]:
+        return _activate_registered_workspace(req.slug)
+
+    @app.post("/api/v4/workspaces/create")
+    def api_v4_workspaces_create(req: WorkspaceCreateRequest) -> dict[str, Any]:
+        clean_name = nfc(req.display_name).strip()
+        if not clean_name or not re.search(r"[a-z0-9]", fold_vn(clean_name)):
+            raise HTTPException(status_code=400, detail="Tên thương hiệu không hợp lệ.")
+        raw_slug = req.slug.strip()
+        clean_slug = slugify_vn(raw_slug if raw_slug else clean_name, max_len=48)
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", clean_slug):
+            raise HTTPException(status_code=400, detail=f"Mã thư mục không hợp lệ: {clean_slug!r}")
+        clean_ind = nfc(req.industry_template).strip() or "ban-hang-online"
+        if clean_ind not in _ALLOWED_INDUSTRY_TEMPLATES:
+            raise HTTPException(status_code=400, detail=f"Mẫu ngành không hợp lệ: {clean_ind!r}")
+
+        reg = list_registered_companies()
+        if clean_slug in (reg.get("companies") or {}):
+            raise HTTPException(
+                status_code=409,
+                detail=f"Công ty '{clean_slug}' đã tồn tại trong danh sách. Hãy chọn tên hoặc mã khác.",
+            )
+
+        default_eng_root = Path(__file__).resolve().parents[3].resolve()
+        reg_eng = str(reg.get("engine_root") or "").strip()
+        eng_root = Path(reg_eng).expanduser().resolve() if reg_eng and (Path(reg_eng) / "templates").is_dir() else default_eng_root
+
+        cur_root = root.resolve()
+        env_ws_parent = os.environ.get("AI_OFFICE_WORKSPACES_DIR", "").strip()
+        if env_ws_parent:
+            base_parent = Path(env_ws_parent).expanduser().resolve()
+        elif cur_root != eng_root and not cur_root.is_relative_to(eng_root):
+            base_parent = cur_root.parent
+        elif os.name == "nt" and eng_root.drive:
+            base_parent = Path(f"{eng_root.drive}\\CongTyAI").resolve()
+        else:
+            base_parent = (resolve_registry_dir().parent / "CongTyAI").resolve()
+
+        base_parent.mkdir(parents=True, exist_ok=True)
+        target_ws = (base_parent / clean_slug).resolve()
+        if not target_ws.is_relative_to(base_parent) or target_ws == eng_root or target_ws.is_relative_to(eng_root):
+            raise HTTPException(status_code=400, detail="Đường dẫn thư mục công ty không hợp lệ.")
+        if (target_ws / "company.json").exists():
+            raise HTTPException(
+                status_code=409,
+                detail=f"Thư mục '{target_ws}' đã chứa dữ liệu công ty khác.",
+            )
+
+        try:
+            init_company_workspace(
+                slug=clean_slug,
+                display_name=clean_name,
+                workspace_path=target_ws,
+                industry_template=clean_ind,
+                engine_root=eng_root,
+                roster_preset="modular_v5",
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        activated = _activate_registered_workspace(clean_slug)
+        return {
+            **activated,
+            "created": True,
+            "workspace_path": nfc(str(target_ws)),
         }
 
     @app.get("/api/v4/skills")

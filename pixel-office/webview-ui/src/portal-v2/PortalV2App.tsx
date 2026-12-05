@@ -19,6 +19,7 @@ import {
 } from '@v2/api/portalApi.js';
 import { DecisionResolverCard } from '@v2/components/decisions/DecisionResolverCard.js';
 import type { WorkspaceSummaryItem } from '@v2/components/layout/CompanySwitcher.js';
+import { CreateCompanyModal } from '@v2/components/layout/CreateCompanyModal.js';
 import { MobileBottomNav } from '@v2/components/layout/MobileBottomNav.js';
 import { PortalHeader } from '@v2/components/layout/PortalHeader.js';
 import { PortalSidebar } from '@v2/components/layout/PortalSidebar.js';
@@ -220,6 +221,7 @@ export function PortalV2App({
   const [questionModalMinimized, setQuestionModalMinimized] = useState(false);
   const [localResolvedIds, setLocalResolvedIds] = useState<ReadonlySet<string>>(new Set());
   const [showOnboarding, setShowOnboarding] = useState(false);
+  const [showCreateCompany, setShowCreateCompany] = useState(false);
   const [onboardingAutoChecked, setOnboardingAutoChecked] = useState(() => {
     try {
       return (
@@ -534,6 +536,7 @@ export function PortalV2App({
           onSelectSection={setActiveSection}
           onOpenSpatialFull={() => onViewLayoutChange('spatial')}
           onOpenOnboarding={() => setShowOnboarding(true)}
+          onOpenCreateCompany={() => setShowCreateCompany(true)}
           workspaces={workspaces}
           activeCompanySlug={activeCompanySlug}
           switchingCompany={switchingCompany}
@@ -698,6 +701,26 @@ export function PortalV2App({
           void refreshAll();
         }}
         onSkip={() => setShowOnboarding(false)}
+      />
+
+      <CreateCompanyModal
+        open={showCreateCompany}
+        onClose={() => setShowCreateCompany(false)}
+        onCreated={({ activeSlug, workspacePath, displayName }) => {
+          setShowCreateCompany(false);
+          seenTaskCodesRef.current = null;
+          lastDispatchedSlugsRef.current = new Set();
+          setDispatchedSlugs(null);
+          setActiveCompanySlug(activeSlug);
+          if (workspacePath) {
+            notifyCeoCommand(
+              workspacePath,
+              `Đã dựng xong "${displayName}" — mở thư mục này trong tab Code của Claude Desktop`,
+            );
+          }
+          setShowOnboarding(true);
+          void refreshAll();
+        }}
       />
     </div>
   );

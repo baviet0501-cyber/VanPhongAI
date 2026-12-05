@@ -39,6 +39,9 @@ ROOT_FILES: tuple[str, ...] = (
     "pyproject.toml",
     ".gitattributes",
 )
+OPTIONAL_ROOT_FILES: tuple[str, ...] = (
+    "KHOI-DONG-VAN-PHONG.cmd",
+)
 
 INCLUDE_DIRS: tuple[str, ...] = (
     ".claude-plugin",
@@ -363,7 +366,7 @@ def collect_release_files(repo_root: Path) -> list[str]:
             raise FileNotFoundError(f"Missing required release file: {rel}")
         _assert_safe_repo_path(root_resolved, fpath, rel)
 
-    for rel in PIXEL_OFFICE_OPTIONAL_FILES:
+    for rel in (*OPTIONAL_ROOT_FILES, *PIXEL_OFFICE_OPTIONAL_FILES):
         fpath = root_resolved / rel
         if _is_link_or_junction(fpath):
             raise ValueError(f"Symlink or junction rejected in release source: {rel}")
@@ -391,7 +394,7 @@ def collect_release_files(repo_root: Path) -> list[str]:
         raise FileNotFoundError(f"Missing required release files: {', '.join(missing)}")
 
     entries: set[str] = set()
-    tracked_specs = (*ROOT_FILES, *PIXEL_OFFICE_FILES, *PIXEL_OFFICE_OPTIONAL_FILES, *INCLUDE_DIRS)
+    tracked_specs = (*ROOT_FILES, *OPTIONAL_ROOT_FILES, *PIXEL_OFFICE_FILES, *PIXEL_OFFICE_OPTIONAL_FILES, *INCLUDE_DIRS)
     git_tracked = _collect_git_tracked_files(root_resolved, tracked_specs)
 
     if git_tracked is not None:
@@ -403,7 +406,7 @@ def collect_release_files(repo_root: Path) -> list[str]:
     else:
         for rel in (*ROOT_FILES, *PIXEL_OFFICE_FILES):
             entries.add(rel)
-        for rel in PIXEL_OFFICE_OPTIONAL_FILES:
+        for rel in (*OPTIONAL_ROOT_FILES, *PIXEL_OFFICE_OPTIONAL_FILES):
             if (root_resolved / rel).is_file():
                 entries.add(rel)
         for rel_dir in INCLUDE_DIRS:

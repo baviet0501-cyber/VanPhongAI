@@ -36,6 +36,7 @@ export interface PortalSidebarProps {
   onSelectSection: (section: CrmSectionId) => void;
   onOpenSpatialFull: () => void;
   onOpenOnboarding: () => void;
+  onOpenCreateCompany?: () => void;
   workspaces: readonly WorkspaceSummaryItem[];
   activeCompanySlug: string;
   switchingCompany?: boolean;
@@ -83,6 +84,7 @@ export function PortalSidebar({
   onSelectSection,
   onOpenSpatialFull,
   onOpenOnboarding,
+  onOpenCreateCompany,
   workspaces,
   activeCompanySlug,
   switchingCompany,
@@ -124,6 +126,14 @@ export function PortalSidebar({
             setOpenMobile(false);
             onOpenOnboarding();
           }}
+          onOpenCreateCompany={
+            onOpenCreateCompany
+              ? () => {
+                  setOpenMobile(false);
+                  onOpenCreateCompany();
+                }
+              : undefined
+          }
         />
       </SidebarHeader>
 

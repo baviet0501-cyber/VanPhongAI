@@ -1889,4 +1889,43 @@ def test_m13_mcp_video_lint_prompt_guards_non_finite_max_chars(tmp_path: Path) -
         store.close()
 
 
+def test_khoi_dong_nhanh_ps1_provisions_first_company_without_cli_copy_paste(tmp_path: Path) -> None:
+    import json
+    import os
+
+    if os.name != "nt":
+        pytest.skip("Windows PowerShell launcher test")
+
+    launcher_cmd = REPO_ROOT / "KHOI-DONG-VAN-PHONG.cmd"
+    wizard_ps1 = REPO_ROOT / "deploy" / "windows-vps" / "khoi-dong-nhanh.ps1"
+    assert launcher_cmd.is_file(), f"Missing 1-click launcher: {launcher_cmd}"
+    assert wizard_ps1.is_file(), f"Missing quick-start wizard script: {wizard_ps1}"
+
+    home_dir = tmp_path / "ai-home"
+    companies_root = tmp_path / "CongTyAI"
+    proc = _run_ps1(
+        wizard_ps1,
+        [
+            "-TenThuongHieu",
+            "Đông Y Đắk Lắk",
+            "-Nganh",
+            "dich-vu-dia-phuong",
+            "-ThuMucGocCongTy",
+            str(companies_root),
+            "-ChiTaoCongTy",
+        ],
+        env={"AI_OFFICE_HOME": str(home_dir)},
+    )
+    assert proc.returncode == 0, f"khoi-dong-nhanh.ps1 failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+
+    expected_ws = companies_root / "dong-y-dak-lak"
+    assert (expected_ws / "company.json").is_file()
+    assert (expected_ws / "CLAUDE.md").is_file()
+    assert (expected_ws / ".mcp.json").is_file()
+    reg = json.loads((home_dir / "workspaces.json").read_text(encoding="utf-8"))
+    assert reg["active_company"] == "dong-y-dak-lak"
+    assert reg["companies"]["dong-y-dak-lak"]["display_name"] == "Đông Y Đắk Lắk"
+
+
+
 

@@ -106,6 +106,36 @@ def test_v4_workspaces_list_and_hot_switch_updates_live_app_state(
         missing = client.post("/api/v4/workspaces/switch", json={"slug": "khong-ton-tai"})
         assert missing.status_code == 404
 
+        # Zero-CLI company creation via POST /api/v4/workspaces/create auto-slugifies & switches active company!
+        created = client.post(
+            "/api/v4/workspaces/create",
+            json={
+                "display_name": "Nha Khoa Đông Á Quận 1",
+                "industry_template": "dich-vu-dia-phuong",
+            },
+        )
+        assert created.status_code == 200
+        created_body = created.json()
+        assert created_body["ok"] is True
+        assert created_body["active_company"] == "nha-khoa-dong-a-quan-1"
+        assert created_body["current"]["display_name"] == "Nha Khoa Đông Á Quận 1"
+        created_ws_path = Path(created_body["workspace_path"])
+        assert created_ws_path.name == "nha-khoa-dong-a-quan-1"
+        assert created_ws_path.parent.resolve() == ws_a.parent.resolve()
+        assert (created_ws_path / "CLAUDE.md").is_file()
+        assert (created_ws_path / ".mcp.json").is_file()
+        assert (created_ws_path / ".claude" / "settings.json").is_file()
+
+        # Duplicate slug returns 409 Conflict cleanly
+        dup = client.post(
+            "/api/v4/workspaces/create",
+            json={
+                "display_name": "Nha Khoa Đông Á Quận 1",
+                "industry_template": "dich-vu-dia-phuong",
+            },
+        )
+        assert dup.status_code == 409
+
 
 def test_v4_skills_catalog_parses_frontmatter_and_customized_flag(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

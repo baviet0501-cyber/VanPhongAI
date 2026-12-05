@@ -298,6 +298,20 @@ export function extractSeatUid(vp?: Record<string, unknown>): string | undefined
   return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
 }
 
+export function suggestCompanySlug(rawName: string): string {
+  const s = normalizeNfc(rawName ?? '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  return s
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48)
+    .replace(/-+$/g, '');
+}
+
 export async function fetchWorkspacesApi(
   fetchImpl: typeof fetch = fetch,
 ): Promise<WorkspacesPayload | null> {
@@ -308,6 +322,31 @@ export async function switchWorkspaceApi(slug: string, fetchImpl: typeof fetch =
   return postJson<{ ok?: boolean; active_company?: string }>(
     '/api/v4/workspaces/switch',
     { slug: normalizeNfc(slug) },
+    fetchImpl,
+  );
+}
+
+export async function createWorkspaceApi(
+  payload: {
+    display_name: string;
+    slug?: string;
+    industry_template: string;
+  },
+  fetchImpl: typeof fetch = fetch,
+) {
+  return postJson<{
+    ok?: boolean;
+    created?: boolean;
+    active_company?: string;
+    workspace_path?: string;
+    detail?: string;
+  }>(
+    '/api/v4/workspaces/create',
+    {
+      display_name: normalizeNfc(payload.display_name.trim()),
+      slug: payload.slug ? suggestCompanySlug(payload.slug) : '',
+      industry_template: normalizeNfc(payload.industry_template.trim() || 'ban-hang-online'),
+    },
     fetchImpl,
   );
 }

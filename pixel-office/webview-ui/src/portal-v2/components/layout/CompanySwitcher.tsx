@@ -14,7 +14,7 @@ import {
   useSidebar,
 } from '@v2/components/ui/sidebar.js';
 import { formatIndustryTemplateLabel } from '@v2/lib/humanizeBusinessText.js';
-import { Building2, Check, ChevronsUpDown, Sparkles } from 'lucide-react';
+import { Building2, Check, ChevronsUpDown, Plus, Sparkles } from 'lucide-react';
 
 export interface WorkspaceSummaryItem {
   slug: string;
@@ -29,6 +29,7 @@ export interface CompanySwitcherProps {
   switching?: boolean;
   onSwitchCompany: (slug: string) => void;
   onOpenOnboarding?: () => void;
+  onOpenCreateCompany?: () => void;
 }
 
 export function CompanySwitcher({
@@ -37,6 +38,7 @@ export function CompanySwitcher({
   switching = false,
   onSwitchCompany,
   onOpenOnboarding,
+  onOpenCreateCompany,
 }: CompanySwitcherProps) {
   const { isMobile } = useSidebar();
   const activeCompany =
@@ -104,16 +106,28 @@ export function CompanySwitcher({
               </DropdownMenuItem>
             ))}
 
+            {onOpenCreateCompany || onOpenOnboarding ? <DropdownMenuSeparator /> : null}
+
+            {onOpenCreateCompany ? (
+              <DropdownMenuItem
+                onClick={onOpenCreateCompany}
+                className="gap-2 p-2"
+                data-testid="v2-create-company-menu-item"
+              >
+                <div className="flex size-6 items-center justify-center rounded-md border bg-background">
+                  <Plus className="size-3.5 text-primary" />
+                </div>
+                <span className="text-xs font-medium">Tạo công ty / thương hiệu mới</span>
+              </DropdownMenuItem>
+            ) : null}
+
             {onOpenOnboarding ? (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onClick={onOpenOnboarding} className="gap-2 p-2">
-                  <div className="flex size-6 items-center justify-center rounded-md border bg-background">
-                    <Sparkles className="size-3.5 text-primary" />
-                  </div>
-                  <span className="text-xs font-medium">Thiết lập Hồ sơ Thương hiệu & Đội hình</span>
-                </DropdownMenuItem>
-              </>
+              <DropdownMenuItem onClick={onOpenOnboarding} className="gap-2 p-2">
+                <div className="flex size-6 items-center justify-center rounded-md border bg-background">
+                  <Sparkles className="size-3.5 text-primary" />
+                </div>
+                <span className="text-xs font-medium">Thiết lập Hồ sơ Thương hiệu &amp; Đội hình</span>
+              </DropdownMenuItem>
             ) : null}
           </DropdownMenuContent>
         </DropdownMenu>

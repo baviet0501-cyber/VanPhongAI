@@ -1,4 +1,6 @@
 // typescript ~5.9 / pixel-office/webview-ui/test/portalV2AppAndModules.test.tsx / vitest
+import { suggestCompanySlug } from '@v2/api/portalApi.js';
+import { CreateCompanyForm } from '@v2/components/layout/CreateCompanyModal.js';
 import { ApprovalsPage } from '@v2/features/approvals/ApprovalsPage.js';
 import { FinanceReportsPage } from '@v2/features/finance/FinanceReportsPage.js';
 import { KnowledgeBackupPage } from '@v2/features/knowledge-backup/KnowledgeBackupPage.js';
@@ -298,5 +300,19 @@ describe('PortalV2App & 6 Enterprise AI-Workforce Modules', () => {
     expect(html).toContain('Đội AI');
     expect(html).toContain('Cần duyệt');
     expect(html).not.toContain('Câu hỏi cũ đã trả lời?');
+  });
+
+  it('auto-derives Vietnamese slugs and renders CreateCompanyForm for zero-CLI workspace setup', () => {
+    expect(suggestCompanySlug('Mỹ Phẩm Xanh')).toBe('my-pham-xanh');
+    expect(suggestCompanySlug('Nha Khoa Đông Á — Quận 1')).toBe('nha-khoa-dong-a-quan-1');
+
+    const modalHtml = renderToStaticMarkup(
+      <CreateCompanyForm onClose={vi.fn()} onCreated={vi.fn()} />,
+    );
+    expect(modalHtml).toContain('Tạo Không Gian Công Ty Mới');
+    expect(modalHtml).toContain('Tên thương hiệu');
+    expect(modalHtml).toContain('Bán hàng online / TMĐT');
+    expect(modalHtml).toContain('Phần mềm &amp; Sản phẩm số');
+    expect(modalHtml).toContain('Tạo &amp; Mở văn phòng mới');
   });
 });
